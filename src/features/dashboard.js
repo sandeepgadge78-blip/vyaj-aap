@@ -374,7 +374,8 @@ export function openTodaySummaryModal(actions = {}, initialDateIso = "") {
           const isNonCash = x.dir === "noncash";
           const borderCol = isNonCash ? "var(--warn)" : isOut ? "var(--gold)" : "var(--accent-2)";
           const amtCol = isNonCash ? "var(--warn)" : isOut ? "var(--gold)" : "var(--accent-2)";
-          const sign = isNonCash ? "" : isOut ? "-" : "+";
+          // - आणि + ऐवजी स्पष्ट शब्दांत 'दिले' आणि 'आले' दाखवा
+          const flowPrefix = isNonCash ? "" : isOut ? "दिले " : "आले ";
           return `
             <div class="meta-box" style="margin-bottom:6px; border-left:3px solid ${borderCol};">
               <div class="row-between">
@@ -385,7 +386,7 @@ export function openTodaySummaryModal(actions = {}, initialDateIso = "") {
                   </div>
                   ${x.note ? `<div class="muted" style="font-size:0.69rem; margin-top:2px;">${esc(x.note)}</div>` : ""}
                 </div>
-                <strong style="color:${amtCol}; font-size:0.93rem; white-space:nowrap;">${sign}${formatRupeesInr(x.amount, hide)}</strong>
+                <strong style="color:${amtCol}; font-size:0.92rem; white-space:nowrap;">${flowPrefix}${formatRupeesInr(x.amount, hide)}</strong>
               </div>
               ${x.borrowerId ? `
                 <div class="row" style="margin-top:6px;">
@@ -500,15 +501,18 @@ export function openTodaySummaryModal(actions = {}, initialDateIso = "") {
 
         card.querySelector("#tsPdfBtn")?.addEventListener("click", () => {
           const biz = st.profile?.bizName || "व्याज हिशोब वही";
-          const tblRows = data.items.map((x, i) => `
-            <tr>
-              <td>${i + 1}</td>
-              <td>${esc(x.name)}</td>
-              <td>${esc(x.tag)}${x.time ? ` (${esc(x.time)})` : ""}</td>
-              <td>${esc(x.note || "-")}</td>
-              <td class="pw-num">${x.dir === "out" ? "-" : x.dir === "in" ? "+" : ""}${formatRupeesInr(x.amount)}</td>
-            </tr>
-          `).join("") || `<tr><td colspan="5" style="text-align:center;">या तारखेला कोणतीही नोंद नाही</td></tr>`;
+          const tblRows = data.items.map((x, i) => {
+            const pdfFlow = x.dir === "out" ? "दिले " : x.dir === "in" ? "आले " : "";
+            return `
+              <tr>
+                <td>${i + 1}</td>
+                <td>${esc(x.name)}</td>
+                <td>${esc(x.tag)}${x.time ? ` (${esc(x.time)})` : ""}</td>
+                <td>${esc(x.note || "-")}</td>
+                <td class="pw-num">${pdfFlow}${formatRupeesInr(x.amount)}</td>
+              </tr>
+            `;
+          }).join("") || `<tr><td colspan="5" style="text-align:center;">या तारखेला कोणतीही नोंद नाही</td></tr>`;
 
           printPureWhiteA4(`
             <div class="pw-head">
