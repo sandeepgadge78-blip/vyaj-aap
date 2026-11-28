@@ -427,16 +427,32 @@ export async function resetMonthPayment(uid, borrower, ym, userEmail = "") {
 export async function addExtraPrincipal(uid, borrower, amount, note = "अतिरिक्त मुद्दल", userEmail = "") {
   const amtP = toPaise(amount);
   if (amtP <= 0n) throw new Error("वैध रक्कम टाका.");
-  const nextP = paiseToRupees(toPaise(borrower.principal || 0) + amtP);
-  const nextOrig = paiseToRupees(toPaise(borrower.originalPrincipal || borrower.principal || 0) + amtP);
+
+  // फक्त चालू मुद्दलातच अतिरिक्त रक्कम जोडा (सुरुवातीचे मुद्दल कधीही वाढवू नका)
+  const curP = toPaise(borrower.principal || 0);
+  const nextP = paiseToRupees(curP + amtP);
   const nowIso = new Date().toISOString();
 
-  await getUserPaths(uid).borrowerDoc(borrower.id).update({
+  const updatePayload = {
     principal: nextP,
-    originalPrincipal: nextOrig,
-    extraPrincipals: FieldValue.arrayUnion({ date: nowIso, amount: paiseToRupees(amtP), balanceAfter: nextP, note: String(note).trim() }),
+    extraPrincipals: FieldValue.arrayUnion({
+      date: nowIso,
+      amount: paiseToRupees(amtP),
+      balanceAfter: nextP,
+      note: String(note).trim()
+    }),
     updatedAt: nowIso
-  });
+  };
+
+  // जुन्या खात्यात सुरुवातीचे मुद्दल सेव्ह नसल्यास, वाढवण्याआधीची रक्कम सुरक्षित जतन करा
+  if (borrower.v17OpeningPrincipal === undefined || borrower.v17OpeningPrincipal === null || borrower.v17OpeningPrincipal === "") {
+    updatePayload.v17OpeningPrincipal = Number(borrower.originalPrincipal ?? borrower.principal ?? 0);
+  }
+  if (borrower.originalPrincipal === undefined || borrower.originalPrincipal === null || borrower.originalPrincipal === "") {
+    updatePayload.originalPrincipal = Number(borrower.principal || 0);
+  }
+
+  await getUserPaths(uid).borrowerDoc(borrower.id).update(updatePayload);
   await appendAuditLog(uid, "PRINCIPAL_ADDED", `${borrower.name} +₹${paiseToRupees(amtP)}`, userEmail);
 }
 
