@@ -4,8 +4,8 @@ import { getState, updateFilters, getUnifiedMonthReport } from "../core/store.js
 import { isFeatureEnabled } from "../core/feature-flags.js";
 import { getUserPaths, FieldValue } from "../core/firebase.js";
 import {
-  formatRupeesInr, formatPaiseInr, fmtYmMr, getIstTodayIso, getIstCurrentYm,
-  nextYm, evaluateCompound, toPaise
+  formatRupeesInr, formatPaiseInr, fmtYmMr, fmtYmShortMr, getIstTodayIso, getIstCurrentYm,
+  getIstParts, nextYm, evaluateCompound, toPaise, paiseToRupees, computeBorrowerLedger
 } from "../core/ledger-v16.js";
 import {
   addBorrower, updateBorrower, softDeleteBorrower, closeAccount, reopenAccount,
@@ -797,38 +797,455 @@ export function openEditBorrowerModal(b) {
   });
 }
 
-function openPassbookModal(b) {
+// कोणतीही तारीख किंवा UTC Timestamp अचूक IST तारखेत (YYYY-MM-DD) रूपांतरित करा
+function pbToIstIso(val) {
+  if (!val) return "";
+  try {
+    if (typeof val === "object") {
+      if (typeof val.toDate === "function") return getIstParts(val.toDate()).isoDate;
+      if (typeof val.seconds === "number") return getIstParts(new Date(val.seconds * 1000)).isoDate;
+    }
+    if (typeof val === "number" && val > 100000000000) return getIstParts(new Date(val)).isoDate;
+    const s = String(val).trim();
+    if (!s) return "";
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+    if (s.includes("T") || s.endsWith("Z")) {
+      const d = new Date(s);
+      if (!Number.isNaN(d.getTime())) return getIstParts(d).isoDate;
+    }
+    const m = s.match(/^(\d{4}-\d{2}-\d{2})/);
+    if (m) return m[1];
+  } catch (_) {}
+  return "";
+}
+
+// Passbook साठी सर्व नोंदी, Auto-Fix सुरुवातीचे मुद्दल आणि BigInt बेरीज तयार करा (Read-Only)
+function buildPassbookData(b, activeYm) {
+  const ledger = computeBorrowerLedger(b, activeYm);
   const events = [];
-  if (b.loanDate || b.createdAt) {
-    events.push({ date: String(b.loanDate || b.createdAt).slice(0, 10), type: "कर्ज सुरुवात", pAdd: Number(b.originalPrincipal || b.principal || 0), pRed: 0, iCol: 0, note: `${b.rate || 0}%` });
-  }
-  (b.extraPrincipals || []).forEach((x) => events.push({ date: String(x.date || "").slice(0, 10), type: x.isCompound ? "चक्रवाढ मुद्दल" : "अतिरिक्त मुद्दल", pAdd: Number(x.amount || 0), pRed: 0, iCol: 0, note: x.note || "" }));
-  (b.principalReductions || []).forEach((x) => events.push({ date: String(x.date || "").slice(0, 10), type: "मुद्दल कपात", pAdd: 0, pRed: Number(x.amount || 0), iCol: 0, note: x.note || "" }));
-  (b.paymentHistory || []).forEach((x) => events.push({ date: String(x.date || "").slice(0, 10), type: x.mode || "व्याज जमा", pAdd: 0, pRed: 0, iCol: Number(x.amount || 0), note: x.note || x.ym || "" }));
-  events.sort((a, c) => String(a.date).localeCompare(String(c.date)));
 
-  let balP = 0n;
-  const rowsHtml = events.map((ev) => {
-    balP = balP + toPaise(ev.pAdd) - toPaise(ev.pRed);
-    if (balP < 0n) balP = 0n;
-    return `<tr><td>${esc(fmtDateShort(ev.date))}</td><td><strong>${esc(ev.type)}</strong><div class="muted" style="font-size:0.68rem;">${esc(ev.note)}</div></td><td class="err">${ev.pAdd ? `+₹${ev.pAdd.toLocaleString("en-IN")}` : "-"}</td><td class="ok">${ev.pRed ? `-₹${ev.pRed.toLocaleString("en-IN")}` : "-"}</td><td class="ok">${ev.iCol ? `₹${ev.iCol.toLocaleString("en-IN")}` : "-"}</td><td><strong>${formatPaiseInr(balP)}</strong></td></tr>`;
-  }).join("") || `<tr><td colspan="6" style="text-align:center;">नोंद नाही</td></tr>`;
+  let extraCashP = 0n;
+  let compoundP = 0n;
+  let totalRedP = 0n;
+  let interestCashP = 0n;
+  let interestWalletP = 0n;
 
-  openModal("passbookModal", `
-    <div class="modal-head">
-      <h3>📖 Passbook — ${esc(b.name)}</h3>
-      <button type="button" class="sm" id="pbCloseBtn">✕ बंद</button>
-    </div>
-    <div style="overflow-x:auto;">
-      <table class="data-tbl">
-        <thead><tr><th>तारीख</th><th>तपशील</th><th>मुद्दल (+)</th><th>मुद्दल (-)</th><th>व्याज</th><th>शिल्लक</th></tr></thead>
-        <tbody>${rowsHtml}</tbody>
-      </table>
-    </div>
-  `, {
-    maxWidth: "740px",
-    onAfterRender: (card) => card.querySelector("#pbCloseBtn")?.addEventListener("click", () => closeModal("passbookModal"))
+  // १. अतिरिक्त मुद्दल व चक्रवाढ गोळा करा
+  (Array.isArray(b.extraPrincipals) ? b.extraPrincipals : []).forEach((x) => {
+    if (!x) return;
+    const amtP = toPaise(x.amount || 0);
+    if (amtP <= 0n) return;
+    const isComp = Boolean(x.isCompound || String(x.note || "").includes("चक्रवाढ"));
+    if (isComp) compoundP += amtP;
+    else extraCashP += amtP;
+
+    events.push({
+      category: "principal",
+      orderRank: 1,
+      date: pbToIstIso(x.date) || "",
+      sortTs: String(x.date || ""),
+      title: isComp ? "चक्रवाढ मुद्दल" : "अतिरिक्त मुद्दल",
+      tag: isComp ? "🔁 चक्रवाढ (रोख नाही)" : "➕ मुद्दल वाढ",
+      subNote: x.note || "",
+      isNonCash: isComp,
+      pDeltaP: amtP,
+      iColP: 0n
+    });
   });
+
+  // २. मुद्दल परत / कपात गोळा करा
+  (Array.isArray(b.principalReductions) ? b.principalReductions : []).forEach((x) => {
+    if (!x) return;
+    const amtP = toPaise(x.amount || 0);
+    if (amtP <= 0n) return;
+    totalRedP += amtP;
+
+    events.push({
+      category: "principal",
+      orderRank: 1,
+      date: pbToIstIso(x.date) || "",
+      sortTs: String(x.date || ""),
+      title: "मुद्दल परत",
+      tag: "➖ मुद्दल कपात",
+      subNote: x.note || "",
+      isNonCash: false,
+      pDeltaP: -amtP,
+      iColP: 0n
+    });
+  });
+
+  // ३. व्याज जमा नोंदी गोळा करा (पेमेंट माध्यम व महिन्यासह)
+  (Array.isArray(b.paymentHistory) ? b.paymentHistory : []).forEach((x) => {
+    if (!x) return;
+    const amtP = toPaise(x.amount || 0);
+    if (amtP <= 0n) return;
+    const modeStr = String(x.mode || "Cash").trim();
+    const isWallet = modeStr.toLowerCase() === "advance wallet";
+    if (isWallet) interestWalletP += amtP;
+    else interestCashP += amtP;
+
+    const ymLbl = x.ym ? fmtYmShortMr(x.ym) : "";
+    const tagTxt = isWallet
+      ? `👛 वॉलेट लागू (रोख नाही)${ymLbl ? ` • ${ymLbl}` : ""}`
+      : `💰 ${modeStr}${ymLbl ? ` • ${ymLbl}` : ""}`;
+
+    events.push({
+      category: "interest",
+      orderRank: 1,
+      date: pbToIstIso(x.date) || "",
+      sortTs: String(x.date || ""),
+      title: x.type === "PAST_DUE_PAID" ? "मागील बाकी जमा" : "व्याज जमा",
+      tag: tagTxt,
+      subNote: x.note || "",
+      isNonCash: isWallet,
+      pDeltaP: 0n,
+      iColP: amtP
+    });
+  });
+
+  // ४. Auto-Fix: जुन्या खात्यात originalPrincipal चुकून वाढले असल्यास खरे सुरुवातीचे मुद्दल काढा
+  const curPrinP = toPaise(b.principal || 0);
+  const totalExtraP = extraCashP + compoundP;
+  const v17P = (b.v17OpeningPrincipal !== undefined && b.v17OpeningPrincipal !== null && b.v17OpeningPrincipal !== "")
+    ? toPaise(b.v17OpeningPrincipal)
+    : null;
+  const origP = (b.originalPrincipal !== undefined && b.originalPrincipal !== null && b.originalPrincipal !== "")
+    ? toPaise(b.originalPrincipal)
+    : null;
+
+  let openingP = curPrinP;
+  let autoFixed = false;
+
+  if (v17P !== null && v17P >= 0n && (v17P + totalExtraP - totalRedP === curPrinP)) {
+    openingP = v17P;
+    if (origP !== null && origP !== v17P) autoFixed = true;
+  } else if (origP !== null && origP >= 0n && (origP + totalExtraP - totalRedP === curPrinP)) {
+    openingP = origP;
+  } else if (!ledger.isClosed && (curPrinP - totalExtraP + totalRedP > 0n)) {
+    openingP = curPrinP - totalExtraP + totalRedP;
+    if (origP !== null && openingP !== origP) autoFixed = true;
+  } else {
+    openingP = v17P ?? origP ?? curPrinP;
+  }
+
+  // कर्ज सुरुवातीची पहिली नोंद जोडा
+  if (openingP > 0n || b.loanDate || b.createdAt) {
+    events.push({
+      category: "principal",
+      orderRank: 0,
+      date: pbToIstIso(b.loanDate || b.createdAt) || "",
+      sortTs: String(b.loanDate || b.createdAt || ""),
+      title: "कर्ज सुरुवात",
+      tag: `🏦 दर: ${Number(b.rate || 0)}% (${ledger.interestType === "flat" ? "Flat" : "Reducing"})`,
+      subNote: b.guarantor ? `जामीनदार: ${b.guarantor}` : "",
+      isNonCash: false,
+      pDeltaP: openingP,
+      iColP: 0n
+    });
+  }
+
+  // खाते बंद असल्यास सेटलमेंट नोंद दाखवा
+  if (ledger.isClosed && b.settlement) {
+    const sAmtP = toPaise(b.settlement.amount || 0);
+    events.push({
+      category: "principal",
+      orderRank: 2,
+      date: pbToIstIso(b.settlement.closedAt || b.settlement.date) || "",
+      sortTs: String(b.settlement.closedAt || b.settlement.date || ""),
+      title: "खाते बंद सेटलमेंट",
+      tag: `🔒 एकूण जमा: ${formatPaiseInr(sAmtP)}`,
+      subNote: b.settlement.note || "खाते पूर्ण बंद",
+      isNonCash: false,
+      pDeltaP: 0n,
+      iColP: 0n
+    });
+  }
+
+  // तारखेनुसार क्रम लावा ('कर्ज सुरुवात' नेहमी सर्वात वर राहील)
+  events.sort((a, c) => {
+    if (a.orderRank === 0 && c.orderRank !== 0) return -1;
+    if (c.orderRank === 0 && a.orderRank !== 0) return 1;
+    const dCmp = String(a.date || "").localeCompare(String(c.date || ""));
+    if (dCmp !== 0) return dCmp;
+    if (a.orderRank !== c.orderRank) return a.orderRank - c.orderRank;
+    return String(a.sortTs || "").localeCompare(String(c.sortTs || ""));
+  });
+
+  // प्रत्येक ओळीसाठी अचूक चालू मुद्दल शिल्लक (Running Principal Balance) काढा
+  let balP = 0n;
+  events.forEach((ev) => {
+    balP += ev.pDeltaP;
+    if (balP < 0n) balP = 0n;
+    ev.balAfterP = balP;
+  });
+
+  const finalPrincipalP = ledger.isClosed ? 0n : balP;
+  const totalInterestP = interestCashP + interestWalletP;
+
+  // आज खाते बंद करायची अंतिम रक्कम (Full Settlement)
+  const pendingIntP = ledger.isClosed ? 0n : ledger.totalPayablePaise;
+  const walletBalP = ledger.walletBalancePaise;
+  const grossSettleP = finalPrincipalP + pendingIntP;
+  const netSettleP = grossSettleP > walletBalP ? grossSettleP - walletBalP : 0n;
+
+  return {
+    ledger,
+    events,
+    autoFixed,
+    totals: {
+      openingP,
+      extraCashP,
+      compoundP,
+      totalRedP,
+      finalPrincipalP,
+      interestCashP,
+      interestWalletP,
+      totalInterestP,
+      pendingIntP,
+      walletBalP,
+      netSettleP
+    }
+  };
+}
+
+function openPassbookModal(b) {
+  let pbTab = "all"; // all | principal | interest
+
+  const renderInner = () => {
+    try {
+      const st = getState();
+      const activeYm = st.activeYm || getIstCurrentYm();
+      const hide = st.ui.hideAmounts;
+      const fmtP = (p) => (hide ? "₹••••" : formatPaiseInr(p));
+
+      const data = buildPassbookData(b, activeYm);
+      const t = data.totals;
+      const l = data.ledger;
+
+      const prinEvents = data.events.filter((ev) => ev.category === "principal");
+      const intEvents = data.events.filter((ev) => ev.category === "interest");
+      const visible = pbTab === "principal" ? prinEvents : pbTab === "interest" ? intEvents : data.events;
+
+      const rowsHtml = visible.length
+        ? visible.map((ev) => {
+            let pCell = `<span class="muted">-</span>`;
+            if (ev.pDeltaP > 0n) {
+              const cls = ev.isNonCash ? "warn-text" : "gold-text";
+              pCell = `<strong class="${cls}">+${fmtP(ev.pDeltaP)}</strong>`;
+            } else if (ev.pDeltaP < 0n) {
+              pCell = `<strong class="ok">-${fmtP(-ev.pDeltaP)}</strong>`;
+            }
+
+            const iCell = ev.iColP > 0n
+              ? `<strong class="${ev.isNonCash ? "purple-text" : "ok"}">+${fmtP(ev.iColP)}</strong>`
+              : `<span class="muted">-</span>`;
+
+            return `
+              <tr style="${ev.isNonCash ? "background:rgba(229,169,82,0.06);" : ""}">
+                <td style="white-space:nowrap;">${esc(fmtDateShort(ev.date))}</td>
+                <td>
+                  <strong>${esc(ev.title)}</strong>
+                  <div style="font-size:0.67rem; color:${ev.isNonCash ? "var(--warn)" : "var(--accent)"};">${esc(ev.tag)}</div>
+                  ${ev.subNote ? `<div class="muted" style="font-size:0.65rem;">${esc(ev.subNote)}</div>` : ""}
+                </td>
+                <td style="white-space:nowrap;">${pCell}</td>
+                <td style="white-space:nowrap;"><strong>${fmtP(ev.balAfterP)}</strong></td>
+                <td style="white-space:nowrap;">${iCell}</td>
+              </tr>
+            `;
+          }).join("")
+        : `<tr><td colspan="5" class="muted" style="text-align:center; padding:16px;">या विभागात कोणतीही नोंद नाही.</td></tr>`;
+
+      const settleHtml = l.isClosed
+        ? `
+          <div class="meta-box" style="margin-bottom:8px; border-left:3px solid var(--accent-2);">
+            <div class="row-between">
+              <div>
+                <div style="font-weight:800; font-size:0.78rem;">🔒 खाते बंद (Final Settlement)</div>
+                <div class="muted" style="font-size:0.68rem;">दिनांक: ${esc(fmtDateShort(b.settlement?.date))}${b.settlement?.note ? ` • ${esc(b.settlement.note)}` : ""}</div>
+              </div>
+              <strong class="ok" style="font-size:0.95rem;">${formatRupeesInr(b.settlement?.amount || 0, hide)}</strong>
+            </div>
+          </div>
+        `
+        : `
+          <div class="meta-box" style="margin-bottom:8px; border-left:3px solid var(--accent);">
+            <div class="row-between">
+              <div style="min-width:0;">
+                <div style="font-weight:800; font-size:0.78rem;">🧾 आज खाते बंद रक्कम (Full Settlement)</div>
+                <div class="muted" style="font-size:0.66rem;">
+                  मुद्दल ${fmtP(t.finalPrincipalP)} + बाकी व्याज ${fmtP(t.pendingIntP)}${t.walletBalP > 0n ? ` − वॉलेट ${fmtP(t.walletBalP)}` : ""}
+                </div>
+              </div>
+              <strong style="color:var(--accent); font-size:0.98rem; white-space:nowrap;">${fmtP(t.netSettleP)}</strong>
+            </div>
+          </div>
+        `;
+
+      const html = `
+        <div class="modal-head">
+          <div>
+            <h3>📖 Passbook — ${esc(b.name)}</h3>
+            <div class="muted" style="font-size:0.69rem;">
+              दर: ${Number(b.rate || 0)}% • सुरू: ${esc(fmtYmMr(b.startYm || activeYm))}${data.autoFixed ? ` • <span class="ok">Auto-Fixed</span>` : ""}
+            </div>
+          </div>
+          <div class="row" style="gap:5px;">
+            <button type="button" class="primary xs" id="pbPdfBtn">🖨️ PDF</button>
+            <button type="button" class="teal xs" id="pbWaBtn">💬 WA</button>
+            <button type="button" class="xs" id="pbCloseBtn">✕</button>
+          </div>
+        </div>
+
+        ${settleHtml}
+
+        <!-- मुद्दल व व्याज स्वतंत्र सारांश कार्ड्स -->
+        <div class="grid-2" style="margin-bottom:8px; gap:6px;">
+          <div class="meta-box" style="padding:7px 9px; border-left:3px solid var(--gold);">
+            <div class="muted" style="font-size:0.67rem;">🏦 शिल्लक मुद्दल</div>
+            <div class="gold-text" style="font-size:0.98rem; font-weight:900;">${fmtP(t.finalPrincipalP)}</div>
+            <div class="muted" style="font-size:0.62rem;">
+              मूळ ${fmtP(t.openingP)} + अति. ${fmtP(t.extraCashP)} − परत ${fmtP(t.totalRedP)}${t.compoundP > 0n ? ` • चक्रवाढ ${fmtP(t.compoundP)}` : ""}
+            </div>
+          </div>
+          <div class="meta-box" style="padding:7px 9px; border-left:3px solid var(--accent-2);">
+            <div class="muted" style="font-size:0.67rem;">💰 एकूण जमा व्याज</div>
+            <div class="ok" style="font-size:0.98rem; font-weight:900;">${fmtP(t.totalInterestP)}</div>
+            <div class="muted" style="font-size:0.62rem;">
+              बाकी व्याज: <strong class="${t.pendingIntP > 0n ? "err" : "ok"}">${fmtP(t.pendingIntP)}</strong>${t.interestWalletP > 0n ? ` • वॉलेट: ${fmtP(t.interestWalletP)}` : ""}
+            </div>
+          </div>
+        </div>
+
+        <!-- झटपट फिल्टर टॅब्स -->
+        <div class="tab-row-3">
+          <button type="button" class="seg-btn ${pbTab === "all" ? "is-active" : ""}" data-pbtab="all">📋 सर्व (${data.events.length})</button>
+          <button type="button" class="seg-btn ${pbTab === "principal" ? "is-active" : ""}" data-pbtab="principal">🏦 फक्त मुद्दल (${prinEvents.length})</button>
+          <button type="button" class="seg-btn ${pbTab === "interest" ? "is-active" : ""}" data-pbtab="interest">💰 फक्त व्याज (${intEvents.length})</button>
+        </div>
+
+        <!-- स्वतंत्र मुद्दल व व्याज कॉलमसह टेबल -->
+        <div style="overflow-x:auto; max-height:46vh; overflow-y:auto;">
+          <table class="data-tbl">
+            <thead>
+              <tr>
+                <th>तारीख</th>
+                <th>तपशील</th>
+                <th>मुद्दल (+/-)</th>
+                <th>मुद्दल शिल्लक</th>
+                <th>व्याज जमा</th>
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+            <tfoot>
+              <tr style="border-top:2px solid rgba(148,163,184,0.35); background:rgba(15,23,42,0.35);">
+                <td colspan="2"><strong>एकूण अंतिम हिशोब</strong></td>
+                <td style="white-space:nowrap;"><span class="muted" style="font-size:0.68rem;">अति.+${fmtP(t.extraCashP + t.compoundP)} / -${fmtP(t.totalRedP)}</span></td>
+                <td style="white-space:nowrap;"><strong class="gold-text">${fmtP(t.finalPrincipalP)}</strong></td>
+                <td style="white-space:nowrap;"><strong class="ok">${fmtP(t.totalInterestP)}</strong></td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      `;
+
+      openModal("passbookModal", html, {
+        maxWidth: "780px",
+        onAfterRender: (card) => {
+          card.querySelector("#pbCloseBtn")?.addEventListener("click", () => closeModal("passbookModal"));
+
+          card.querySelectorAll("[data-pbtab]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              pbTab = btn.getAttribute("data-pbtab");
+              renderInner();
+            });
+          });
+
+          // बँक-स्टाइल A4 PDF प्रिंट
+          card.querySelector("#pbPdfBtn")?.addEventListener("click", () => {
+            const biz = st.profile?.bizName || "व्याज हिशोब वही";
+            const pdfRows = data.events.map((ev, i) => {
+              const pTxt = ev.pDeltaP > 0n ? `+${formatPaiseInr(ev.pDeltaP)}` : ev.pDeltaP < 0n ? `-${formatPaiseInr(-ev.pDeltaP)}` : "-";
+              const iTxt = ev.iColP > 0n ? `+${formatPaiseInr(ev.iColP)}` : "-";
+              return `
+                <tr>
+                  <td>${i + 1}</td>
+                  <td>${esc(fmtDateShort(ev.date))}</td>
+                  <td><strong>${esc(ev.title)}</strong><br/><span style="font-size:11px; color:#555;">${esc(ev.tag)}${ev.subNote ? ` • ${esc(ev.subNote)}` : ""}</span></td>
+                  <td class="pw-num">${pTxt}</td>
+                  <td class="pw-num"><strong>${formatPaiseInr(ev.balAfterP)}</strong></td>
+                  <td class="pw-num">${iTxt}</td>
+                </tr>
+              `;
+            }).join("") || `<tr><td colspan="6" style="text-align:center;">नोंद नाही</td></tr>`;
+
+            printPureWhiteA4(`
+              <div class="pw-head">
+                <div>
+                  <h2 class="pw-title">${esc(biz)} — ग्राहक Passbook</h2>
+                  <div class="pw-sub">ग्राहक: <strong>${esc(b.name)}</strong>${cleanMobile(b.mobile) ? ` • 📱 ${esc(cleanMobile(b.mobile))}` : ""} • दर: ${Number(b.rate || 0)}%</div>
+                </div>
+                <div class="pw-sub">दिनांक: ${esc(fmtDateShort(getIstTodayIso()))}</div>
+              </div>
+              <table class="pw-tbl" style="margin-bottom:10px;">
+                <tbody>
+                  <tr>
+                    <td><strong>सुरुवात मुद्दल:</strong> ${formatPaiseInr(t.openingP)}</td>
+                    <td><strong>शिल्लक मुद्दल:</strong> ${formatPaiseInr(t.finalPrincipalP)}</td>
+                    <td><strong>एकूण जमा व्याज:</strong> ${formatPaiseInr(t.totalInterestP)}</td>
+                  </tr>
+                  <tr>
+                    <td><strong>अतिरिक्त / परत:</strong> +${formatPaiseInr(t.extraCashP + t.compoundP)} / -${formatPaiseInr(t.totalRedP)}</td>
+                    <td><strong>सध्या बाकी व्याज:</strong> ${formatPaiseInr(t.pendingIntP)}</td>
+                    <td><strong>खाते बंद रक्कम:</strong> <strong>${l.isClosed ? "खाते बंद" : formatPaiseInr(t.netSettleP)}</strong></td>
+                  </tr>
+                </tbody>
+              </table>
+              <table class="pw-tbl">
+                <thead>
+                  <tr><th>क्र.</th><th>तारीख</th><th>तपशील</th><th class="pw-num">मुद्दल (+/-)</th><th class="pw-num">मुद्दल शिल्लक</th><th class="pw-num">व्याज जमा</th></tr>
+                </thead>
+                <tbody>${pdfRows}</tbody>
+                <tfoot>
+                  <tr>
+                    <td colspan="4"><strong>एकूण अंतिम हिशोब</strong></td>
+                    <td class="pw-num"><strong>${formatPaiseInr(t.finalPrincipalP)}</strong></td>
+                    <td class="pw-num"><strong>${formatPaiseInr(t.totalInterestP)}</strong></td>
+                  </tr>
+                </tfoot>
+              </table>
+            `);
+          });
+
+          // एका क्लिकवर WhatsApp स्टेटमेंट
+          card.querySelector("#pbWaBtn")?.addEventListener("click", () => {
+            const biz = st.profile?.bizName || "व्याज हिशोब वही";
+            const msg = [
+              `📖 *Passbook स्टेटमेंट — ${biz}*`,
+              `• ग्राहक: *${b.name}*`,
+              `• दिनांक: ${fmtDateShort(getIstTodayIso())}`,
+              `----------------------`,
+              `🏦 सुरुवात मुद्दल: ${formatPaiseInr(t.openingP)}`,
+              t.extraCashP > 0n ? `➕ अतिरिक्त मुद्दल: ${formatPaiseInr(t.extraCashP)}` : "",
+              t.compoundP > 0n ? `🔁 चक्रवाढ मुद्दल: ${formatPaiseInr(t.compoundP)}` : "",
+              t.totalRedP > 0n ? `➖ परत मुद्दल: ${formatPaiseInr(t.totalRedP)}` : "",
+              `✅ *सध्याचे शिल्लक मुद्दल: ${formatPaiseInr(t.finalPrincipalP)}*`,
+              `----------------------`,
+              `💰 आतापर्यंत एकूण जमा व्याज: *${formatPaiseInr(t.totalInterestP)}*`,
+              `⚠️ सध्या बाकी व्याज: *${formatPaiseInr(t.pendingIntP)}*`,
+              t.walletBalP > 0n ? `👛 अ‍ॅडव्हान्स वॉलेट: ${formatPaiseInr(t.walletBalP)}` : "",
+              !l.isClosed ? `🧾 *आज खाते बंद रक्कम: ${formatPaiseInr(t.netSettleP)}*` : `🔒 स्थिती: खाते बंद`
+            ].filter(Boolean).join("\n");
+            openWhatsApp(b.mobile, msg);
+          });
+        }
+      });
+    } catch (err) {
+      showToast("❌ Passbook एरर: " + (err?.message || "अज्ञात एरर"), "err");
+    }
+  };
+
+  renderInner();
 }
 
 function openDigitalReceiptModal(b, ledger, activeYm) {
