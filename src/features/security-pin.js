@@ -1,4 +1,4 @@
-// व्याज Infinity X - ४-अंकी SHA-256 PIN लॉक, Auto-Lock, प्रोफाईल, Settings, Backup Vault, Recycle Bin व Audit Log (src/features/security-pin.js)
+// व्याज Infinity X - ४-अंकी SHA-256 PIN + Fingerprint (Biometric) लॉक, Auto-Lock, प्रोफाईल, Settings, Backup Vault, Recycle Bin व Audit Log (src/features/security-pin.js)
 
 import { auth } from "../core/firebase.js";
 import { getState, updateUi } from "../core/store.js";
@@ -13,12 +13,131 @@ import { esc, fmtDateShort, openModal, closeModal, showToast } from "../ui/dom-u
 
 const PIN_HASH_KEY = "vyaj_aap_pin_hash_v1";
 const PIN_ENABLED_KEY = "vyaj_aap_pin_enabled_v1";
+const BIO_ENABLED_KEY = "vyaj_aap_bio_enabled_v1";
+const BIO_CRED_ID_KEY = "vyaj_aap_bio_cred_id_v1";
 const SESSION_UNLOCKED_KEY = "vyaj_aap_pin_unlocked_session";
 
 let inactivityTimer = null;
+let lastActiveTs = Date.now();
+let watcherBound = false;
 
 // =========================================================================
-// १. ४-अंकी SHA-256 PIN लॉक व Auto-Lock इंजिन
+// १. Fingerprint (WebAuthn Biometric) सहाय्यक फंक्शन्स
+// =========================================================================
+function bufToBase64Url(buf) {
+  const bytes = new Uint8Array(buf);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function base64UrlToBuf(str) {
+  const pad = "=".repeat((4 - (str.length % 4)) % 4);
+  const b64 = (str + pad).replace(/-/g, "+").replace(/_/g, "/");
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes.buffer;
+}
+
+function getValidRpId() {
+  const host = window.location.hostname || "";
+  if (!host || /^\d+\.\d+\.\d+\.\d+$/.test(host)) return undefined;
+  return host;
+}
+
+export async function isBiometricSupported() {
+  try {
+    if (!window.isSecureContext || !window.PublicKeyCredential || !navigator.credentials) return false;
+    if (typeof PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable === "function") {
+      return await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
+    }
+    return false;
+  } catch (_) {
+    return false;
+  }
+}
+
+export function isBiometricEnabled() {
+  return isPinEnabled()
+    && localStorage.getItem(BIO_ENABLED_KEY) === "true"
+    && Boolean(localStorage.getItem(BIO_CRED_ID_KEY));
+}
+
+// या डिव्हाइसवर फोनचा Fingerprint / Biometric सेन्सर नोंदवा
+async function registerBiometricCredential() {
+  if (!window.isSecureContext) throw new Error("फिंगरप्रिंट लॉकसाठी सुरक्षित HTTPS लिंक आवश्यक आहे.");
+  const supported = await isBiometricSupported();
+  if (!supported) throw new Error("या डिव्हाइस किंवा ब्राउझरवर Fingerprint सेन्सर उपलब्ध नाही.");
+
+  const st = getState();
+  const uid = st.user?.uid || "vyaj_local_user";
+  const email = st.user?.email || "user@vyaj-hishob.app";
+  const displayName = st.profile?.ownerName || st.profile?.bizName || "व्याज हिशोब वही";
+
+  const challenge = new Uint8Array(32);
+  crypto.getRandomValues(challenge);
+
+  const rp = { name: "व्याज हिशोब वही" };
+  const rpId = getValidRpId();
+  if (rpId) rp.id = rpId;
+
+  const cred = await navigator.credentials.create({
+    publicKey: {
+      challenge,
+      rp,
+      user: {
+        id: new TextEncoder().encode(uid.slice(0, 64)),
+        name: email,
+        displayName
+      },
+      pubKeyCredParams: [
+        { alg: -7, type: "public-key" },   // ES256
+        { alg: -257, type: "public-key" }  // RS256
+      ],
+      authenticatorSelection: {
+        authenticatorAttachment: "platform",
+        userVerification: "required",
+        residentKey: "discouraged"
+      },
+      timeout: 60000,
+      attestation: "none"
+    }
+  });
+
+  if (!cred || !cred.rawId) throw new Error("फिंगरप्रिंट नोंदणी पूर्ण झाली नाही.");
+  localStorage.setItem(BIO_CRED_ID_KEY, bufToBase64Url(cred.rawId));
+  localStorage.setItem(BIO_ENABLED_KEY, "true");
+  return true;
+}
+
+// नोंदवलेल्या Fingerprint ने पडताळणी करा
+async function verifyBiometricCredential() {
+  const credIdStr = localStorage.getItem(BIO_CRED_ID_KEY);
+  if (!credIdStr) throw new Error("फिंगरप्रिंट सेट केलेले नाही.");
+
+  const challenge = new Uint8Array(32);
+  crypto.getRandomValues(challenge);
+
+  const publicKey = {
+    challenge,
+    allowCredentials: [{
+      id: base64UrlToBuf(credIdStr),
+      type: "public-key",
+      transports: ["internal"]
+    }],
+    userVerification: "required",
+    timeout: 60000
+  };
+  const rpId = getValidRpId();
+  if (rpId) publicKey.rpId = rpId;
+
+  const assertion = await navigator.credentials.get({ publicKey });
+  return Boolean(assertion);
+}
+
+// =========================================================================
+// २. ४-अंकी SHA-256 PIN लॉक, Fingerprint Unlock व Auto-Lock इंजिन
 // =========================================================================
 async function hashPin(pin) {
   const data = new TextEncoder().encode("vyaj_salt_v14_" + pin);
@@ -39,24 +158,46 @@ export function isUnlockedInSession() {
 
 export function markSessionUnlocked() {
   sessionStorage.setItem(SESSION_UNLOCKED_KEY, "true");
+  lastActiveTs = Date.now();
 }
 
-// PIN लॉक किंवा लॉगआउट पडताळणी स्क्रीन
+// PIN + Fingerprint लॉक किंवा लॉगआउट पडताळणी स्क्रीन
 export function showPinOverlay({ mode = "unlock", onVerified } = {}) {
   if (!isPinEnabled()) { onVerified?.(); return; }
   if (document.getElementById("vyajPinOverlay")) return;
 
   if (mode === "unlock") sessionStorage.removeItem(SESSION_UNLOCKED_KEY);
+  const bioReady = isBiometricEnabled();
   let entered = "";
+  let done = false;
+  let bioBusy = false;
+
+  const completeUnlock = () => {
+    if (done) return;
+    done = true;
+    markSessionUnlocked();
+    overlay.remove();
+    onVerified?.();
+  };
 
   const overlay = document.createElement("div");
   overlay.id = "vyajPinOverlay";
   overlay.style.cssText = "position:fixed; inset:0; z-index:9990; background:radial-gradient(circle at 50% 25%, #161c2e 0%, #06080d 80%); display:flex; flex-direction:column; align-items:center; justify-content:center; padding:20px; color:#f8fafc;";
   overlay.innerHTML = `
-    <div style="font-size:2.2rem; margin-bottom:6px;">🔐</div>
-    <h2 style="margin:0 0 6px; font-size:1.2rem;">${mode === "confirm" ? "लॉगआउटसाठी PIN पडताळणी" : "व्याज हिशोब वही लॉक"}</h2>
-    <div id="pinMsgTxt" style="font-size:0.8rem; color:#98a1b0; margin-bottom:14px;">४-अंकी सुरक्षा PIN टाका</div>
-    <div id="pinDots" style="display:flex; gap:12px; margin-bottom:18px;">
+    <div style="font-size:2.2rem; margin-bottom:6px;">${bioReady ? "👆🔐" : "🔐"}</div>
+    <h2 style="margin:0 0 6px; font-size:1.2rem;">${mode === "confirm" ? "लॉगआउटसाठी सुरक्षा पडताळणी" : "व्याज हिशोब वही लॉक"}</h2>
+    <div id="pinMsgTxt" style="font-size:0.8rem; color:#98a1b0; margin-bottom:14px; text-align:center;">
+      ${bioReady ? "फिंगरप्रिंट द्या किंवा ४-अंकी PIN टाका" : "४-अंकी सुरक्षा PIN टाका"}
+    </div>
+
+    ${bioReady ? `
+      <button type="button" id="pinBioBtn" style="margin-bottom:16px; padding:11px 22px; border-radius:14px; background:linear-gradient(135deg, #0ea5e9, #2563eb); color:#fff; border:1px solid rgba(125,211,252,0.45); font-weight:800; font-size:0.9rem; display:flex; align-items:center; gap:8px; cursor:pointer; box-shadow:0 6px 20px rgba(37,99,235,0.35);">
+        <span style="font-size:1.2rem;">👆</span>
+        <span>${mode === "confirm" ? "फिंगरप्रिंटने पडताळणी करा" : "फिंगरप्रिंटने अनलॉक करा"}</span>
+      </button>
+    ` : ""}
+
+    <div id="pinDots" style="display:flex; gap:12px; margin-bottom:16px;">
       ${[0, 1, 2, 3].map(() => `<span class="pdot" style="width:14px; height:14px; border-radius:50%; border:2px solid #7dd3fc;"></span>`).join("")}
     </div>
     <div style="display:grid; grid-template-columns:repeat(3, 68px); gap:10px;">
@@ -66,30 +207,73 @@ export function showPinOverlay({ mode = "unlock", onVerified } = {}) {
   `;
   document.body.appendChild(overlay);
 
+  const msgEl = overlay.querySelector("#pinMsgTxt");
+  const defaultMsg = bioReady ? "फिंगरप्रिंट द्या किंवा ४-अंकी PIN टाका" : "४-अंकी सुरक्षा PIN टाका";
+
   const updateDots = () => {
     overlay.querySelectorAll(".pdot").forEach((d, i) => { d.style.background = i < entered.length ? "#7dd3fc" : "transparent"; });
   };
 
-  overlay.querySelector("#pinCancelBtn")?.addEventListener("click", () => overlay.remove());
+  // फिंगरप्रिंट पडताळणी चालवणारे फंक्शन (silent=true म्हणजे अ‍ॅप उघडताना ऑटो प्रयत्न)
+  const triggerBioUnlock = async (silent = false) => {
+    if (!bioReady || bioBusy || done || !document.getElementById("vyajPinOverlay")) return;
+    bioBusy = true;
+    const bioBtn = overlay.querySelector("#pinBioBtn");
+    if (bioBtn) bioBtn.style.opacity = "0.7";
+    try {
+      const ok = await verifyBiometricCredential();
+      if (ok && !done && document.getElementById("vyajPinOverlay")) {
+        completeUnlock();
+      }
+    } catch (err) {
+      if (!silent && !done && msgEl) {
+        msgEl.textContent = err?.name === "NotAllowedError"
+          ? "फिंगरप्रिंट रद्द झाले — पुन्हा टॅप करा किंवा ४-अंकी PIN टाका."
+          : "फिंगरप्रिंट चालले नाही — कृपया ४-अंकी PIN टाका.";
+        msgEl.style.color = "#e5a952";
+        setTimeout(() => {
+          if (!done && msgEl) { msgEl.textContent = defaultMsg; msgEl.style.color = "#98a1b0"; }
+        }, 2200);
+      }
+    } finally {
+      bioBusy = false;
+      if (bioBtn) bioBtn.style.opacity = "1";
+    }
+  };
+
+  overlay.querySelector("#pinCancelBtn")?.addEventListener("click", () => {
+    done = true;
+    overlay.remove();
+  });
+
+  overlay.querySelector("#pinBioBtn")?.addEventListener("click", () => triggerBioUnlock(false));
+
+  // अ‍ॅप उघडल्यावर स्क्रीन दिसत असल्यास फिंगरप्रिंट सेन्सर आपोआप सुरू करण्याचा प्रयत्न करा
+  if (bioReady && document.visibilityState === "visible") {
+    setTimeout(() => triggerBioUnlock(true), 280);
+  }
 
   overlay.querySelectorAll("[data-pk]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const v = btn.getAttribute("data-pk");
-      const msg = overlay.querySelector("#pinMsgTxt");
       if (v === "C") { entered = ""; updateDots(); return; }
       if (v === "⌫") { entered = entered.slice(0, -1); updateDots(); return; }
       if (entered.length < 4) { entered += v; updateDots(); }
       if (entered.length === 4) {
         const saved = localStorage.getItem(PIN_HASH_KEY);
         if ((await hashPin(entered)) === saved) {
-          markSessionUnlocked();
-          overlay.remove();
-          onVerified?.();
+          completeUnlock();
         } else {
-          msg.textContent = "❌ चुकीचा PIN! पुन्हा प्रयत्न करा.";
-          msg.style.color = "#f07178";
+          msgEl.textContent = "❌ चुकीचा PIN! पुन्हा प्रयत्न करा.";
+          msgEl.style.color = "#f07178";
           entered = "";
-          setTimeout(() => { updateDots(); msg.textContent = "४-अंकी सुरक्षा PIN टाका"; msg.style.color = "#98a1b0"; }, 850);
+          setTimeout(() => {
+            if (!done) {
+              updateDots();
+              msgEl.textContent = defaultMsg;
+              msgEl.style.color = "#98a1b0";
+            }
+          }, 850);
         }
       }
     });
@@ -97,17 +281,33 @@ export function showPinOverlay({ mode = "unlock", onVerified } = {}) {
 }
 
 export function resetAutoLockTimer() {
+  if (!document.getElementById("vyajPinOverlay")) {
+    lastActiveTs = Date.now();
+  }
   if (inactivityTimer) clearTimeout(inactivityTimer);
   const ms = Number(getState().settings?.autoLockMs || 300000);
-  if (ms < 60000 || !getState().user) return;
+  if (ms < 15000 || !getState().user) return;
   inactivityTimer = setTimeout(() => {
     if (isPinEnabled()) showPinOverlay({ mode: "unlock" });
   }, ms);
 }
 
 export function initSecurityWatcher() {
+  if (watcherBound) return;
+  watcherBound = true;
+
   ["click", "touchstart", "keydown", "scroll"].forEach((evt) => {
     window.addEventListener(evt, resetAutoLockTimer, { passive: true });
+  });
+
+  // फोनवर अ‍ॅप बॅकग्राउंडमधून परत उघडल्यावर Auto-Lock वेळ पूर्ण झाली असल्यास लगेच लॉक करा
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+      const ms = Number(getState().settings?.autoLockMs || 300000);
+      if (ms >= 15000 && getState().user && isPinEnabled() && (Date.now() - lastActiveTs >= ms)) {
+        showPinOverlay({ mode: "unlock" });
+      }
+    }
   });
 }
 
@@ -126,7 +326,7 @@ export async function secureSignOut() {
 }
 
 // =========================================================================
-// २. बिझनेस प्रोफाईल (Auto-Branding व UPI ID) Modal
+// ३. बिझनेस प्रोफाईल (Auto-Branding व UPI ID) Modal
 // =========================================================================
 export function openProfileModal() {
   const p = getState().profile || {};
@@ -168,13 +368,15 @@ export function openProfileModal() {
 }
 
 // =========================================================================
-// ३. Settings, PIN सेटअप, Theme, Privacy व Safe Cache Clean Modal
+// ४. Settings, PIN + Fingerprint सेटअप, Theme, Privacy व Safe Cache Clean Modal
 // =========================================================================
 export function openSettingsModal() {
   const renderInner = () => {
     const st = getState();
     const s = st.settings || {};
+    const curLockMs = Number(s.autoLockMs || 300000);
     const pinOn = isPinEnabled();
+    const bioOn = isBiometricEnabled();
     const flags = getFeatureState().features;
 
     openModal("settingsModal", `
@@ -188,10 +390,12 @@ export function openSettingsModal() {
           <div class="field">
             <label>⏱️ Auto-Lock टाईमर</label>
             <select id="stLockMs">
-              <option value="120000" ${s.autoLockMs === 120000 ? "selected" : ""}>२ मिनिटे</option>
-              <option value="300000" ${s.autoLockMs === 300000 ? "selected" : ""}>५ मिनिटे</option>
-              <option value="600000" ${s.autoLockMs === 600000 ? "selected" : ""}>१० मिनिटे</option>
-              <option value="900000" ${s.autoLockMs === 900000 ? "selected" : ""}>१५ मिनिटे</option>
+              <option value="30000" ${curLockMs === 30000 ? "selected" : ""}>३० सेकंद</option>
+              <option value="60000" ${curLockMs === 60000 ? "selected" : ""}>१ मिनिट</option>
+              <option value="120000" ${curLockMs === 120000 ? "selected" : ""}>२ मिनिटे</option>
+              <option value="300000" ${curLockMs === 300000 ? "selected" : ""}>५ मिनिटे</option>
+              <option value="600000" ${curLockMs === 600000 ? "selected" : ""}>१० मिनिटे</option>
+              <option value="900000" ${curLockMs === 900000 ? "selected" : ""}>१५ मिनिटे</option>
             </select>
           </div>
           <div class="field">
@@ -202,6 +406,7 @@ export function openSettingsModal() {
         <button type="button" class="primary sm" style="width:100%; margin-top:8px;" id="stSaveBtn">💾 सेटिंग्ज सेव्ह करा</button>
       </div>
 
+      <!-- ४-अंकी अ‍ॅप PIN लॉक (Backup PIN) -->
       <div class="meta-box" style="margin-bottom:9px;">
         <div class="row-between" style="margin-bottom:6px;">
           <strong>🔐 ४-अंकी अ‍ॅप PIN लॉक</strong>
@@ -211,6 +416,27 @@ export function openSettingsModal() {
           <input type="password" inputmode="numeric" maxlength="4" id="stPinInp" placeholder="नवीन ४-अंकी PIN" style="flex:1;" />
           <button type="button" class="success sm" id="stPinSaveBtn">सेव्ह</button>
           ${pinOn ? `<button type="button" class="warn sm" id="stPinLockNowBtn">🔒 लॉक</button><button type="button" class="danger sm" id="stPinOffBtn">बंद</button>` : ""}
+        </div>
+      </div>
+
+      <!-- फिंगरप्रिंट लॉक (Biometric Unlock) -->
+      <div class="meta-box" style="margin-bottom:9px; border-left:3px solid ${bioOn ? "var(--accent-2)" : "var(--accent)"};">
+        <div class="row-between" style="margin-bottom:6px;">
+          <strong>👆 फिंगरप्रिंट लॉक (Biometric)</strong>
+          <span class="badge ${bioOn ? "paid" : ""}">${bioOn ? "चालू (ON)" : "बंद (OFF)"}</span>
+        </div>
+        <div id="stBioSubTxt" class="muted" style="font-size:0.71rem; margin-bottom:7px;">
+          ${!pinOn
+            ? "फिंगरप्रिंट चालू करण्यासाठी आधी वरती ४-अंकी Backup PIN सेव्ह करा."
+            : bioOn
+              ? "या डिव्हाइसवर फोनच्या फिंगरप्रिंटने अ‍ॅप अनलॉक होईल (Backup: ४-अंकी PIN)."
+              : "फोनच्या फिंगरप्रिंट सेन्सरने झटपट अ‍ॅप अनलॉक करण्यासाठी खालील बटण दाबा."}
+        </div>
+        <div class="row" style="gap:6px;">
+          ${bioOn
+            ? `<button type="button" class="primary sm" style="flex:1;" id="stBioTestBtn">🧪 फिंगरप्रिंट तपासा</button>
+               <button type="button" class="danger sm" id="stBioOffBtn">बंद करा</button>`
+            : `<button type="button" class="success sm" style="width:100%;" id="stBioOnBtn" ${pinOn ? "" : "disabled style='opacity:0.5; width:100%;'"}>👆 फिंगरप्रिंट लॉक चालू करा</button>`}
         </div>
       </div>
 
@@ -243,31 +469,82 @@ export function openSettingsModal() {
       maxWidth: "520px",
       onAfterRender: (card) => {
         card.querySelector("#stCloseBtn")?.addEventListener("click", () => closeModal("settingsModal"));
+
+        // या डिव्हाइसवर Biometric सेन्सर उपलब्ध आहे का ते तपासा
+        isBiometricSupported().then((ok) => {
+          if (!ok) {
+            const sub = card.querySelector("#stBioSubTxt");
+            const onBtn = card.querySelector("#stBioOnBtn");
+            if (sub) sub.textContent = "या डिव्हाइस / ब्राउझरवर Fingerprint सेन्सर उपलब्ध नाही (फक्त ४-अंकी PIN वापरा).";
+            if (onBtn) { onBtn.disabled = true; onBtn.style.opacity = "0.45"; }
+          }
+        });
+
         card.querySelector("#stSaveBtn")?.addEventListener("click", async () => {
           await saveAppSettings(getState().user?.uid, {
-            autoLockMs: card.querySelector("#stLockMs").value,
+            autoLockMs: Number(card.querySelector("#stLockMs").value),
             defaultRate: card.querySelector("#stDefRate").value
           });
           resetAutoLockTimer();
           showToast("✅ सेटिंग्ज सेव्ह झाल्या!", "ok");
         });
+
         card.querySelector("#stPinSaveBtn")?.addEventListener("click", async () => {
           const val = (card.querySelector("#stPinInp")?.value || "").trim();
           if (!/^\d{4}$/.test(val)) { showToast("फक्त ४ अंकी (0-9) PIN टाका.", "err"); return; }
           localStorage.setItem(PIN_HASH_KEY, await hashPin(val));
           localStorage.setItem(PIN_ENABLED_KEY, "true");
           markSessionUnlocked();
-          showToast("✅ ४-अंकी PIN सेट झाला!", "ok");
+          showToast("✅ ४-अंकी PIN सेट झाला! आता तुम्ही फिंगरप्रिंट लॉक चालू करू शकता.", "ok");
           renderInner();
         });
-        card.querySelector("#stPinLockNowBtn")?.addEventListener("click", () => { closeModal("settingsModal"); showPinOverlay({ mode: "unlock" }); });
+
+        card.querySelector("#stPinLockNowBtn")?.addEventListener("click", () => {
+          closeModal("settingsModal");
+          showPinOverlay({ mode: "unlock" });
+        });
+
         card.querySelector("#stPinOffBtn")?.addEventListener("click", () => {
-          if (!confirm("PIN लॉक बंद करायचा का?")) return;
+          if (!confirm("PIN लॉक बंद करायचा का? (सोबत फिंगरप्रिंट लॉकसुद्धा बंद होईल.)")) return;
           localStorage.removeItem(PIN_HASH_KEY);
           localStorage.setItem(PIN_ENABLED_KEY, "false");
-          showToast("PIN लॉक बंद केला.", "ok");
+          localStorage.removeItem(BIO_CRED_ID_KEY);
+          localStorage.setItem(BIO_ENABLED_KEY, "false");
+          showToast("PIN व फिंगरप्रिंट लॉक बंद केला.", "ok");
           renderInner();
         });
+
+        card.querySelector("#stBioOnBtn")?.addEventListener("click", async () => {
+          if (!isPinEnabled()) { showToast("आधी ४-अंकी Backup PIN सेव्ह करा.", "err"); return; }
+          try {
+            await registerBiometricCredential();
+            showToast("✅ फिंगरप्रिंट लॉक यशस्वीरीत्या चालू झाले!", "ok");
+            renderInner();
+          } catch (err) {
+            const msg = err?.name === "NotAllowedError"
+              ? "फिंगरप्रिंट पडताळणी रद्द झाली. पुन्हा प्रयत्न करा."
+              : (err?.message || "फिंगरप्रिंट सेटअप अयशस्वी.");
+            showToast("❌ " + msg, "err");
+          }
+        });
+
+        card.querySelector("#stBioTestBtn")?.addEventListener("click", async () => {
+          try {
+            const ok = await verifyBiometricCredential();
+            if (ok) showToast("✅ फिंगरप्रिंट अचूक काम करत आहे!", "ok");
+          } catch (err) {
+            showToast("❌ फिंगरप्रिंट तपासणी रद्द किंवा अयशस्वी.", "err");
+          }
+        });
+
+        card.querySelector("#stBioOffBtn")?.addEventListener("click", () => {
+          if (!confirm("फिंगरप्रिंट लॉक बंद करायचे का? (४-अंकी PIN चालू राहील.)")) return;
+          localStorage.removeItem(BIO_CRED_ID_KEY);
+          localStorage.setItem(BIO_ENABLED_KEY, "false");
+          showToast("फिंगरप्रिंट लॉक बंद केले.", "ok");
+          renderInner();
+        });
+
         card.querySelectorAll("[data-flag-key]").forEach((chk) => {
           chk.addEventListener("change", () => {
             setFeatureOverride(chk.getAttribute("data-flag-key"), chk.checked);
@@ -306,7 +583,7 @@ export function openSettingsModal() {
 }
 
 // =========================================================================
-// ४. Encrypted Backup, Local 3-Snapshot Vault व Restore Modal
+// ५. Encrypted Backup, Local 3-Snapshot Vault व Restore Modal
 // =========================================================================
 export function openBackupVaultModal() {
   const renderInner = () => {
@@ -417,7 +694,7 @@ export function openBackupVaultModal() {
 }
 
 // =========================================================================
-// ५. Recycle Bin व Audit Log Modal
+// ६. Recycle Bin व Audit Log Modal
 // =========================================================================
 export function openRecycleAndAuditModal(initialTab = "recycle") {
   let tab = initialTab;
