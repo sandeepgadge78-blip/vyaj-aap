@@ -1,11 +1,11 @@
-// व्याज Infinity X - 4-Tab Fintech ग्राहक कार्ड, BigInt पेमेंट, V16 बँकिंग कंट्रोल्स, Passbook, मागील बाकी Modal व Add/Edit (src/features/borrowers.js)
+// व्याज Infinity X - 4-Tab Fintech ग्राहक कार्ड, BigInt पेमेंट, V16 बँकिंग कंट्रोल्स, Passbook, मागील बाकी Modal, स्मार्ट वायदा Modal व Add/Edit (src/features/borrowers.js)
 
 import { getState, updateFilters, getUnifiedMonthReport } from "../core/store.js";
 import { isFeatureEnabled } from "../core/feature-flags.js";
 import { getUserPaths, FieldValue } from "../core/firebase.js";
 import {
   formatRupeesInr, formatPaiseInr, fmtYmMr, fmtYmShortMr, getIstTodayIso, getIstCurrentYm,
-  getIstParts, nextYm, prevYm, MONTHS_MR, evaluateCompound, toPaise, paiseToRupees, computeBorrowerLedger
+  getIstParts, parseStrictDate, nextYm, prevYm, MONTHS_MR, evaluateCompound, toPaise, paiseToRupees, computeBorrowerLedger
 } from "../core/ledger-v16.js";
 import {
   addBorrower, updateBorrower, softDeleteBorrower, closeAccount, reopenAccount,
@@ -29,6 +29,17 @@ function jobLabelMr(jobType) {
   return "";
 }
 
+// दिलेल्या तारखेत दिवस मागे किंवा पुढे करा (Timezone शिवाय अचूक गणना)
+function pmShiftIsoDate(iso, deltaDays) {
+  const p = parseStrictDate(iso);
+  if (!p.valid) return getIstTodayIso(0);
+  const d = new Date(p.utcMs + deltaDays * 86400000);
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(d.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
 function getUnifiedPromises(b) {
   const list = Array.isArray(b.promiseList)
     ? b.promiseList
@@ -49,8 +60,51 @@ function getUnifiedPromises(b) {
       list.push({ id: `leg_${idx + 1}_${s}`, date: s, amount: 0, note: "", status: "pending" });
     }
   });
-  list.sort((a, c) => (a.status !== c.status ? (a.status === "pending" ? -1 : 1) : a.date.localeCompare(c.date)));
-  return list;
+
+  // स्मार्ट क्रमवारी: आधी येणाऱ्या तारखा (जवळची आधी), मग 'मुदत संपली' (नवीन आधी), शेवटी 'पूर्ण'
+  const todayIso = getIstTodayIso(0);
+  const upcoming = list.filter((p) => p.status !== "done" && p.date >= todayIso).sort((a, c) => a.date.localeCompare(c.date));
+  const expired = list.filter((p) => p.status !== "done" && p.date < todayIso).sort((a, c) => c.date.localeCompare(a.date));
+  const done = list.filter((p) => p.status === "done").sort((a, c) => c.date.localeCompare(a.date));
+  return [...upcoming, ...expired, ...done];
+}
+
+// कार्डवर दाखवण्यासाठी योग्य वायदा निवडा (पुढची तारीख असल्यास तिला प्राधान्य, नसल्यासच थकीत)
+function pickCardPromise(promises) {
+  const todayIso = getIstTodayIso(0);
+  const tmrIso = getIstTodayIso(1);
+  const pending = (promises || []).filter((p) => p.status !== "done");
+  if (!pending.length) return null;
+
+  const upcoming = pending.filter((p) => p.date >= todayIso).sort((a, c) => a.date.localeCompare(c.date));
+  if (upcoming.length) {
+    const hit = upcoming[0];
+    return {
+      ...hit,
+      isToday: hit.date === todayIso,
+      isTomorrow: hit.date === tmrIso,
+      isOverdue: false
+    };
+  }
+
+  const expired = pending.filter((p) => p.date < todayIso).sort((a, c) => c.date.localeCompare(a.date));
+  return {
+    ...expired[0],
+    isToday: false,
+    isTomorrow: false,
+    isOverdue: true
+  };
+}
+
+// प्रत्येक वायदा नोंदीसाठी स्पष्ट स्थिती बॅज (आज / उद्या / पुढचा वायदा / मुदत संपली / पूर्ण)
+function getPromiseBadgeMeta(p) {
+  const todayIso = getIstTodayIso(0);
+  const tmrIso = getIstTodayIso(1);
+  if (p.status === "done") return { text: "✓ पूर्ण", cls: "paid" };
+  if (p.date === todayIso) return { text: "🔴 आज", cls: "pending" };
+  if (p.date === tmrIso) return { text: "🟠 उद्या", cls: "partial" };
+  if (p.date > tmrIso) return { text: "📅 पुढचा वायदा", cls: "" };
+  return { text: "⚠️ मुदत संपली", cls: "pending" };
 }
 
 // =========================================================================
@@ -140,9 +194,19 @@ function buildBorrowerCardHtml(b, ledger, idx, activeYm, hide) {
   const badgeCls = ledger.isClosed ? "" : ledger.status === "paid" ? "paid" : ledger.status === "partial" ? "partial" : "pending";
   const jobTxt = [jobLabelMr(b.jobType), b.companyDept].filter(Boolean).join(" • ");
   const promises = getUnifiedPromises(b);
-  const activeProms = promises.filter((p) => p.status !== "done");
-  const nextPromTxt = activeProms.length ? fmtDateShort(activeProms[0].date) : "नाही";
+  const cardProm = pickCardPromise(promises);
   const pastMonthsCount = ledger.pastPendingMonths.filter((x) => x.remaining > 0).length;
+
+  let cardPromHtml = `<span class="muted" style="font-size:0.71rem;">📅 नाही</span>`;
+  if (cardProm) {
+    if (cardProm.isOverdue) {
+      cardPromHtml = `<span class="err" style="font-size:0.71rem; font-weight:800;">⚠️ ${esc(fmtDateShort(cardProm.date))}</span>`;
+    } else if (cardProm.isToday) {
+      cardPromHtml = `<span class="warn-text" style="font-size:0.71rem; font-weight:800;">🔔 आज (${esc(fmtDateShort(cardProm.date))})</span>`;
+    } else {
+      cardPromHtml = `<span style="font-size:0.71rem; color:var(--accent); font-weight:700;">📅 ${esc(fmtDateShort(cardProm.date))}</span>`;
+    }
+  }
 
   const frontHtml = `
     <div class="b-card-front" data-toggle-card="${esc(b.id)}">
@@ -191,7 +255,7 @@ function buildBorrowerCardHtml(b, ledger, idx, activeYm, hide) {
               : `<span class="ok" style="font-weight:800;">✅ मागील बाकी: ₹0</span>`}
         </div>
         <div class="row" style="gap:6px;">
-          <span class="muted" style="font-size:0.71rem;">📅 ${esc(nextPromTxt)}</span>
+          ${cardPromHtml}
           ${!ledger.isClosed && ledger.remainingThisMonth > 0
             ? `<button type="button" class="success xs" data-act="quick-focus-pay" data-id="${esc(b.id)}">⚡ जमा</button>`
             : ""}
@@ -357,20 +421,31 @@ function buildExpandedTabsHtml(b, ledger, activeYm, tab, promises, hide) {
     `;
   } else if (tab === "contact") {
     const mob = cleanMobile(b.mobile);
+    const todayIso = getIstTodayIso(0);
+    const upcomingCnt = promises.filter((p) => p.status !== "done" && p.date >= todayIso).length;
+
     const promListHtml = promises.length
-      ? promises.map((p) => `
-          <div class="row-between meta-box" style="margin-bottom:5px; padding:6px 8px; ${p.status === "done" ? "opacity:0.55;" : ""}">
-            <div>
-              <strong style="font-size:0.78rem;">📅 ${esc(fmtDateShort(p.date))}</strong>
-              ${p.amount > 0 ? `<span class="badge">₹${p.amount.toLocaleString("en-IN")}</span>` : ""}
-              ${p.note ? `<div class="muted" style="font-size:0.69rem;">${esc(p.note)}</div>` : ""}
+      ? promises.map((p) => {
+          const bm = getPromiseBadgeMeta(p);
+          const isExpired = p.status !== "done" && p.date < todayIso;
+          return `
+            <div class="row-between meta-box" style="margin-bottom:5px; padding:6px 8px; ${p.status === "done" ? "opacity:0.55;" : isExpired ? "border-left:3px solid var(--danger); opacity:0.85;" : "border-left:3px solid var(--accent);"}">
+              <div style="min-width:0;">
+                <div class="row" style="gap:5px; flex-wrap:wrap; align-items:center;">
+                  <strong style="font-size:0.78rem;">📅 ${esc(fmtDateShort(p.date))}</strong>
+                  <span class="badge ${bm.cls}" style="font-size:0.64rem;">${esc(bm.text)}</span>
+                  ${p.amount > 0 ? `<span class="badge" style="font-size:0.64rem;">${formatRupeesInr(p.amount, hide)}</span>` : ""}
+                </div>
+                ${p.note ? `<div class="muted" style="font-size:0.69rem; margin-top:2px;">${esc(p.note)}</div>` : ""}
+              </div>
+              <div class="row" style="gap:4px; flex-shrink:0;">
+                <button type="button" class="primary xs" data-act="prom-edit" data-id="${esc(b.id)}" data-pid="${esc(p.id)}" title="तारीख बदला">✏️</button>
+                <button type="button" class="${p.status === "done" ? "primary" : "success"} xs" data-act="prom-toggle" data-id="${esc(b.id)}" data-pid="${esc(p.id)}" title="${p.status === "done" ? "पुन्हा सुरू" : "पूर्ण"}">${p.status === "done" ? "↺" : "✓"}</button>
+                <button type="button" class="danger xs" data-act="prom-del" data-id="${esc(b.id)}" data-pid="${esc(p.id)}" title="डिलीट">🗑️</button>
+              </div>
             </div>
-            <div class="row" style="gap:4px;">
-              <button type="button" class="${p.status === "done" ? "primary" : "success"} xs" data-act="prom-toggle" data-id="${esc(b.id)}" data-pid="${esc(p.id)}">${p.status === "done" ? "↺" : "✓"}</button>
-              <button type="button" class="danger xs" data-act="prom-del" data-id="${esc(b.id)}" data-pid="${esc(p.id)}">🗑️</button>
-            </div>
-          </div>
-        `).join("")
+          `;
+        }).join("")
       : `<div class="muted" style="font-size:0.74rem;">वायदा नोंदवलेला नाही.</div>`;
 
     paneHtml = `
@@ -389,7 +464,7 @@ function buildExpandedTabsHtml(b, ledger, activeYm, tab, promises, hide) {
 
       <div class="b-block">
         <div class="b-block-title">
-          <span>अमर्यादित वायदे (${promises.filter((p) => p.status !== "done").length} सक्रिय)</span>
+          <span>वायदे (${upcomingCnt} पुढील • ${promises.length} एकूण)</span>
           <button type="button" class="primary xs" data-act="prom-add" data-id="${esc(b.id)}">+ नवीन वायदा</button>
         </div>
         ${promListHtml}
@@ -493,7 +568,6 @@ function bindListEvents(listEl, rows, activeYm) {
           return;
         }
         if (act === "add-manual-due") {
-          // वर्ष व महिना निवडण्याचा पूर्ण पॉपअप (Modal) उघडा
           openManualPastDueModal(b, ledger, activeYm);
           return;
         }
@@ -583,12 +657,13 @@ function bindListEvents(listEl, rows, activeYm) {
           return;
         }
         if (act === "prom-add") {
-          const dt = prompt("नवीन वायदा तारीख टाका (YYYY-MM-DD):", getIstTodayIso(3));
-          if (!dt || !/^\d{4}-\d{2}-\d{2}$/.test(dt.trim())) return;
-          const note = prompt("वायदा टीप (पर्यायी):", "") || "";
-          const cur = getUnifiedPromises(b);
-          await saveUnifiedPromises(uid, b.id, [...cur, { id: `pr_${Date.now()}`, date: dt.trim(), amount: ledger.totalPayable, note: note.trim(), status: "pending" }]);
-          showToast("✅ नवीन वायदा सेव्ह झाला!", "ok");
+          // नवीन कॅलेंडर Date Picker वायदा पॉपअप उघडा
+          openPromiseModal(b, ledger, null);
+          return;
+        }
+        if (act === "prom-edit") {
+          const pid = actBtn.getAttribute("data-pid");
+          openPromiseModal(b, ledger, pid);
           return;
         }
         if (act === "prom-toggle") {
@@ -666,7 +741,268 @@ export function jumpToBorrowerCard(containerEl, borrowerId) {
 }
 
 // =========================================================================
-// ३. मागील बाकी महिने Modal (वर्ष + महिना निवड आणि तपशील Edit/Delete)
+// ३. स्मार्ट वायदा Modal (कॅलेंडर Date Picker + झटपट बटणे + इतिहास Edit/Delete)
+// =========================================================================
+function openPromiseModal(b, ledger, initialEditId = null) {
+  let localList = getUnifiedPromises(b);
+  let editingId = null;
+  let selDate = getIstTodayIso(0);
+  let selAmt = ledger.totalPayable > 0 ? String(ledger.totalPayable) : "";
+  let selNote = "";
+
+  if (initialEditId) {
+    const found = localList.find((x) => x.id === initialEditId);
+    if (found) {
+      editingId = found.id;
+      selDate = found.date;
+      selAmt = found.amount > 0 ? String(found.amount) : "";
+      selNote = found.note || "";
+    }
+  }
+
+  const sortLocal = (arr) => {
+    const todayIso = getIstTodayIso(0);
+    const up = arr.filter((p) => p.status !== "done" && p.date >= todayIso).sort((a, c) => a.date.localeCompare(c.date));
+    const exp = arr.filter((p) => p.status !== "done" && p.date < todayIso).sort((a, c) => c.date.localeCompare(a.date));
+    const dn = arr.filter((p) => p.status === "done").sort((a, c) => c.date.localeCompare(a.date));
+    return [...up, ...exp, ...dn];
+  };
+
+  const renderInner = () => {
+    const st = getState();
+    const hide = st.ui.hideAmounts;
+    const todayIso = getIstTodayIso(0);
+    const tmrIso = getIstTodayIso(1);
+    const plus3Iso = getIstTodayIso(3);
+    const plus7Iso = getIstTodayIso(7);
+    const ordered = sortLocal(localList);
+    const activeCardProm = pickCardPromise(ordered);
+
+    const listHtml = ordered.length
+      ? ordered.map((p) => {
+          const bm = getPromiseBadgeMeta(p);
+          const isExpired = p.status !== "done" && p.date < todayIso;
+          const isEditing = editingId === p.id;
+          return `
+            <div class="meta-box row-between" style="margin-bottom:6px; padding:7px 9px; ${isEditing ? "border:1.5px solid var(--accent);" : p.status === "done" ? "opacity:0.55;" : isExpired ? "border-left:3px solid var(--danger); opacity:0.85;" : "border-left:3px solid var(--accent);"}">
+              <div style="min-width:0;">
+                <div class="row" style="gap:5px; flex-wrap:wrap; align-items:center;">
+                  <strong style="font-size:0.83rem;">📅 ${esc(fmtDateShort(p.date))}</strong>
+                  <span class="badge ${bm.cls}" style="font-size:0.65rem;">${esc(bm.text)}</span>
+                  ${p.amount > 0 ? `<span class="badge" style="font-size:0.65rem;">${formatRupeesInr(p.amount, hide)}</span>` : ""}
+                </div>
+                ${p.note ? `<div class="muted" style="font-size:0.69rem; margin-top:2px;">${esc(p.note)}</div>` : ""}
+              </div>
+              <div class="row" style="gap:4px; flex-shrink:0;">
+                <button type="button" class="primary xs" data-pm-edit="${esc(p.id)}" title="बदला">✏️</button>
+                <button type="button" class="${p.status === "done" ? "primary" : "success"} xs" data-pm-toggle="${esc(p.id)}" title="${p.status === "done" ? "पुन्हा सुरू" : "पूर्ण"}">${p.status === "done" ? "↺" : "✓"}</button>
+                <button type="button" class="danger xs" data-pm-del="${esc(p.id)}" title="डिलीट">🗑️</button>
+              </div>
+            </div>
+          `;
+        }).join("")
+      : `<div class="muted" style="text-align:center; padding:14px;">अजून कोणताही वायदा नोंदवलेला नाही.</div>`;
+
+    const html = `
+      <div class="modal-head">
+        <div>
+          <h3>📅 वायदा व्यवस्थापन — ${esc(b.name)}</h3>
+          <div class="muted" style="font-size:0.7rem;">
+            कार्डवर दिसणारी तारीख: <strong>${activeCardProm ? esc(fmtDateShort(activeCardProm.date)) : "नाही"}</strong>${activeCardProm?.isOverdue ? ` <span class="err">(मुदत संपली)</span>` : ""}
+          </div>
+        </div>
+        <button type="button" class="sm" id="pmCloseBtn">✕ बंद</button>
+      </div>
+
+      <!-- कॅलेंडर Date Picker + ◀ / ▶ + झटपट तारीख बटणे -->
+      <div class="meta-box" style="margin-bottom:9px;">
+        <div class="row-between" style="margin-bottom:6px;">
+          <strong style="font-size:0.78rem;">${editingId ? "✏️ वायदा तारीख एडिट करा" : "➕ नवीन वायदा जोडा"}</strong>
+          ${editingId ? `<button type="button" class="xs" id="pmCancelEditBtn">रद्द करा</button>` : ""}
+        </div>
+
+        <div class="row" style="gap:6px; align-items:center; margin-bottom:7px;">
+          <button type="button" class="xs" id="pmPrevDayBtn" title="आधीचा दिवस">◀</button>
+          <input type="date" id="pmDateInp" value="${esc(selDate)}" style="flex:1; min-width:0; padding:6px 8px; border-radius:8px; border:1px solid rgba(148,163,184,0.35); background:rgba(15,23,42,0.25); color:inherit; color-scheme:dark; font-weight:700; font-size:0.84rem;" />
+          <button type="button" class="xs" id="pmNextDayBtn" title="पुढचा दिवस">▶</button>
+        </div>
+
+        <div class="row" style="gap:5px; margin-bottom:8px; flex-wrap:wrap;">
+          <button type="button" class="${selDate === todayIso ? "primary" : ""} xs" data-pm-quick="${esc(todayIso)}">आज</button>
+          <button type="button" class="${selDate === tmrIso ? "primary" : ""} xs" data-pm-quick="${esc(tmrIso)}">उद्या</button>
+          <button type="button" class="${selDate === plus3Iso ? "primary" : ""} xs" data-pm-quick="${esc(plus3Iso)}">+३ दिन</button>
+          <button type="button" class="${selDate === plus7Iso ? "primary" : ""} xs" data-pm-quick="${esc(plus7Iso)}">+७ दिन</button>
+        </div>
+
+        <div class="grid-2" style="gap:7px; margin-bottom:8px;">
+          <div class="field">
+            <label>वायदा रक्कम (₹)</label>
+            <input type="number" id="pmAmtInp" min="0" step="1" value="${esc(selAmt)}" placeholder="पर्यायी" />
+          </div>
+          <div class="field">
+            <label>टीप (Note)</label>
+            <input type="text" id="pmNoteInp" value="${esc(selNote)}" placeholder="उदा. पगार झाल्यावर देणार" />
+          </div>
+        </div>
+
+        <button type="button" class="success sm" style="width:100%;" id="pmSaveBtn">
+          ${editingId ? `💾 ${esc(fmtDateShort(selDate))} अपडेट करा` : `💾 ${esc(fmtDateShort(selDate))} वायदा सेव्ह करा`}
+        </button>
+      </div>
+
+      <!-- सर्व वायद्यांची यादी (पुढील + मुदत संपली इतिहास + पूर्ण) -->
+      <div style="font-size:0.75rem; font-weight:800; margin-bottom:6px;">📋 सर्व वायदे व इतिहास (${ordered.length})</div>
+      <div style="max-height:34vh; overflow-y:auto;">${listHtml}</div>
+    `;
+
+    openModal("promiseModal", html, {
+      maxWidth: "520px",
+      onAfterRender: (card) => {
+        const syncInputs = () => {
+          selAmt = card.querySelector("#pmAmtInp")?.value ?? selAmt;
+          selNote = card.querySelector("#pmNoteInp")?.value ?? selNote;
+        };
+
+        card.querySelector("#pmCloseBtn")?.addEventListener("click", () => closeModal("promiseModal"));
+
+        card.querySelector("#pmCancelEditBtn")?.addEventListener("click", () => {
+          editingId = null;
+          selDate = getIstTodayIso(0);
+          selAmt = ledger.totalPayable > 0 ? String(ledger.totalPayable) : "";
+          selNote = "";
+          renderInner();
+        });
+
+        card.querySelector("#pmPrevDayBtn")?.addEventListener("click", () => {
+          syncInputs();
+          selDate = pmShiftIsoDate(selDate, -1);
+          renderInner();
+        });
+
+        card.querySelector("#pmNextDayBtn")?.addEventListener("click", () => {
+          syncInputs();
+          selDate = pmShiftIsoDate(selDate, 1);
+          renderInner();
+        });
+
+        card.querySelector("#pmDateInp")?.addEventListener("change", (ev) => {
+          syncInputs();
+          const p = parseStrictDate(ev.target.value);
+          if (p.valid) {
+            selDate = p.iso;
+            renderInner();
+          }
+        });
+
+        card.querySelectorAll("[data-pm-quick]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            syncInputs();
+            const qd = btn.getAttribute("data-pm-quick");
+            if (qd) {
+              selDate = qd;
+              renderInner();
+            }
+          });
+        });
+
+        card.querySelector("#pmSaveBtn")?.addEventListener("click", async () => {
+          const curSt = getState();
+          const uid = curSt.user?.uid;
+          if (!uid) return;
+          syncInputs();
+          const picked = parseStrictDate(card.querySelector("#pmDateInp")?.value || selDate);
+          if (!picked.valid) {
+            showToast("कृपया वैध वायदा तारीख निवडा.", "err");
+            return;
+          }
+          const amtNum = Math.max(0, Number(selAmt || 0));
+          const noteTxt = String(selNote || "").trim();
+
+          let nextList;
+          if (editingId) {
+            nextList = localList.map((p) =>
+              p.id === editingId ? { ...p, date: picked.iso, amount: amtNum, note: noteTxt } : p
+            );
+          } else {
+            nextList = [
+              ...localList,
+              { id: `pr_${Date.now()}`, date: picked.iso, amount: amtNum, note: noteTxt, status: "pending" }
+            ];
+          }
+
+          try {
+            await saveUnifiedPromises(uid, b.id, nextList);
+            localList = nextList;
+            const wasEdit = Boolean(editingId);
+            editingId = null;
+            selDate = getIstTodayIso(0);
+            selAmt = ledger.totalPayable > 0 ? String(ledger.totalPayable) : "";
+            selNote = "";
+            showToast(wasEdit ? `✅ वायदा ${fmtDateShort(picked.iso)} अपडेट झाला!` : `✅ नवीन वायदा ${fmtDateShort(picked.iso)} सेव्ह झाला!`, "ok");
+            renderInner();
+          } catch (err) {
+            showToast("❌ वायदा सेव्ह एरर: " + (err?.message || "अज्ञात एरर"), "err");
+          }
+        });
+
+        card.querySelectorAll("[data-pm-edit]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const pid = btn.getAttribute("data-pm-edit");
+            const hit = localList.find((x) => x.id === pid);
+            if (!hit) return;
+            editingId = hit.id;
+            selDate = hit.date;
+            selAmt = hit.amount > 0 ? String(hit.amount) : "";
+            selNote = hit.note || "";
+            renderInner();
+          });
+        });
+
+        card.querySelectorAll("[data-pm-toggle]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const curSt = getState();
+            const uid = curSt.user?.uid;
+            const pid = btn.getAttribute("data-pm-toggle");
+            if (!uid || !pid) return;
+            const nextList = localList.map((p) => (p.id === pid ? { ...p, status: p.status === "done" ? "pending" : "done" } : p));
+            try {
+              await saveUnifiedPromises(uid, b.id, nextList);
+              localList = nextList;
+              renderInner();
+            } catch (err) {
+              showToast("❌ एरर: " + (err?.message || "अज्ञात एरर"), "err");
+            }
+          });
+        });
+
+        card.querySelectorAll("[data-pm-del]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const curSt = getState();
+            const uid = curSt.user?.uid;
+            const pid = btn.getAttribute("data-pm-del");
+            if (!uid || !pid) return;
+            if (!confirm("हा वायदा काढून टाकायचा का?")) return;
+            const nextList = localList.filter((p) => p.id !== pid);
+            try {
+              await saveUnifiedPromises(uid, b.id, nextList);
+              localList = nextList;
+              if (editingId === pid) editingId = null;
+              showToast("🗑️ वायदा काढला.", "ok");
+              renderInner();
+            } catch (err) {
+              showToast("❌ एरर: " + (err?.message || "अज्ञात एरर"), "err");
+            }
+          });
+        });
+      }
+    });
+  };
+
+  renderInner();
+}
+
+// =========================================================================
+// ४. मागील बाकी महिने Modal (वर्ष + महिना निवड आणि तपशील Edit/Delete)
 // =========================================================================
 function openManualPastDueModal(b, ledger, activeYm) {
   const defaultYm = prevYm(activeYm || getIstCurrentYm());
@@ -844,7 +1180,7 @@ function openManualPastDueModal(b, ledger, activeYm) {
 }
 
 // =========================================================================
-// ४. नवीन ग्राहक / Edit / Passbook / Receipt / Docs / Drill Modals
+// ५. नवीन ग्राहक / Edit / Passbook / Receipt / Docs / Drill Modals
 // =========================================================================
 export function openAddBorrowerModal() {
   const st = getState();
