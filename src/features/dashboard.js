@@ -1,4 +1,4 @@
-// व्याज Infinity X - Reactive Single-Signal Dashboard (Zero Blinking + 3 Operating Modes + Dual-Ring Split + Promises + Date-Wise Day Summary) (src/features/dashboard.js)
+// व्याज Infinity X - Reactive Single-Signal Dashboard (Zero Blinking + 3 Operating Modes + Dual-Ring Split + Smart Promises + Date-Wise Day Summary) (src/features/dashboard.js)
 
 import { getState, setState, getUnifiedMonthReport } from "../core/store.js";
 import { getOperatingMode, setOperatingMode, isFeatureEnabled } from "../core/feature-flags.js";
@@ -6,7 +6,7 @@ import {
   formatRupeesInr, fmtYmMr, getIstTodayIso, getIstParts, parseStrictDate, toPaise, paiseToRupees
 } from "../core/ledger-v16.js";
 import { getLastBackupMeta } from "../data/backup-vault.js";
-import { updateBorrower } from "../data/borrowers-repo.js";
+import { saveUnifiedPromises } from "../data/borrowers-repo.js";
 import {
   esc, fmtDateShort, cleanMobile, triggerCall, openWhatsApp, openModal, closeModal, buildRingSvg, showToast, printPureWhiteA4
 } from "../ui/dom-utils.js";
@@ -33,10 +33,8 @@ function toIstDateIso(val) {
     }
     const s = String(val).trim();
     if (!s) return "";
-    // साधी तारीख (YYYY-MM-DD किंवा DD/MM/YYYY) असल्यास थेट घ्या
     const strict = parseStrictDate(s);
     if (strict.valid) return strict.iso;
-    // UTC ISO Timestamp असल्यास अचूक IST मध्ये रूपांतरित करा
     if (s.includes("T") || s.endsWith("Z")) {
       const d = new Date(s);
       if (!Number.isNaN(d.getTime())) return getIstParts(d).isoDate;
@@ -324,7 +322,6 @@ function collectDaySummary(st, requestedIso) {
       }
     });
 
-    // सर्वात नवीन नोंद वर दिसावी म्हणून क्रम लावा
     items.sort((a, b) => String(b.sortKey).localeCompare(String(a.sortKey)));
   } catch (err) {
     console.warn("Day Summary Error:", err);
@@ -374,7 +371,6 @@ export function openTodaySummaryModal(actions = {}, initialDateIso = "") {
           const isNonCash = x.dir === "noncash";
           const borderCol = isNonCash ? "var(--warn)" : isOut ? "var(--gold)" : "var(--accent-2)";
           const amtCol = isNonCash ? "var(--warn)" : isOut ? "var(--gold)" : "var(--accent-2)";
-          // - आणि + ऐवजी स्पष्ट शब्दांत 'दिले' आणि 'आले' दाखवा
           const flowPrefix = isNonCash ? "" : isOut ? "दिले " : "आले ";
           return `
             <div class="meta-box" style="margin-bottom:6px; border-left:3px solid ${borderCol};">
@@ -532,7 +528,7 @@ export function openTodaySummaryModal(actions = {}, initialDateIso = "") {
   renderInner();
 }
 
-// आज, उद्या आणि थकीत वायदे एकाच Unified Report मधून काढा
+// आज, उद्या आणि थकीत वायदे काढा (पुढचा नवीन वायदा असल्यास थकीत मानू नका)
 function collectPromiseBuckets(report) {
   const todayStr = getIstTodayIso(0);
   const tmrStr = getIstTodayIso(1);
@@ -540,29 +536,42 @@ function collectPromiseBuckets(report) {
 
   (report.rows || []).forEach(({ b, ledger }) => {
     if (ledger.isClosed || ledger.totalPayable <= 0) return;
-    const rawDates = [
-      { field: "promiseDate1", val: b.promiseDate1 },
-      { field: "promiseDate2", val: b.promiseDate2 },
-      { field: "promiseDate3", val: b.promiseDate3 }
-    ];
+
+    const doneDates = new Set();
+    const pendingMap = new Map();
+
     if (Array.isArray(b.promiseList)) {
       b.promiseList.forEach((p) => {
-        if (p && p.status !== "done" && p.date) rawDates.push({ field: "promiseDate1", val: p.date });
+        if (!p || !p.date) return;
+        const chk = parseStrictDate(p.date);
+        if (!chk.valid) return;
+        if (p.status === "done") doneDates.add(chk.iso);
+        else if (!pendingMap.has(chk.iso)) pendingMap.set(chk.iso, { iso: chk.iso, field: "promiseDate1" });
       });
     }
 
-    const valid = rawDates
-      .map((x) => ({ field: x.field, chk: parseStrictDate(x.val) }))
-      .filter((x) => x.chk.valid)
-      .map((x) => ({ field: x.field, iso: x.chk.iso }));
+    [
+      { field: "promiseDate1", val: b.promiseDate1 },
+      { field: "promiseDate2", val: b.promiseDate2 },
+      { field: "promiseDate3", val: b.promiseDate3 }
+    ].forEach((x) => {
+      const chk = parseStrictDate(x.val);
+      if (chk.valid && !doneDates.has(chk.iso) && !pendingMap.has(chk.iso)) {
+        pendingMap.set(chk.iso, { iso: chk.iso, field: x.field });
+      }
+    });
 
+    const valid = Array.from(pendingMap.values());
     if (!valid.length) return;
+
     const hitToday = valid.find((x) => x.iso === todayStr);
     const hitTmr = valid.find((x) => x.iso === tmrStr);
+    const hitFuture = valid.filter((x) => x.iso > tmrStr).sort((a, c) => a.iso.localeCompare(c.iso));
     const hitPast = valid.filter((x) => x.iso < todayStr).sort((a, c) => c.iso.localeCompare(a.iso));
 
     if (hitToday) out.today.push({ b, ledger, date: hitToday.iso, field: hitToday.field });
     else if (hitTmr) out.tomorrow.push({ b, ledger, date: hitTmr.iso, field: hitTmr.field });
+    else if (hitFuture.length) return; // पुढचा नवीन वायदा नोंदवलेला आहे, त्यामुळे थकीत दाखवू नका
     else if (hitPast.length) out.overdue.push({ b, ledger, date: hitPast[0].iso, field: hitPast[0].field });
   });
 
@@ -953,13 +962,25 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
   containerEl.querySelectorAll("[data-dp-snooze]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const bId = btn.getAttribute("data-dp-snooze");
-      const field = btn.getAttribute("data-field") || "promiseDate1";
       const hit = activePromItems.find((x) => x.b.id === bId);
       if (!hit || !st.user) return;
       const nextIso = getIstTodayIso(3);
       try {
-        await updateBorrower(st.user.uid, hit.b, { [field]: nextIso }, { saveVersion: false, userEmail: st.user.email });
-        showToast(`⏰ वायदा ३ दिवसांनी (${fmtDateShort(nextIso)}) पुढे ढकलला!`, "ok");
+        // जुना वायदा इतिहासात 'मुदत संपली' म्हणून सुरक्षित ठेवून +३ दिवसांचा नवीन वायदा जोडा
+        const curList = Array.isArray(hit.b.promiseList) ? [...hit.b.promiseList] : [];
+        const existingDates = new Set(curList.map((p) => p?.date));
+        [hit.b.promiseDate1, hit.b.promiseDate2, hit.b.promiseDate3].forEach((d, idx) => {
+          const sVal = String(d || "").trim();
+          if (/^\d{4}-\d{2}-\d{2}$/.test(sVal) && !existingDates.has(sVal)) {
+            existingDates.add(sVal);
+            curList.push({ id: `leg_${idx + 1}_${sVal}`, date: sVal, amount: 0, note: "", status: "pending" });
+          }
+        });
+        if (!existingDates.has(nextIso)) {
+          curList.push({ id: `pr_${Date.now()}`, date: nextIso, amount: hit.ledger.totalPayable, note: "+३ दिन पुढे ढकलले", status: "pending" });
+        }
+        await saveUnifiedPromises(st.user.uid, hit.b.id, curList);
+        showToast(`⏰ नवीन वायदा ३ दिवसांनी (${fmtDateShort(nextIso)}) सेव्ह झाला!`, "ok");
       } catch (err) {
         showToast("वायदा बदल एरर: " + err.message, "err");
       }
