@@ -1,11 +1,11 @@
-// व्याज Infinity X - 4-Tab Fintech ग्राहक कार्ड, BigInt पेमेंट, V16 बँकिंग कंट्रोल्स, Passbook व Add/Edit (src/features/borrowers.js)
+// व्याज Infinity X - 4-Tab Fintech ग्राहक कार्ड, BigInt पेमेंट, V16 बँकिंग कंट्रोल्स, Passbook, मागील बाकी Modal व Add/Edit (src/features/borrowers.js)
 
 import { getState, updateFilters, getUnifiedMonthReport } from "../core/store.js";
 import { isFeatureEnabled } from "../core/feature-flags.js";
 import { getUserPaths, FieldValue } from "../core/firebase.js";
 import {
   formatRupeesInr, formatPaiseInr, fmtYmMr, fmtYmShortMr, getIstTodayIso, getIstCurrentYm,
-  getIstParts, nextYm, evaluateCompound, toPaise, paiseToRupees, computeBorrowerLedger
+  getIstParts, nextYm, prevYm, MONTHS_MR, evaluateCompound, toPaise, paiseToRupees, computeBorrowerLedger
 } from "../core/ledger-v16.js";
 import {
   addBorrower, updateBorrower, softDeleteBorrower, closeAccount, reopenAccount,
@@ -493,13 +493,8 @@ function bindListEvents(listEl, rows, activeYm) {
           return;
         }
         if (act === "add-manual-due") {
-          const mInp = prompt("कोणत्या महिन्याची बाकी लिहायची? (YYYY-MM):", activeYm);
-          if (!mInp || !/^\d{4}-\d{2}$/.test(mInp.trim())) return;
-          const aInp = Number(prompt(`${fmtYmMr(mInp.trim())} ची बाकी रक्कम (₹):`, String(ledger.monthlyInterest || 0)) || 0);
-          if (aInp <= 0) return;
-          const prev = Number(b.customPastDues?.[mInp.trim()] || 0);
-          await getUserPaths(uid).borrowerDoc(b.id).update({ [`customPastDues.${mInp.trim()}`]: prev + aInp, updatedAt: new Date().toISOString() });
-          showToast("✅ मागील बाकी नोंदवली गेली.", "ok");
+          // वर्ष व महिना निवडण्याचा पूर्ण पॉपअप (Modal) उघडा
+          openManualPastDueModal(b, ledger, activeYm);
           return;
         }
         if (act === "pay-past") {
@@ -671,7 +666,185 @@ export function jumpToBorrowerCard(containerEl, borrowerId) {
 }
 
 // =========================================================================
-// ३. नवीन ग्राहक / Edit / Passbook / Receipt / Docs / Drill Modals
+// ३. मागील बाकी महिने Modal (वर्ष + महिना निवड आणि तपशील Edit/Delete)
+// =========================================================================
+function openManualPastDueModal(b, ledger, activeYm) {
+  const defaultYm = prevYm(activeYm || getIstCurrentYm());
+  const [defYStr, defMStr] = defaultYm.split("-");
+  let selYear = parseInt(defYStr, 10) || getIstParts().year;
+  let selMonth = defMStr || "01";
+
+  // स्थानिक कॉपी जेणेकरून सेव्ह/डिलीट होताच पॉपअपमधील यादी लगेच अपडेट होईल
+  const localDues = { ...(b.customPastDues || {}) };
+
+  const renderInner = () => {
+    const st = getState();
+    const hide = st.ui.hideAmounts;
+    const curYear = getIstParts().year;
+
+    const validEntries = Object.entries(localDues)
+      .filter(([k, v]) => /^\d{4}-\d{2}$/.test(k) && toPaise(v || 0) > 0n)
+      .sort(([a], [c]) => a.localeCompare(c));
+
+    const existingYears = validEntries.map(([k]) => parseInt(k.slice(0, 4), 10)).filter(Boolean);
+    const minY = Math.min(2020, selYear, ...existingYears);
+    const maxY = Math.max(curYear + 1, selYear, ...existingYears);
+
+    const yearOptionsHtml = [];
+    for (let y = maxY; y >= minY; y--) {
+      yearOptionsHtml.push(`<option value="${y}" ${y === selYear ? "selected" : ""}>${y}</option>`);
+    }
+
+    const monthOptionsHtml = MONTHS_MR.map((mName, idx) => {
+      const mVal = String(idx + 1).padStart(2, "0");
+      const mKey = `${selYear}-${mVal}`;
+      const hasVal = toPaise(localDues[mKey] || 0) > 0n;
+      return `<option value="${mVal}" ${mVal === selMonth ? "selected" : ""}>${mName} (${mVal})${hasVal ? " ✓" : ""}</option>`;
+    }).join("");
+
+    const selYm = `${selYear}-${selMonth}`;
+    const existingAmtP = toPaise(localDues[selYm] || 0);
+    const inputVal = existingAmtP > 0n ? paiseToRupees(existingAmtP) : (ledger.monthlyInterest || "");
+
+    const totalManualP = validEntries.reduce((acc, [, v]) => acc + toPaise(v || 0), 0n);
+
+    const listHtml = validEntries.length
+      ? validEntries.map(([ymKey, amt]) => `
+          <div class="meta-box row-between" style="margin-bottom:6px; padding:7px 9px; border-left:3px solid var(--warn);">
+            <div>
+              <strong style="font-size:0.84rem;">📅 ${esc(fmtYmMr(ymKey))}</strong>
+              <div class="muted" style="font-size:0.68rem;">मॅन्युअल बाकी नोंद (${esc(ymKey)})</div>
+            </div>
+            <div class="row" style="gap:5px; align-items:center;">
+              <strong class="err" style="font-size:0.88rem; margin-right:3px;">${formatRupeesInr(amt, hide)}</strong>
+              <button type="button" class="primary xs" data-mpd-edit="${esc(ymKey)}" title="बदला">✏️</button>
+              <button type="button" class="danger xs" data-mpd-del="${esc(ymKey)}" title="काढा">🗑️</button>
+            </div>
+          </div>
+        `).join("")
+      : `<div class="muted" style="text-align:center; padding:14px;">अजून कोणतीही मॅन्युअल मागील बाकी नोंदवलेली नाही.</div>`;
+
+    const html = `
+      <div class="modal-head">
+        <div>
+          <h3>📅 मागील बाकी महिने — ${esc(b.name)}</h3>
+          <div class="muted" style="font-size:0.7rem;">एकूण मॅन्युअल बाकी: <strong class="err">${hide ? "₹••••" : formatPaiseInr(totalManualP)}</strong> (${validEntries.length} महिने)</div>
+        </div>
+        <button type="button" class="sm" id="mpdCloseBtn">✕ बंद</button>
+      </div>
+
+      <!-- वरती वर्ष (Year) आणि महिना (Month) निवड -->
+      <div class="meta-box" style="margin-bottom:9px;">
+        <div class="grid-2" style="gap:8px; margin-bottom:8px;">
+          <div class="field">
+            <label>वर्ष (Year)</label>
+            <select id="mpdYearSel">${yearOptionsHtml.join("")}</select>
+          </div>
+          <div class="field">
+            <label>महिना (Month)</label>
+            <select id="mpdMonthSel">${monthOptionsHtml}</select>
+          </div>
+        </div>
+
+        <!-- खाली त्या महिन्याचे मागील बाकी व्याज टाकण्याचा बॉक्स -->
+        <div class="field" style="margin-bottom:8px;">
+          <label>${esc(fmtYmMr(selYm))} — मागील बाकी व्याज (₹)</label>
+          <input type="number" id="mpdAmtInp" min="1" step="0.01" value="${esc(inputVal)}" placeholder="उदा. ${esc(ledger.monthlyInterest || 1000)}" />
+          <div class="muted" style="font-size:0.67rem; margin-top:3px;">
+            ${existingAmtP > 0n
+              ? `सध्या नोंदवलेली रक्कम: <strong class="err">${formatPaiseInr(existingAmtP)}</strong> (नवीन रक्कम टाकून अपडेट करा)`
+              : `मासिक व्याज: ${formatRupeesInr(ledger.monthlyInterest, hide)} • हवी ती बाकी रक्कम टाका`}
+          </div>
+        </div>
+
+        <button type="button" class="success sm" style="width:100%;" id="mpdSaveBtn">
+          ${existingAmtP > 0n ? `💾 ${esc(fmtYmMr(selYm))} बाकी अपडेट करा` : `➕ ${esc(fmtYmMr(selYm))} बाकी सेव्ह करा`}
+        </button>
+      </div>
+
+      <!-- नोंदवलेल्या मागील बाकी महिन्यांचा तपशील -->
+      <div style="font-size:0.75rem; font-weight:800; margin-bottom:6px;">📋 नोंदवलेला मागील बाकी तपशील</div>
+      <div style="max-height:36vh; overflow-y:auto;">${listHtml}</div>
+    `;
+
+    openModal("manualPastDueModal", html, {
+      maxWidth: "520px",
+      onAfterRender: (card) => {
+        card.querySelector("#mpdCloseBtn")?.addEventListener("click", () => closeModal("manualPastDueModal"));
+
+        card.querySelector("#mpdYearSel")?.addEventListener("change", (ev) => {
+          selYear = parseInt(ev.target.value, 10) || curYear;
+          renderInner();
+        });
+
+        card.querySelector("#mpdMonthSel")?.addEventListener("change", (ev) => {
+          selMonth = ev.target.value || "01";
+          renderInner();
+        });
+
+        card.querySelector("#mpdSaveBtn")?.addEventListener("click", async () => {
+          const curSt = getState();
+          const uid = curSt.user?.uid;
+          if (!uid) return;
+          const amtNum = Number(card.querySelector("#mpdAmtInp")?.value || 0);
+          if (!Number.isFinite(amtNum) || amtNum <= 0) {
+            showToast("कृपया शून्यापेक्षा जास्त बाकी रक्कम (₹) टाका.", "err");
+            return;
+          }
+          try {
+            await getUserPaths(uid).borrowerDoc(b.id).update({
+              [`customPastDues.${selYm}`]: amtNum,
+              updatedAt: new Date().toISOString()
+            });
+            localDues[selYm] = amtNum;
+            showToast(`✅ ${fmtYmMr(selYm)} ची बाकी ₹${amtNum.toLocaleString("en-IN")} सेव्ह झाली!`, "ok");
+            renderInner();
+          } catch (err) {
+            showToast("❌ सेव्ह एरर: " + (err?.message || "अज्ञात एरर"), "err");
+          }
+        });
+
+        card.querySelectorAll("[data-mpd-edit]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const ymKey = btn.getAttribute("data-mpd-edit");
+            if (!ymKey) return;
+            const [yS, mS] = ymKey.split("-");
+            selYear = parseInt(yS, 10) || curYear;
+            selMonth = mS || "01";
+            renderInner();
+            setTimeout(() => document.getElementById("mpdAmtInp")?.focus(), 40);
+          });
+        });
+
+        card.querySelectorAll("[data-mpd-del]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const ymKey = btn.getAttribute("data-mpd-del");
+            const curSt = getState();
+            const uid = curSt.user?.uid;
+            if (!ymKey || !uid) return;
+            if (!confirm(`${fmtYmMr(ymKey)} ची मॅन्युअल बाकी नोंद काढून टाकायची का?`)) return;
+            try {
+              await getUserPaths(uid).borrowerDoc(b.id).update({
+                [`customPastDues.${ymKey}`]: FieldValue.delete(),
+                updatedAt: new Date().toISOString()
+              });
+              delete localDues[ymKey];
+              showToast(`🗑️ ${fmtYmMr(ymKey)} ची बाकी नोंद काढली.`, "ok");
+              renderInner();
+            } catch (err) {
+              showToast("❌ डिलीट एरर: " + (err?.message || "अज्ञात एरर"), "err");
+            }
+          });
+        });
+      }
+    });
+  };
+
+  renderInner();
+}
+
+// =========================================================================
+// ४. नवीन ग्राहक / Edit / Passbook / Receipt / Docs / Drill Modals
 // =========================================================================
 export function openAddBorrowerModal() {
   const st = getState();
