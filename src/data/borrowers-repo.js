@@ -1,4 +1,4 @@
-// व्याज Infinity X - Borrowers Repository (जुना डेटा १००% सुरक्षित + BigInt वसुली + Auto-Reverse + V16 Locks/Compound/Wallet) (src/data/borrowers-repo.js)
+// व्याज Infinity X - Borrowers Repository (जुना डेटा १००% सुरक्षित + BigInt वसुली + Auto-Reverse + V16 Locks/Compound/Wallet + Smart Promises) (src/data/borrowers-repo.js)
 
 import { getUserPaths, FieldValue } from "../core/firebase.js";
 import { setState, updateUi } from "../core/store.js";
@@ -551,7 +551,13 @@ export async function saveUnifiedPromises(uid, borrowerId, promiseList) {
       createdAt: p.createdAt || new Date().toISOString()
     }));
 
-  const top3 = Array.from(new Set(clean.filter((p) => p.status !== "done").map((p) => p.date).sort()));
+  // आधी आजच्या किंवा येणाऱ्या पुढच्या तारखांना प्राधान्य, मग मुदत संपलेल्या तारखा
+  const todayIso = getIstTodayIso(0);
+  const pendingDates = Array.from(new Set(clean.filter((p) => p.status !== "done").map((p) => p.date)));
+  const upcomingDates = pendingDates.filter((d) => d >= todayIso).sort((a, b) => a.localeCompare(b));
+  const expiredDates = pendingDates.filter((d) => d < todayIso).sort((a, b) => b.localeCompare(a));
+  const top3 = [...upcomingDates, ...expiredDates].slice(0, 3);
+
   await getUserPaths(uid).borrowerDoc(borrowerId).update({
     promiseList: clean,
     promiseDate1: top3[0] || "",
