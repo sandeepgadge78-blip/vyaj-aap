@@ -1,4 +1,4 @@
-// व्याज Infinity X - मुख्य Application Shell व Controller (Auto-Migration + Daily Auto-Backup + Error Monitor + Analytics Pro & Universal Search) (src/main.js)
+// व्याज Infinity X - मुख्य Application Shell व Controller (Auto-Migration + Daily Auto-Backup + Error Monitor + Analytics Pro + Bulletproof PWA Update) (src/main.js)
 
 import { auth, initOfflinePersistence } from "./core/firebase.js";
 import { getState, setState, updateUi, subscribeStore, getUnifiedMonthReport } from "./core/store.js";
@@ -370,7 +370,7 @@ function renderAll(forceDash = false) {
 }
 
 // =========================================================================
-// ५. Auth, Login, PWA १-क्लिक अपडेट व बूटस्ट्रॅप
+// ५. Auth, Login, खात्रीशीर १-क्लिक PWA अपडेट व बूटस्ट्रॅप
 // =========================================================================
 function bindAuthAndShellEvents() {
   document.getElementById("emailLoginBtn")?.addEventListener("click", async () => {
@@ -428,23 +428,66 @@ function bindAuthAndShellEvents() {
   document.getElementById("navPayBtn")?.addEventListener("click", () => { closeSideDrawer(); openQuickCollectModal(); });
 }
 
-// १-क्लिक PWA Update Banner (sw.js अपडेट झाल्यावर)
+// खात्रीशीर १-क्लिक PWA Update Banner (Android PWA व Desktop दोन्हीवर १००% काम करणारे)
 function registerServiceWorkerWithUpdatePrompt() {
   if (!("serviceWorker" in navigator)) return;
-  window.addEventListener("load", async () => {
+
+  const initSw = async () => {
     try {
       const reg = await navigator.serviceWorker.register("./sw.js");
+      let refreshing = false;
+
+      const doReloadOnce = () => {
+        if (refreshing) return;
+        refreshing = true;
+        window.location.reload();
+      };
+
+      navigator.serviceWorker.addEventListener("controllerchange", doReloadOnce);
+
       const showUpdateBanner = (worker) => {
         if (!worker || document.getElementById("pwaUpdateBar")) return;
         const bar = document.createElement("div");
         bar.id = "pwaUpdateBar";
         bar.className = "meta-box row-between";
-        bar.style.cssText = "position:fixed; top:54px; left:10px; right:10px; z-index:95; border-color:var(--accent-2); background:#0f291c;";
-        bar.innerHTML = `<span style="font-size:0.78rem; font-weight:800;">✨ अ‍ॅपचे नवीन अपडेट तयार आहे!</span><button type="button" class="success xs" id="pwaApplyUpdBtn">🔄 आत्ता अपडेट करा</button>`;
+        bar.style.cssText = "position:fixed; top:56px; left:10px; right:10px; z-index:9999; pointer-events:auto; border-color:var(--accent-2); background:#0f291c; box-shadow:0 8px 24px rgba(0,0,0,0.45); gap:6px;";
+        bar.innerHTML = `
+          <span style="font-size:0.77rem; font-weight:800;">✨ अ‍ॅपचे नवीन अपडेट तयार आहे!</span>
+          <div class="row" style="gap:5px; flex-shrink:0;">
+            <button type="button" class="success xs" id="pwaApplyUpdBtn">🔄 आत्ता अपडेट करा</button>
+            <button type="button" class="xs" id="pwaDismissUpdBtn" aria-label="बंद">✕</button>
+          </div>
+        `;
         document.body.appendChild(bar);
-        bar.querySelector("#pwaApplyUpdBtn")?.addEventListener("click", () => {
-          worker.postMessage({ type: "SKIP_WAITING" });
-          bar.remove();
+
+        bar.querySelector("#pwaDismissUpdBtn")?.addEventListener("click", () => bar.remove());
+
+        bar.querySelector("#pwaApplyUpdBtn")?.addEventListener("click", async (ev) => {
+          const btn = ev.currentTarget;
+          btn.disabled = true;
+          btn.textContent = "⏳ अपडेट होत आहे...";
+
+          try {
+            const targetWorker = reg.waiting || worker;
+            if (targetWorker && targetWorker.state !== "redundant") {
+              targetWorker.postMessage({ type: "SKIP_WAITING" });
+            }
+          } catch (_) {}
+
+          // सुरक्षित Fallback: १.५ सेकंदांत Android PWA ने controllerchange न चालवल्यास जुना स्टॅटिक कॅश साफ करून थेट रीलोड करा (डेटा १००% सुरक्षित)
+          setTimeout(async () => {
+            if (refreshing) return;
+            try {
+              if ("caches" in window) {
+                const keys = await caches.keys();
+                await Promise.all(keys.filter((k) => k.startsWith("vyaj-infinity-cache")).map((k) => caches.delete(k)));
+              }
+              if (reg.waiting) {
+                await reg.unregister();
+              }
+            } catch (_) {}
+            doReloadOnce();
+          }, 1500);
         });
       };
 
@@ -456,16 +499,15 @@ function registerServiceWorkerWithUpdatePrompt() {
         });
       });
 
-      let refreshing = false;
-      navigator.serviceWorker.addEventListener("controllerchange", () => {
-        if (refreshing) return;
-        refreshing = true;
-        window.location.reload();
-      });
+      // ताजे अपडेट असल्यास लगेच तपासा
+      reg.update().catch(() => {});
     } catch (err) {
       captureAppError("SW_REGISTER", err);
     }
-  });
+  };
+
+  if (document.readyState === "complete") initSw();
+  else window.addEventListener("load", initSw);
 }
 
 function bootstrap() {
