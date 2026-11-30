@@ -1,4 +1,4 @@
-// व्याज Infinity X - मुख्य Application Shell व Controller (Zero MutationObserver • Modular Monolith • Auto-Migration + Daily Auto-Backup) (src/main.js)
+// व्याज Infinity X - मुख्य Application Shell व Controller (Auto-Migration + Daily Auto-Backup + Error Monitor & Crash Recovery) (src/main.js)
 
 import { auth, initOfflinePersistence } from "./core/firebase.js";
 import { getState, setState, updateUi, subscribeStore, getUnifiedMonthReport } from "./core/store.js";
@@ -10,6 +10,7 @@ import { pullUserMetaAndCashbook } from "./data/cashbook-repo.js";
 import { initOfflineQueueWatcher, refreshPendingCount, syncPendingQueue } from "./data/offline-queue.js";
 import { performLiveBackup, maybeRunDailyAutoBackup } from "./data/backup-vault.js";
 import { runAutoMigrationIfNeeded, resetMigrationSession } from "./data/migration-engine.js";
+import { initErrorMonitor, captureAppError, showCrashRecoveryBanner } from "./guardian/error-monitor.js";
 import { esc, showToast, openModal, closeModal, closeAllModals } from "./ui/dom-utils.js";
 import { renderDashboard } from "./features/dashboard.js";
 import { renderBorrowersSection, jumpToBorrowerCard, openAddBorrowerModal, openDrillListModal } from "./features/borrowers.js";
@@ -30,10 +31,9 @@ let quickCollectSearch = "";
 let maintenanceTimer = null;
 
 // =========================================================================
-// १. Global Crash Guard व Theme Init
+// १. Global Error Monitor, Crash Guard व Theme Init
 // =========================================================================
-window.addEventListener("error", (ev) => console.warn("Vyaj Infinity Guard:", ev.message));
-window.addEventListener("unhandledrejection", (ev) => console.warn("Vyaj Promise Guard:", ev.reason));
+initErrorMonitor();
 
 function applySavedTheme() {
   const theme = localStorage.getItem("vyaj_theme") || "dark";
@@ -52,22 +52,26 @@ function scheduleBackgroundMaintenance() {
   if (maintenanceTimer) clearTimeout(maintenanceTimer);
 
   maintenanceTimer = setTimeout(async () => {
-    const cur = getState();
-    if (!cur.user) return;
+    try {
+      const cur = getState();
+      if (!cur.user) return;
 
-    // पायरी १: आवश्यक असल्यास जुनी खाती सुरक्षितपणे Schema v2 वर अपग्रेड करा
-    if (cur.borrowers.length) {
-      const mig = await runAutoMigrationIfNeeded(cur.user.uid, cur.borrowers, cur.user.email);
-      if (mig.ran && mig.migratedCount > 0) {
-        showToast(`⚙️ ${mig.migratedCount} खाती नवीन सुरक्षित स्वरूपात अपग्रेड झाली.`, "ok", 2800);
+      // पायरी १: आवश्यक असल्यास जुनी खाती सुरक्षितपणे Schema v2 वर अपग्रेड करा
+      if (cur.borrowers.length) {
+        const mig = await runAutoMigrationIfNeeded(cur.user.uid, cur.borrowers, cur.user.email);
+        if (mig.ran && mig.migratedCount > 0) {
+          showToast(`⚙️ ${mig.migratedCount} खाती नवीन सुरक्षित स्वरूपात अपग्रेड झाली.`, "ok", 2800);
+        }
       }
-    }
 
-    // पायरी २: आज (IST) अजून बॅकअप झाला नसल्यास आपोआप Daily Auto-Backup घ्या
-    const bk = await maybeRunDailyAutoBackup(cur.user.uid, cur.user.email);
-    if (bk.ran && bk.ok) {
-      showToast(bk.cloudOk ? "☁️ आजचा ऑटो-बॅकअप (Cloud + Local) पूर्ण!" : "💾 आजचा Local ऑटो-बॅकअप सेव्ह!", "ok", 2600);
-      renderAll(true);
+      // पायरी २: आज (IST) अजून बॅकअप झाला नसल्यास आपोआप Daily Auto-Backup घ्या
+      const bk = await maybeRunDailyAutoBackup(cur.user.uid, cur.user.email);
+      if (bk.ran && bk.ok) {
+        showToast(bk.cloudOk ? "☁️ आजचा ऑटो-बॅकअप (Cloud + Local) पूर्ण!" : "💾 आजचा Local ऑटो-बॅकअप सेव्ह!", "ok", 2600);
+        renderAll(true);
+      }
+    } catch (err) {
+      captureAppError("BG_MAINTENANCE", err);
     }
   }, 2400);
 }
@@ -166,9 +170,9 @@ function openSideDrawer() {
 
     <div class="muted" style="font-size:0.68rem; font-weight:800; margin:8px 2px 5px;">🛡️ सुरक्षा, बॅकअप व Guardian</div>
     <div style="display:flex; flex-direction:column; gap:5px;">
-      <button type="button" class="warn sm" style="text-align:left;" data-dr="guardian">🛡️ System Guardian (Error / Time Machine / Compare)</button>
+      <button type="button" class="warn sm" style="text-align:left;" data-dr="guardian">🛡️ System Guardian (Error / Crash / Time Machine)</button>
       <button type="button" class="sm" style="text-align:left;" data-dr="backup">☁️ Encrypted Backup & 3-Snapshot Vault</button>
-      <button type="button" class="sm" style="text-align:left;" data-dr="settings">⚙️ सेटिंग्ज, ४-अंकी PIN व Feature Flags</button>
+      <button type="button" class="sm" style="text-align:left;" data-dr="settings">⚙️ सेटिंग्ज, PIN / फिंगरप्रिंट व Feature Flags</button>
       <button type="button" class="sm" style="text-align:left;" data-dr="recycle">🗑️ Recycle Bin (${delCnt}) व Audit Log</button>
       <button type="button" class="danger sm" style="text-align:left; margin-top:4px;" data-dr="logout">🚪 सुरक्षित लॉगआउट (Sign Out)</button>
     </div>
@@ -334,14 +338,19 @@ function openQuickCollectModal() {
 }
 
 // =========================================================================
-// ४. मुख्य रेंडर सायकल (सिंगल रिअ‍ॅक्टिव्ह सिग्नल)
+// ४. मुख्य रेंडर सायकल (Crash-Safe Boundary सहित)
 // =========================================================================
 function renderAll(forceDash = false) {
   const st = getState();
   if (!st.user) return;
-  updateHeaderStatus();
-  renderDashboard(document.getElementById("dashboardRoot"), appActions, forceDash);
-  renderBorrowersSection(document.getElementById("borrowersRoot"));
+  try {
+    updateHeaderStatus();
+    renderDashboard(document.getElementById("dashboardRoot"), appActions, forceDash);
+    renderBorrowersSection(document.getElementById("borrowersRoot"));
+  } catch (err) {
+    captureAppError("RENDER_CYCLE", err);
+    showCrashRecoveryBanner("स्क्रीन रेंडर करताना तांत्रिक त्रुटी आली. कृपया Reload करा.");
+  }
 }
 
 // =========================================================================
@@ -438,7 +447,7 @@ function registerServiceWorkerWithUpdatePrompt() {
         window.location.reload();
       });
     } catch (err) {
-      console.warn("SW Register Note:", err?.message);
+      captureAppError("SW_REGISTER", err);
     }
   });
 }
