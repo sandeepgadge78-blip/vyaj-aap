@@ -1,5 +1,5 @@
-// व्याज Infinity X - Modular Service Worker (v2.1 • One-Click Update + पूर्ण Offline-First)
-const CACHE_NAME = "vyaj-infinity-cache-v2-1";
+// व्याज Infinity X - Modular Service Worker (v2.2 • Fresh Network-First + Reliable One-Click Update + Offline First)
+const CACHE_NAME = "vyaj-infinity-cache-v2-2";
 const CORE_ASSETS = [
   "./",
   "./index.html",
@@ -36,11 +36,15 @@ const CORE_ASSETS = [
   "./src/features/reminders-fcm.js"
 ];
 
-// प्रत्येक महत्त्वाची फाईल सुरक्षितपणे कॅश करा (एक फाईल अडकली तरी बाकी सर्व सेव्ह होतील)
+// प्रत्येक फाईल GitHub HTTP कॅश बायपास करून ताजी कॅश करा
 self.addEventListener("install", (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) =>
-      Promise.allSettled(CORE_ASSETS.map((url) => cache.add(url).catch(() => {})))
+      Promise.allSettled(
+        CORE_ASSETS.map((url) =>
+          cache.add(new Request(url, { cache: "reload" })).catch(() => {})
+        )
+      )
     )
   );
 });
@@ -61,14 +65,17 @@ self.addEventListener("message", (event) => {
   }
 });
 
-// Network-First + Offline Cache Fallback (Query String असल्यासही अचूक मॅच)
+// ऑनलाइन असताना नेहमी ताजा कोड आणणे (no-cache) व ऑफलाइन असताना स्थानिक कॅशमधून चालवणे
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
 
+  const isCodeFile = /\.(js|html|css|json)$/i.test(url.pathname) || url.pathname.endsWith("/");
+  const netReq = isCodeFile ? new Request(event.request, { cache: "no-cache" }) : event.request;
+
   event.respondWith(
-    fetch(event.request)
+    fetch(netReq)
       .then((netRes) => {
         if (netRes && netRes.status === 200) {
           const clone = netRes.clone();
