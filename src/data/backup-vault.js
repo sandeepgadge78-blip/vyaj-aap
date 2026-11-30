@@ -1,16 +1,21 @@
-// व्याज Infinity X - PBKDF2 + AES-256-GCM + SHA-256 Encrypted Backup Vault व Quota-Safe Snapshots (src/data/backup-vault.js)
+// व्याज Infinity X - PBKDF2 + AES-256-GCM + SHA-256 Encrypted Backup Vault, Daily Auto-Backup व Corrupted Data Verification (src/data/backup-vault.js)
 
 import { db, getUserPaths } from "../core/firebase.js";
 import { getState, getUnifiedMonthReport } from "../core/store.js";
 import { getIstTodayIso, getIstCurrentYm } from "../core/ledger-v16.js";
+import { assertSafeFirestorePayload } from "../core/financial-validator.js";
+import { buildBorrowerMigrationPatch, CURRENT_SCHEMA_VERSION } from "./migration-engine.js";
 import { appendAuditLog } from "./borrowers-repo.js";
 
 const SNAPSHOTS_KEY = "vyaj_aap_auto_snapshot_backups_v2";
 const LAST_META_KEY = "vyaj_aap_settings_live_backup_meta_v2";
+const LAST_AUTO_DATE_KEY = "vyaj_last_daily_auto_backup_date_v1";
 const LOCAL_VAULT_KEY = "hishob_emergency_vault";
 
+let dailyAutoBackupTriedDate = "";
+
 // =========================================================================
-// १. Base64, SHA-256 व PBKDF2 + AES-256-GCM Encryption Helpers
+// १. Base64, SHA-256, Fast Snapshot Checksum व PBKDF2 + AES-256-GCM Helpers
 // =========================================================================
 function uint8ToBase64(bytes) {
   let bin = "";
@@ -25,6 +30,16 @@ function base64ToUint8(str) {
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return out;
+}
+
+// Local Snapshot साठी जलद सिंक्रोनस Integrity Checksum (FNV-1a)
+function computeQuickChecksum(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16).padStart(8, "0");
 }
 
 export async function computeSha256Hex(text) {
@@ -72,7 +87,12 @@ export async function decryptBackupPayload(jsonText, passkey) {
   if (!passkey || String(passkey).trim().length < 6) {
     throw new Error("कृपया योग्य Passkey टाका.");
   }
-  const parsed = JSON.parse(jsonText);
+  let parsed;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch (_) {
+    throw new Error("ही बॅकअप फाईल खराब (Corrupted JSON) आहे.");
+  }
   if (!parsed || !parsed.salt || !parsed.iv || !parsed.data) {
     throw new Error("ही वैध Encrypted Backup फाईल नाही.");
   }
@@ -91,11 +111,112 @@ export async function decryptBackupPayload(jsonText, passkey) {
       throw new Error("SHA-256 अखंडता तपासणी अयशस्वी! फाईलमध्ये बदल झाला आहे.");
     }
   }
-  return JSON.parse(plainText);
+  try {
+    return JSON.parse(plainText);
+  } catch (_) {
+    throw new Error("डिक्रिप्ट केलेला डेटा खराब (Corrupted) आढळला.");
+  }
 }
 
 // =========================================================================
-// २. Quota-Safe Local Snapshots (Firestore 1MB व localStorage 5MB संरक्षण)
+// २. Corrupted Data Detection व Backup Integrity Verification Engine
+// =========================================================================
+export function verifyBackupPayload(parsedData) {
+  const errors = [];
+  const warnings = [];
+
+  if (!parsedData || typeof parsedData !== "object" || Array.isArray(parsedData)) {
+    return { valid: false, errors: ["बॅकअप डेटाचे स्ट्रक्चर अवैध आहे."], warnings, cleanBorrowers: [], cleanUdhaari: [] };
+  }
+
+  // Local Snapshot असल्यास Checksum पडताळा
+  if (parsedData.checksum && Array.isArray(parsedData.borrowers) && Array.isArray(parsedData.udhaari)) {
+    const rawStr = JSON.stringify({ borrowers: parsedData.borrowers, udhaari: parsedData.udhaari });
+    const actual = computeQuickChecksum(rawStr);
+    if (actual !== parsedData.checksum) {
+      errors.push("Snapshot ची Checksum तपासणी अयशस्वी झाली (डेटा खराब असू शकतो).");
+    }
+  }
+
+  const rawBorrowers = parsedData.borrowers === undefined ? [] : parsedData.borrowers;
+  const rawUdhaari = parsedData.udhaari === undefined ? [] : parsedData.udhaari;
+
+  if (!Array.isArray(rawBorrowers)) errors.push("ग्राहक खात्यांची यादी (borrowers) खराब आहे.");
+  if (!Array.isArray(rawUdhaari)) errors.push("उधारी यादी (udhaari) खराब आहे.");
+  if (errors.length) {
+    return { valid: false, errors, warnings, cleanBorrowers: [], cleanUdhaari: [] };
+  }
+
+  if (!rawBorrowers.length && !rawUdhaari.length) {
+    return { valid: false, errors: ["बॅकअपमध्ये रिस्टोर करण्यासाठी कोणताही डेटा नाही."], warnings, cleanBorrowers: [], cleanUdhaari: [] };
+  }
+
+  const cleanBorrowers = [];
+  rawBorrowers.forEach((b, idx) => {
+    if (!b || typeof b !== "object" || Array.isArray(b)) {
+      errors.push(`ग्राहक नोंद #${idx + 1} खराब (अवैध ऑब्जेक्ट) आहे.`);
+      return;
+    }
+
+    const prin = Number(b.principal ?? 0);
+    const rate = Number(b.rate ?? 0);
+    if (!Number.isFinite(prin) || prin < 0) {
+      errors.push(`ग्राहक '${b.name || "#" + (idx + 1)}' चे मुद्दल अवैध किंवा निगेटिव्ह आहे.`);
+      return;
+    }
+    if (!Number.isFinite(rate) || rate < 0) {
+      errors.push(`ग्राहक '${b.name || "#" + (idx + 1)}' चा व्याज दर अवैध किंवा निगेटिव्ह आहे.`);
+      return;
+    }
+
+    const sanitized = {
+      ...b,
+      name: String(b.name || "").trim() || `ग्राहक #${idx + 1}`,
+      principal: prin,
+      rate
+    };
+    if (!String(b.name || "").trim()) warnings.push(`नोंद #${idx + 1} मध्ये नाव नसल्याने तात्पुरते नाव दिले.`);
+
+    // जुन्या बॅकअपमधील नोंदी नवीन Schema v2 शी सुसंगत करा
+    const migPatch = buildBorrowerMigrationPatch({ ...sanitized, id: sanitized.id || `tmp_${idx}` });
+    const merged = { ...sanitized, ...migPatch, schemaVersion: CURRENT_SCHEMA_VERSION };
+    assertSafeFirestorePayload(merged);
+    cleanBorrowers.push(merged);
+  });
+
+  const cleanUdhaari = [];
+  rawUdhaari.forEach((u, idx) => {
+    if (!u || typeof u !== "object" || Array.isArray(u)) {
+      errors.push(`उधारी नोंद #${idx + 1} खराब आहे.`);
+      return;
+    }
+    const amt = Number(u.amount ?? 0);
+    const paid = Number(u.paidAmount ?? 0);
+    if (!Number.isFinite(amt) || amt < 0 || !Number.isFinite(paid) || paid < 0) {
+      errors.push(`उधारी '${u.name || "#" + (idx + 1)}' ची रक्कम अवैध किंवा निगेटिव्ह आहे.`);
+      return;
+    }
+    const sanitizedU = {
+      ...u,
+      name: String(u.name || "").trim() || `व्यक्ती #${idx + 1}`,
+      amount: amt,
+      paidAmount: paid
+    };
+    assertSafeFirestorePayload(sanitizedU);
+    cleanUdhaari.push(sanitizedU);
+  });
+
+  return {
+    valid: errors.length === 0,
+    errors,
+    warnings,
+    cleanBorrowers,
+    cleanUdhaari
+  };
+}
+
+// =========================================================================
+// ३. Quota-Safe Local Snapshots (Firestore 1MB व localStorage 5MB संरक्षण)
 // =========================================================================
 export function buildQuotaSafeBorrowers(borrowers) {
   return (Array.isArray(borrowers) ? borrowers : []).map((b) => {
@@ -128,10 +249,14 @@ export function saveLocalSafetySnapshot(borrowers, udhaari, reason = "manual") {
   const lightBorrowers = buildQuotaSafeBorrowers(borrowers);
   const udList = Array.isArray(udhaari) ? udhaari : [];
   const now = Date.now();
+  const checksum = computeQuickChecksum(JSON.stringify({ borrowers: lightBorrowers, udhaari: udList }));
+
   const snap = {
     id: `snap_${now}`,
     ts: now,
     reason,
+    checksum,
+    verified: true,
     count: lightBorrowers.length,
     udhaariCount: udList.length,
     borrowers: lightBorrowers,
@@ -148,7 +273,7 @@ export function saveLocalSafetySnapshot(borrowers, udhaari, reason = "manual") {
 }
 
 // =========================================================================
-// ३. Live Cloud + Local Backup, Download व Safe Batch Restore (२५ नोंदी बॅच)
+// ४. Live Cloud + Local Backup, Smart Daily Auto-Backup व Safe Batch Restore
 // =========================================================================
 export async function performLiveBackup(uid, { reason = "manual", userEmail = "" } = {}) {
   const { borrowers, udhaari } = getState();
@@ -159,7 +284,7 @@ export async function performLiveBackup(uid, { reason = "manual", userEmail = ""
   const now = Date.now();
   const isoDate = getIstTodayIso();
   const lightBorrowers = buildQuotaSafeBorrowers(borrowers);
-  saveLocalSafetySnapshot(lightBorrowers, udhaari, reason);
+  const snap = saveLocalSafetySnapshot(lightBorrowers, udhaari, reason);
 
   let cloudOk = false;
   if (uid && navigator.onLine) {
@@ -167,7 +292,10 @@ export async function performLiveBackup(uid, { reason = "manual", userEmail = ""
       const payload = {
         updatedAt: new Date(now).toISOString(),
         ts: now,
+        date: isoDate,
         reason,
+        checksum: snap.checksum,
+        schemaVersion: CURRENT_SCHEMA_VERSION,
         count: lightBorrowers.length,
         udhaariCount: udhaari.length,
         borrowers: lightBorrowers,
@@ -178,8 +306,8 @@ export async function performLiveBackup(uid, { reason = "manual", userEmail = ""
         await paths.latestProBackup.set(payload);
       } else {
         await paths.latestProBackup.set({
-          updatedAt: payload.updatedAt, ts: now, reason: "summary_large_db",
-          count: lightBorrowers.length, udhaariCount: udhaari.length
+          updatedAt: payload.updatedAt, ts: now, date: isoDate, reason: "summary_large_db",
+          checksum: snap.checksum, count: lightBorrowers.length, udhaariCount: udhaari.length
         }, { merge: true });
       }
       cloudOk = true;
@@ -189,13 +317,44 @@ export async function performLiveBackup(uid, { reason = "manual", userEmail = ""
     }
   }
 
-  const meta = { ts: now, date: isoDate, count: borrowers.length, udhaariCount: udhaari.length, cloudOk, reason };
+  const meta = {
+    ts: now,
+    date: isoDate,
+    count: borrowers.length,
+    udhaariCount: udhaari.length,
+    cloudOk,
+    reason,
+    checksum: snap.checksum,
+    verified: true
+  };
   try {
     localStorage.setItem(LAST_META_KEY, JSON.stringify(meta));
     localStorage.setItem("vyaj_last_backup_date", isoDate);
+    localStorage.setItem(LAST_AUTO_DATE_KEY, isoDate);
   } catch (_) {}
 
   return { ok: true, cloudOk, meta };
+}
+
+// Smart Daily Auto-Backup: दिवसातून (IST) पहिल्यांदा अ‍ॅप उघडल्यावर आपोआप बॅकअप घ्या
+export async function maybeRunDailyAutoBackup(uid, userEmail = "") {
+  if (!uid) return { ran: false };
+  const todayIso = getIstTodayIso();
+  if (dailyAutoBackupTriedDate === todayIso) return { ran: false };
+
+  const lastMeta = getLastBackupMeta();
+  const lastAutoDate = localStorage.getItem(LAST_AUTO_DATE_KEY) || "";
+  if (lastAutoDate === todayIso || lastMeta?.date === todayIso) {
+    dailyAutoBackupTriedDate = todayIso;
+    return { ran: false };
+  }
+
+  const { borrowers, udhaari } = getState();
+  if (!borrowers.length && !udhaari.length) return { ran: false };
+
+  dailyAutoBackupTriedDate = todayIso;
+  const res = await performLiveBackup(uid, { reason: "daily_auto", userEmail });
+  return { ran: Boolean(res.ok), ...res };
 }
 
 export async function exportEncryptedBackupFile(passkey) {
@@ -203,6 +362,7 @@ export async function exportEncryptedBackupFile(passkey) {
   const payload = {
     exportedAt: new Date().toISOString(),
     app: "VyajInfinityX",
+    schemaVersion: CURRENT_SCHEMA_VERSION,
     borrowers,
     udhaari,
     cashbook,
@@ -221,7 +381,12 @@ export async function exportEncryptedBackupFile(passkey) {
 
 export async function saveEmergencyLocalVault(passkey) {
   const { borrowers, udhaari } = getState();
-  const res = await encryptBackupPayload({ savedAt: new Date().toISOString(), borrowers: buildQuotaSafeBorrowers(borrowers), udhaari }, passkey);
+  const res = await encryptBackupPayload({
+    savedAt: new Date().toISOString(),
+    schemaVersion: CURRENT_SCHEMA_VERSION,
+    borrowers: buildQuotaSafeBorrowers(borrowers),
+    udhaari
+  }, passkey);
   localStorage.setItem(LOCAL_VAULT_KEY, res.jsonString);
   return { sha256: res.sha256 };
 }
@@ -235,6 +400,7 @@ async function batchWriteCollection(colRef, items) {
       const copy = { ...item };
       const docId = copy.id || colRef.doc().id;
       delete copy.id;
+      assertSafeFirestorePayload(copy);
       batch.set(colRef.doc(docId), copy, { merge: true });
       count += 1;
     });
@@ -245,22 +411,25 @@ async function batchWriteCollection(colRef, items) {
 
 export async function restoreFromPayload(uid, parsedData, userEmail = "") {
   if (!uid) throw new Error("रिस्टोर करण्यासाठी लॉगिन आवश्यक आहे.");
-  const borrowers = Array.isArray(parsedData?.borrowers) ? parsedData.borrowers : [];
-  const udhaari = Array.isArray(parsedData?.udhaari) ? parsedData.udhaari : [];
-  if (!borrowers.length && !udhaari.length) {
-    throw new Error("बॅकअपमध्ये रिस्टोर करण्यासाठी कोणताही डेटा नाही.");
+
+  // पायरी १: Corrupted Data Detection व Integrity तपासणी
+  const check = verifyBackupPayload(parsedData);
+  if (!check.valid) {
+    throw new Error(`बॅकअप तपासणी अयशस्वी: ${check.errors[0]}`);
   }
 
-  // रिस्टोरपूर्वी सध्याच्या डेटाचा सेफ्टी Snapshot जपून ठेवा (Rollback साठी)
+  // पायरी २: रिस्टोरपूर्वी सध्याच्या डेटाचा सेफ्टी Snapshot जपून ठेवा (Rollback साठी)
   const current = getState();
-  saveLocalSafetySnapshot(current.borrowers, current.udhaari, "pre_restore_safety");
+  if (current.borrowers.length || current.udhaari.length) {
+    saveLocalSafetySnapshot(current.borrowers, current.udhaari, "pre_restore_safety");
+  }
 
   const paths = getUserPaths(uid);
-  const restoredBorrowers = borrowers.length ? await batchWriteCollection(paths.borrowers, borrowers) : 0;
-  const restoredUdhaari = udhaari.length ? await batchWriteCollection(paths.udhaari, udhaari) : 0;
+  const restoredBorrowers = check.cleanBorrowers.length ? await batchWriteCollection(paths.borrowers, check.cleanBorrowers) : 0;
+  const restoredUdhaari = check.cleanUdhaari.length ? await batchWriteCollection(paths.udhaari, check.cleanUdhaari) : 0;
 
-  await appendAuditLog(uid, "BACKUP_RESTORED", `${restoredBorrowers} खाती + ${restoredUdhaari} उधारी रिस्टोर`, userEmail);
-  return { restoredBorrowers, restoredUdhaari };
+  await appendAuditLog(uid, "BACKUP_RESTORED", `${restoredBorrowers} खाती + ${restoredUdhaari} उधारी Verified रिस्टोर`, userEmail);
+  return { restoredBorrowers, restoredUdhaari, warnings: check.warnings };
 }
 
 export async function restoreFromEncryptedText(uid, jsonText, passkey, userEmail = "") {
