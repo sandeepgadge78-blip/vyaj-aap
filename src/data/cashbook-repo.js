@@ -1,15 +1,29 @@
-// व्याज Infinity X - कॅशबुक, बिझनेस प्रोफाईल व सेटिंग्ज क्लाउड सिंक Repository (src/data/cashbook-repo.js)
+// व्याज Infinity X - कॅशबुक, बिझनेस प्रोफाईल व सेटिंग्ज क्लाउड सिंक व रिस्टोर Repository (src/data/cashbook-repo.js)
 
 import { getUserPaths } from "../core/firebase.js";
 import { getState, setState } from "../core/store.js";
 import { getIstTodayIso } from "../core/ledger-v16.js";
 
 const CASHBOOK_KEY = "vyaj_aap_cashbook_v1";
+const CASHBOOK_TS_KEY = "vyaj_aap_cashbook_updated_at_v1";
 const SETTINGS_KEY = "vyaj_aap_settings_v1";
 const PROFILE_KEY = "hishob_biz_profile";
 
+function getLocalCashbookUpdatedAt() {
+  return Number(localStorage.getItem(CASHBOOK_TS_KEY) || 0);
+}
+
+function saveLocalCashbook(entries, updatedAt = Date.now()) {
+  const safe = Array.isArray(entries) ? entries : [];
+  try {
+    localStorage.setItem(CASHBOOK_KEY, JSON.stringify(safe));
+    localStorage.setItem(CASHBOOK_TS_KEY, String(updatedAt));
+  } catch (_) {}
+  setState({ cashbook: safe });
+}
+
 // =========================================================================
-// १. युजर प्रोफाईल, सेटिंग्ज आणि कॅशबुक क्लाउडमधून आणणे
+// १. युजर प्रोफाईल, सेटिंग्ज आणि कॅशबुक क्लाउडमधून आणणे (Timestamp आधारित अचूक Sync)
 // =========================================================================
 export async function pullUserMetaAndCashbook(uid) {
   if (!uid) return;
@@ -54,19 +68,26 @@ export async function pullUserMetaAndCashbook(uid) {
     console.warn("Settings Pull Warning:", err?.message);
   }
 
-  // क) रोजचा कॅशबुक (meta/cashbook)
+  // क) रोजचा कॅशबुक (updatedAt प्रमाणे ताजा डेटा निवडा — Delete व Restore अचूक राहावेत म्हणून)
   try {
     const cbSnap = await paths.cashbook.get();
     const localEntries = loadLocalCashbook();
+    const localTs = getLocalCashbookUpdatedAt();
+
     if (cbSnap.exists && Array.isArray(cbSnap.data()?.entries)) {
-      const cloudEntries = cbSnap.data().entries;
-      const finalEntries = cloudEntries.length >= localEntries.length ? cloudEntries : localEntries;
-      localStorage.setItem(CASHBOOK_KEY, JSON.stringify(finalEntries));
-      setState({ cashbook: finalEntries });
+      const cloudData = cbSnap.data();
+      const cloudEntries = cloudData.entries;
+      const cloudTs = Number(cloudData.updatedAt || 0);
+
+      if (cloudTs >= localTs || localTs === 0) {
+        saveLocalCashbook(cloudEntries, cloudTs || Date.now());
+      } else {
+        setState({ cashbook: localEntries });
+      }
     } else {
       setState({ cashbook: localEntries });
     }
-  } catch (err) {
+  } catch (_) {
     setState({ cashbook: loadLocalCashbook() });
   }
 }
@@ -89,38 +110,38 @@ export async function addCashbookEntry(uid, { date, type, amount, mode, note }) 
   if (!Number.isFinite(amt) || amt <= 0) throw new Error("कृपया योग्य रक्कम (₹) टाका.");
   if (!cleanNote) throw new Error("कृपया तपशील किंवा कारण लिहा.");
 
+  const now = Date.now();
   const dt = date || getIstTodayIso();
   const entry = {
-    id: `cb_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+    id: `cb_${now}_${Math.floor(Math.random() * 1000)}`,
     date: dt,
     ym: dt.slice(0, 7),
     type: type === "out" ? "out" : "in",
     amount: amt,
     mode: mode || "Cash",
     note: cleanNote,
-    createdAt: Date.now()
+    createdAt: now
   };
 
   const next = [entry, ...(getState().cashbook || [])];
-  localStorage.setItem(CASHBOOK_KEY, JSON.stringify(next));
-  setState({ cashbook: next });
+  saveLocalCashbook(next, now);
 
   if (uid && navigator.onLine) {
     try {
-      await getUserPaths(uid).cashbook.set({ entries: next, updatedAt: Date.now() }, { merge: true });
+      await getUserPaths(uid).cashbook.set({ entries: next, updatedAt: now });
     } catch (_) {}
   }
   return entry;
 }
 
 export async function deleteCashbookEntry(uid, entryId) {
+  const now = Date.now();
   const next = (getState().cashbook || []).filter((e) => e.id !== entryId);
-  localStorage.setItem(CASHBOOK_KEY, JSON.stringify(next));
-  setState({ cashbook: next });
+  saveLocalCashbook(next, now);
 
   if (uid && navigator.onLine) {
     try {
-      await getUserPaths(uid).cashbook.set({ entries: next, updatedAt: Date.now() }, { merge: true });
+      await getUserPaths(uid).cashbook.set({ entries: next, updatedAt: now });
     } catch (_) {}
   }
 }
@@ -160,4 +181,43 @@ export async function saveAppSettings(uid, { autoLockMs, defaultRate }) {
   if (uid && navigator.onLine) {
     await getUserPaths(uid).appSettings.set(next, { merge: true });
   }
+}
+
+// =========================================================================
+// ४. बॅकअप Restore साठी Cashbook, Business Profile व Settings पूर्ण परत आणणे
+// =========================================================================
+export async function restoreCashbookAndProfile(uid, { cashbook = null, profile = null, settings = null } = {}) {
+  const now = Date.now();
+  let restoredCashbook = 0;
+  let restoredProfile = false;
+
+  if (Array.isArray(cashbook)) {
+    saveLocalCashbook(cashbook, now);
+    restoredCashbook = cashbook.length;
+    if (uid && navigator.onLine) {
+      await getUserPaths(uid).cashbook.set({ entries: cashbook, updatedAt: now });
+    }
+  }
+
+  if (profile && typeof profile === "object" && !Array.isArray(profile)) {
+    const cleanProfile = {
+      bizName: String(profile.bizName || ""),
+      ownerName: String(profile.ownerName || ""),
+      mobile: String(profile.mobile || ""),
+      upiId: String(profile.upiId || ""),
+      selfWaNumber: String(profile.selfWaNumber || ""),
+      webhookUrl: String(profile.webhookUrl || "")
+    };
+    await saveBusinessProfile(uid, cleanProfile);
+    restoredProfile = true;
+  }
+
+  if (settings && typeof settings === "object" && !Array.isArray(settings)) {
+    await saveAppSettings(uid, {
+      autoLockMs: Number(settings.autoLockMs) || 300000,
+      defaultRate: settings.defaultRate !== undefined ? Number(settings.defaultRate) : 2
+    });
+  }
+
+  return { restoredCashbook, restoredProfile };
 }
