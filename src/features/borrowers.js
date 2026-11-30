@@ -1,16 +1,16 @@
-// व्याज Infinity X - 4-Tab Fintech ग्राहक कार्ड, BigInt पेमेंट, V16 बँकिंग कंट्रोल्स, Customer Risk बॅज, Passbook, मागील बाकी Modal, स्मार्ट वायदा Modal व Add/Edit (src/features/borrowers.js)
+// व्याज Infinity X - 4-Tab Fintech ग्राहक कार्ड, BigInt पेमेंट, V16 बँकिंग कंट्रोल्स, Customer Risk बॅज, Safe Past-Due Ops, Passbook Reversal View व स्मार्ट वायदा Modal (src/features/borrowers.js)
 
 import { getState, updateFilters, getUnifiedMonthReport } from "../core/store.js";
 import { isFeatureEnabled } from "../core/feature-flags.js";
-import { getUserPaths, FieldValue } from "../core/firebase.js";
+import { getUserPaths } from "../core/firebase.js";
 import {
   formatRupeesInr, formatPaiseInr, fmtYmMr, fmtYmShortMr, getIstTodayIso, getIstCurrentYm,
   getIstParts, parseStrictDate, nextYm, prevYm, MONTHS_MR, evaluateCompound, toPaise, paiseToRupees, computeBorrowerLedger
 } from "../core/ledger-v16.js";
 import {
   addBorrower, updateBorrower, softDeleteBorrower, closeAccount, reopenAccount,
-  collectMonthlyPayment, resetMonthPayment, addExtraPrincipal, reducePrincipal,
-  saveHistoricalTerms, toggleOptInCompound, runOptInCompound,
+  collectMonthlyPayment, resetMonthPayment, payPastDueAmount, saveManualPastDue, deleteManualPastDue,
+  addExtraPrincipal, reducePrincipal, saveHistoricalTerms, toggleOptInCompound, runOptInCompound,
   creditAdvanceWallet, applyAdvanceWalletToMonth, saveUnifiedPromises
 } from "../data/borrowers-repo.js";
 import { computeCustomerRisk } from "./analytics-pro.js";
@@ -347,7 +347,7 @@ function buildExpandedTabsHtml(b, ledger, activeYm, tab, promises, hide, risk = 
           </select>
           <button type="button" class="success sm" data-act="collect-pay" data-id="${esc(b.id)}">जमा करा</button>
           ${(ledger.paidThisMonth > 0 || ledger.extraOutList.length > 0)
-            ? `<button type="button" class="danger sm" data-act="reset-pay" data-id="${esc(b.id)}" title="Reset & Auto-Reverse">↺</button>`
+            ? `<button type="button" class="danger sm" data-act="reset-pay" data-id="${esc(b.id)}" title="Reset, Passbook Reversal व Wallet Sync">↺</button>`
             : ""}
         </div>
         ${extraOutLines.length ? `<div class="meta-box" style="margin-top:7px; font-size:0.74rem; border-color:rgba(125,211,252,0.4);">${extraOutLines.join("<br/>")}</div>` : ""}
@@ -583,9 +583,14 @@ function bindListEvents(listEl, rows, activeYm) {
           return;
         }
         if (act === "reset-pay") {
-          if (!confirm(`${fmtYmMr(activeYm)} ची जमा नोंद Reset व Auto-Reverse करायची का?`)) return;
-          await resetMonthPayment(uid, b, activeYm, email);
-          showToast("↺ जमा नोंद Reset झाली.", "ok");
+          if (!confirm(`${fmtYmMr(activeYm)} ची जमा नोंद Reset, Passbook Reversal व Wallet Sync करायची का?`)) return;
+          const info = await resetMonthPayment(uid, b, activeYm, email);
+          showToast(
+            info?.walletAdjusted
+              ? "↺ जमा नोंद Reset झाली (Passbook व वॉलेट दोन्ही अपडेट झाले)."
+              : "↺ जमा नोंद Reset व Passbook Reversal पूर्ण झाले.",
+            "ok"
+          );
           return;
         }
         if (act === "add-manual-due") {
@@ -593,15 +598,19 @@ function bindListEvents(listEl, rows, activeYm) {
           return;
         }
         if (act === "pay-past") {
+          if (busyPayIds.has(b.id)) return;
           const amt = Number(prompt(`मागील बाकी (₹${ledger.pastDue}) मधून किती रक्कम जमा झाली?`, String(ledger.pastDue)) || 0);
           if (amt <= 0) return;
-          const prevCash = Number(b.customCashPaid?.[activeYm] || 0);
-          await getUserPaths(uid).borrowerDoc(b.id).update({
-            [`customCashPaid.${activeYm}`]: prevCash + amt,
-            paymentHistory: FieldValue.arrayUnion({ date: new Date().toISOString(), ym: activeYm, type: "PAST_DUE_PAID", amount: amt, note: `${activeYm} मागील बाकी जमा` }),
-            updatedAt: new Date().toISOString()
-          });
-          showToast(`✅ मागील बाकीतून ₹${amt} वजा झाले.`, "ok");
+          busyPayIds.add(b.id);
+          actBtn.disabled = true;
+          try {
+            const mode = document.getElementById(`payMode_${b.id}`)?.value || "Cash";
+            const res = await payPastDueAmount(uid, b, { ym: activeYm, amount: amt, mode, userEmail: email });
+            if (res.status === "duplicate") showToast("⚠️ दुहेरी पेमेंट रोखले गेले.", "err");
+            else showToast(`✅ मागील बाकीतून ₹${res.amtRupees.toLocaleString("en-IN")} सुरक्षित वजा झाले.`, "ok");
+          } finally {
+            setTimeout(() => busyPayIds.delete(b.id), 1200);
+          }
           return;
         }
         if (act === "add-prin") {
@@ -627,11 +636,19 @@ function bindListEvents(listEl, rows, activeYm) {
           return;
         }
         if (act === "wallet-apply") {
+          if (busyPayIds.has(b.id)) return;
           const sug = ledger.totalPayable > 0 ? Math.min(ledger.walletBalance, ledger.totalPayable) : ledger.walletBalance;
           const amt = Number(prompt(`वॉलेट शिल्लक ₹${ledger.walletBalance} मधून व्याजात किती लागू करायचे?`, String(sug)) || 0);
           if (amt <= 0) return;
-          await applyAdvanceWalletToMonth(uid, b, amt, activeYm, email);
-          showToast(`⚡ वॉलेटमधून ₹${amt} व्याजात लागू केले!`, "ok");
+          busyPayIds.add(b.id);
+          actBtn.disabled = true;
+          try {
+            const res = await applyAdvanceWalletToMonth(uid, b, amt, activeYm, email);
+            if (res?.status === "duplicate") showToast("⚠️ दुहेरी वॉलेट व्यवहार रोखला गेला.", "err");
+            else showToast(`⚡ वॉलेटमधून ₹${amt.toLocaleString("en-IN")} एकाच सुरक्षित व्यवहारात लागू केले!`, "ok");
+          } finally {
+            setTimeout(() => busyPayIds.delete(b.id), 1200);
+          }
           return;
         }
         if (act === "comp-toggle") {
@@ -678,7 +695,6 @@ function bindListEvents(listEl, rows, activeYm) {
           return;
         }
         if (act === "prom-add") {
-          // नवीन कॅलेंडर Date Picker वायदा पॉपअप उघडा
           openPromiseModal(b, ledger, null);
           return;
         }
@@ -1023,7 +1039,7 @@ function openPromiseModal(b, ledger, initialEditId = null) {
 }
 
 // =========================================================================
-// ४. मागील बाकी महिने Modal (वर्ष + महिना निवड आणि तपशील Edit/Delete)
+// ४. मागील बाकी महिने Modal (Atomic + Conflict Guard + Audit Log सहित)
 // =========================================================================
 function openManualPastDueModal(b, ledger, activeYm) {
   const defaultYm = prevYm(activeYm || getIstCurrentYm());
@@ -1033,6 +1049,7 @@ function openManualPastDueModal(b, ledger, activeYm) {
 
   // स्थानिक कॉपी जेणेकरून सेव्ह/डिलीट होताच पॉपअपमधील यादी लगेच अपडेट होईल
   const localDues = { ...(b.customPastDues || {}) };
+  const getLiveBorrower = () => (getState().borrowers || []).find((x) => x && x.id === b.id) || b;
 
   const renderInner = () => {
     const st = getState();
@@ -1144,20 +1161,13 @@ function openManualPastDueModal(b, ledger, activeYm) {
           const uid = curSt.user?.uid;
           if (!uid) return;
           const amtNum = Number(card.querySelector("#mpdAmtInp")?.value || 0);
-          if (!Number.isFinite(amtNum) || amtNum <= 0) {
-            showToast("कृपया शून्यापेक्षा जास्त बाकी रक्कम (₹) टाका.", "err");
-            return;
-          }
           try {
-            await getUserPaths(uid).borrowerDoc(b.id).update({
-              [`customPastDues.${selYm}`]: amtNum,
-              updatedAt: new Date().toISOString()
-            });
-            localDues[selYm] = amtNum;
-            showToast(`✅ ${fmtYmMr(selYm)} ची बाकी ₹${amtNum.toLocaleString("en-IN")} सेव्ह झाली!`, "ok");
+            const savedAmt = await saveManualPastDue(uid, getLiveBorrower(), selYm, amtNum, curSt.user.email);
+            localDues[selYm] = savedAmt;
+            showToast(`✅ ${fmtYmMr(selYm)} ची बाकी ₹${savedAmt.toLocaleString("en-IN")} सुरक्षित सेव्ह झाली!`, "ok");
             renderInner();
           } catch (err) {
-            showToast("❌ सेव्ह एरर: " + (err?.message || "अज्ञात एरर"), "err");
+            showToast("❌ " + (err?.message || "सेव्ह एरर"), "err");
           }
         });
 
@@ -1181,15 +1191,12 @@ function openManualPastDueModal(b, ledger, activeYm) {
             if (!ymKey || !uid) return;
             if (!confirm(`${fmtYmMr(ymKey)} ची मॅन्युअल बाकी नोंद काढून टाकायची का?`)) return;
             try {
-              await getUserPaths(uid).borrowerDoc(b.id).update({
-                [`customPastDues.${ymKey}`]: FieldValue.delete(),
-                updatedAt: new Date().toISOString()
-              });
+              await deleteManualPastDue(uid, getLiveBorrower(), ymKey, curSt.user.email);
               delete localDues[ymKey];
               showToast(`🗑️ ${fmtYmMr(ymKey)} ची बाकी नोंद काढली.`, "ok");
               renderInner();
             } catch (err) {
-              showToast("❌ डिलीट एरर: " + (err?.message || "अज्ञात एरर"), "err");
+              showToast("❌ " + (err?.message || "डिलीट एरर"), "err");
             }
           });
         });
@@ -1349,7 +1356,7 @@ function pbToIstIso(val) {
   return "";
 }
 
-// Passbook साठी सर्व नोंदी, Auto-Fix सुरुवातीचे मुद्दल आणि BigInt बेरीज तयार करा (Read-Only)
+// Passbook साठी सर्व नोंदी, Auto-Fix सुरुवातीचे मुद्दल आणि BigInt बेरीज तयार करा (Read-Only + Reversal सपोर्ट)
 function buildPassbookData(b, activeYm) {
   const ledger = computeBorrowerLedger(b, activeYm);
   const events = [];
@@ -1404,9 +1411,28 @@ function buildPassbookData(b, activeYm) {
     });
   });
 
-  // ३. व्याज जमा नोंदी गोळा करा (पेमेंट माध्यम व महिन्यासह)
+  // ३. व्याज जमा व Reset Reversal नोंदी गोळा करा (रद्द झालेल्या नोंदी बेरजेत मोजू नका)
   (Array.isArray(b.paymentHistory) ? b.paymentHistory : []).forEach((x) => {
-    if (!x) return;
+    if (!x || x.isReversed) return;
+
+    if (x.type === "PAYMENT_REVERSAL") {
+      const revP = toPaise(x.reversedAmount || 0);
+      const ymLbl = x.ym ? fmtYmShortMr(x.ym) : "";
+      events.push({
+        category: "interest",
+        orderRank: 1,
+        date: pbToIstIso(x.date) || "",
+        sortTs: String(x.date || ""),
+        title: "पेमेंट Reset (रद्द)",
+        tag: `↺ रद्द: ${revP > 0n ? formatPaiseInr(revP) : "₹0"}${ymLbl ? ` • ${ymLbl}` : ""}`,
+        subNote: x.note || "",
+        isNonCash: true,
+        pDeltaP: 0n,
+        iColP: 0n
+      });
+      return;
+    }
+
     const amtP = toPaise(x.amount || 0);
     if (amtP <= 0n) return;
     const modeStr = String(x.mode || "Cash").trim();
