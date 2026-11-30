@@ -1,5 +1,5 @@
-// व्याज Infinity X - Modular Service Worker (v2.0 • One-Click Update + Offline First)
-const CACHE_NAME = "vyaj-infinity-cache-v2-0";
+// व्याज Infinity X - Modular Service Worker (v2.1 • One-Click Update + पूर्ण Offline-First)
+const CACHE_NAME = "vyaj-infinity-cache-v2-1";
 const CORE_ASSETS = [
   "./",
   "./index.html",
@@ -12,15 +12,18 @@ const CORE_ASSETS = [
   "./src/core/feature-flags.js",
   "./src/core/ledger-v16.js",
   "./src/core/store.js",
+  "./src/core/financial-validator.js",
   "./src/data/offline-queue.js",
   "./src/data/borrowers-repo.js",
   "./src/data/udhaari-repo.js",
   "./src/data/cashbook-repo.js",
   "./src/data/backup-vault.js",
+  "./src/data/migration-engine.js",
   "./src/guardian/error-detector.js",
   "./src/guardian/time-machine.js",
   "./src/guardian/version-compare.js",
   "./src/guardian/self-tests.js",
+  "./src/guardian/error-monitor.js",
   "./src/ui/dom-utils.js",
   "./src/features/dashboard.js",
   "./src/features/borrowers.js",
@@ -28,16 +31,21 @@ const CORE_ASSETS = [
   "./src/features/month-activity.js",
   "./src/features/pdf-reports.js",
   "./src/features/tools-suite.js",
+  "./src/features/analytics-pro.js",
   "./src/features/security-pin.js",
   "./src/features/reminders-fcm.js"
 ];
 
+// प्रत्येक महत्त्वाची फाईल सुरक्षितपणे कॅश करा (एक फाईल अडकली तरी बाकी सर्व सेव्ह होतील)
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(CORE_ASSETS).catch(() => {}))
+    caches.open(CACHE_NAME).then((cache) =>
+      Promise.allSettled(CORE_ASSETS.map((url) => cache.add(url).catch(() => {})))
+    )
   );
 });
 
+// जुन्या व्हर्जनचा कॅश आपोआप साफ करा
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches.keys()
@@ -53,6 +61,7 @@ self.addEventListener("message", (event) => {
   }
 });
 
+// Network-First + Offline Cache Fallback (Query String असल्यासही अचूक मॅच)
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
   const url = new URL(event.request.url);
@@ -67,7 +76,9 @@ self.addEventListener("fetch", (event) => {
         }
         return netRes;
       })
-      .catch(() => caches.match(event.request))
+      .catch(() =>
+        caches.match(event.request).then((cached) => cached || caches.match(event.request, { ignoreSearch: true }))
+      )
   );
 });
 
