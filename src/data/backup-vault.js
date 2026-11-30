@@ -1,4 +1,4 @@
-// व्याज Infinity X - PBKDF2 + AES-256-GCM + SHA-256 Encrypted Backup Vault, Daily Auto-Backup व Corrupted Data Verification (src/data/backup-vault.js)
+// व्याज Infinity X - PBKDF2 + AES-256-GCM + SHA-256 Encrypted Backup Vault, Chunked Cloud Backup, Full Cashbook/Profile Restore व True Rollback (src/data/backup-vault.js)
 
 import { db, getUserPaths } from "../core/firebase.js";
 import { getState, getUnifiedMonthReport } from "../core/store.js";
@@ -6,16 +6,21 @@ import { getIstTodayIso, getIstCurrentYm } from "../core/ledger-v16.js";
 import { assertSafeFirestorePayload } from "../core/financial-validator.js";
 import { buildBorrowerMigrationPatch, CURRENT_SCHEMA_VERSION } from "./migration-engine.js";
 import { appendAuditLog } from "./borrowers-repo.js";
+import { restoreCashbookAndProfile } from "./cashbook-repo.js";
 
 const SNAPSHOTS_KEY = "vyaj_aap_auto_snapshot_backups_v2";
 const LAST_META_KEY = "vyaj_aap_settings_live_backup_meta_v2";
 const LAST_AUTO_DATE_KEY = "vyaj_last_daily_auto_backup_date_v1";
 const LOCAL_VAULT_KEY = "hishob_emergency_vault";
 
+// Firestore 1 MiB मर्यादेसाठी सुरक्षित UTF-8 बाइट सीमा (मराठी मजकूर ३ बाइट्स/अक्षर घेतो)
+const SINGLE_DOC_MAX_BYTES = 700000;
+const CHUNK_CHAR_LIMIT = 140000; // कमाल ~420 KB प्रति तुकडा (१००% सुरक्षित)
+
 let dailyAutoBackupTriedDate = "";
 
 // =========================================================================
-// १. Base64, SHA-256, Fast Snapshot Checksum व PBKDF2 + AES-256-GCM Helpers
+// १. Base64, UTF-8 Byte Size, SHA-256, Checksum व PBKDF2 + AES-256-GCM Helpers
 // =========================================================================
 function uint8ToBase64(bytes) {
   let bin = "";
@@ -30,6 +35,10 @@ function base64ToUint8(str) {
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return out;
+}
+
+function getUtf8ByteLength(str) {
+  return new TextEncoder().encode(String(str || "")).length;
 }
 
 // Local Snapshot साठी जलद सिंक्रोनस Integrity Checksum (FNV-1a)
@@ -119,20 +128,29 @@ export async function decryptBackupPayload(jsonText, passkey) {
 }
 
 // =========================================================================
-// २. Corrupted Data Detection व Backup Integrity Verification Engine
+// २. Corrupted Data Detection व Backup Integrity Verification Engine (Cashbook + Profile सहित)
 // =========================================================================
 export function verifyBackupPayload(parsedData) {
   const errors = [];
   const warnings = [];
 
   if (!parsedData || typeof parsedData !== "object" || Array.isArray(parsedData)) {
-    return { valid: false, errors: ["बॅकअप डेटाचे स्ट्रक्चर अवैध आहे."], warnings, cleanBorrowers: [], cleanUdhaari: [] };
+    return {
+      valid: false,
+      errors: ["बॅकअप डेटाचे स्ट्रक्चर अवैध आहे."],
+      warnings,
+      cleanBorrowers: [],
+      cleanUdhaari: [],
+      cleanCashbook: null,
+      cleanProfile: null,
+      cleanSettings: null
+    };
   }
 
-  // Local Snapshot असल्यास Checksum पडताळा
+  // Local Snapshot असल्यास Checksum पडताळा (जुने आणि नवीन दोन्ही फॉरमॅट स्वीकारले जातील)
   if (parsedData.checksum && Array.isArray(parsedData.borrowers) && Array.isArray(parsedData.udhaari)) {
-    const rawStr = JSON.stringify({ borrowers: parsedData.borrowers, udhaari: parsedData.udhaari });
-    const actual = computeQuickChecksum(rawStr);
+    const baseStr = JSON.stringify({ borrowers: parsedData.borrowers, udhaari: parsedData.udhaari });
+    const actual = computeQuickChecksum(baseStr);
     if (actual !== parsedData.checksum) {
       errors.push("Snapshot ची Checksum तपासणी अयशस्वी झाली (डेटा खराब असू शकतो).");
     }
@@ -140,15 +158,36 @@ export function verifyBackupPayload(parsedData) {
 
   const rawBorrowers = parsedData.borrowers === undefined ? [] : parsedData.borrowers;
   const rawUdhaari = parsedData.udhaari === undefined ? [] : parsedData.udhaari;
+  const hasCashbook = parsedData.cashbook !== undefined && parsedData.cashbook !== null;
 
   if (!Array.isArray(rawBorrowers)) errors.push("ग्राहक खात्यांची यादी (borrowers) खराब आहे.");
   if (!Array.isArray(rawUdhaari)) errors.push("उधारी यादी (udhaari) खराब आहे.");
+  if (hasCashbook && !Array.isArray(parsedData.cashbook)) errors.push("कॅशबुक यादी (cashbook) खराब आहे.");
+
   if (errors.length) {
-    return { valid: false, errors, warnings, cleanBorrowers: [], cleanUdhaari: [] };
+    return {
+      valid: false,
+      errors,
+      warnings,
+      cleanBorrowers: [],
+      cleanUdhaari: [],
+      cleanCashbook: null,
+      cleanProfile: null,
+      cleanSettings: null
+    };
   }
 
-  if (!rawBorrowers.length && !rawUdhaari.length) {
-    return { valid: false, errors: ["बॅकअपमध्ये रिस्टोर करण्यासाठी कोणताही डेटा नाही."], warnings, cleanBorrowers: [], cleanUdhaari: [] };
+  if (!rawBorrowers.length && !rawUdhaari.length && (!hasCashbook || !parsedData.cashbook.length)) {
+    return {
+      valid: false,
+      errors: ["बॅकअपमध्ये रिस्टोर करण्यासाठी कोणताही डेटा नाही."],
+      warnings,
+      cleanBorrowers: [],
+      cleanUdhaari: [],
+      cleanCashbook: null,
+      cleanProfile: null,
+      cleanSettings: null
+    };
   }
 
   const cleanBorrowers = [];
@@ -206,12 +245,64 @@ export function verifyBackupPayload(parsedData) {
     cleanUdhaari.push(sanitizedU);
   });
 
+  let cleanCashbook = null;
+  if (hasCashbook) {
+    cleanCashbook = [];
+    parsedData.cashbook.forEach((c, idx) => {
+      if (!c || typeof c !== "object" || Array.isArray(c)) {
+        errors.push(`कॅशबुक नोंद #${idx + 1} खराब आहे.`);
+        return;
+      }
+      const amt = Number(c.amount ?? 0);
+      if (!Number.isFinite(amt) || amt < 0) {
+        errors.push(`कॅशबुक नोंद #${idx + 1} ची रक्कम अवैध किंवा निगेटिव्ह आहे.`);
+        return;
+      }
+      const dt = String(c.date || getIstTodayIso());
+      const entry = {
+        id: String(c.id || `cb_res_${idx}_${Date.now()}`),
+        date: dt,
+        ym: String(c.ym || dt.slice(0, 7)),
+        type: c.type === "out" ? "out" : "in",
+        amount: amt,
+        mode: String(c.mode || "Cash"),
+        note: String(c.note || "").trim() || "नोंद",
+        createdAt: Number(c.createdAt || Date.now())
+      };
+      assertSafeFirestorePayload(entry);
+      cleanCashbook.push(entry);
+    });
+  }
+
+  let cleanProfile = null;
+  if (parsedData.profile && typeof parsedData.profile === "object" && !Array.isArray(parsedData.profile)) {
+    cleanProfile = {
+      bizName: String(parsedData.profile.bizName || ""),
+      ownerName: String(parsedData.profile.ownerName || ""),
+      mobile: String(parsedData.profile.mobile || ""),
+      upiId: String(parsedData.profile.upiId || ""),
+      selfWaNumber: String(parsedData.profile.selfWaNumber || ""),
+      webhookUrl: String(parsedData.profile.webhookUrl || "")
+    };
+  }
+
+  let cleanSettings = null;
+  if (parsedData.settings && typeof parsedData.settings === "object" && !Array.isArray(parsedData.settings)) {
+    cleanSettings = {
+      autoLockMs: Number(parsedData.settings.autoLockMs) || 300000,
+      defaultRate: Number.isFinite(Number(parsedData.settings.defaultRate)) ? Number(parsedData.settings.defaultRate) : 2
+    };
+  }
+
   return {
     valid: errors.length === 0,
     errors,
     warnings,
     cleanBorrowers,
-    cleanUdhaari
+    cleanUdhaari,
+    cleanCashbook,
+    cleanProfile,
+    cleanSettings
   };
 }
 
@@ -245,9 +336,11 @@ export function getLastBackupMeta() {
   }
 }
 
-export function saveLocalSafetySnapshot(borrowers, udhaari, reason = "manual") {
+export function saveLocalSafetySnapshot(borrowers, udhaari, reason = "manual", { cashbook = null, profile = null } = {}) {
   const lightBorrowers = buildQuotaSafeBorrowers(borrowers);
   const udList = Array.isArray(udhaari) ? udhaari : [];
+  const cbList = Array.isArray(cashbook) ? cashbook : (getState().cashbook || []);
+  const profObj = profile || getState().profile || null;
   const now = Date.now();
   const checksum = computeQuickChecksum(JSON.stringify({ borrowers: lightBorrowers, udhaari: udList }));
 
@@ -259,34 +352,48 @@ export function saveLocalSafetySnapshot(borrowers, udhaari, reason = "manual") {
     verified: true,
     count: lightBorrowers.length,
     udhaariCount: udList.length,
+    cashbookCount: cbList.length,
     borrowers: lightBorrowers,
-    udhaari: udList
+    udhaari: udList,
+    cashbook: cbList,
+    profile: profObj
   };
 
   const next = [snap, ...getLocalSnapshots()].slice(0, 3);
   try {
     localStorage.setItem(SNAPSHOTS_KEY, JSON.stringify(next));
   } catch (_) {
-    try { localStorage.setItem(SNAPSHOTS_KEY, JSON.stringify([snap])); } catch (__) {}
+    // localStorage जागा कमी पडल्यास फक्त सर्वात ताजा १ Snapshot सुरक्षित ठेवा
+    try {
+      localStorage.setItem(SNAPSHOTS_KEY, JSON.stringify([snap]));
+    } catch (__) {
+      // तरीही जागा कमी असल्यास कॅशबुक वगळून फक्त ग्राहक + उधारी ठेवा
+      const slimSnap = { ...snap };
+      delete slimSnap.cashbook;
+      try { localStorage.setItem(SNAPSHOTS_KEY, JSON.stringify([slimSnap])); } catch (___) {}
+    }
   }
   return snap;
 }
 
 // =========================================================================
-// ४. Live Cloud + Local Backup, Smart Daily Auto-Backup व Safe Batch Restore
+// ४. Live Cloud Backup (मोठ्या डेटासाठी ऑटोमॅटिक UTF-8 Chunking) व Cloud Load
 // =========================================================================
 export async function performLiveBackup(uid, { reason = "manual", userEmail = "" } = {}) {
-  const { borrowers, udhaari } = getState();
-  if (!borrowers.length && !udhaari.length) {
+  const { borrowers, udhaari, cashbook, profile, settings } = getState();
+  if (!borrowers.length && !udhaari.length && !cashbook.length) {
     return { ok: false, message: "बॅकअपसाठी डेटा उपलब्ध नाही." };
   }
 
   const now = Date.now();
   const isoDate = getIstTodayIso();
   const lightBorrowers = buildQuotaSafeBorrowers(borrowers);
-  const snap = saveLocalSafetySnapshot(lightBorrowers, udhaari, reason);
+  const snap = saveLocalSafetySnapshot(lightBorrowers, udhaari, reason, { cashbook, profile });
 
   let cloudOk = false;
+  let chunked = false;
+  let chunkCount = 0;
+
   if (uid && navigator.onLine) {
     try {
       const payload = {
@@ -298,20 +405,68 @@ export async function performLiveBackup(uid, { reason = "manual", userEmail = ""
         schemaVersion: CURRENT_SCHEMA_VERSION,
         count: lightBorrowers.length,
         udhaariCount: udhaari.length,
+        cashbookCount: cashbook.length,
         borrowers: lightBorrowers,
-        udhaari
+        udhaari,
+        cashbook,
+        profile,
+        settings
       };
+
       const paths = getUserPaths(uid);
-      if (JSON.stringify(payload).length < 850000) {
+      const serialized = JSON.stringify(payload);
+      const byteSize = getUtf8ByteLength(serialized);
+
+      if (byteSize < SINGLE_DOC_MAX_BYTES) {
+        // लहान व मध्यम डेटा: एकाच डॉक्युमेंटमध्ये थेट सेव्ह करा
         await paths.latestProBackup.set(payload);
       } else {
+        // मोठा डेटा (700 KB+): कोणतीही माहिती न गमावता सुरक्षित तुकड्यांमध्ये (Chunks) Cloud Backup घ्या
+        const chunks = [];
+        for (let i = 0; i < serialized.length; i += CHUNK_CHAR_LIMIT) {
+          chunks.push(serialized.slice(i, i + CHUNK_CHAR_LIMIT));
+        }
+
+        const chunkPrefix = "latest_chunk_";
+        for (let idx = 0; idx < chunks.length; idx++) {
+          await paths.cloudBackups.doc(`${chunkPrefix}${idx}`).set({
+            index: idx,
+            total: chunks.length,
+            ts: now,
+            date: isoDate,
+            checksum: snap.checksum,
+            data: chunks[idx]
+          });
+        }
+
         await paths.latestProBackup.set({
-          updatedAt: payload.updatedAt, ts: now, date: isoDate, reason: "summary_large_db",
-          checksum: snap.checksum, count: lightBorrowers.length, udhaariCount: udhaari.length
-        }, { merge: true });
+          updatedAt: payload.updatedAt,
+          ts: now,
+          date: isoDate,
+          reason,
+          checksum: snap.checksum,
+          schemaVersion: CURRENT_SCHEMA_VERSION,
+          isChunked: true,
+          chunkPrefix,
+          chunkCount: chunks.length,
+          byteSize,
+          count: lightBorrowers.length,
+          udhaariCount: udhaari.length,
+          cashbookCount: cashbook.length
+        });
+
+        chunked = true;
+        chunkCount = chunks.length;
       }
+
       cloudOk = true;
-      await appendAuditLog(uid, "LIVE_BACKUP", `${lightBorrowers.length} खाती + ${udhaari.length} उधारी (${reason})`, userEmail);
+      const chunkNote = chunked ? ` [${chunkCount} Chunks]` : "";
+      await appendAuditLog(
+        uid,
+        "LIVE_BACKUP",
+        `${lightBorrowers.length} खाती + ${udhaari.length} उधारी + ${cashbook.length} कॅशबुक (${reason})${chunkNote}`,
+        userEmail
+      );
     } catch (err) {
       console.warn("Cloud Backup Warning:", err?.message);
     }
@@ -322,7 +477,10 @@ export async function performLiveBackup(uid, { reason = "manual", userEmail = ""
     date: isoDate,
     count: borrowers.length,
     udhaariCount: udhaari.length,
+    cashbookCount: cashbook.length,
     cloudOk,
+    chunked,
+    chunkCount,
     reason,
     checksum: snap.checksum,
     verified: true
@@ -333,7 +491,31 @@ export async function performLiveBackup(uid, { reason = "manual", userEmail = ""
     localStorage.setItem(LAST_AUTO_DATE_KEY, isoDate);
   } catch (_) {}
 
-  return { ok: true, cloudOk, meta };
+  return { ok: true, cloudOk, chunked, chunkCount, meta };
+}
+
+// क्लाउडवरून ताजा बॅकअप वाचणे (साधा किंवा Chunked दोन्ही आपोआप जोडून परत देते)
+export async function loadLatestCloudBackup(uid) {
+  if (!uid) throw new Error("लॉगिन आवश्यक आहे.");
+  const paths = getUserPaths(uid);
+  const snap = await paths.latestProBackup.get();
+  if (!snap.exists) throw new Error("क्लाउडवर अजून कोणताही बॅकअप उपलब्ध नाही.");
+
+  const data = snap.data();
+  if (!data?.isChunked) return data;
+
+  const prefix = data.chunkPrefix || "latest_chunk_";
+  const total = Number(data.chunkCount || 0);
+  if (total <= 0) throw new Error("Chunked Cloud Backup अपूर्ण आहे.");
+
+  const parts = [];
+  for (let i = 0; i < total; i++) {
+    const cSnap = await paths.cloudBackups.doc(`${prefix}${i}`).get();
+    if (!cSnap.exists) throw new Error(`Cloud Backup तुकडा #${i + 1} सापडला नाही.`);
+    parts.push(String(cSnap.data()?.data || ""));
+  }
+
+  return JSON.parse(parts.join(""));
 }
 
 // Smart Daily Auto-Backup: दिवसातून (IST) पहिल्यांदा अ‍ॅप उघडल्यावर आपोआप बॅकअप घ्या
@@ -349,8 +531,8 @@ export async function maybeRunDailyAutoBackup(uid, userEmail = "") {
     return { ran: false };
   }
 
-  const { borrowers, udhaari } = getState();
-  if (!borrowers.length && !udhaari.length) return { ran: false };
+  const { borrowers, udhaari, cashbook } = getState();
+  if (!borrowers.length && !udhaari.length && !cashbook.length) return { ran: false };
 
   dailyAutoBackupTriedDate = todayIso;
   const res = await performLiveBackup(uid, { reason: "daily_auto", userEmail });
@@ -358,7 +540,7 @@ export async function maybeRunDailyAutoBackup(uid, userEmail = "") {
 }
 
 export async function exportEncryptedBackupFile(passkey) {
-  const { borrowers, udhaari, cashbook, profile } = getState();
+  const { borrowers, udhaari, cashbook, profile, settings } = getState();
   const payload = {
     exportedAt: new Date().toISOString(),
     app: "VyajInfinityX",
@@ -366,7 +548,8 @@ export async function exportEncryptedBackupFile(passkey) {
     borrowers,
     udhaari,
     cashbook,
-    profile
+    profile,
+    settings
   };
   const res = await encryptBackupPayload(payload, passkey);
   const blob = new Blob([res.jsonString], { type: "application/json;charset=utf-8;" });
@@ -376,22 +559,26 @@ export async function exportEncryptedBackupFile(passkey) {
   a.download = `vyaj-infinity-backup-${getIstTodayIso()}.enc.json`;
   a.click();
   URL.revokeObjectURL(url);
-  return { sha256: res.sha256, count: borrowers.length, udhaariCount: udhaari.length };
+  return { sha256: res.sha256, count: borrowers.length, udhaariCount: udhaari.length, cashbookCount: cashbook.length };
 }
 
 export async function saveEmergencyLocalVault(passkey) {
-  const { borrowers, udhaari } = getState();
+  const { borrowers, udhaari, cashbook, profile, settings } = getState();
   const res = await encryptBackupPayload({
     savedAt: new Date().toISOString(),
     schemaVersion: CURRENT_SCHEMA_VERSION,
     borrowers: buildQuotaSafeBorrowers(borrowers),
-    udhaari
+    udhaari,
+    cashbook,
+    profile,
+    settings
   }, passkey);
   localStorage.setItem(LOCAL_VAULT_KEY, res.jsonString);
   return { sha256: res.sha256 };
 }
 
-async function batchWriteCollection(colRef, items) {
+// True Clean Rollback: { merge: true } न वापरता अचूक बॅकअप अवस्था लिहा (डॉक्युमेंट्स सब-कलेक्शन १००% सुरक्षित राहते)
+async function batchWriteCollectionExact(colRef, items) {
   let count = 0;
   for (let i = 0; i < items.length; i += 25) {
     const chunk = items.slice(i, i + 25);
@@ -401,7 +588,7 @@ async function batchWriteCollection(colRef, items) {
       const docId = copy.id || colRef.doc().id;
       delete copy.id;
       assertSafeFirestorePayload(copy);
-      batch.set(colRef.doc(docId), copy, { merge: true });
+      batch.set(colRef.doc(docId), copy);
       count += 1;
     });
     await batch.commit();
@@ -420,16 +607,39 @@ export async function restoreFromPayload(uid, parsedData, userEmail = "") {
 
   // पायरी २: रिस्टोरपूर्वी सध्याच्या डेटाचा सेफ्टी Snapshot जपून ठेवा (Rollback साठी)
   const current = getState();
-  if (current.borrowers.length || current.udhaari.length) {
-    saveLocalSafetySnapshot(current.borrowers, current.udhaari, "pre_restore_safety");
+  if (current.borrowers.length || current.udhaari.length || current.cashbook.length) {
+    saveLocalSafetySnapshot(current.borrowers, current.udhaari, "pre_restore_safety", {
+      cashbook: current.cashbook,
+      profile: current.profile
+    });
   }
 
+  // पायरी ३: ग्राहक खाती व उधारी अचूक Rollback (Clean Set) करा
   const paths = getUserPaths(uid);
-  const restoredBorrowers = check.cleanBorrowers.length ? await batchWriteCollection(paths.borrowers, check.cleanBorrowers) : 0;
-  const restoredUdhaari = check.cleanUdhaari.length ? await batchWriteCollection(paths.udhaari, check.cleanUdhaari) : 0;
+  const restoredBorrowers = check.cleanBorrowers.length ? await batchWriteCollectionExact(paths.borrowers, check.cleanBorrowers) : 0;
+  const restoredUdhaari = check.cleanUdhaari.length ? await batchWriteCollectionExact(paths.udhaari, check.cleanUdhaari) : 0;
 
-  await appendAuditLog(uid, "BACKUP_RESTORED", `${restoredBorrowers} खाती + ${restoredUdhaari} उधारी Verified रिस्टोर`, userEmail);
-  return { restoredBorrowers, restoredUdhaari, warnings: check.warnings };
+  // पायरी ४: कॅशबुक, बिझनेस प्रोफाईल व सेटिंग्जही पूर्ण रिस्टोर करा
+  const metaRes = await restoreCashbookAndProfile(uid, {
+    cashbook: check.cleanCashbook,
+    profile: check.cleanProfile,
+    settings: check.cleanSettings
+  });
+
+  await appendAuditLog(
+    uid,
+    "BACKUP_RESTORED",
+    `${restoredBorrowers} खाती + ${restoredUdhaari} उधारी + ${metaRes.restoredCashbook} कॅशबुक${metaRes.restoredProfile ? " + प्रोफाईल" : ""} Clean रिस्टोर`,
+    userEmail
+  );
+
+  return {
+    restoredBorrowers,
+    restoredUdhaari,
+    restoredCashbook: metaRes.restoredCashbook,
+    restoredProfile: metaRes.restoredProfile,
+    warnings: check.warnings
+  };
 }
 
 export async function restoreFromEncryptedText(uid, jsonText, passkey, userEmail = "") {
