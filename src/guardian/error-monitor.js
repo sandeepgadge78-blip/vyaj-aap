@@ -1,0 +1,200 @@
+// व्याज Infinity X - Error Monitoring व Crash Recovery Engine (src/guardian/error-monitor.js)
+
+import { getIstParts } from "../core/ledger-v16.js";
+
+const ERROR_LOG_KEY = "vyaj_aap_error_logs_v1";
+const MAX_ERROR_LOGS = 40;
+
+let monitorInitialized = false;
+let burstCount = 0;
+let burstWindowStart = 0;
+
+// वर्तमान IST तारीख व वेळ स्वच्छ स्वरूपात मिळवा
+function getIstTimestampLabel() {
+  try {
+    const now = new Date();
+    const p = getIstParts(now);
+    const timeStr = now.toLocaleTimeString("en-IN", {
+      timeZone: "Asia/Kolkata",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: true
+    });
+    return `${p.isoDate} ${timeStr}`;
+  } catch (_) {
+    return new Date().toISOString();
+  }
+}
+
+// कोणत्याही एरर ऑब्जेक्टमधून सुरक्षित संदेश व Stack काढा
+function normalizeError(err) {
+  if (!err) return { message: "अज्ञात तांत्रिक एरर", stack: "" };
+  if (typeof err === "string") return { message: err.slice(0, 320), stack: "" };
+  const msg = String(err.message || err.reason || err.code || err).slice(0, 320);
+  const stack = err.stack ? String(err.stack).split("\n").slice(0, 4).join(" | ").slice(0, 420) : "";
+  return { message: msg, stack };
+}
+
+// जतन केलेले सर्व Error Logs वाचा
+export function getErrorLogs() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(ERROR_LOG_KEY) || "[]");
+    return Array.isArray(raw) ? raw : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+// सर्व Error Logs साफ करा
+export function clearErrorLogs() {
+  try {
+    localStorage.removeItem(ERROR_LOG_KEY);
+  } catch (_) {}
+}
+
+// एखादा एरर लोकल लॉगमध्ये सुरक्षित नोंदवा
+export function captureAppError(source = "APP", err = null, meta = {}) {
+  try {
+    const { message, stack } = normalizeError(err);
+    const entry = {
+      id: `err_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      ts: Date.now(),
+      istTime: getIstTimestampLabel(),
+      source: String(source || "APP").slice(0, 40),
+      message,
+      file: String(meta.file || "").slice(0, 140),
+      line: meta.line ? Number(meta.line) : 0,
+      stack: stack || String(meta.stack || "").slice(0, 420),
+      online: navigator.onLine
+    };
+
+    const prev = getErrorLogs();
+    // लागोपाठ अगदी तोच एरर ५ सेकंदांत पुन्हा आल्यास डुप्लिकेट वाढवू नका
+    if (prev[0] && prev[0].message === entry.message && prev[0].source === entry.source && (entry.ts - prev[0].ts < 5000)) {
+      prev[0].count = (prev[0].count || 1) + 1;
+      prev[0].istTime = entry.istTime;
+      localStorage.setItem(ERROR_LOG_KEY, JSON.stringify(prev));
+      return prev[0];
+    }
+
+    const next = [{ ...entry, count: 1 }, ...prev].slice(0, MAX_ERROR_LOGS);
+    localStorage.setItem(ERROR_LOG_KEY, JSON.stringify(next));
+
+    // १० सेकंदांत ३+ गंभीर एरर्स आल्यास आपोआप Crash Recovery पट्टी दाखवा
+    const now = Date.now();
+    if (now - burstWindowStart > 10000) {
+      burstWindowStart = now;
+      burstCount = 1;
+    } else {
+      burstCount += 1;
+      if (burstCount >= 3) {
+        showCrashRecoveryBanner("वारंवार तांत्रिक त्रुटी आढळल्या. Safe Recovery वापरून अ‍ॅप पुन्हा सुरू करा.");
+      }
+    }
+
+    return entry;
+  } catch (_) {
+    return null;
+  }
+}
+
+// कॉपी व शेअर करण्यासाठी स्वच्छ मजकूर अहवाल तयार करा
+export function buildErrorReportText() {
+  const logs = getErrorLogs();
+  if (!logs.length) return "✅ व्याज Infinity X — कोणताही एरर नोंदवलेला नाही.";
+
+  const header = [
+    "=== व्याज Infinity X — Error Monitor Report ===",
+    `वेळ (IST): ${getIstTimestampLabel()}`,
+    `एकूण नोंदी: ${logs.length} | नेटवर्क: ${navigator.onLine ? "Online" : "Offline"}`,
+    "----------------------------------------------"
+  ];
+
+  const lines = logs.slice(0, 20).map((l, idx) => {
+    const loc = l.file ? ` (${l.file}${l.line ? `:${l.line}` : ""})` : "";
+    const rep = l.count > 1 ? ` [x${l.count}]` : "";
+    return `${idx + 1}. [${l.istTime}] [${l.source}]${rep} ${l.message}${loc}`;
+  });
+
+  return [...header, ...lines].join("\n");
+}
+
+// Safe Recovery: तात्पुरता PWA कॅश साफ करून अ‍ॅप सुरक्षित रीलोड करा (Firebase व Snapshots सुरक्षित राहतील)
+export async function triggerSafeRecovery({ clearCache = false } = {}) {
+  try {
+    if (clearCache && "caches" in window) {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((k) => caches.delete(k)));
+    }
+    if (clearCache && "serviceWorker" in navigator) {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map((r) => r.update().catch(() => {})));
+    }
+  } catch (_) {}
+  window.location.reload();
+}
+
+// अ‍ॅप क्रॅश झाल्यास किंवा रेंडर अडकल्यास वर सुरक्षित Recovery पट्टी दाखवा
+export function showCrashRecoveryBanner(msg = "तांत्रिक त्रुटी आढळली. तुमचा डेटा १००% सुरक्षित आहे.") {
+  if (typeof document === "undefined" || !document.body) return;
+  if (document.getElementById("vyajCrashRecoveryBar")) return;
+
+  const bar = document.createElement("div");
+  bar.id = "vyajCrashRecoveryBar";
+  bar.style.cssText = [
+    "position:fixed",
+    "top:10px",
+    "left:10px",
+    "right:10px",
+    "z-index:9998",
+    "background:#2a1215",
+    "color:#fee2e2",
+    "border:1px solid #f07178",
+    "border-radius:12px",
+    "padding:10px 12px",
+    "box-shadow:0 8px 24px rgba(0,0,0,0.45)",
+    "font-size:0.78rem"
+  ].join(";");
+
+  bar.innerHTML = `
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:7px;">
+      <strong>🚨 Safe Crash Recovery</strong>
+      <button type="button" id="crCloseBtn" style="background:transparent; color:#fca5a5; border:none; font-size:0.9rem; cursor:pointer;">✕</button>
+    </div>
+    <div style="margin-bottom:8px; opacity:0.95;">${String(msg).replace(/</g, "&lt;")}</div>
+    <div style="display:flex; gap:6px; flex-wrap:wrap;">
+      <button type="button" id="crReloadBtn" style="flex:1; padding:6px 10px; border-radius:8px; background:#16a34a; color:#fff; border:none; font-weight:700; cursor:pointer;">🔄 साधा Reload</button>
+      <button type="button" id="crDeepBtn" style="flex:1; padding:6px 10px; border-radius:8px; background:#d97706; color:#fff; border:none; font-weight:700; cursor:pointer;">🛡️ Cache Clean Recovery</button>
+    </div>
+  `;
+
+  document.body.appendChild(bar);
+  bar.querySelector("#crCloseBtn")?.addEventListener("click", () => bar.remove());
+  bar.querySelector("#crReloadBtn")?.addEventListener("click", () => triggerSafeRecovery({ clearCache: false }));
+  bar.querySelector("#crDeepBtn")?.addEventListener("click", () => triggerSafeRecovery({ clearCache: true }));
+}
+
+// ग्लोबल Error व Unhandled Promise Listeners एकदाच सुरू करा
+export function initErrorMonitor() {
+  if (monitorInitialized) return;
+  monitorInitialized = true;
+
+  window.addEventListener("error", (ev) => {
+    const fileName = ev.filename ? String(ev.filename).split("/").slice(-2).join("/") : "";
+    captureAppError("JS_ERROR", ev.error || ev.message || "Script Error", {
+      file: fileName,
+      line: ev.lineno || 0
+    });
+  });
+
+  window.addEventListener("unhandledrejection", (ev) => {
+    const reason = ev.reason;
+    // सामान्य ऑफलाइन किंवा युजरने रद्द केलेल्या पॉपअपला गंभीर क्रॅश मानू नका
+    const code = String(reason?.code || reason?.name || "");
+    if (code === "AbortError" || code === "NotAllowedError" || code === "auth/popup-closed-by-user") {
+      return;
+    }
+    captureAppError("PROMISE_ERROR", reason || "Unhandled Promise Rejection");
+  });
+}
