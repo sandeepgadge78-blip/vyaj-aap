@@ -1,4 +1,4 @@
-// व्याज Infinity X - Reactive Single-Signal Dashboard (Zero Blinking + 3 Operating Modes + Dual-Ring Split + Smart Promises + Date-Wise Day Summary) (src/features/dashboard.js)
+// व्याज Infinity X - Reactive Single-Signal Dashboard (Zero Blinking + 3 Operating Modes + Dual-Ring Split + Smart Promises + Date-Wise Day Summary + Analytics/Risk/Global Search Shortcuts) (src/features/dashboard.js)
 
 import { getState, setState, getUnifiedMonthReport } from "../core/store.js";
 import { getOperatingMode, setOperatingMode, isFeatureEnabled } from "../core/feature-flags.js";
@@ -7,6 +7,7 @@ import {
 } from "../core/ledger-v16.js";
 import { getLastBackupMeta } from "../data/backup-vault.js";
 import { saveUnifiedPromises } from "../data/borrowers-repo.js";
+import { computeCustomerRisk } from "./analytics-pro.js";
 import {
   esc, fmtDateShort, cleanMobile, triggerCall, openWhatsApp, openModal, closeModal, buildRingSvg, showToast, printPureWhiteA4
 } from "../ui/dom-utils.js";
@@ -699,13 +700,20 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
   const dueUdhaari = report.udhaari.rows.filter((u) => !u.isFull && u.promiseDate && u.promiseDate <= todayIso);
   const dueUdSum = dueUdhaari.reduce((acc, u) => acc + Number(u.remP) / 100, 0);
 
+  // सक्रिय खात्यांतील जास्त जोखीम (High Risk) ग्राहकांची थेट मोजणी
+  let highRiskCount = 0;
+  (report.rows || []).forEach(({ b, ledger }) => {
+    if (ledger.isClosed) return;
+    if (computeCustomerRisk(b, ledger, todayIso).level === "high") highRiskCount += 1;
+  });
+
   const sig = [
     report.ym, mode, hide, st.ui.pendingOfflineCount,
     s.activeCount, s.totalPrincipal, s.expectedInterest, s.collectedInterest,
     s.currentPending, s.pastPending, s.totalPending, s.collectionPct,
     promises.today.length, promises.tomorrow.length, promises.overdue.length,
     promiseExpanded, promiseTab, report.udhaari.rows.filter((u) => !u.isFull).length,
-    dueUdhaari.length, bkMeta?.ts || 0
+    dueUdhaari.length, highRiskCount, bkMeta?.ts || 0
   ].join("|");
 
   if (!forceRender && sig === lastDashSig && containerEl.children.length > 0) return;
@@ -763,8 +771,9 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
       }).join("")
     : `<div class="muted" style="text-align:center; padding:10px;">या विभागात बाकी वायदा नाही.</div>`;
 
+  const bkTag = bkMeta?.reason === "daily_auto" ? " (ऑटो)" : "";
   const bkLabel = bkMeta?.ts
-    ? `☁️ बॅकअप: ${new Date(bkMeta.ts).toLocaleDateString("en-IN", { day: "2-digit", month: "short" })} ${new Date(bkMeta.ts).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}`
+    ? `☁️ बॅकअप${bkTag}: ${new Date(bkMeta.ts).toLocaleDateString("en-IN", { day: "2-digit", month: "short" })} ${new Date(bkMeta.ts).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}`
     : "☁️ बॅकअप: अजून घेतलेला नाही";
 
   containerEl.innerHTML = `
@@ -921,6 +930,13 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
       <button type="button" class="teal" id="dashOpenEmiBtn">🧮 EMI</button>
       ${isFeatureEnabled("systemGuardian") ? `<button type="button" class="warn" id="dashOpenGuardianBtn">🛡️ Guardian</button>` : ""}
     </section>
+
+    <!-- १०. स्मार्ट Analytics, Customer Risk Radar व ग्लोबल शोध शॉर्टकट पट्टी -->
+    <section class="grid-3" style="gap:6px; margin-top:6px; margin-bottom:9px;">
+      <button type="button" class="primary sm" id="dashOpenAnalyticsBtn" style="padding:8px 4px; font-size:0.74rem;">📈 Analytics</button>
+      <button type="button" class="${highRiskCount > 0 ? "danger" : "success"} sm" id="dashOpenRiskBtn" style="padding:8px 4px; font-size:0.74rem;">🎯 Risk (${highRiskCount})</button>
+      <button type="button" class="warn sm" id="dashOpenGlobalSearchBtn" style="padding:8px 4px; font-size:0.74rem;">🔍 ग्लोबल शोध</button>
+    </section>
   `;
 
   // इव्हेंट बाइंडिंग्स (सर्व थेट एकदाच जोडलेले)
@@ -1012,4 +1028,9 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
   containerEl.querySelector("#dashOpenCashbookBtn")?.addEventListener("click", () => actions.onOpenCashbook?.());
   containerEl.querySelector("#dashOpenEmiBtn")?.addEventListener("click", () => actions.onOpenEmi?.());
   containerEl.querySelector("#dashOpenGuardianBtn")?.addEventListener("click", () => actions.onOpenGuardian?.());
+
+  // स्मार्ट Analytics, Customer Risk व ग्लोबल शोध शॉर्टकट इव्हेंट्स
+  containerEl.querySelector("#dashOpenAnalyticsBtn")?.addEventListener("click", () => actions.onOpenAnalytics?.("yearly"));
+  containerEl.querySelector("#dashOpenRiskBtn")?.addEventListener("click", () => actions.onOpenAnalytics?.("risk"));
+  containerEl.querySelector("#dashOpenGlobalSearchBtn")?.addEventListener("click", () => actions.onOpenUniversalSearch?.());
 }
