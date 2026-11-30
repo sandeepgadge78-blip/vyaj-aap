@@ -1,12 +1,18 @@
-// व्याज Infinity X - Borrowers Repository (जुना डेटा १००% सुरक्षित + BigInt वसुली + Auto-Reverse + V16 Locks/Compound/Wallet + Smart Promises) (src/data/borrowers-repo.js)
+// व्याज Infinity X - Borrowers Repository (BigInt वसुली + Financial Validator + Conflict Resolution + Server Transaction Duplicate Guard + Smart Promises) (src/data/borrowers-repo.js)
 
-import { getUserPaths, FieldValue } from "../core/firebase.js";
+import { db, getUserPaths, FieldValue } from "../core/firebase.js";
 import { setState, updateUi } from "../core/store.js";
 import {
   toPaise, paiseToRupees, compareYm, nextYm, fmtYmMr, getIstTodayIso, getIstCurrentYm,
   computeMonthInterestDetails, computeBorrowerLedger, buildHistoricalTermUpdate,
   evaluateCompound, buildWalletTransaction
 } from "../core/ledger-v16.js";
+import {
+  assertNoVersionConflict, hasServerDuplicateTx, buildNextProcessedTxIds,
+  validateBorrowerCreateInput, validateBorrowerPatch, validatePaymentInput,
+  validatePrincipalChange, validateWalletAction, validateSettlementAmount,
+  assertSafeFirestorePayload, isConflictError
+} from "../core/financial-validator.js";
 import {
   createTxId, isDuplicateTx, markTxProcessed, enqueueOfflineTx, registerOfflineHandler
 } from "./offline-queue.js";
@@ -43,7 +49,6 @@ export function startBorrowersSync(uid) {
       setState({ auditLogs: snap.docs.map((d) => ({ id: d.id, ...d.data() })) });
     },
     () => {
-      // जर इंडेक्स नसेल तर साधा Fallback
       paths.auditLogs.limit(60).get().then((snap) => {
         setState({ auditLogs: snap.docs.map((d) => ({ id: d.id, ...d.data() })) });
       }).catch(() => {});
@@ -62,6 +67,56 @@ export async function appendAuditLog(uid, action, details, userEmail = "") {
       ts: new Date().toISOString()
     });
   } catch (_) {}
+}
+
+// सर्व ग्राहक बदलांसाठी सुरक्षित Atomic Transaction + Conflict Check + Offline Fallback हँडलर
+async function runAtomicBorrowerMutation(uid, borrower, buildMutationFn, { checkConflict = true, allowOfflineFallback = true } = {}) {
+  if (!uid || !borrower?.id) throw new Error("अवैध ग्राहक ID.");
+  const docRef = getUserPaths(uid).borrowerDoc(borrower.id);
+
+  // पूर्ण ऑफलाइन असल्यास आणि परवानगी असल्यास Firestore Offline Cache मधून सुरक्षित अपडेट करा
+  if (!navigator.onLine && allowOfflineFallback) {
+    const curVer = Number(borrower.docVersion || 0);
+    const out = buildMutationFn(borrower, { isOffline: true, serverVersion: curVer });
+    if (!out || out.skip) return out?.result;
+    const payload = { ...out.payload, docVersion: curVer + 1, updatedAt: out.payload.updatedAt || new Date().toISOString() };
+    assertSafeFirestorePayload(payload);
+    await docRef.update(payload);
+    return out.result;
+  }
+
+  try {
+    return await db.runTransaction(async (tx) => {
+      const snap = await tx.get(docRef);
+      if (!snap.exists) throw new Error("हे ग्राहक खाते डेटाबेसमध्ये सापडले नाही.");
+      const serverData = { id: snap.id, ...snap.data() };
+      const serverVer = Number(serverData.docVersion || 0);
+
+      if (checkConflict) {
+        assertNoVersionConflict(borrower, serverData);
+      }
+
+      const out = buildMutationFn(serverData, { isOffline: false, serverVersion: serverVer });
+      if (!out || out.skip) return out?.result;
+
+      const payload = { ...out.payload, docVersion: serverVer + 1, updatedAt: out.payload.updatedAt || new Date().toISOString() };
+      assertSafeFirestorePayload(payload);
+      tx.update(docRef, payload);
+      return out.result;
+    });
+  } catch (err) {
+    // अचानक इंटरनेट तुटल्यास (unavailable) फक्त allowOfflineFallback=true साठी लोकल कॅशवर सेव्ह करा
+    if (allowOfflineFallback && !isConflictError(err) && (err?.code === "unavailable" || err?.code === "failed-precondition")) {
+      const curVer = Number(borrower.docVersion || 0);
+      const out = buildMutationFn(borrower, { isOffline: true, serverVersion: curVer });
+      if (!out || out.skip) return out?.result;
+      const payload = { ...out.payload, docVersion: curVer + 1, updatedAt: out.payload.updatedAt || new Date().toISOString() };
+      assertSafeFirestorePayload(payload);
+      await docRef.update(payload);
+      return out.result;
+    }
+    throw err;
+  }
 }
 
 // =========================================================================
@@ -93,13 +148,13 @@ export function buildVersionSnapshot(b) {
 }
 
 export async function addBorrower(uid, input, userEmail = "") {
-  const name = String(input.name || "").trim();
-  const principal = Number(input.principal || 0);
-  if (!name || principal <= 0) throw new Error("कृपया ग्राहकाचे नाव आणि शून्यापेक्षा जास्त मुद्दल टाका.");
+  validateBorrowerCreateInput(input);
 
+  const name = String(input.name || "").trim();
+  const principal = paiseToRupees(toPaise(input.principal || 0));
   const nowIso = new Date().toISOString();
   const startYm = input.startYm || getIstCurrentYm();
-  const customDue = Math.max(0, Number(input.customDue || 0));
+  const customDue = paiseToRupees(toPaise(Math.max(0, Number(input.customDue || 0))));
 
   const docData = {
     name,
@@ -129,6 +184,8 @@ export async function addBorrower(uid, input, userEmail = "") {
     accountStatus: "active",
     isDeleted: false,
     isManualNew: true,
+    docVersion: 1,
+    processedTxIds: [],
     paidMonths: {},
     partialPayments: {},
     paymentHistory: [],
@@ -142,6 +199,7 @@ export async function addBorrower(uid, input, userEmail = "") {
     updatedAt: nowIso
   };
 
+  assertSafeFirestorePayload(docData);
   const paths = getUserPaths(uid);
   const docRef = await paths.borrowers.add(docData);
   await appendAuditLog(uid, "BORROWER_ADDED", `${name} (₹${principal})`, userEmail);
@@ -149,27 +207,31 @@ export async function addBorrower(uid, input, userEmail = "") {
 }
 
 export async function updateBorrower(uid, borrower, patch, { saveVersion = true, userEmail = "" } = {}) {
-  if (!uid || !borrower?.id) throw new Error("अवैध ग्राहक ID.");
-  const paths = getUserPaths(uid);
-  const nextPayload = { ...patch, updatedAt: new Date().toISOString() };
+  validateBorrowerPatch(borrower, patch);
 
-  if (saveVersion) {
-    const prevVersions = Array.isArray(borrower.versionHistory) ? borrower.versionHistory : [];
-    nextPayload.versionHistory = [...prevVersions, buildVersionSnapshot(borrower)].slice(-8);
-  }
-  await paths.borrowerDoc(borrower.id).update(nextPayload);
+  await runAtomicBorrowerMutation(uid, borrower, (liveDoc) => {
+    const nextPayload = { ...patch, updatedAt: new Date().toISOString() };
+    if (saveVersion) {
+      const prevVersions = Array.isArray(liveDoc.versionHistory) ? liveDoc.versionHistory : [];
+      nextPayload.versionHistory = [...prevVersions, buildVersionSnapshot(liveDoc)].slice(-8);
+    }
+    return { payload: nextPayload };
+  });
+
   await appendAuditLog(uid, "BORROWER_UPDATED", `${patch.name || borrower.name} माहिती अपडेट`, userEmail);
 }
 
 export async function softDeleteBorrower(uid, borrower, userEmail = "") {
-  const paths = getUserPaths(uid);
-  await paths.borrowerDoc(borrower.id).update({ isDeleted: true, deletedAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
+  await runAtomicBorrowerMutation(uid, borrower, () => ({
+    payload: { isDeleted: true, deletedAt: new Date().toISOString(), updatedAt: new Date().toISOString() }
+  }));
   await appendAuditLog(uid, "BORROWER_SOFT_DELETE", `${borrower.name} Recycle Bin मध्ये`, userEmail);
 }
 
 export async function restoreBorrower(uid, borrower, userEmail = "") {
-  const paths = getUserPaths(uid);
-  await paths.borrowerDoc(borrower.id).update({ isDeleted: false, deletedAt: FieldValue.delete(), updatedAt: new Date().toISOString() });
+  await runAtomicBorrowerMutation(uid, borrower, () => ({
+    payload: { isDeleted: false, deletedAt: FieldValue.delete(), updatedAt: new Date().toISOString() }
+  }), { checkConflict: false });
   await appendAuditLog(uid, "BORROWER_RESTORED", `${borrower.name} Restore केले`, userEmail);
 }
 
@@ -180,244 +242,311 @@ export async function permanentDeleteBorrower(uid, borrower, userEmail = "") {
 }
 
 export async function closeAccount(uid, borrower, settlementAmount, note = "", userEmail = "") {
+  const safeSettle = validateSettlementAmount(settlementAmount);
   const nowIso = new Date().toISOString();
-  const paths = getUserPaths(uid);
-  await paths.borrowerDoc(borrower.id).update({
-    accountStatus: "closed",
-    settlement: { amount: Number(settlementAmount || 0), date: getIstTodayIso(), note: String(note).trim(), closedAt: nowIso },
-    updatedAt: nowIso
-  });
-  await appendAuditLog(uid, "ACCOUNT_CLOSED", `${borrower.name} खाते बंद (₹${settlementAmount})`, userEmail);
+
+  await runAtomicBorrowerMutation(uid, borrower, () => ({
+    payload: {
+      accountStatus: "closed",
+      settlement: { amount: safeSettle, date: getIstTodayIso(), note: String(note).trim(), closedAt: nowIso },
+      updatedAt: nowIso
+    }
+  }));
+  await appendAuditLog(uid, "ACCOUNT_CLOSED", `${borrower.name} खाते बंद (₹${safeSettle})`, userEmail);
 }
 
 export async function reopenAccount(uid, borrower, userEmail = "") {
-  const paths = getUserPaths(uid);
-  await paths.borrowerDoc(borrower.id).update({ accountStatus: "active", updatedAt: new Date().toISOString() });
+  await runAtomicBorrowerMutation(uid, borrower, () => ({
+    payload: { accountStatus: "active", updatedAt: new Date().toISOString() }
+  }));
   await appendAuditLog(uid, "ACCOUNT_REOPENED", `${borrower.name} पुन्हा सुरू`, userEmail);
 }
 
 // =========================================================================
-// ३. BigInt अचूक पेमेंट वसुली (Duplicate Guard + Offline Queue + Extra Allocation)
+// ३. BigInt अचूक पेमेंट वसुली (Server Transaction + Duplicate Guard + Conflict Check + Offline Queue)
 // =========================================================================
 export async function collectMonthlyPayment(uid, borrower, { ym, amount, mode = "Cash", sendExtraToWallet = false, txId, userEmail = "", _fromOfflineQueue = false }) {
-  const amtPaise = toPaise(amount);
-  if (amtPaise <= 0n) throw new Error("कृपया शून्यापेक्षा जास्त रक्कम (₹) टाका.");
-  if (!borrower?.id) throw new Error("ग्राहक सापडला नाही.");
+  const { amtPaise, targetYm, safeMode } = validatePaymentInput(borrower, {
+    ym: ym || getIstCurrentYm(),
+    amount,
+    mode
+  });
 
   const safeTxId = txId || createTxId("pay");
   if (isDuplicateTx(safeTxId)) {
     return { status: "duplicate", txId: safeTxId };
   }
 
-  // ऑफलाइन असल्यास Encrypted IndexedDB रांगेत सुरक्षित जतन करा
-  if (!navigator.onLine && !_fromOfflineQueue) {
+  const enqueueForLater = async () => {
     const res = await enqueueOfflineTx({
       uid,
       action: "COLLECT_PAYMENT",
       txId: safeTxId,
-      payload: { borrowerId: borrower.id, ym, amount: paiseToRupees(amtPaise), mode, sendExtraToWallet, userEmail }
+      payload: {
+        borrowerId: borrower.id,
+        ym: targetYm,
+        amount: paiseToRupees(amtPaise),
+        mode: safeMode,
+        sendExtraToWallet,
+        txId: safeTxId,
+        userEmail
+      }
     });
     return { status: "queued_offline", txId: res.txId };
+  };
+
+  // ऑफलाइन असल्यास Encrypted IndexedDB रांगेत सुरक्षित जतन करा
+  if (!navigator.onLine && !_fromOfflineQueue) {
+    return enqueueForLater();
   }
 
-  const targetYm = String(ym || getIstCurrentYm()).slice(0, 7);
-  const nowIso = new Date().toISOString();
-  const paidMonths = { ...(borrower.paidMonths || {}) };
-  const partialPayments = { ...(borrower.partialPayments || {}) };
-  const customPastDues = borrower.customPastDues || {};
-  const customCashPaid = { ...(borrower.customCashPaid || {}) };
-  const extraOut = { ...(borrower.extraOut || {}) };
-  const extraIn = { ...(borrower.extraIn || {}) };
+  const docRef = getUserPaths(uid).borrowerDoc(borrower.id);
 
-  const curDet = computeMonthInterestDetails(borrower, targetYm);
-  const mIntP = curDet.interestPaise;
-  const curPaidP = paidMonths[targetYm]
-    ? mIntP
-    : (toPaise(partialPayments[targetYm] || 0) > mIntP ? mIntP : toPaise(partialPayments[targetYm] || 0));
-  const remCurP = mIntP > curPaidP ? mIntP - curPaidP : 0n;
+  let txResult;
+  try {
+    txResult = await db.runTransaction(async (tx) => {
+      const snap = await tx.get(docRef);
+      if (!snap.exists) throw new Error("हे ग्राहक खाते सापडले नाही.");
+      const liveBorrower = { id: snap.id, ...snap.data() };
 
-  const applyCurP = mIntP > 0n ? (amtPaise < remCurP ? amtPaise : remCurP) : amtPaise;
-  let extraLeftP = amtPaise > applyCurP ? amtPaise - applyCurP : 0n;
+      // पायरी ०: सर्व्हर-साईड Duplicate Transaction Guard
+      if (hasServerDuplicateTx(liveBorrower, safeTxId)) {
+        return { status: "duplicate", txId: safeTxId };
+      }
 
-  const updatePayload = { updatedAt: nowIso };
-  const newTransfers = [];
+      // सर्व्हरवरील ताज्या स्थितीची तपासणी (बंद खाते व Conflict Check)
+      if (liveBorrower.accountStatus === "closed") {
+        throw new Error("हे खाते बंद झाले आहे. पेमेंट सेव्ह करता येणार नाही.");
+      }
+      if (!_fromOfflineQueue) {
+        assertNoVersionConflict(borrower, liveBorrower);
+      }
 
-  // पायरी १: चालू महिन्याची जमा नोंद
-  const nextCurPaidP = curPaidP + applyCurP;
-  const isNowFull = mIntP > 0n && nextCurPaidP >= mIntP;
-  if (applyCurP > 0n || isNowFull) {
-    if (isNowFull) {
-      updatePayload[`paidMonths.${targetYm}`] = { paidAt: nowIso, amount: paiseToRupees(mIntP), mode, txId: safeTxId };
-      updatePayload[`partialPayments.${targetYm}`] = FieldValue.delete();
-      paidMonths[targetYm] = { paidAt: nowIso, amount: paiseToRupees(mIntP) };
-      delete partialPayments[targetYm];
-    } else {
-      updatePayload[`partialPayments.${targetYm}`] = paiseToRupees(nextCurPaidP);
-      partialPayments[targetYm] = paiseToRupees(nextCurPaidP);
-    }
-  }
+      const nowIso = new Date().toISOString();
+      const paidMonths = { ...(liveBorrower.paidMonths || {}) };
+      const partialPayments = { ...(liveBorrower.partialPayments || {}) };
+      const customPastDues = liveBorrower.customPastDues || {};
+      const customCashPaid = { ...(liveBorrower.customCashPaid || {}) };
+      const extraOut = { ...(liveBorrower.extraOut || {}) };
+      const extraIn = { ...(liveBorrower.extraIn || {}) };
 
-  // पायरी २: एक्स्ट्रा रक्कम असल्यास आधी नियमित मागील बाकी महिन्यांतून कमी करा
-  if (extraLeftP > 0n && mIntP > 0n && !sendExtraToWallet) {
-    let cursor = borrower.startYm || targetYm;
-    let guard = 0;
-    while (compareYm(cursor, targetYm) < 0 && extraLeftP > 0n && guard < 240) {
-      guard++;
-      const cIntP = computeMonthInterestDetails(borrower, cursor).interestPaise;
-      const cPaidP = paidMonths[cursor] ? cIntP : toPaise(partialPayments[cursor] || 0);
-      const cRemP = cIntP > cPaidP ? cIntP - cPaidP : 0n;
-      if (cRemP > 0n) {
-        const cutP = extraLeftP < cRemP ? extraLeftP : cRemP;
-        const nextCPaidP = cPaidP + cutP;
-        if (nextCPaidP >= cIntP) {
-          updatePayload[`paidMonths.${cursor}`] = { paidAt: nowIso, amount: paiseToRupees(cIntP), fromExtra: targetYm };
-          updatePayload[`partialPayments.${cursor}`] = FieldValue.delete();
-          paidMonths[cursor] = { paidAt: nowIso, amount: paiseToRupees(cIntP) };
-          delete partialPayments[cursor];
+      const curDet = computeMonthInterestDetails(liveBorrower, targetYm);
+      const mIntP = curDet.interestPaise;
+      const curPaidP = paidMonths[targetYm]
+        ? mIntP
+        : (toPaise(partialPayments[targetYm] || 0) > mIntP ? mIntP : toPaise(partialPayments[targetYm] || 0));
+      const remCurP = mIntP > curPaidP ? mIntP - curPaidP : 0n;
+
+      const applyCurP = mIntP > 0n ? (amtPaise < remCurP ? amtPaise : remCurP) : amtPaise;
+      let extraLeftP = amtPaise > applyCurP ? amtPaise - applyCurP : 0n;
+
+      const serverVer = Number(liveBorrower.docVersion || 0);
+      const updatePayload = {
+        docVersion: serverVer + 1,
+        processedTxIds: buildNextProcessedTxIds(liveBorrower, safeTxId),
+        updatedAt: nowIso
+      };
+      const newTransfers = [];
+
+      // पायरी १: चालू महिन्याची जमा नोंद
+      const nextCurPaidP = curPaidP + applyCurP;
+      const isNowFull = mIntP > 0n && nextCurPaidP >= mIntP;
+      if (applyCurP > 0n || isNowFull) {
+        if (isNowFull) {
+          updatePayload[`paidMonths.${targetYm}`] = { paidAt: nowIso, amount: paiseToRupees(mIntP), mode: safeMode, txId: safeTxId };
+          updatePayload[`partialPayments.${targetYm}`] = FieldValue.delete();
+          paidMonths[targetYm] = { paidAt: nowIso, amount: paiseToRupees(mIntP) };
+          delete partialPayments[targetYm];
         } else {
-          updatePayload[`partialPayments.${cursor}`] = paiseToRupees(nextCPaidP);
-          partialPayments[cursor] = paiseToRupees(nextCPaidP);
+          updatePayload[`partialPayments.${targetYm}`] = paiseToRupees(nextCurPaidP);
+          partialPayments[targetYm] = paiseToRupees(nextCurPaidP);
         }
-        newTransfers.push({ fromYm: targetYm, toYm: cursor, amount: paiseToRupees(cutP), kind: "past", ts: nowIso });
-        extraLeftP -= cutP;
       }
-      cursor = nextYm(cursor);
-    }
 
-    // पायरी ३: मॅन्युअल मागील बाकी (customPastDues) मधून कमी करा
-    if (extraLeftP > 0n) {
-      let totCustomP = 0n;
-      let totCustomPaidP = 0n;
-      Object.entries(customPastDues).forEach(([k, v]) => { if (compareYm(k, targetYm) <= 0) totCustomP += toPaise(v || 0); });
-      Object.entries(customCashPaid).forEach(([k, v]) => { if (compareYm(k, targetYm) <= 0) totCustomPaidP += toPaise(v || 0); });
-      const netCustomP = totCustomP > totCustomPaidP ? totCustomP - totCustomPaidP : 0n;
-      if (netCustomP > 0n) {
-        const cutCustomP = extraLeftP < netCustomP ? extraLeftP : netCustomP;
-        const nextCustomCashP = toPaise(customCashPaid[targetYm] || 0) + cutCustomP;
-        updatePayload[`customCashPaid.${targetYm}`] = paiseToRupees(nextCustomCashP);
-        newTransfers.push({ fromYm: targetYm, toYm: "custom", amount: paiseToRupees(cutCustomP), kind: "past_custom", ts: nowIso });
-        extraLeftP -= cutCustomP;
+      // पायरी २: एक्स्ट्रा रक्कम असल्यास आधी नियमित मागील बाकी महिन्यांतून कमी करा
+      if (extraLeftP > 0n && mIntP > 0n && !sendExtraToWallet) {
+        let cursor = liveBorrower.startYm || targetYm;
+        let guard = 0;
+        while (compareYm(cursor, targetYm) < 0 && extraLeftP > 0n && guard < 240) {
+          guard++;
+          const cIntP = computeMonthInterestDetails(liveBorrower, cursor).interestPaise;
+          const cPaidP = paidMonths[cursor] ? cIntP : toPaise(partialPayments[cursor] || 0);
+          const cRemP = cIntP > cPaidP ? cIntP - cPaidP : 0n;
+          if (cRemP > 0n) {
+            const cutP = extraLeftP < cRemP ? extraLeftP : cRemP;
+            const nextCPaidP = cPaidP + cutP;
+            if (nextCPaidP >= cIntP) {
+              updatePayload[`paidMonths.${cursor}`] = { paidAt: nowIso, amount: paiseToRupees(cIntP), fromExtra: targetYm };
+              updatePayload[`partialPayments.${cursor}`] = FieldValue.delete();
+              paidMonths[cursor] = { paidAt: nowIso, amount: paiseToRupees(cIntP) };
+              delete partialPayments[cursor];
+            } else {
+              updatePayload[`partialPayments.${cursor}`] = paiseToRupees(nextCPaidP);
+              partialPayments[cursor] = paiseToRupees(nextCPaidP);
+            }
+            newTransfers.push({ fromYm: targetYm, toYm: cursor, amount: paiseToRupees(cutP), kind: "past", ts: nowIso });
+            extraLeftP -= cutP;
+          }
+          cursor = nextYm(cursor);
+        }
+
+        // पायरी ३: मॅन्युअल मागील बाकी (customPastDues) मधून कमी करा
+        if (extraLeftP > 0n) {
+          let totCustomP = 0n;
+          let totCustomPaidP = 0n;
+          Object.entries(customPastDues).forEach(([k, v]) => { if (compareYm(k, targetYm) <= 0) totCustomP += toPaise(v || 0); });
+          Object.entries(customCashPaid).forEach(([k, v]) => { if (compareYm(k, targetYm) <= 0) totCustomPaidP += toPaise(v || 0); });
+          const netCustomP = totCustomP > totCustomPaidP ? totCustomP - totCustomPaidP : 0n;
+          if (netCustomP > 0n) {
+            const cutCustomP = extraLeftP < netCustomP ? extraLeftP : netCustomP;
+            const nextCustomCashP = toPaise(customCashPaid[targetYm] || 0) + cutCustomP;
+            updatePayload[`customCashPaid.${targetYm}`] = paiseToRupees(nextCustomCashP);
+            newTransfers.push({ fromYm: targetYm, toYm: "custom", amount: paiseToRupees(cutCustomP), kind: "past_custom", ts: nowIso });
+            extraLeftP -= cutCustomP;
+          }
+        }
       }
-    }
-  }
 
-  // पायरी ४: उरलेले एक्स्ट्रा स्वतंत्र अ‍ॅडव्हान्स वॉलेटमध्ये (v16AdvanceWallet) सुरक्षित ठेवा
-  if (extraLeftP > 0n) {
-    const walletRes = buildWalletTransaction(
-      borrower,
-      "credit",
-      paiseToRupees(extraLeftP),
-      targetYm,
-      `${fmtYmMr(targetYm)} मधून एक्स्ट्रा अ‍ॅडव्हान्स वॉलेटमध्ये जमा`
-    );
-    if (!walletRes.error) {
-      updatePayload.v16AdvanceWallet = walletRes.v16AdvanceWallet;
-      newTransfers.push({ fromYm: targetYm, toYm: "wallet", amount: paiseToRupees(extraLeftP), kind: "wallet", ts: nowIso });
-      extraLeftP = 0n;
-    }
-  }
-
-  if (newTransfers.length > 0) {
-    const existingOut = Array.isArray(extraOut[targetYm]) ? [...extraOut[targetYm]] : [];
-    updatePayload[`extraOut.${targetYm}`] = [...existingOut, ...newTransfers];
-
-    const groupedIn = {};
-    newTransfers.forEach((tr) => {
-      if (tr.toYm && tr.toYm !== "custom" && tr.toYm !== "wallet") {
-        if (!groupedIn[tr.toYm]) groupedIn[tr.toYm] = Array.isArray(extraIn[tr.toYm]) ? [...extraIn[tr.toYm]] : [];
-        groupedIn[tr.toYm].push(tr);
+      // पायरी ४: उरलेले एक्स्ट्रा स्वतंत्र अ‍ॅडव्हान्स वॉलेटमध्ये (v16AdvanceWallet) सुरक्षित ठेवा
+      if (extraLeftP > 0n) {
+        const walletRes = buildWalletTransaction(
+          liveBorrower,
+          "credit",
+          paiseToRupees(extraLeftP),
+          targetYm,
+          `${fmtYmMr(targetYm)} मधून एक्स्ट्रा अ‍ॅडव्हान्स वॉलेटमध्ये जमा`
+        );
+        if (!walletRes.error) {
+          updatePayload.v16AdvanceWallet = walletRes.v16AdvanceWallet;
+          newTransfers.push({ fromYm: targetYm, toYm: "wallet", amount: paiseToRupees(extraLeftP), kind: "wallet", ts: nowIso });
+          extraLeftP = 0n;
+        }
       }
+
+      if (newTransfers.length > 0) {
+        const existingOut = Array.isArray(extraOut[targetYm]) ? [...extraOut[targetYm]] : [];
+        updatePayload[`extraOut.${targetYm}`] = [...existingOut, ...newTransfers];
+
+        const groupedIn = {};
+        newTransfers.forEach((tr) => {
+          if (tr.toYm && tr.toYm !== "custom" && tr.toYm !== "wallet") {
+            if (!groupedIn[tr.toYm]) groupedIn[tr.toYm] = Array.isArray(extraIn[tr.toYm]) ? [...extraIn[tr.toYm]] : [];
+            groupedIn[tr.toYm].push(tr);
+          }
+        });
+        Object.entries(groupedIn).forEach(([tYm, arr]) => { updatePayload[`extraIn.${tYm}`] = arr; });
+      }
+
+      const amtRupees = paiseToRupees(amtPaise);
+      const noteParts = newTransfers.map((tr) => {
+        if (tr.kind === "past") return `एक्स्ट्रा ₹${tr.amount} → ${fmtYmMr(tr.toYm)} बाकी कपात`;
+        if (tr.kind === "past_custom") return `एक्स्ट्रा ₹${tr.amount} → मागील मॅन्युअल बाकी कपात`;
+        return `एक्स्ट्रा ₹${tr.amount} → स्वतंत्र अ‍ॅडव्हान्स वॉलेट`;
+      });
+
+      updatePayload.paymentHistory = FieldValue.arrayUnion({
+        id: safeTxId,
+        txId: safeTxId,
+        date: nowIso,
+        ym: targetYm,
+        mode: safeMode,
+        type: newTransfers.length ? "EXTRA_ADJUSTED" : (isNowFull ? "FULL_INTEREST" : "PARTIAL_INTEREST"),
+        amount: amtRupees,
+        note: noteParts.length ? `${targetYm} जमा ₹${amtRupees} (${noteParts.join(", ")})` : `${targetYm} ${isNowFull ? "पूर्ण जमा" : "अर्धवट जमा"} (${safeMode})`
+      });
+
+      assertSafeFirestorePayload(updatePayload);
+      tx.update(docRef, updatePayload);
+      return { status: "committed", txId: safeTxId, transfers: newTransfers, isNowFull, amtRupees, liveName: liveBorrower.name };
     });
-    Object.entries(groupedIn).forEach(([tYm, arr]) => { updatePayload[`extraIn.${tYm}`] = arr; });
+  } catch (err) {
+    // व्यवहार चालू असताना इंटरनेट अचानक तुटल्यास ऑफलाइन रांगेत सुरक्षित जतन करा
+    if (!_fromOfflineQueue && !isConflictError(err) && (err?.code === "unavailable" || err?.code === "failed-precondition")) {
+      return enqueueForLater();
+    }
+    throw err;
   }
 
-  const amtRupees = paiseToRupees(amtPaise);
-  const noteParts = newTransfers.map((tr) => {
-    if (tr.kind === "past") return `एक्स्ट्रा ₹${tr.amount} → ${fmtYmMr(tr.toYm)} बाकी कपात`;
-    if (tr.kind === "past_custom") return `एक्स्ट्रा ₹${tr.amount} → मागील मॅन्युअल बाकी कपात`;
-    return `एक्स्ट्रा ₹${tr.amount} → स्वतंत्र अ‍ॅडव्हान्स वॉलेट`;
-  });
+  if (txResult?.status === "duplicate") {
+    markTxProcessed(safeTxId);
+    return txResult;
+  }
 
-  updatePayload.paymentHistory = FieldValue.arrayUnion({
-    id: safeTxId,
-    txId: safeTxId,
-    date: nowIso,
-    ym: targetYm,
-    mode,
-    type: newTransfers.length ? "EXTRA_ADJUSTED" : (isNowFull ? "FULL_INTEREST" : "PARTIAL_INTEREST"),
-    amount: amtRupees,
-    note: noteParts.length ? `${targetYm} जमा ₹${amtRupees} (${noteParts.join(", ")})` : `${targetYm} ${isNowFull ? "पूर्ण जमा" : "अर्धवट जमा"} (${mode})`
-  });
-
-  const paths = getUserPaths(uid);
-  await paths.borrowerDoc(borrower.id).update(updatePayload);
   markTxProcessed(safeTxId);
-  await appendAuditLog(uid, isNowFull ? "PAYMENT_MARKED" : "PARTIAL_PAYMENT", `${borrower.name} (${targetYm}) ₹${amtRupees} [${mode}]`, userEmail);
-  return { status: "committed", txId: safeTxId, transfers: newTransfers };
+  await appendAuditLog(
+    uid,
+    txResult.isNowFull ? "PAYMENT_MARKED" : "PARTIAL_PAYMENT",
+    `${txResult.liveName || borrower.name} (${targetYm}) ₹${txResult.amtRupees} [${safeMode}]`,
+    userEmail
+  );
+  return { status: "committed", txId: safeTxId, transfers: txResult.transfers };
 }
 
 // =========================================================================
-// ४. Reset Payment (Auto-Reverse सहित)
+// ४. Reset Payment (Atomic Transaction + Auto-Reverse सहित)
 // =========================================================================
 export async function resetMonthPayment(uid, borrower, ym, userEmail = "") {
   const targetYm = String(ym || getIstCurrentYm()).slice(0, 7);
-  const outList = borrower.extraOut && Array.isArray(borrower.extraOut[targetYm]) ? borrower.extraOut[targetYm] : [];
-  const paidMonths = { ...(borrower.paidMonths || {}) };
-  const partialPayments = { ...(borrower.partialPayments || {}) };
-  const customCashPaid = { ...(borrower.customCashPaid || {}) };
-  const extraIn = { ...(borrower.extraIn || {}) };
 
-  const updatePayload = {
-    [`paidMonths.${targetYm}`]: FieldValue.delete(),
-    [`partialPayments.${targetYm}`]: FieldValue.delete(),
-    updatedAt: new Date().toISOString()
-  };
+  await runAtomicBorrowerMutation(uid, borrower, (liveDoc) => {
+    const outList = liveDoc.extraOut && Array.isArray(liveDoc.extraOut[targetYm]) ? liveDoc.extraOut[targetYm] : [];
+    const paidMonths = { ...(liveDoc.paidMonths || {}) };
+    const partialPayments = { ...(liveDoc.partialPayments || {}) };
+    const customCashPaid = { ...(liveDoc.customCashPaid || {}) };
+    const extraIn = { ...(liveDoc.extraIn || {}) };
 
-  if (outList.length > 0) {
-    let customRevertP = 0n;
-    const targetRevertMap = {};
+    const updatePayload = {
+      [`paidMonths.${targetYm}`]: FieldValue.delete(),
+      [`partialPayments.${targetYm}`]: FieldValue.delete(),
+      updatedAt: new Date().toISOString()
+    };
 
-    outList.forEach((tr) => {
-      if (tr.kind === "past_custom") customRevertP += toPaise(tr.amount || 0);
-      else if (tr.toYm && tr.toYm !== "wallet") {
-        targetRevertMap[tr.toYm] = (targetRevertMap[tr.toYm] || 0n) + toPaise(tr.amount || 0);
+    if (outList.length > 0) {
+      let customRevertP = 0n;
+      const targetRevertMap = {};
+
+      outList.forEach((tr) => {
+        if (tr.kind === "past_custom") customRevertP += toPaise(tr.amount || 0);
+        else if (tr.toYm && tr.toYm !== "wallet") {
+          targetRevertMap[tr.toYm] = (targetRevertMap[tr.toYm] || 0n) + toPaise(tr.amount || 0);
+        }
+      });
+
+      if (customRevertP > 0n) {
+        const curCustomP = toPaise(customCashPaid[targetYm] || 0);
+        const nextCustomP = curCustomP > customRevertP ? curCustomP - customRevertP : 0n;
+        updatePayload[`customCashPaid.${targetYm}`] = nextCustomP > 0n ? paiseToRupees(nextCustomP) : FieldValue.delete();
       }
-    });
 
-    if (customRevertP > 0n) {
-      const curCustomP = toPaise(customCashPaid[targetYm] || 0);
-      const nextCustomP = curCustomP > customRevertP ? curCustomP - customRevertP : 0n;
-      updatePayload[`customCashPaid.${targetYm}`] = nextCustomP > 0n ? paiseToRupees(nextCustomP) : FieldValue.delete();
+      Object.entries(targetRevertMap).forEach(([tYm, revP]) => {
+        const mIntP = computeMonthInterestDetails(liveDoc, tYm).interestPaise;
+        const curPaidP = paidMonths[tYm] ? mIntP : toPaise(partialPayments[tYm] || 0);
+        const nextPaidP = curPaidP > revP ? curPaidP - revP : 0n;
+        updatePayload[`paidMonths.${tYm}`] = FieldValue.delete();
+        if (nextPaidP >= mIntP && mIntP > 0n) {
+          updatePayload[`paidMonths.${tYm}`] = { paidAt: new Date().toISOString(), amount: paiseToRupees(mIntP) };
+          updatePayload[`partialPayments.${tYm}`] = FieldValue.delete();
+        } else if (nextPaidP > 0n) {
+          updatePayload[`partialPayments.${tYm}`] = paiseToRupees(nextPaidP);
+        } else {
+          updatePayload[`partialPayments.${tYm}`] = FieldValue.delete();
+        }
+        if (Array.isArray(extraIn[tYm])) {
+          const remIn = extraIn[tYm].filter((x) => x.fromYm !== targetYm);
+          updatePayload[`extraIn.${tYm}`] = remIn.length ? remIn : FieldValue.delete();
+        }
+      });
+
+      updatePayload[`extraOut.${targetYm}`] = FieldValue.delete();
     }
 
-    Object.entries(targetRevertMap).forEach(([tYm, revP]) => {
-      const mIntP = computeMonthInterestDetails(borrower, tYm).interestPaise;
-      const curPaidP = paidMonths[tYm] ? mIntP : toPaise(partialPayments[tYm] || 0);
-      const nextPaidP = curPaidP > revP ? curPaidP - revP : 0n;
-      updatePayload[`paidMonths.${tYm}`] = FieldValue.delete();
-      if (nextPaidP >= mIntP && mIntP > 0n) {
-        updatePayload[`paidMonths.${tYm}`] = { paidAt: new Date().toISOString(), amount: paiseToRupees(mIntP) };
-        updatePayload[`partialPayments.${tYm}`] = FieldValue.delete();
-      } else if (nextPaidP > 0n) {
-        updatePayload[`partialPayments.${tYm}`] = paiseToRupees(nextPaidP);
-      } else {
-        updatePayload[`partialPayments.${tYm}`] = FieldValue.delete();
-      }
-      if (Array.isArray(extraIn[tYm])) {
-        const remIn = extraIn[tYm].filter((x) => x.fromYm !== targetYm);
-        updatePayload[`extraIn.${tYm}`] = remIn.length ? remIn : FieldValue.delete();
-      }
-    });
+    if (liveDoc.extraIn && liveDoc.extraIn[targetYm]) {
+      updatePayload[`extraIn.${targetYm}`] = FieldValue.delete();
+    }
 
-    updatePayload[`extraOut.${targetYm}`] = FieldValue.delete();
-  }
+    return { payload: updatePayload };
+  });
 
-  if (borrower.extraIn && borrower.extraIn[targetYm]) {
-    updatePayload[`extraIn.${targetYm}`] = FieldValue.delete();
-  }
-
-  const paths = getUserPaths(uid);
-  await paths.borrowerDoc(borrower.id).update(updatePayload);
   await appendAuditLog(uid, "PAYMENT_RESET", `${borrower.name} (${targetYm}) Reset`, userEmail);
 }
 
@@ -425,116 +554,165 @@ export async function resetMonthPayment(uid, borrower, ym, userEmail = "") {
 // ५. अतिरिक्त मुद्दल, मुद्दल कपात, Historical Lock, Compound, Wallet व Promises
 // =========================================================================
 export async function addExtraPrincipal(uid, borrower, amount, note = "अतिरिक्त मुद्दल", userEmail = "") {
-  const amtP = toPaise(amount);
-  if (amtP <= 0n) throw new Error("वैध रक्कम टाका.");
+  validatePrincipalChange(borrower, amount, "add");
 
-  // फक्त चालू मुद्दलातच अतिरिक्त रक्कम जोडा (सुरुवातीचे मुद्दल कधीही वाढवू नका)
-  const curP = toPaise(borrower.principal || 0);
-  const nextP = paiseToRupees(curP + amtP);
-  const nowIso = new Date().toISOString();
+  const addedRupees = await runAtomicBorrowerMutation(uid, borrower, (liveDoc) => {
+    const { amtP, curP } = validatePrincipalChange(liveDoc, amount, "add");
+    const nextP = paiseToRupees(curP + amtP);
+    const nowIso = new Date().toISOString();
 
-  const updatePayload = {
-    principal: nextP,
-    extraPrincipals: FieldValue.arrayUnion({
-      date: nowIso,
-      amount: paiseToRupees(amtP),
-      balanceAfter: nextP,
-      note: String(note).trim()
-    }),
-    updatedAt: nowIso
-  };
+    const updatePayload = {
+      principal: nextP,
+      extraPrincipals: FieldValue.arrayUnion({
+        date: nowIso,
+        amount: paiseToRupees(amtP),
+        balanceAfter: nextP,
+        note: String(note).trim()
+      }),
+      updatedAt: nowIso
+    };
 
-  // जुन्या खात्यात सुरुवातीचे मुद्दल सेव्ह नसल्यास, वाढवण्याआधीची रक्कम सुरक्षित जतन करा
-  if (borrower.v17OpeningPrincipal === undefined || borrower.v17OpeningPrincipal === null || borrower.v17OpeningPrincipal === "") {
-    updatePayload.v17OpeningPrincipal = Number(borrower.originalPrincipal ?? borrower.principal ?? 0);
-  }
-  if (borrower.originalPrincipal === undefined || borrower.originalPrincipal === null || borrower.originalPrincipal === "") {
-    updatePayload.originalPrincipal = Number(borrower.principal || 0);
-  }
+    // जुन्या खात्यात सुरुवातीचे मुद्दल सेव्ह नसल्यास, वाढवण्याआधीची रक्कम सुरक्षित जतन करा
+    if (liveDoc.v17OpeningPrincipal === undefined || liveDoc.v17OpeningPrincipal === null || liveDoc.v17OpeningPrincipal === "") {
+      updatePayload.v17OpeningPrincipal = Number(liveDoc.originalPrincipal ?? liveDoc.principal ?? 0);
+    }
+    if (liveDoc.originalPrincipal === undefined || liveDoc.originalPrincipal === null || liveDoc.originalPrincipal === "") {
+      updatePayload.originalPrincipal = Number(liveDoc.principal || 0);
+    }
 
-  await getUserPaths(uid).borrowerDoc(borrower.id).update(updatePayload);
-  await appendAuditLog(uid, "PRINCIPAL_ADDED", `${borrower.name} +₹${paiseToRupees(amtP)}`, userEmail);
+    return { payload: updatePayload, result: paiseToRupees(amtP) };
+  });
+
+  await appendAuditLog(uid, "PRINCIPAL_ADDED", `${borrower.name} +₹${addedRupees}`, userEmail);
 }
 
 export async function reducePrincipal(uid, borrower, amount, note = "मुद्दल कपात", userEmail = "") {
-  const amtP = toPaise(amount);
-  if (amtP <= 0n) throw new Error("वैध रक्कम टाका.");
-  const curP = toPaise(borrower.principal || 0);
-  const nextP = paiseToRupees(curP > amtP ? curP - amtP : 0n);
-  const nowIso = new Date().toISOString();
+  validatePrincipalChange(borrower, amount, "reduce");
 
-  await getUserPaths(uid).borrowerDoc(borrower.id).update({
-    principal: nextP,
-    principalReductions: FieldValue.arrayUnion({ date: nowIso, amount: paiseToRupees(amtP), balanceAfter: nextP, note: String(note).trim() }),
-    updatedAt: nowIso
+  const reducedRupees = await runAtomicBorrowerMutation(uid, borrower, (liveDoc) => {
+    const { amtP, curP } = validatePrincipalChange(liveDoc, amount, "reduce");
+    const nextP = paiseToRupees(curP - amtP);
+    const nowIso = new Date().toISOString();
+
+    return {
+      payload: {
+        principal: nextP,
+        principalReductions: FieldValue.arrayUnion({
+          date: nowIso,
+          amount: paiseToRupees(amtP),
+          balanceAfter: nextP,
+          note: String(note).trim()
+        }),
+        updatedAt: nowIso
+      },
+      result: paiseToRupees(amtP)
+    };
   });
-  await appendAuditLog(uid, "PRINCIPAL_REDUCED", `${borrower.name} -₹${paiseToRupees(amtP)}`, userEmail);
+
+  await appendAuditLog(uid, "PRINCIPAL_REDUCED", `${borrower.name} -₹${reducedRupees}`, userEmail);
 }
 
 export async function saveHistoricalTerms(uid, borrower, newTerms, activeYm, userEmail = "") {
-  const payload = buildHistoricalTermUpdate(borrower, newTerms, activeYm);
-  if (newTerms.effectiveYm && compareYm(newTerms.effectiveYm, activeYm) <= 0) {
-    payload.rate = Number(newTerms.rate);
-    payload.interestType = newTerms.interestType;
-  }
-  await getUserPaths(uid).borrowerDoc(borrower.id).update(payload);
+  validateBorrowerPatch(borrower, { rate: newTerms?.rate, principal: newTerms?.principal });
+
+  await runAtomicBorrowerMutation(uid, borrower, (liveDoc) => {
+    const payload = buildHistoricalTermUpdate(liveDoc, newTerms, activeYm);
+    if (newTerms.effectiveYm && compareYm(newTerms.effectiveYm, activeYm) <= 0) {
+      payload.rate = Number(newTerms.rate);
+      payload.interestType = newTerms.interestType;
+    }
+    return { payload };
+  });
+
   await appendAuditLog(uid, "HISTORICAL_TERM_LOCKED", `${borrower.name} (${newTerms.effectiveYm})`, userEmail);
 }
 
 export async function toggleOptInCompound(uid, borrower, userEmail = "") {
-  const prev = borrower.v18Compound && typeof borrower.v18Compound === "object" ? borrower.v18Compound : {};
-  const nextEnabled = !prev.enabled;
-  await getUserPaths(uid).borrowerDoc(borrower.id).update({
-    v18Compound: { ...prev, enabled: nextEnabled, updatedAt: new Date().toISOString() },
-    updatedAt: new Date().toISOString()
+  const nextEnabled = await runAtomicBorrowerMutation(uid, borrower, (liveDoc) => {
+    const prev = liveDoc.v18Compound && typeof liveDoc.v18Compound === "object" ? liveDoc.v18Compound : {};
+    const nextState = !prev.enabled;
+    return {
+      payload: {
+        v18Compound: { ...prev, enabled: nextState, updatedAt: new Date().toISOString() },
+        updatedAt: new Date().toISOString()
+      },
+      result: nextState
+    };
   });
+
   await appendAuditLog(uid, "COMPOUND_TOGGLED", `${borrower.name} चक्रवाढ ${nextEnabled ? "ON" : "OFF"}`, userEmail);
 }
 
 export async function runOptInCompound(uid, borrower, activeYm, userEmail = "") {
-  const ledger = computeBorrowerLedger(borrower, activeYm);
-  const ev = evaluateCompound(borrower, activeYm, ledger.pastDuePaise);
-  if (!ev.eligible) throw new Error(ev.reason === "already_compounded_this_month" ? "या महिन्याचे चक्रवाढ आधीच पूर्ण झाले आहे." : "चक्रवाढसाठी थकीत बाकी नाही.");
+  const evRes = await runAtomicBorrowerMutation(uid, borrower, (liveDoc) => {
+    const ledger = computeBorrowerLedger(liveDoc, activeYm);
+    const ev = evaluateCompound(liveDoc, activeYm, ledger.pastDuePaise);
+    if (!ev.eligible) {
+      throw new Error(ev.reason === "already_compounded_this_month" ? "या महिन्याचे चक्रवाढ आधीच पूर्ण झाले आहे." : "चक्रवाढसाठी थकीत बाकी नाही.");
+    }
 
-  const nowIso = new Date().toISOString();
-  const todayIst = getIstTodayIso();
-  const lockPayload = buildHistoricalTermUpdate(borrower, {
-    effectiveYm: activeYm, principal: ev.newPrincipalRupees, rate: borrower.rate,
-    ratePeriod: borrower.ratePeriod || "monthly", interestType: borrower.interestType || "reducing"
-  }, activeYm);
+    const nowIso = new Date().toISOString();
+    const todayIst = getIstTodayIso();
+    const lockPayload = buildHistoricalTermUpdate(liveDoc, {
+      effectiveYm: activeYm, principal: ev.newPrincipalRupees, rate: liveDoc.rate,
+      ratePeriod: liveDoc.ratePeriod || "monthly", interestType: liveDoc.interestType || "reducing"
+    }, activeYm);
 
-  const prevComp = borrower.v18Compound || {};
-  const prevHist = Array.isArray(prevComp.history) ? prevComp.history : [];
+    const prevComp = liveDoc.v18Compound || {};
+    const prevHist = Array.isArray(prevComp.history) ? prevComp.history : [];
 
-  await getUserPaths(uid).borrowerDoc(borrower.id).update({
-    ...lockPayload,
-    principal: ev.newPrincipalRupees,
-    extraPrincipals: FieldValue.arrayUnion({
-      date: nowIso, amount: ev.addedInterestRupees, balanceAfter: ev.newPrincipalRupees,
-      isCompound: true, note: `थकीत व्याज चक्रवाढ (${activeYm})`
-    }),
-    v18Compound: {
-      ...prevComp, enabled: true, lastCompoundedYm: activeYm,
-      history: [...prevHist, { ym: activeYm, date: todayIst, addedInterest: ev.addedInterestRupees, newPrincipal: ev.newPrincipalRupees, ts: nowIso }]
-    },
-    updatedAt: nowIso
-  });
-  await appendAuditLog(uid, "COMPOUND_APPLIED", `${borrower.name} ₹${ev.addedInterestRupees} मुद्दलात जोडले`, userEmail);
-  return ev;
+    return {
+      payload: {
+        ...lockPayload,
+        principal: ev.newPrincipalRupees,
+        extraPrincipals: FieldValue.arrayUnion({
+          date: nowIso, amount: ev.addedInterestRupees, balanceAfter: ev.newPrincipalRupees,
+          isCompound: true, note: `थकीत व्याज चक्रवाढ (${activeYm})`
+        }),
+        v18Compound: {
+          ...prevComp, enabled: true, lastCompoundedYm: activeYm,
+          history: [...prevHist, { ym: activeYm, date: todayIst, addedInterest: ev.addedInterestRupees, newPrincipal: ev.newPrincipalRupees, ts: nowIso }]
+        },
+        updatedAt: nowIso
+      },
+      result: ev
+    };
+  }, { allowOfflineFallback: false });
+
+  await appendAuditLog(uid, "COMPOUND_APPLIED", `${borrower.name} ₹${evRes.addedInterestRupees} मुद्दलात जोडले`, userEmail);
+  return evRes;
 }
 
 export async function creditAdvanceWallet(uid, borrower, amount, activeYm, note = "", userEmail = "") {
-  const res = buildWalletTransaction(borrower, "credit", amount, activeYm, note || "अ‍ॅडव्हान्स वॉलेट जमा");
-  if (res.error) throw new Error(res.error);
-  await getUserPaths(uid).borrowerDoc(borrower.id).update({ v16AdvanceWallet: res.v16AdvanceWallet, updatedAt: new Date().toISOString() });
+  validateWalletAction(borrower, amount, "credit");
+
+  await runAtomicBorrowerMutation(uid, borrower, (liveDoc) => {
+    validateWalletAction(liveDoc, amount, "credit");
+    const res = buildWalletTransaction(liveDoc, "credit", amount, activeYm, note || "अ‍ॅडव्हान्स वॉलेट जमा");
+    if (res.error) throw new Error(res.error);
+    return {
+      payload: { v16AdvanceWallet: res.v16AdvanceWallet, updatedAt: new Date().toISOString() }
+    };
+  });
+
   await appendAuditLog(uid, "WALLET_CREDITED", `${borrower.name} +₹${amount}`, userEmail);
 }
 
 export async function applyAdvanceWalletToMonth(uid, borrower, amount, activeYm, userEmail = "") {
-  const res = buildWalletTransaction(borrower, "apply", amount, activeYm, `${activeYm} व्याजात लागू`);
-  if (res.error) throw new Error(res.error);
-  await getUserPaths(uid).borrowerDoc(borrower.id).update({ v16AdvanceWallet: res.v16AdvanceWallet, updatedAt: new Date().toISOString() });
-  return collectMonthlyPayment(uid, { ...borrower, v16AdvanceWallet: res.v16AdvanceWallet }, {
+  validateWalletAction(borrower, amount, "apply");
+
+  const updatedDoc = await runAtomicBorrowerMutation(uid, borrower, (liveDoc) => {
+    validateWalletAction(liveDoc, amount, "apply");
+    const res = buildWalletTransaction(liveDoc, "apply", amount, activeYm, `${activeYm} व्याजात लागू`);
+    if (res.error) throw new Error(res.error);
+    const nextVer = Number(liveDoc.docVersion || 0) + 1;
+    return {
+      payload: { v16AdvanceWallet: res.v16AdvanceWallet, updatedAt: new Date().toISOString() },
+      result: { ...liveDoc, v16AdvanceWallet: res.v16AdvanceWallet, docVersion: nextVer }
+    };
+  }, { allowOfflineFallback: false });
+
+  return collectMonthlyPayment(uid, updatedDoc, {
     ym: activeYm, amount, mode: "Advance Wallet", sendExtraToWallet: true, userEmail
   });
 }
@@ -545,7 +723,7 @@ export async function saveUnifiedPromises(uid, borrowerId, promiseList) {
     .map((p) => ({
       id: p.id || `pr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       date: String(p.date),
-      amount: Number(p.amount || 0),
+      amount: Math.max(0, Number(p.amount || 0)),
       note: String(p.note || "").trim(),
       status: p.status === "done" ? "done" : "pending",
       createdAt: p.createdAt || new Date().toISOString()
@@ -558,13 +736,33 @@ export async function saveUnifiedPromises(uid, borrowerId, promiseList) {
   const expiredDates = pendingDates.filter((d) => d < todayIso).sort((a, b) => b.localeCompare(a));
   const top3 = [...upcomingDates, ...expiredDates].slice(0, 3);
 
-  await getUserPaths(uid).borrowerDoc(borrowerId).update({
+  const docRef = getUserPaths(uid).borrowerDoc(borrowerId);
+  const basePayload = {
     promiseList: clean,
     promiseDate1: top3[0] || "",
     promiseDate2: top3[1] || "",
     promiseDate3: top3[2] || "",
     updatedAt: new Date().toISOString()
-  });
+  };
+
+  if (navigator.onLine) {
+    try {
+      await db.runTransaction(async (tx) => {
+        const snap = await tx.get(docRef);
+        if (!snap.exists) throw new Error("ग्राहक खाते सापडले नाही.");
+        const serverVer = Number(snap.data()?.docVersion || 0);
+        const payload = { ...basePayload, docVersion: serverVer + 1 };
+        assertSafeFirestorePayload(payload);
+        tx.update(docRef, payload);
+      });
+      return;
+    } catch (err) {
+      if (err?.code !== "unavailable" && err?.code !== "failed-precondition") throw err;
+    }
+  }
+
+  assertSafeFirestorePayload(basePayload);
+  await docRef.update(basePayload);
 }
 
 // ऑफलाइन रांगेतील पेमेंट नेट येताच चालवण्यासाठी हँडलर नोंदणी
