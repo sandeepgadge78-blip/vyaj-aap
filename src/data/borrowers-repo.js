@@ -1,4 +1,4 @@
-// व्याज Infinity X - Borrowers Repository (BigInt वसुली + Financial Validator + Conflict Resolution + Server Transaction Duplicate Guard + Smart Promises) (src/data/borrowers-repo.js)
+// व्याज Infinity X - Borrowers Repository (BigInt वसुली + Financial Validator + Conflict Resolution + Single-TX Wallet Apply + Full Reset Reversal + Safe Past-Due Ops) (src/data/borrowers-repo.js)
 
 import { db, getUserPaths, FieldValue } from "../core/firebase.js";
 import { setState, updateUi } from "../core/store.js";
@@ -184,6 +184,7 @@ export async function addBorrower(uid, input, userEmail = "") {
     accountStatus: "active",
     isDeleted: false,
     isManualNew: true,
+    schemaVersion: 2,
     docVersion: 1,
     processedTxIds: [],
     paidMonths: {},
@@ -263,8 +264,144 @@ export async function reopenAccount(uid, borrower, userEmail = "") {
 }
 
 // =========================================================================
-// ३. BigInt अचूक पेमेंट वसुली (Server Transaction + Duplicate Guard + Conflict Check + Offline Queue)
+// ३. BigInt अचूक पेमेंट वसुली Helper (collectMonthlyPayment व applyAdvanceWalletToMonth दोन्हींसाठी सामाईक)
 // =========================================================================
+function buildMonthlyPaymentUpdate(liveBorrower, { targetYm, amtPaise, safeMode, sendExtraToWallet, safeTxId, nowIso }) {
+  const paidMonths = { ...(liveBorrower.paidMonths || {}) };
+  const partialPayments = { ...(liveBorrower.partialPayments || {}) };
+  const customPastDues = liveBorrower.customPastDues || {};
+  const customCashPaid = { ...(liveBorrower.customCashPaid || {}) };
+  const extraOut = { ...(liveBorrower.extraOut || {}) };
+  const extraIn = { ...(liveBorrower.extraIn || {}) };
+
+  const curDet = computeMonthInterestDetails(liveBorrower, targetYm);
+  const mIntP = curDet.interestPaise;
+  const curPaidP = paidMonths[targetYm]
+    ? mIntP
+    : (toPaise(partialPayments[targetYm] || 0) > mIntP ? mIntP : toPaise(partialPayments[targetYm] || 0));
+  const remCurP = mIntP > curPaidP ? mIntP - curPaidP : 0n;
+
+  const applyCurP = mIntP > 0n ? (amtPaise < remCurP ? amtPaise : remCurP) : amtPaise;
+  let extraLeftP = amtPaise > applyCurP ? amtPaise - applyCurP : 0n;
+
+  const serverVer = Number(liveBorrower.docVersion || 0);
+  const updatePayload = {
+    docVersion: serverVer + 1,
+    processedTxIds: buildNextProcessedTxIds(liveBorrower, safeTxId),
+    updatedAt: nowIso
+  };
+  const newTransfers = [];
+
+  // पायरी १: चालू महिन्याची जमा नोंद
+  const nextCurPaidP = curPaidP + applyCurP;
+  const isNowFull = mIntP > 0n && nextCurPaidP >= mIntP;
+  if (applyCurP > 0n || isNowFull) {
+    if (isNowFull) {
+      updatePayload[`paidMonths.${targetYm}`] = { paidAt: nowIso, amount: paiseToRupees(mIntP), mode: safeMode, txId: safeTxId };
+      updatePayload[`partialPayments.${targetYm}`] = FieldValue.delete();
+      paidMonths[targetYm] = { paidAt: nowIso, amount: paiseToRupees(mIntP) };
+      delete partialPayments[targetYm];
+    } else {
+      updatePayload[`partialPayments.${targetYm}`] = paiseToRupees(nextCurPaidP);
+      partialPayments[targetYm] = paiseToRupees(nextCurPaidP);
+    }
+  }
+
+  // पायरी २: एक्स्ट्रा रक्कम असल्यास आधी नियमित मागील बाकी महिन्यांतून कमी करा
+  if (extraLeftP > 0n && mIntP > 0n && !sendExtraToWallet) {
+    let cursor = liveBorrower.startYm || targetYm;
+    let guard = 0;
+    while (compareYm(cursor, targetYm) < 0 && extraLeftP > 0n && guard < 240) {
+      guard++;
+      const cIntP = computeMonthInterestDetails(liveBorrower, cursor).interestPaise;
+      const cPaidP = paidMonths[cursor] ? cIntP : toPaise(partialPayments[cursor] || 0);
+      const cRemP = cIntP > cPaidP ? cIntP - cPaidP : 0n;
+      if (cRemP > 0n) {
+        const cutP = extraLeftP < cRemP ? extraLeftP : cRemP;
+        const nextCPaidP = cPaidP + cutP;
+        if (nextCPaidP >= cIntP) {
+          updatePayload[`paidMonths.${cursor}`] = { paidAt: nowIso, amount: paiseToRupees(cIntP), fromExtra: targetYm };
+          updatePayload[`partialPayments.${cursor}`] = FieldValue.delete();
+          paidMonths[cursor] = { paidAt: nowIso, amount: paiseToRupees(cIntP) };
+          delete partialPayments[cursor];
+        } else {
+          updatePayload[`partialPayments.${cursor}`] = paiseToRupees(nextCPaidP);
+          partialPayments[cursor] = paiseToRupees(nextCPaidP);
+        }
+        newTransfers.push({ fromYm: targetYm, toYm: cursor, amount: paiseToRupees(cutP), kind: "past", ts: nowIso });
+        extraLeftP -= cutP;
+      }
+      cursor = nextYm(cursor);
+    }
+
+    // पायरी ३: मॅन्युअल मागील बाकी (customPastDues) मधून कमी करा
+    if (extraLeftP > 0n) {
+      let totCustomP = 0n;
+      let totCustomPaidP = 0n;
+      Object.entries(customPastDues).forEach(([k, v]) => { if (compareYm(k, targetYm) <= 0) totCustomP += toPaise(v || 0); });
+      Object.entries(customCashPaid).forEach(([k, v]) => { if (compareYm(k, targetYm) <= 0) totCustomPaidP += toPaise(v || 0); });
+      const netCustomP = totCustomP > totCustomPaidP ? totCustomP - totCustomPaidP : 0n;
+      if (netCustomP > 0n) {
+        const cutCustomP = extraLeftP < netCustomP ? extraLeftP : netCustomP;
+        const nextCustomCashP = toPaise(customCashPaid[targetYm] || 0) + cutCustomP;
+        updatePayload[`customCashPaid.${targetYm}`] = paiseToRupees(nextCustomCashP);
+        newTransfers.push({ fromYm: targetYm, toYm: "custom", amount: paiseToRupees(cutCustomP), kind: "past_custom", ts: nowIso });
+        extraLeftP -= cutCustomP;
+      }
+    }
+  }
+
+  // पायरी ४: उरलेले एक्स्ट्रा स्वतंत्र अ‍ॅडव्हान्स वॉलेटमध्ये (v16AdvanceWallet) सुरक्षित ठेवा
+  if (extraLeftP > 0n) {
+    const walletRes = buildWalletTransaction(
+      liveBorrower,
+      "credit",
+      paiseToRupees(extraLeftP),
+      targetYm,
+      `${fmtYmMr(targetYm)} मधून एक्स्ट्रा अ‍ॅडव्हान्स वॉलेटमध्ये जमा`
+    );
+    if (!walletRes.error) {
+      updatePayload.v16AdvanceWallet = walletRes.v16AdvanceWallet;
+      newTransfers.push({ fromYm: targetYm, toYm: "wallet", amount: paiseToRupees(extraLeftP), kind: "wallet", ts: nowIso });
+      extraLeftP = 0n;
+    }
+  }
+
+  if (newTransfers.length > 0) {
+    const existingOut = Array.isArray(extraOut[targetYm]) ? [...extraOut[targetYm]] : [];
+    updatePayload[`extraOut.${targetYm}`] = [...existingOut, ...newTransfers];
+
+    const groupedIn = {};
+    newTransfers.forEach((tr) => {
+      if (tr.toYm && tr.toYm !== "custom" && tr.toYm !== "wallet") {
+        if (!groupedIn[tr.toYm]) groupedIn[tr.toYm] = Array.isArray(extraIn[tr.toYm]) ? [...extraIn[tr.toYm]] : [];
+        groupedIn[tr.toYm].push(tr);
+      }
+    });
+    Object.entries(groupedIn).forEach(([tYm, arr]) => { updatePayload[`extraIn.${tYm}`] = arr; });
+  }
+
+  const amtRupees = paiseToRupees(amtPaise);
+  const noteParts = newTransfers.map((tr) => {
+    if (tr.kind === "past") return `एक्स्ट्रा ₹${tr.amount} → ${fmtYmMr(tr.toYm)} बाकी कपात`;
+    if (tr.kind === "past_custom") return `एक्स्ट्रा ₹${tr.amount} → मागील मॅन्युअल बाकी कपात`;
+    return `एक्स्ट्रा ₹${tr.amount} → स्वतंत्र अ‍ॅडव्हान्स वॉलेट`;
+  });
+
+  updatePayload.paymentHistory = FieldValue.arrayUnion({
+    id: safeTxId,
+    txId: safeTxId,
+    date: nowIso,
+    ym: targetYm,
+    mode: safeMode,
+    type: newTransfers.length ? "EXTRA_ADJUSTED" : (isNowFull ? "FULL_INTEREST" : "PARTIAL_INTEREST"),
+    amount: amtRupees,
+    note: noteParts.length ? `${targetYm} जमा ₹${amtRupees} (${noteParts.join(", ")})` : `${targetYm} ${isNowFull ? "पूर्ण जमा" : "अर्धवट जमा"} (${safeMode})`
+  });
+
+  return { updatePayload, newTransfers, isNowFull, amtRupees };
+}
+
 export async function collectMonthlyPayment(uid, borrower, { ym, amount, mode = "Cash", sendExtraToWallet = false, txId, userEmail = "", _fromOfflineQueue = false }) {
   const { amtPaise, targetYm, safeMode } = validatePaymentInput(borrower, {
     ym: ym || getIstCurrentYm(),
@@ -323,141 +460,20 @@ export async function collectMonthlyPayment(uid, borrower, { ym, amount, mode = 
       }
 
       const nowIso = new Date().toISOString();
-      const paidMonths = { ...(liveBorrower.paidMonths || {}) };
-      const partialPayments = { ...(liveBorrower.partialPayments || {}) };
-      const customPastDues = liveBorrower.customPastDues || {};
-      const customCashPaid = { ...(liveBorrower.customCashPaid || {}) };
-      const extraOut = { ...(liveBorrower.extraOut || {}) };
-      const extraIn = { ...(liveBorrower.extraIn || {}) };
-
-      const curDet = computeMonthInterestDetails(liveBorrower, targetYm);
-      const mIntP = curDet.interestPaise;
-      const curPaidP = paidMonths[targetYm]
-        ? mIntP
-        : (toPaise(partialPayments[targetYm] || 0) > mIntP ? mIntP : toPaise(partialPayments[targetYm] || 0));
-      const remCurP = mIntP > curPaidP ? mIntP - curPaidP : 0n;
-
-      const applyCurP = mIntP > 0n ? (amtPaise < remCurP ? amtPaise : remCurP) : amtPaise;
-      let extraLeftP = amtPaise > applyCurP ? amtPaise - applyCurP : 0n;
-
-      const serverVer = Number(liveBorrower.docVersion || 0);
-      const updatePayload = {
-        docVersion: serverVer + 1,
-        processedTxIds: buildNextProcessedTxIds(liveBorrower, safeTxId),
-        updatedAt: nowIso
-      };
-      const newTransfers = [];
-
-      // पायरी १: चालू महिन्याची जमा नोंद
-      const nextCurPaidP = curPaidP + applyCurP;
-      const isNowFull = mIntP > 0n && nextCurPaidP >= mIntP;
-      if (applyCurP > 0n || isNowFull) {
-        if (isNowFull) {
-          updatePayload[`paidMonths.${targetYm}`] = { paidAt: nowIso, amount: paiseToRupees(mIntP), mode: safeMode, txId: safeTxId };
-          updatePayload[`partialPayments.${targetYm}`] = FieldValue.delete();
-          paidMonths[targetYm] = { paidAt: nowIso, amount: paiseToRupees(mIntP) };
-          delete partialPayments[targetYm];
-        } else {
-          updatePayload[`partialPayments.${targetYm}`] = paiseToRupees(nextCurPaidP);
-          partialPayments[targetYm] = paiseToRupees(nextCurPaidP);
-        }
-      }
-
-      // पायरी २: एक्स्ट्रा रक्कम असल्यास आधी नियमित मागील बाकी महिन्यांतून कमी करा
-      if (extraLeftP > 0n && mIntP > 0n && !sendExtraToWallet) {
-        let cursor = liveBorrower.startYm || targetYm;
-        let guard = 0;
-        while (compareYm(cursor, targetYm) < 0 && extraLeftP > 0n && guard < 240) {
-          guard++;
-          const cIntP = computeMonthInterestDetails(liveBorrower, cursor).interestPaise;
-          const cPaidP = paidMonths[cursor] ? cIntP : toPaise(partialPayments[cursor] || 0);
-          const cRemP = cIntP > cPaidP ? cIntP - cPaidP : 0n;
-          if (cRemP > 0n) {
-            const cutP = extraLeftP < cRemP ? extraLeftP : cRemP;
-            const nextCPaidP = cPaidP + cutP;
-            if (nextCPaidP >= cIntP) {
-              updatePayload[`paidMonths.${cursor}`] = { paidAt: nowIso, amount: paiseToRupees(cIntP), fromExtra: targetYm };
-              updatePayload[`partialPayments.${cursor}`] = FieldValue.delete();
-              paidMonths[cursor] = { paidAt: nowIso, amount: paiseToRupees(cIntP) };
-              delete partialPayments[cursor];
-            } else {
-              updatePayload[`partialPayments.${cursor}`] = paiseToRupees(nextCPaidP);
-              partialPayments[cursor] = paiseToRupees(nextCPaidP);
-            }
-            newTransfers.push({ fromYm: targetYm, toYm: cursor, amount: paiseToRupees(cutP), kind: "past", ts: nowIso });
-            extraLeftP -= cutP;
-          }
-          cursor = nextYm(cursor);
-        }
-
-        // पायरी ३: मॅन्युअल मागील बाकी (customPastDues) मधून कमी करा
-        if (extraLeftP > 0n) {
-          let totCustomP = 0n;
-          let totCustomPaidP = 0n;
-          Object.entries(customPastDues).forEach(([k, v]) => { if (compareYm(k, targetYm) <= 0) totCustomP += toPaise(v || 0); });
-          Object.entries(customCashPaid).forEach(([k, v]) => { if (compareYm(k, targetYm) <= 0) totCustomPaidP += toPaise(v || 0); });
-          const netCustomP = totCustomP > totCustomPaidP ? totCustomP - totCustomPaidP : 0n;
-          if (netCustomP > 0n) {
-            const cutCustomP = extraLeftP < netCustomP ? extraLeftP : netCustomP;
-            const nextCustomCashP = toPaise(customCashPaid[targetYm] || 0) + cutCustomP;
-            updatePayload[`customCashPaid.${targetYm}`] = paiseToRupees(nextCustomCashP);
-            newTransfers.push({ fromYm: targetYm, toYm: "custom", amount: paiseToRupees(cutCustomP), kind: "past_custom", ts: nowIso });
-            extraLeftP -= cutCustomP;
-          }
-        }
-      }
-
-      // पायरी ४: उरलेले एक्स्ट्रा स्वतंत्र अ‍ॅडव्हान्स वॉलेटमध्ये (v16AdvanceWallet) सुरक्षित ठेवा
-      if (extraLeftP > 0n) {
-        const walletRes = buildWalletTransaction(
-          liveBorrower,
-          "credit",
-          paiseToRupees(extraLeftP),
-          targetYm,
-          `${fmtYmMr(targetYm)} मधून एक्स्ट्रा अ‍ॅडव्हान्स वॉलेटमध्ये जमा`
-        );
-        if (!walletRes.error) {
-          updatePayload.v16AdvanceWallet = walletRes.v16AdvanceWallet;
-          newTransfers.push({ fromYm: targetYm, toYm: "wallet", amount: paiseToRupees(extraLeftP), kind: "wallet", ts: nowIso });
-          extraLeftP = 0n;
-        }
-      }
-
-      if (newTransfers.length > 0) {
-        const existingOut = Array.isArray(extraOut[targetYm]) ? [...extraOut[targetYm]] : [];
-        updatePayload[`extraOut.${targetYm}`] = [...existingOut, ...newTransfers];
-
-        const groupedIn = {};
-        newTransfers.forEach((tr) => {
-          if (tr.toYm && tr.toYm !== "custom" && tr.toYm !== "wallet") {
-            if (!groupedIn[tr.toYm]) groupedIn[tr.toYm] = Array.isArray(extraIn[tr.toYm]) ? [...extraIn[tr.toYm]] : [];
-            groupedIn[tr.toYm].push(tr);
-          }
-        });
-        Object.entries(groupedIn).forEach(([tYm, arr]) => { updatePayload[`extraIn.${tYm}`] = arr; });
-      }
-
-      const amtRupees = paiseToRupees(amtPaise);
-      const noteParts = newTransfers.map((tr) => {
-        if (tr.kind === "past") return `एक्स्ट्रा ₹${tr.amount} → ${fmtYmMr(tr.toYm)} बाकी कपात`;
-        if (tr.kind === "past_custom") return `एक्स्ट्रा ₹${tr.amount} → मागील मॅन्युअल बाकी कपात`;
-        return `एक्स्ट्रा ₹${tr.amount} → स्वतंत्र अ‍ॅडव्हान्स वॉलेट`;
+      const built = buildMonthlyPaymentUpdate(liveBorrower, {
+        targetYm, amtPaise, safeMode, sendExtraToWallet, safeTxId, nowIso
       });
 
-      updatePayload.paymentHistory = FieldValue.arrayUnion({
-        id: safeTxId,
+      assertSafeFirestorePayload(built.updatePayload);
+      tx.update(docRef, built.updatePayload);
+      return {
+        status: "committed",
         txId: safeTxId,
-        date: nowIso,
-        ym: targetYm,
-        mode: safeMode,
-        type: newTransfers.length ? "EXTRA_ADJUSTED" : (isNowFull ? "FULL_INTEREST" : "PARTIAL_INTEREST"),
-        amount: amtRupees,
-        note: noteParts.length ? `${targetYm} जमा ₹${amtRupees} (${noteParts.join(", ")})` : `${targetYm} ${isNowFull ? "पूर्ण जमा" : "अर्धवट जमा"} (${safeMode})`
-      });
-
-      assertSafeFirestorePayload(updatePayload);
-      tx.update(docRef, updatePayload);
-      return { status: "committed", txId: safeTxId, transfers: newTransfers, isNowFull, amtRupees, liveName: liveBorrower.name };
+        transfers: built.newTransfers,
+        isNowFull: built.isNowFull,
+        amtRupees: built.amtRupees,
+        liveName: liveBorrower.name
+      };
     });
   } catch (err) {
     // व्यवहार चालू असताना इंटरनेट अचानक तुटल्यास ऑफलाइन रांगेत सुरक्षित जतन करा
@@ -483,12 +499,13 @@ export async function collectMonthlyPayment(uid, borrower, { ym, amount, mode = 
 }
 
 // =========================================================================
-// ४. Reset Payment (Atomic Transaction + Auto-Reverse सहित)
+// ४. Reset Payment (Atomic Transaction + Passbook Reversal + Wallet Reverse सहित)
 // =========================================================================
 export async function resetMonthPayment(uid, borrower, ym, userEmail = "") {
   const targetYm = String(ym || getIstCurrentYm()).slice(0, 7);
 
-  await runAtomicBorrowerMutation(uid, borrower, (liveDoc) => {
+  const resetInfo = await runAtomicBorrowerMutation(uid, borrower, (liveDoc) => {
+    const nowIso = new Date().toISOString();
     const outList = liveDoc.extraOut && Array.isArray(liveDoc.extraOut[targetYm]) ? liveDoc.extraOut[targetYm] : [];
     const paidMonths = { ...(liveDoc.paidMonths || {}) };
     const partialPayments = { ...(liveDoc.partialPayments || {}) };
@@ -498,15 +515,19 @@ export async function resetMonthPayment(uid, borrower, ym, userEmail = "") {
     const updatePayload = {
       [`paidMonths.${targetYm}`]: FieldValue.delete(),
       [`partialPayments.${targetYm}`]: FieldValue.delete(),
-      updatedAt: new Date().toISOString()
+      updatedAt: nowIso
     };
 
+    let walletExtraRevertP = 0n;
+
+    // पायरी १: या महिन्यातून इतर महिने / मॅन्युअल बाकी / वॉलेटमध्ये गेलेली एक्स्ट्रा रक्कम परत करा
     if (outList.length > 0) {
       let customRevertP = 0n;
       const targetRevertMap = {};
 
       outList.forEach((tr) => {
         if (tr.kind === "past_custom") customRevertP += toPaise(tr.amount || 0);
+        else if (tr.kind === "wallet") walletExtraRevertP += toPaise(tr.amount || 0);
         else if (tr.toYm && tr.toYm !== "wallet") {
           targetRevertMap[tr.toYm] = (targetRevertMap[tr.toYm] || 0n) + toPaise(tr.amount || 0);
         }
@@ -524,7 +545,7 @@ export async function resetMonthPayment(uid, borrower, ym, userEmail = "") {
         const nextPaidP = curPaidP > revP ? curPaidP - revP : 0n;
         updatePayload[`paidMonths.${tYm}`] = FieldValue.delete();
         if (nextPaidP >= mIntP && mIntP > 0n) {
-          updatePayload[`paidMonths.${tYm}`] = { paidAt: new Date().toISOString(), amount: paiseToRupees(mIntP) };
+          updatePayload[`paidMonths.${tYm}`] = { paidAt: nowIso, amount: paiseToRupees(mIntP) };
           updatePayload[`partialPayments.${tYm}`] = FieldValue.delete();
         } else if (nextPaidP > 0n) {
           updatePayload[`partialPayments.${tYm}`] = paiseToRupees(nextPaidP);
@@ -544,14 +565,212 @@ export async function resetMonthPayment(uid, borrower, ym, userEmail = "") {
       updatePayload[`extraIn.${targetYm}`] = FieldValue.delete();
     }
 
-    return { payload: updatePayload };
+    // पायरी २: paymentHistory मधील या महिन्याच्या जुन्या नोंदी रद्द (isReversed) चिन्हांकित करून Reversal Entry जोडा
+    const prevHist = Array.isArray(liveDoc.paymentHistory) ? liveDoc.paymentHistory : [];
+    let reversedTotalP = 0n;
+    let reversedWalletUsedP = 0n;
+
+    const nextHist = prevHist.map((entry) => {
+      if (
+        entry &&
+        !entry.isReversed &&
+        String(entry.ym || "").slice(0, 7) === targetYm &&
+        entry.type !== "PAST_DUE_PAID" &&
+        entry.type !== "PAYMENT_REVERSAL"
+      ) {
+        const ep = toPaise(entry.amount || 0);
+        reversedTotalP += ep;
+        if (String(entry.mode || "").toLowerCase() === "advance wallet") {
+          reversedWalletUsedP += ep;
+        }
+        return { ...entry, isReversed: true, reversedAt: nowIso };
+      }
+      return entry;
+    });
+
+    if (reversedTotalP > 0n) {
+      const revRupees = paiseToRupees(reversedTotalP);
+      nextHist.push({
+        id: `rev_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        date: nowIso,
+        ym: targetYm,
+        mode: "Reversal",
+        type: "PAYMENT_REVERSAL",
+        amount: revRupees,
+        note: `${fmtYmMr(targetYm)} जमा Reset व Reverse (₹${revRupees.toLocaleString("en-IN")})`
+      });
+      updatePayload.paymentHistory = nextHist;
+    }
+
+    // पायरी ३: अ‍ॅडव्हान्स वॉलेटमधील एक्स्ट्रा जमा वजा करा किंवा वॉलेटमधून वापरलेली रक्कम परत जमा करा
+    if (walletExtraRevertP > 0n || reversedWalletUsedP > 0n) {
+      const prevW = liveDoc.v16AdvanceWallet && typeof liveDoc.v16AdvanceWallet === "object"
+        ? liveDoc.v16AdvanceWallet
+        : { balance: 0, transactions: [] };
+      const curBalP = toPaise(prevW.balance || 0);
+      let nextBalP = curBalP + reversedWalletUsedP - walletExtraRevertP;
+      if (nextBalP < 0n) nextBalP = 0n;
+
+      const prevTxs = Array.isArray(prevW.transactions) ? [...prevW.transactions] : [];
+      if (walletExtraRevertP > 0n) {
+        prevTxs.push({
+          id: `wrev_out_${Date.now()}`,
+          type: "reversal_debit",
+          amount: paiseToRupees(walletExtraRevertP),
+          ym: targetYm,
+          note: `${fmtYmMr(targetYm)} Reset मुळे एक्स्ट्रा वॉलेट जमा परत वजा`,
+          ts: nowIso
+        });
+      }
+      if (reversedWalletUsedP > 0n) {
+        prevTxs.push({
+          id: `wrev_in_${Date.now()}`,
+          type: "reversal_credit",
+          amount: paiseToRupees(reversedWalletUsedP),
+          ym: targetYm,
+          note: `${fmtYmMr(targetYm)} Reset मुळे वॉलेट रक्कम परत जमा`,
+          ts: nowIso
+        });
+      }
+
+      updatePayload.v16AdvanceWallet = {
+        ...prevW,
+        balance: paiseToRupees(nextBalP),
+        updatedAt: nowIso,
+        transactions: prevTxs.slice(-60)
+      };
+    }
+
+    return {
+      payload: updatePayload,
+      result: {
+        reversedRupees: paiseToRupees(reversedTotalP),
+        walletAdjusted: walletExtraRevertP > 0n || reversedWalletUsedP > 0n
+      }
+    };
   });
 
-  await appendAuditLog(uid, "PAYMENT_RESET", `${borrower.name} (${targetYm}) Reset`, userEmail);
+  await appendAuditLog(
+    uid,
+    "PAYMENT_RESET",
+    `${borrower.name} (${targetYm}) Reset व Reverse${resetInfo?.reversedRupees ? ` (₹${resetInfo.reversedRupees})` : ""}`,
+    userEmail
+  );
+  return resetInfo;
 }
 
 // =========================================================================
-// ५. अतिरिक्त मुद्दल, मुद्दल कपात, Historical Lock, Compound, Wallet व Promises
+// ५. सुरक्षित मागील बाकी कपात व मॅन्युअल बाकी सेव्ह/डिलीट (Conflict + Duplicate + Overpayment Guard)
+// =========================================================================
+export async function payManualPastDue(uid, borrower, { ym, amount, mode = "Cash", txId, userEmail = "" }) {
+  const targetYm = String(ym || getIstCurrentYm()).slice(0, 7);
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(targetYm)) throw new Error("अवैध महिना निवडला आहे.");
+  if (!borrower?.id) throw new Error("ग्राहक खाते सापडले नाही.");
+  if (borrower.accountStatus === "closed") throw new Error("बंद खात्यावर मागील बाकी जमा करता येणार नाही.");
+
+  const amtNum = Number(amount);
+  if (!Number.isFinite(amtNum) || toPaise(amtNum) <= 0n) {
+    throw new Error("कृपया शून्यापेक्षा जास्त वैध रक्कम (₹) टाका.");
+  }
+  const amtPaise = toPaise(amtNum);
+  const safeMode = String(mode || "Cash").trim() || "Cash";
+  const safeTxId = txId || createTxId("past");
+
+  if (isDuplicateTx(safeTxId)) {
+    return { status: "duplicate", txId: safeTxId };
+  }
+
+  const res = await runAtomicBorrowerMutation(uid, borrower, (liveDoc) => {
+    if (hasServerDuplicateTx(liveDoc, safeTxId)) {
+      return { skip: true, result: { status: "duplicate", txId: safeTxId } };
+    }
+    if (liveDoc.accountStatus === "closed") {
+      throw new Error("हे खाते बंद झाले आहे.");
+    }
+
+    const liveLedger = computeBorrowerLedger(liveDoc, targetYm);
+    if (liveLedger.pastDuePaise <= 0n) {
+      throw new Error("या खात्यावर कोणतीही मागील बाकी शिल्लक नाही.");
+    }
+    if (amtPaise > liveLedger.pastDuePaise) {
+      throw new Error(
+        `मागील बाकी कपात (₹${paiseToRupees(amtPaise).toLocaleString("en-IN")}) सध्याच्या मागील बाकीपेक्षा (₹${paiseToRupees(liveLedger.pastDuePaise).toLocaleString("en-IN")}) जास्त असू शकत नाही.`
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    const prevCashP = toPaise(liveDoc.customCashPaid?.[targetYm] || 0);
+    const nextCashRupees = paiseToRupees(prevCashP + amtPaise);
+    const amtRupees = paiseToRupees(amtPaise);
+
+    return {
+      payload: {
+        [`customCashPaid.${targetYm}`]: nextCashRupees,
+        processedTxIds: buildNextProcessedTxIds(liveDoc, safeTxId),
+        paymentHistory: FieldValue.arrayUnion({
+          id: safeTxId,
+          txId: safeTxId,
+          date: nowIso,
+          ym: targetYm,
+          mode: safeMode,
+          type: "PAST_DUE_PAID",
+          amount: amtRupees,
+          note: `${targetYm} मागील बाकी जमा (${safeMode})`
+        }),
+        updatedAt: nowIso
+      },
+      result: { status: "committed", txId: safeTxId, amtRupees, liveName: liveDoc.name }
+    };
+  });
+
+  markTxProcessed(safeTxId);
+  if (res?.status === "committed") {
+    await appendAuditLog(
+      uid,
+      "PAST_DUE_PAID",
+      `${res.liveName || borrower.name} (${targetYm}) मागील बाकी जमा ₹${res.amtRupees} [${safeMode}]`,
+      userEmail
+    );
+  }
+  return res;
+}
+
+export async function saveManualPastDue(uid, borrower, { ym, amount, userEmail = "" }) {
+  const targetYm = String(ym || "").slice(0, 7);
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(targetYm)) throw new Error("कृपया वैध महिना (YYYY-MM) निवडा.");
+  const amtNum = Number(amount);
+  if (!Number.isFinite(amtNum) || toPaise(amtNum) <= 0n) {
+    throw new Error("कृपया शून्यापेक्षा जास्त बाकी रक्कम (₹) टाका.");
+  }
+  const cleanRupees = paiseToRupees(toPaise(amtNum));
+
+  await runAtomicBorrowerMutation(uid, borrower, () => ({
+    payload: {
+      [`customPastDues.${targetYm}`]: cleanRupees,
+      updatedAt: new Date().toISOString()
+    }
+  }));
+
+  await appendAuditLog(uid, "MANUAL_PAST_DUE_SAVED", `${borrower.name} (${targetYm}) मॅन्युअल बाकी ₹${cleanRupees}`, userEmail);
+  return cleanRupees;
+}
+
+export async function deleteManualPastDue(uid, borrower, { ym, userEmail = "" }) {
+  const targetYm = String(ym || "").slice(0, 7);
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(targetYm)) throw new Error("अवैध महिना.");
+
+  await runAtomicBorrowerMutation(uid, borrower, () => ({
+    payload: {
+      [`customPastDues.${targetYm}`]: FieldValue.delete(),
+      updatedAt: new Date().toISOString()
+    }
+  }));
+
+  await appendAuditLog(uid, "MANUAL_PAST_DUE_DELETED", `${borrower.name} (${targetYm}) मॅन्युअल बाकी काढली`, userEmail);
+}
+
+// =========================================================================
+// ६. अतिरिक्त मुद्दल, मुद्दल कपात, Historical Lock, Compound, Single-TX Wallet Apply व Promises
 // =========================================================================
 export async function addExtraPrincipal(uid, borrower, amount, note = "अतिरिक्त मुद्दल", userEmail = "") {
   validatePrincipalChange(borrower, amount, "add");
@@ -698,23 +917,87 @@ export async function creditAdvanceWallet(uid, borrower, amount, activeYm, note 
   await appendAuditLog(uid, "WALLET_CREDITED", `${borrower.name} +₹${amount}`, userEmail);
 }
 
+// एकाच Atomic Transaction मध्ये वॉलेट कपात + महिन्याच्या व्याजात लागू (पैसे अडकण्याचा धोका शून्य)
 export async function applyAdvanceWalletToMonth(uid, borrower, amount, activeYm, userEmail = "") {
   validateWalletAction(borrower, amount, "apply");
-
-  const updatedDoc = await runAtomicBorrowerMutation(uid, borrower, (liveDoc) => {
-    validateWalletAction(liveDoc, amount, "apply");
-    const res = buildWalletTransaction(liveDoc, "apply", amount, activeYm, `${activeYm} व्याजात लागू`);
-    if (res.error) throw new Error(res.error);
-    const nextVer = Number(liveDoc.docVersion || 0) + 1;
-    return {
-      payload: { v16AdvanceWallet: res.v16AdvanceWallet, updatedAt: new Date().toISOString() },
-      result: { ...liveDoc, v16AdvanceWallet: res.v16AdvanceWallet, docVersion: nextVer }
-    };
-  }, { allowOfflineFallback: false });
-
-  return collectMonthlyPayment(uid, updatedDoc, {
-    ym: activeYm, amount, mode: "Advance Wallet", sendExtraToWallet: true, userEmail
+  const { amtPaise, targetYm } = validatePaymentInput(borrower, {
+    ym: activeYm || getIstCurrentYm(),
+    amount,
+    mode: "Advance Wallet"
   });
+
+  if (!navigator.onLine) {
+    throw new Error("अ‍ॅडव्हान्स वॉलेट लागू करण्यासाठी इंटरनेट कनेक्शन आवश्यक आहे.");
+  }
+
+  const safeTxId = createTxId("wpay");
+  if (isDuplicateTx(safeTxId)) {
+    return { status: "duplicate", txId: safeTxId };
+  }
+
+  const docRef = getUserPaths(uid).borrowerDoc(borrower.id);
+  const txResult = await db.runTransaction(async (tx) => {
+    const snap = await tx.get(docRef);
+    if (!snap.exists) throw new Error("हे ग्राहक खाते सापडले नाही.");
+    const liveBorrower = { id: snap.id, ...snap.data() };
+
+    if (hasServerDuplicateTx(liveBorrower, safeTxId)) {
+      return { status: "duplicate", txId: safeTxId };
+    }
+    if (liveBorrower.accountStatus === "closed") {
+      throw new Error("हे खाते बंद झाले आहे. वॉलेट लागू करता येणार नाही.");
+    }
+    assertNoVersionConflict(borrower, liveBorrower);
+    validateWalletAction(liveBorrower, paiseToRupees(amtPaise), "apply");
+
+    const nowIso = new Date().toISOString();
+    const walletRes = buildWalletTransaction(
+      liveBorrower,
+      "apply",
+      paiseToRupees(amtPaise),
+      targetYm,
+      `${targetYm} व्याजात लागू`
+    );
+    if (walletRes.error) throw new Error(walletRes.error);
+
+    // आधी वॉलेटमधून कपात केलेली नवीन स्थिती पुढे पाठवा म्हणजे उरलेली एक्स्ट्रा रक्कम अचूक परत मोजली जाईल
+    const afterWalletDoc = { ...liveBorrower, v16AdvanceWallet: walletRes.v16AdvanceWallet };
+    const built = buildMonthlyPaymentUpdate(afterWalletDoc, {
+      targetYm,
+      amtPaise,
+      safeMode: "Advance Wallet",
+      sendExtraToWallet: true,
+      safeTxId,
+      nowIso
+    });
+
+    // जर एक्स्ट्रा परत वॉलेटमध्ये गेले नसेल, तर डेबिट झालेले वॉलेट पेलोडमध्ये नक्की जोडा
+    if (!built.updatePayload.v16AdvanceWallet) {
+      built.updatePayload.v16AdvanceWallet = walletRes.v16AdvanceWallet;
+    }
+
+    assertSafeFirestorePayload(built.updatePayload);
+    tx.update(docRef, built.updatePayload);
+
+    return {
+      status: "committed",
+      txId: safeTxId,
+      transfers: built.newTransfers,
+      amtRupees: built.amtRupees,
+      liveName: liveBorrower.name
+    };
+  });
+
+  markTxProcessed(safeTxId);
+  if (txResult?.status === "committed") {
+    await appendAuditLog(
+      uid,
+      "WALLET_APPLIED",
+      `${txResult.liveName || borrower.name} (${targetYm}) वॉलेटमधून ₹${txResult.amtRupees} लागू`,
+      userEmail
+    );
+  }
+  return txResult;
 }
 
 export async function saveUnifiedPromises(uid, borrowerId, promiseList) {
