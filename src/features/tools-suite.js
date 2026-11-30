@@ -1,4 +1,4 @@
-// व्याज Infinity X - Tools Suite: व्याज अंदाज कॅल्क्युलेटर, BigInt EMI, कॅशबुक व System Guardian Center (src/features/tools-suite.js)
+// व्याज Infinity X - Tools Suite: व्याज अंदाज कॅल्क्युलेटर, BigInt EMI, कॅशबुक व System Guardian Center (Crash & Error Monitor सहित) (src/features/tools-suite.js)
 
 import { getState } from "../core/store.js";
 import { isFeatureEnabled } from "../core/feature-flags.js";
@@ -13,6 +13,9 @@ import { runFinancialErrorScan } from "../guardian/error-detector.js";
 import { inspectPortfolioAtDate } from "../guardian/time-machine.js";
 import { captureVersionBaseline, compareWithBaseline } from "../guardian/version-compare.js";
 import { runAllFinancialSelfTests } from "../guardian/self-tests.js";
+import {
+  getErrorLogs, clearErrorLogs, buildErrorReportText, triggerSafeRecovery
+} from "../guardian/error-monitor.js";
 import { esc, fmtDateShort, openModal, closeModal, openWhatsApp, showToast } from "../ui/dom-utils.js";
 
 // =========================================================================
@@ -348,16 +351,40 @@ export function openCashbookModal() {
   renderInner();
 }
 
+// मजकूर सुरक्षित कॉपी करण्यासाठी सहाय्यक (Android WebView व PC दोन्हीवर चालेल)
+async function copyTextSafe(text) {
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (_) {}
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    ta.remove();
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
 // =========================================================================
-// ४. System Guardian Control Center (Error Detector, Time Machine, Version Compare, Self-Tests & Offline Queue)
+// ४. System Guardian Control Center (Error Detector, Time Machine, Version Compare, Self-Tests & Crash Monitor)
 // =========================================================================
-let guardianTab = "errors"; // errors | timemachine | compare | tests
+let guardianTab = "errors"; // errors | timemachine | compare | tests | crashlogs
 let tmSelectedDate = getIstTodayIso(-30);
 
 export function openSystemGuardianModal(onJumpBorrower) {
   const renderInner = async () => {
     const st = getState();
     const uid = st.user?.uid;
+    const crashLogs = getErrorLogs();
     let bodyHtml = "";
 
     if (guardianTab === "errors") {
@@ -452,6 +479,37 @@ export function openSystemGuardianModal(onJumpBorrower) {
           ` : ""}
         `}
       `;
+    } else if (guardianTab === "crashlogs") {
+      const logItemsHtml = crashLogs.length
+        ? crashLogs.map((l) => `
+            <div class="meta-box" style="margin-bottom:6px; border-left:3px solid var(--danger);">
+              <div class="row-between" style="gap:6px;">
+                <strong style="font-size:0.76rem;">[${esc(l.source)}]${l.count > 1 ? ` ×${l.count}` : ""}</strong>
+                <span class="muted" style="font-size:0.66rem;">${esc(l.istTime)}</span>
+              </div>
+              <div style="font-size:0.74rem; margin-top:3px; word-break:break-word;">${esc(l.message)}</div>
+              ${l.file ? `<div class="muted" style="font-size:0.66rem; margin-top:2px;">📄 ${esc(l.file)}${l.line ? ` : ओळ ${l.line}` : ""}</div>` : ""}
+            </div>
+          `).join("")
+        : `<div class="meta-box ok" style="text-align:center; padding:18px;">✅ छान! आतापर्यंत एकही Runtime Error किंवा Crash नोंदवलेला नाही.</div>`;
+
+      bodyHtml = `
+        <div class="meta-box" style="margin-bottom:8px;">
+          <div class="row-between" style="margin-bottom:7px;">
+            <div>
+              <strong>🚨 Runtime Error & Crash Monitor</strong>
+              <div class="muted" style="font-size:0.69rem;">नोंदवलेले एरर्स: <strong>${crashLogs.length}</strong> (लोकल स्टोरेजमध्ये सुरक्षित)</div>
+            </div>
+            <span class="badge ${crashLogs.length ? "pending" : "paid"}">${crashLogs.length ? `${crashLogs.length} LOGS` : "CLEAN"}</span>
+          </div>
+          <div class="row" style="gap:5px; flex-wrap:wrap;">
+            <button type="button" class="primary xs" style="flex:1;" id="gdCopyErrBtn">📋 लॉग कॉपी</button>
+            <button type="button" class="danger xs" id="gdClearErrBtn" ${crashLogs.length ? "" : "disabled style='opacity:0.45;'"}>🗑️ साफ करा</button>
+            <button type="button" class="warn xs" style="flex:1;" id="gdSafeRecBtn">🛡️ Safe Recovery</button>
+          </div>
+        </div>
+        <div style="max-height:42vh; overflow-y:auto;">${logItemsHtml}</div>
+      `;
     } else {
       const tests = runAllFinancialSelfTests();
       const pendingTx = await getPendingTxList(uid);
@@ -480,7 +538,7 @@ export function openSystemGuardianModal(onJumpBorrower) {
 
     openModal("systemGuardianModal", `
       <div class="modal-head">
-        <div><h3>🛡️ System Guardian Control Center</h3><div class="muted" style="font-size:0.7rem;">त्रुटी शोध, Time Machine, तुलना व स्वयंचलित चाचण्या</div></div>
+        <div><h3>🛡️ System Guardian Control Center</h3><div class="muted" style="font-size:0.7rem;">त्रुटी शोध, Time Machine, तुलना, चाचण्या व Crash Monitor</div></div>
         <button type="button" class="sm" id="gdCloseBtn">✕ बंद</button>
       </div>
       <div class="tab-row-2">
@@ -488,6 +546,7 @@ export function openSystemGuardianModal(onJumpBorrower) {
         <button type="button" class="seg-btn ${guardianTab === "timemachine" ? "is-active" : ""}" data-gdtab="timemachine">⏳ Time Machine</button>
         <button type="button" class="seg-btn ${guardianTab === "compare" ? "is-active" : ""}" data-gdtab="compare">⚖️ Version Compare</button>
         <button type="button" class="seg-btn ${guardianTab === "tests" ? "is-active" : ""}" data-gdtab="tests">🧪 Tests & Queue</button>
+        <button type="button" class="seg-btn ${guardianTab === "crashlogs" ? "is-active" : ""}" data-gdtab="crashlogs" style="grid-column:1 / -1;">🚨 Crash & Error Monitor (${crashLogs.length})</button>
       </div>
       <div>${bodyHtml}</div>
     `, {
@@ -515,6 +574,20 @@ export function openSystemGuardianModal(onJumpBorrower) {
           const res = await syncPendingQueue(uid);
           showToast(`🔄 Sync पूर्ण: ${res.synced} यशस्वी, ${res.failed} अयशस्वी`, res.failed ? "err" : "ok");
           renderInner();
+        });
+        card.querySelector("#gdCopyErrBtn")?.addEventListener("click", async () => {
+          const ok = await copyTextSafe(buildErrorReportText());
+          showToast(ok ? "📋 Error Report कॉपी झाला!" : "❌ कॉपी करता आले नाही.", ok ? "ok" : "err");
+        });
+        card.querySelector("#gdClearErrBtn")?.addEventListener("click", () => {
+          if (!confirm("सर्व नोंदवलेले Error Logs साफ करायचे का?")) return;
+          clearErrorLogs();
+          showToast("🗑️ Error Logs साफ झाले.", "ok");
+          renderInner();
+        });
+        card.querySelector("#gdSafeRecBtn")?.addEventListener("click", async () => {
+          if (!confirm("Safe Recovery (तात्पुरता Cache Clean + Reload) चालवायचे का? तुमचा सर्व Firebase डेटा सुरक्षित राहील.")) return;
+          await triggerSafeRecovery({ clearCache: true });
         });
       }
     });
