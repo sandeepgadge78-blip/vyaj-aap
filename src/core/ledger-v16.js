@@ -1,6 +1,6 @@
 // व्याज Infinity X - Banking-Grade BigInt Financial Engine (src/core/ledger-v16.js)
 // वैशिष्ट्ये: BigInt पैसे गणित, Half-Up Rounding, Monthly/Daily/Yearly Actual/365, Reducing/Flat,
-// IST (Asia/Kolkata) घड्याळ, Strict Date Validator, Historical Locks, Opt-in Compound, Advance Wallet,
+// IST (Asia/Kolkata) घड्याळ, Strict Date Validator, Smart Historical Locks & Principal Sync, Opt-in Compound, Advance Wallet,
 // BigInt EMI आणि जुन्या app.js डेटाशी (extraPrincipals, principalReductions, customPastDues) १००% सुसंगतता.
 
 const RATE_SCALE = 10000n;
@@ -68,7 +68,9 @@ export function paiseToRupees(paise) {
   return Number(toPaise(paise)) / 100;
 }
 
-export function formatPaiseInr(paise, forceDecimals = false) {
+// Privacy Mode (hideAmounts) सपोर्टसह INR फॉरमॅटिंग
+export function formatPaiseInr(paise, forceDecimals = false, hideAmounts = false) {
+  if (hideAmounts) return "₹••••";
   const p = toPaise(paise);
   const neg = p < 0n;
   const absP = neg ? -p : p;
@@ -82,7 +84,7 @@ export function formatPaiseInr(paise, forceDecimals = false) {
 
 export function formatRupeesInr(val, hideAmounts = false) {
   if (hideAmounts) return "₹••••";
-  return formatPaiseInr(toPaise(val || 0), false);
+  return formatPaiseInr(toPaise(val || 0), false, false);
 }
 
 // =========================================================================
@@ -547,7 +549,7 @@ export function computeBorrowerLedger(borrower, targetYm) {
 }
 
 // =========================================================================
-// ६. Historical Term Update, Opt-in Compound, Advance Wallet व BigInt EMI
+// ६. Historical Term Update, Principal/Edit Lock Sync, Opt-in Compound, Advance Wallet व BigInt EMI
 // =========================================================================
 export function buildHistoricalTermUpdate(b, newTerms, currentYm) {
   const curYm = String(currentYm || getIstCurrentYm()).slice(0, 7);
@@ -555,8 +557,14 @@ export function buildHistoricalTermUpdate(b, newTerms, currentYm) {
   const openingPaise = getOpeningPrincipalPaise(b);
   const curDet = computeMonthInterestDetails(b, curYm);
 
-  const nextLocks = { ...(b.v16InterestLocks || {}) };
-  if (!nextLocks[curYm]) {
+  // नवीन नियम effectiveYm पासून लागू होणार असल्याने, effectiveYm व त्यानंतरचे जुने व्याज लॉक काढून टाका
+  const nextLocks = {};
+  Object.entries(b.v16InterestLocks || {}).forEach(([k, v]) => {
+    if (compareYm(k, effectiveYm) < 0) nextLocks[k] = v;
+  });
+
+  // नवीन नियम पुढच्या महिन्यापासून (effectiveYm > curYm) असल्यासच चालू महिना (curYm) सुरक्षित लॉक करा
+  if (compareYm(effectiveYm, curYm) > 0 && !nextLocks[curYm]) {
     nextLocks[curYm] = {
       interestPaise: curDet.interestPaise.toString(),
       interest: curDet.interestRupees,
@@ -595,6 +603,87 @@ export function buildHistoricalTermUpdate(b, newTerms, currentYm) {
     ratePeriod: String(newTerms.ratePeriod || b.ratePeriod || "monthly").toLowerCase(),
     updatedAt: new Date().toISOString()
   };
+}
+
+// अतिरिक्त मुद्दल, मुद्दल कपात किंवा प्रोफाईल एडिट केल्यावर चालू व पुढील महिन्यांचे जुने लॉक/नियम सुरक्षित अद्ययावत करा (मागील महिने न बदलता)
+export function syncTermsAfterPrincipalOrEdit(b, {
+  effectiveYm,
+  nextPrincipal,
+  principalDelta = 0,
+  nextRate,
+  nextFixedInterest,
+  nextInterestType,
+  nextRatePeriod
+} = {}) {
+  const hasTerms = Array.isArray(b?.v16Terms) && b.v16Terms.length > 0;
+  const hasLocks = Boolean(
+    b?.v16InterestLocks && typeof b.v16InterestLocks === "object" && Object.keys(b.v16InterestLocks).length > 0
+  );
+  if (!hasTerms && !hasLocks) return {};
+
+  const effYm = String(effectiveYm || getIstCurrentYm()).slice(0, 7);
+  const out = {};
+
+  // १. चालू (effYm) व पुढील महिन्यांचे जुने व्याज लॉक काढा — मागील महिन्यांचा लॉक तसाच सुरक्षित ठेवा
+  if (hasLocks) {
+    const nextLocks = {};
+    let lockChanged = false;
+    Object.entries(b.v16InterestLocks).forEach(([k, v]) => {
+      if (compareYm(k, effYm) < 0) nextLocks[k] = v;
+      else lockChanged = true;
+    });
+    if (lockChanged) out.v16InterestLocks = nextLocks;
+  }
+
+  // २. v16Terms मधील चालू (effYm) व पुढील महिन्यांचे मुद्दल/दर अपडेट करा — मागील महिने सुरक्षित राहतील
+  if (hasTerms) {
+    const sorted = b.v16Terms
+      .filter((t) => t && t.effectiveYm)
+      .map((t) => ({ ...t }))
+      .sort((a, c) => compareYm(a.effectiveYm, c.effectiveYm));
+
+    const pastTerms = sorted.filter((t) => compareYm(t.effectiveYm, effYm) < 0);
+    const exactEntry = sorted.find((t) => String(t.effectiveYm) === effYm);
+    const futureTerms = sorted.filter((t) => compareYm(t.effectiveYm, effYm) > 0);
+
+    const resolvedBefore = resolveTermsForMonth(b, effYm);
+    const curEntry = exactEntry ? { ...exactEntry } : {
+      effectiveYm: effYm,
+      principal: paiseToRupees(resolvedBefore.principalPaise),
+      rate: resolvedBefore.rate,
+      ratePeriod: resolvedBefore.ratePeriod,
+      interestType: resolvedBefore.interestType,
+      fixedInterest: paiseToRupees(resolvedBefore.fixedInterestPaise)
+    };
+
+    if (nextPrincipal !== undefined) curEntry.principal = Number(nextPrincipal);
+    if (nextRate !== undefined) curEntry.rate = Number(nextRate);
+    if (nextFixedInterest !== undefined) curEntry.fixedInterest = Number(nextFixedInterest);
+    if (nextInterestType !== undefined) curEntry.interestType = String(nextInterestType).toLowerCase();
+    if (nextRatePeriod !== undefined) curEntry.ratePeriod = String(nextRatePeriod).toLowerCase();
+    curEntry.updatedAt = new Date().toISOString();
+
+    const updatedFuture = futureTerms.map((ft) => {
+      const copy = { ...ft };
+      if (principalDelta !== 0) {
+        const curFtP = toPaise(copy.principal ?? nextPrincipal ?? b.principal ?? 0);
+        const nextFtP = curFtP + toPaise(principalDelta);
+        copy.principal = paiseToRupees(nextFtP > 0n ? nextFtP : 0n);
+      } else if (nextPrincipal !== undefined && !exactEntry) {
+        copy.principal = Number(nextPrincipal);
+      }
+      if (nextRate !== undefined) copy.rate = Number(nextRate);
+      if (nextFixedInterest !== undefined) copy.fixedInterest = Number(nextFixedInterest);
+      if (nextInterestType !== undefined) copy.interestType = String(nextInterestType).toLowerCase();
+      if (nextRatePeriod !== undefined) copy.ratePeriod = String(nextRatePeriod).toLowerCase();
+      copy.updatedAt = new Date().toISOString();
+      return copy;
+    });
+
+    out.v16Terms = [...pastTerms, curEntry, ...updatedFuture].sort((a, c) => compareYm(a.effectiveYm, c.effectiveYm));
+  }
+
+  return out;
 }
 
 export function evaluateCompound(b, activeYm, pastDuePaise) {
