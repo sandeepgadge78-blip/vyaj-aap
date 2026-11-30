@@ -1,4 +1,4 @@
-// व्याज Infinity X - मुख्य Application Shell व Controller (Zero MutationObserver • Modular Monolith) (src/main.js)
+// व्याज Infinity X - मुख्य Application Shell व Controller (Zero MutationObserver • Modular Monolith • Auto-Migration + Daily Auto-Backup) (src/main.js)
 
 import { auth, initOfflinePersistence } from "./core/firebase.js";
 import { getState, setState, updateUi, subscribeStore, getUnifiedMonthReport } from "./core/store.js";
@@ -8,7 +8,8 @@ import { startBorrowersSync, stopBorrowersSync, collectMonthlyPayment } from "./
 import { startUdhaariSync, stopUdhaariSync } from "./data/udhaari-repo.js";
 import { pullUserMetaAndCashbook } from "./data/cashbook-repo.js";
 import { initOfflineQueueWatcher, refreshPendingCount, syncPendingQueue } from "./data/offline-queue.js";
-import { performLiveBackup } from "./data/backup-vault.js";
+import { performLiveBackup, maybeRunDailyAutoBackup } from "./data/backup-vault.js";
+import { runAutoMigrationIfNeeded, resetMigrationSession } from "./data/migration-engine.js";
 import { esc, showToast, openModal, closeModal, closeAllModals } from "./ui/dom-utils.js";
 import { renderDashboard } from "./features/dashboard.js";
 import { renderBorrowersSection, jumpToBorrowerCard, openAddBorrowerModal, openDrillListModal } from "./features/borrowers.js";
@@ -26,6 +27,7 @@ import { initAutoPushScheduler, openRemindersModal } from "./features/reminders-
 let wasLoggedOut = false;
 let quickCollectMode = "Cash";
 let quickCollectSearch = "";
+let maintenanceTimer = null;
 
 // =========================================================================
 // १. Global Crash Guard व Theme Init
@@ -41,6 +43,33 @@ function applySavedTheme() {
 function hideSplashScreen() {
   const sp = document.getElementById("splashScreen");
   if (sp) sp.classList.add("splash-hide");
+}
+
+// लॉगिननंतर डेटा लोड झाल्यावर बॅकग्राउंडमध्ये Auto-Migration व Daily Auto-Backup चालवा
+function scheduleBackgroundMaintenance() {
+  const st = getState();
+  if (!st.user || (!st.borrowers.length && !st.udhaari.length)) return;
+  if (maintenanceTimer) clearTimeout(maintenanceTimer);
+
+  maintenanceTimer = setTimeout(async () => {
+    const cur = getState();
+    if (!cur.user) return;
+
+    // पायरी १: आवश्यक असल्यास जुनी खाती सुरक्षितपणे Schema v2 वर अपग्रेड करा
+    if (cur.borrowers.length) {
+      const mig = await runAutoMigrationIfNeeded(cur.user.uid, cur.borrowers, cur.user.email);
+      if (mig.ran && mig.migratedCount > 0) {
+        showToast(`⚙️ ${mig.migratedCount} खाती नवीन सुरक्षित स्वरूपात अपग्रेड झाली.`, "ok", 2800);
+      }
+    }
+
+    // पायरी २: आज (IST) अजून बॅकअप झाला नसल्यास आपोआप Daily Auto-Backup घ्या
+    const bk = await maybeRunDailyAutoBackup(cur.user.uid, cur.user.email);
+    if (bk.ran && bk.ok) {
+      showToast(bk.cloudOk ? "☁️ आजचा ऑटो-बॅकअप (Cloud + Local) पूर्ण!" : "💾 आजचा Local ऑटो-बॅकअप सेव्ह!", "ok", 2600);
+      renderAll(true);
+    }
+  }, 2400);
 }
 
 // =========================================================================
@@ -64,7 +93,7 @@ const appActions = {
     showToast("⏳ बॅकअप घेत आहे...", "info", 1500);
     const res = await performLiveBackup(st.user.uid, { reason: "manual", userEmail: st.user.email });
     showToast(res.ok ? (res.cloudOk ? "✅ Cloud + Local बॅकअप पूर्ण!" : "✅ Local Snapshot सेव्ह!") : res.message, res.ok ? "ok" : "err");
-    renderAll();
+    renderAll(true);
   }
 };
 
@@ -421,7 +450,10 @@ function bootstrap() {
   initOfflineQueueWatcher(() => getState().user?.uid);
   registerServiceWorkerWithUpdatePrompt();
 
-  subscribeStore(() => renderAll(false));
+  subscribeStore(() => {
+    renderAll(false);
+    scheduleBackgroundMaintenance();
+  });
   subscribeFeatureFlags(() => renderAll(true));
 
   auth.onAuthStateChanged(async (user) => {
@@ -430,6 +462,8 @@ function bootstrap() {
 
     if (!user) {
       wasLoggedOut = true;
+      if (maintenanceTimer) clearTimeout(maintenanceTimer);
+      resetMigrationSession();
       stopBorrowersSync();
       stopUdhaariSync();
       closeAllModals();
