@@ -1,4 +1,4 @@
-// व्याज Infinity X - 4-Tab Fintech ग्राहक कार्ड, BigInt पेमेंट, V16 बँकिंग कंट्रोल्स, Passbook, मागील बाकी Modal, स्मार्ट वायदा Modal व Add/Edit (src/features/borrowers.js)
+// व्याज Infinity X - 4-Tab Fintech ग्राहक कार्ड, BigInt पेमेंट, V16 बँकिंग कंट्रोल्स, Customer Risk बॅज, Passbook, मागील बाकी Modal, स्मार्ट वायदा Modal व Add/Edit (src/features/borrowers.js)
 
 import { getState, updateFilters, getUnifiedMonthReport } from "../core/store.js";
 import { isFeatureEnabled } from "../core/feature-flags.js";
@@ -13,6 +13,7 @@ import {
   saveHistoricalTerms, toggleOptInCompound, runOptInCompound,
   creditAdvanceWallet, applyAdvanceWalletToMonth, saveUnifiedPromises
 } from "../data/borrowers-repo.js";
+import { computeCustomerRisk } from "./analytics-pro.js";
 import {
   esc, cleanMobile, fmtDateShort, matchesSmartSearch, showToast,
   triggerCall, openWhatsApp, openModal, closeModal, printPureWhiteA4
@@ -183,11 +184,12 @@ export function renderBorrowersSection(containerEl) {
     return;
   }
 
-  listEl.innerHTML = filtered.map(({ b, ledger }, idx) => buildBorrowerCardHtml(b, ledger, idx, report.ym, hide)).join("");
+  const todayIso = getIstTodayIso(0);
+  listEl.innerHTML = filtered.map(({ b, ledger }, idx) => buildBorrowerCardHtml(b, ledger, idx, report.ym, hide, todayIso)).join("");
   bindListEvents(listEl, filtered, report.ym);
 }
 
-function buildBorrowerCardHtml(b, ledger, idx, activeYm, hide) {
+function buildBorrowerCardHtml(b, ledger, idx, activeYm, hide, todayIso = getIstTodayIso(0)) {
   const isOpen = openCardId === b.id;
   const mob = cleanMobile(b.mobile);
   const statusCls = ledger.isClosed ? "status-closed" : ledger.status === "paid" ? "status-paid" : ledger.status === "partial" ? "status-partial" : "";
@@ -196,6 +198,14 @@ function buildBorrowerCardHtml(b, ledger, idx, activeYm, hide) {
   const promises = getUnifiedPromises(b);
   const cardProm = pickCardPromise(promises);
   const pastMonthsCount = ledger.pastPendingMonths.filter((x) => x.remaining > 0).length;
+
+  // सक्रिय खात्यासाठी थेट Customer Risk बॅज तयार करा
+  const risk = ledger.isClosed ? null : computeCustomerRisk(b, ledger, todayIso);
+  const riskBadgeCls = risk?.level === "high" ? "pending" : risk?.level === "medium" ? "partial" : "paid";
+  const riskShortLabel = risk?.level === "high" ? "जास्त जोखीम" : risk?.level === "medium" ? "मध्यम जोखीम" : "सुरक्षित";
+  const riskChipHtml = risk
+    ? `<span class="badge ${riskBadgeCls}" title="${esc(risk.reasons.join(" • "))}">${risk.icon} ${esc(riskShortLabel)}</span>`
+    : "";
 
   let cardPromHtml = `<span class="muted" style="font-size:0.71rem;">📅 नाही</span>`;
   if (cardProm) {
@@ -225,6 +235,7 @@ function buildBorrowerCardHtml(b, ledger, idx, activeYm, hide) {
       </div>
 
       <div class="b-chips">
+        ${riskChipHtml}
         ${jobTxt ? `<span class="badge">💼 ${esc(jobTxt)}</span>` : ""}
         <span class="badge" data-act="edit-guar" data-id="${esc(b.id)}" style="cursor:pointer;">🤝 ${esc(b.guarantor || "+ जामीनदार")}</span>
         ${ledger.walletBalance > 0 ? `<span class="badge purple">💼 वॉलेट ${formatRupeesInr(ledger.walletBalance, hide)}</span>` : ""}
@@ -267,11 +278,11 @@ function buildBorrowerCardHtml(b, ledger, idx, activeYm, hide) {
   if (!isOpen) return `<article class="b-card ${statusCls}" data-card-id="${esc(b.id)}">${frontHtml}</article>`;
 
   const tab = activeTabByCard.get(b.id) || "ledger";
-  const bodyHtml = buildExpandedTabsHtml(b, ledger, activeYm, tab, promises, hide);
+  const bodyHtml = buildExpandedTabsHtml(b, ledger, activeYm, tab, promises, hide, risk);
   return `<article class="b-card ${statusCls}" data-card-id="${esc(b.id)}">${frontHtml}${bodyHtml}</article>`;
 }
 
-function buildExpandedTabsHtml(b, ledger, activeYm, tab, promises, hide) {
+function buildExpandedTabsHtml(b, ledger, activeYm, tab, promises, hide, risk = null) {
   if (ledger.isClosed) {
     return `
       <div class="b-tabs-wrap" style="padding:10px;">
@@ -296,6 +307,15 @@ function buildExpandedTabsHtml(b, ledger, activeYm, tab, promises, hide) {
   let paneHtml = "";
 
   if (tab === "ledger") {
+    const riskAlertHtml = risk && (risk.level === "high" || risk.level === "medium")
+      ? `
+        <div class="meta-box" style="margin-bottom:7px; padding:6px 8px; border-left:3px solid ${risk.color};">
+          <div style="font-size:0.74rem; font-weight:800; color:${risk.color};">${risk.icon} ${esc(risk.label)} (स्कोर: ${risk.score})</div>
+          <div class="muted" style="font-size:0.69rem; margin-top:2px;">${esc(risk.reasons.join(" • "))}</div>
+        </div>
+      `
+      : "";
+
     const extraOutLines = (ledger.extraOutList || []).map((tr) => {
       if (tr.kind === "past") return `➕ एक्स्ट्रा ${formatRupeesInr(tr.amount, hide)} → ${esc(fmtYmMr(tr.toYm))} बाकीतून वजा`;
       if (tr.kind === "past_custom") return `➕ एक्स्ट्रा ${formatRupeesInr(tr.amount, hide)} → मागील मॅन्युअल बाकीतून वजा`;
@@ -308,6 +328,7 @@ function buildExpandedTabsHtml(b, ledger, activeYm, tab, promises, hide) {
       : `<div class="ok" style="font-size:0.76rem; font-weight:700;">✅ मागील कोणतीही बाकी नाही.</div>`;
 
     paneHtml = `
+      ${riskAlertHtml}
       <div class="b-block">
         <div class="b-block-title">
           <span>चालू महिना वसुली (${esc(fmtYmMr(activeYm))})</span>
