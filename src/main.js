@@ -1,4 +1,4 @@
-// व्याज Infinity X - मुख्य Application Shell व Controller (Auto-Migration + Daily Auto-Backup + Error Monitor & Crash Recovery) (src/main.js)
+// व्याज Infinity X - मुख्य Application Shell व Controller (Auto-Migration + Daily Auto-Backup + Error Monitor + Analytics Pro & Universal Search) (src/main.js)
 
 import { auth, initOfflinePersistence } from "./core/firebase.js";
 import { getState, setState, updateUi, subscribeStore, getUnifiedMonthReport } from "./core/store.js";
@@ -18,6 +18,7 @@ import { openUdhaariModal } from "./features/udhaari.js";
 import { openMonthActivityModal } from "./features/month-activity.js";
 import { generateMasterMonthlyPdf, exportMonthlyExcelCsv } from "./features/pdf-reports.js";
 import { openInterestPreviewModal, openEmiModal, openCashbookModal, openSystemGuardianModal } from "./features/tools-suite.js";
+import { openAnalyticsProModal, openUniversalSearchModal } from "./features/analytics-pro.js";
 import {
   isPinEnabled, isUnlockedInSession, markSessionUnlocked, showPinOverlay,
   initSecurityWatcher, resetAutoLockTimer, secureSignOut,
@@ -79,6 +80,13 @@ function scheduleBackgroundMaintenance() {
 // =========================================================================
 // २. सर्व डॅशबोर्ड व मेन्यू अ‍ॅक्शन्सचे एकच केंद्रीय ऑब्जेक्ट
 // =========================================================================
+const analyticsCallbacks = {
+  onJumpBorrower: (bId) => jumpToBorrowerCard(document.getElementById("borrowersRoot"), bId),
+  onOpenUdhaari: () => openUdhaariModal("pending"),
+  onOpenCashbook: () => openCashbookModal(),
+  onOpenRecycle: () => openRecycleAndAuditModal("recycle")
+};
+
 const appActions = {
   onOpenPdf: () => generateMasterMonthlyPdf(),
   onExportExcel: () => exportMonthlyExcelCsv(),
@@ -87,6 +95,8 @@ const appActions = {
   onOpenUdhaari: (tab = "pending") => openUdhaariModal(tab),
   onOpenCashbook: () => openCashbookModal(),
   onOpenEmi: () => openEmiModal(),
+  onOpenAnalytics: (tab = "yearly") => openAnalyticsProModal(analyticsCallbacks, tab),
+  onOpenUniversalSearch: () => openUniversalSearchModal(analyticsCallbacks),
   onOpenGuardian: () => openSystemGuardianModal((bId) => jumpToBorrowerCard(document.getElementById("borrowersRoot"), bId)),
   onOpenDrill: (type) => openDrillListModal(type, (bId) => jumpToBorrowerCard(document.getElementById("borrowersRoot"), bId)),
   onJumpBorrower: (bId) => jumpToBorrowerCard(document.getElementById("borrowersRoot"), bId),
@@ -156,10 +166,13 @@ function openSideDrawer() {
       <button type="button" class="success sm" data-dr="qpay">⚡ फास्ट वसुली</button>
       <button type="button" class="purple sm" data-dr="udhaari">🤝 उधारी</button>
       <button type="button" class="teal sm" data-dr="preview">🧮 व्याज अंदाज</button>
+      <button type="button" class="primary sm" data-dr="analytics">📈 वार्षिक Analytics</button>
+      <button type="button" class="warn sm" data-dr="usearch">🔍 ग्लोबल शोध</button>
     </div>
 
     <div class="muted" style="font-size:0.68rem; font-weight:800; margin:8px 2px 5px;">📊 अहवाल व साधने</div>
     <div style="display:flex; flex-direction:column; gap:5px; margin-bottom:10px;">
+      <button type="button" class="sm" style="text-align:left;" data-dr="risk">🎯 Customer Risk Radar (जोखीम तपासणी)</button>
       <button type="button" class="sm" style="text-align:left;" data-dr="mact">📋 महिना नोंदी (नवीन / मुद्दल / व्याज)</button>
       <button type="button" class="sm" style="text-align:left;" data-dr="pdf">🖨️ Master A4 Portrait PDF</button>
       <button type="button" class="sm" style="text-align:left;" data-dr="excel">📊 महिन्याची Excel / CSV</button>
@@ -187,6 +200,9 @@ function openSideDrawer() {
       else if (k === "qpay") openQuickCollectModal();
       else if (k === "udhaari") openUdhaariModal("pending");
       else if (k === "preview") openInterestPreviewModal();
+      else if (k === "analytics") appActions.onOpenAnalytics("yearly");
+      else if (k === "risk") appActions.onOpenAnalytics("risk");
+      else if (k === "usearch") appActions.onOpenUniversalSearch();
       else if (k === "mact") openMonthActivityModal();
       else if (k === "pdf") generateMasterMonthlyPdf();
       else if (k === "excel") exportMonthlyExcelCsv();
