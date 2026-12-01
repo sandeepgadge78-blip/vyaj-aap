@@ -1,8 +1,8 @@
-// व्याज Infinity X - Smart Suite: Business Health Score (0-100), Smart Notification Center, Custom Dashboard Manager व Marathi Voice Entry (src/features/smart-suite.js)
+// व्याज Infinity X - Smart Suite: Business Health Score (0-100), Smart Notification Center, Custom Dashboard Manager व Strict 2-Step Confirmation Marathi Voice Entry (src/features/smart-suite.js)
 
 import { getState, getUnifiedMonthReport } from "../core/store.js";
 import {
-  formatRupeesInr, fmtYmMr, getIstTodayIso, getIstCurrentYm, getIstParts, parseStrictDate
+  formatRupeesInr, fmtYmMr, getIstTodayIso, getIstCurrentYm, getIstParts, parseStrictDate, toPaise, paiseToRupees
 } from "../core/ledger-v16.js";
 import { getLastBackupMeta } from "../data/backup-vault.js";
 import { collectMonthlyPayment } from "../data/borrowers-repo.js";
@@ -11,6 +11,7 @@ import {
   esc, cleanMobile, fmtDateShort, matchesSmartSearch, showToast,
   triggerCall, openWhatsApp, openModal, closeModal, buildRingSvg
 } from "../ui/dom-utils.js";
+import { svgIcon } from "../ui/icons.js";
 
 const CUSTOM_DASH_KEY = "vyaj_custom_dash_layout_v1";
 
@@ -18,15 +19,15 @@ const CUSTOM_DASH_KEY = "vyaj_custom_dash_layout_v1";
 // १. Custom Dashboard Layout (आवडीनुसार कार्ड्स हलवणे व लपवणे)
 // =========================================================================
 export const DEFAULT_DASH_SECTIONS = [
-  { id: "modeStrip",    label: "⚡ Simple / Pro / Ultra मोड पट्टी", visible: true },
-  { id: "alerts",       label: "🔔 उधारी व व्याज वायदा अलर्ट पट्टी", visible: true },
-  { id: "monthHero",    label: "📅 महिना Hero कार्ड (PDF/Excel/सारांश)", visible: true },
-  { id: "healthCard",   label: "💚 Business Health Score (0-100)", visible: true },
-  { id: "backupBar",    label: "☁️ Live Backup व Vault पट्टी", visible: true },
-  { id: "kpiPair",      label: "📊 मुख्य KPI (सक्रिय खाती व एकूण मुद्दल)", visible: true },
-  { id: "interestRing", label: "💰 मासिक व्याज व जमा (Dual-Ring)", visible: true },
-  { id: "pendingRing",  label: "🔴 बाकी व्याज विभागणी (Dual-Ring)", visible: true },
-  { id: "toolsStrip",   label: "🧰 Pro Tools, Analytics, Risk व शोध पट्टी", visible: true }
+  { id: "modeStrip",    label: "Simple / Pro / Enterprise 360 मोड पट्टी", visible: true },
+  { id: "alerts",       label: "उधारी व व्याज वायदा अलर्ट पट्टी", visible: true },
+  { id: "monthHero",    label: "महिना Hero कार्ड (PDF / Excel / नोंदी / दिवस)", visible: true },
+  { id: "healthCard",   label: "Business Health Score (0-100)", visible: true },
+  { id: "backupBar",    label: "Live Backup व Vault पट्टी", visible: true },
+  { id: "kpiPair",      label: "मुख्य KPI (सक्रिय खाती व एकूण मुद्दल)", visible: true },
+  { id: "interestRing", label: "मासिक व्याज व जमा (Dual-Ring)", visible: true },
+  { id: "pendingRing",  label: "बाकी व्याज विभागणी (Dual-Ring)", visible: true },
+  { id: "toolsStrip",   label: "Tools, Analytics, Risk, Audit व शोध पट्टी", visible: true }
 ];
 
 export function getDashboardLayout() {
@@ -49,7 +50,6 @@ export function getDashboardLayout() {
       }
     });
 
-    // भविष्यात जोडलेले कोणतेही नवीन कार्ड आपोआप यादीत समाविष्ट होईल
     DEFAULT_DASH_SECTIONS.forEach((def) => {
       if (!seen.has(def.id)) out.push({ ...def });
     });
@@ -89,15 +89,15 @@ export function openCustomDashboardModal(onLayoutChanged) {
     openModal("customDashboardModal", `
       <div class="modal-head">
         <div>
-          <h3>🎛️ कस्टम डॅशबोर्ड लेआउट</h3>
+          <h3>${svgIcon("sliders", 16)} कस्टम डॅशबोर्ड लेआउट</h3>
           <div class="muted" style="font-size:0.7rem;">आवडीनुसार कार्ड्स लपवा किंवा वर-खाली हलवा</div>
         </div>
-        <button type="button" class="sm" id="cdCloseBtn">✕ बंद</button>
+        <button type="button" class="sm" id="cdCloseBtn">बंद</button>
       </div>
       <div style="max-height:54vh; overflow-y:auto; margin-bottom:10px;">${rowsHtml}</div>
       <div class="row" style="gap:6px;">
-        <button type="button" class="warn sm" style="flex:1;" id="cdResetBtn">↺ डीफॉल्ट करा</button>
-        <button type="button" class="success sm" style="flex:1;" id="cdSaveBtn">✅ बदल लागू करा</button>
+        <button type="button" class="warn sm" style="flex:1;" id="cdResetBtn">डीफॉल्ट करा</button>
+        <button type="button" class="success sm" style="flex:1;" id="cdSaveBtn">बदल लागू करा</button>
       </div>
     `, {
       maxWidth: "480px",
@@ -136,7 +136,7 @@ export function openCustomDashboardModal(onLayoutChanged) {
           draft = DEFAULT_DASH_SECTIONS.map((s) => ({ ...s }));
           saveDashboardLayout(draft);
           onLayoutChanged?.();
-          showToast("↺ डॅशबोर्ड डीफॉल्ट लेआउटवर आला.", "ok");
+          showToast("डॅशबोर्ड डीफॉल्ट लेआउटवर आला.", "ok");
           renderInner();
         });
 
@@ -148,7 +148,7 @@ export function openCustomDashboardModal(onLayoutChanged) {
           saveDashboardLayout(draft);
           closeModal("customDashboardModal");
           onLayoutChanged?.();
-          showToast("✅ कस्टम डॅशबोर्ड सेव्ह झाले!", "ok");
+          showToast("कस्टम डॅशबोर्ड सेव्ह झाले!", "ok");
         });
       }
     });
@@ -196,7 +196,7 @@ export function computeBusinessHealthScore(st = getState(), report = getUnifiedM
       grade: "नवीन",
       label: "सक्रिय खाती नाहीत",
       color: "#7dd3fc",
-      icon: "🌱",
+      icon: "●",
       highRiskCount: 0,
       medRiskCount: 0,
       overduePromises: 0,
@@ -205,7 +205,6 @@ export function computeBusinessHealthScore(st = getState(), report = getUnifiedM
     };
   }
 
-  // १. वसुली गती (30 गुण) — चालू महिन्याच्या पहिल्या ५ दिवसांत अवाजवी दंड न लावता योग्य गती मोजा
   let collectionScore = 0;
   let collectionNote = `${s.collectionPct}% वसुली पूर्ण`;
   const isCurrentMonth = report.ym === getIstCurrentYm();
@@ -221,13 +220,11 @@ export function computeBusinessHealthScore(st = getState(), report = getUnifiedM
     collectionScore = Math.round((s.collectionPct / 100) * 30);
   }
 
-  // २. थकबाकी नियंत्रण (25 गुण) — मागील बाकी विरुद्ध मासिक व्याज प्रमाण
   const pastRatio = s.expectedInterest > 0 ? (s.pastPending / s.expectedInterest) : 0;
   const pastDueScore = pastRatio === 0
     ? 25
     : Math.max(0, Math.round(25 - Math.min(25, pastRatio * 12.5)));
 
-  // ३. जोखीम संतुलन (20 गुण) — High व Medium Risk खात्यांचे प्रमाण
   let highRiskCount = 0;
   let medRiskCount = 0;
   (report.rows || []).forEach(({ b, ledger }) => {
@@ -239,13 +236,11 @@ export function computeBusinessHealthScore(st = getState(), report = getUnifiedM
   const weightedRisk = (highRiskCount + medRiskCount * 0.4) / activeCount;
   const riskScore = Math.max(0, Math.round(20 * (1 - Math.min(1, weightedRisk * 1.5))));
 
-  // ४. वायदा शिस्त (15 गुण) — मुदत संपलेले वायदे
   const overduePromises = countOverduePromisesForHealth(report.rows, todayIso);
   const promiseScore = overduePromises === 0
     ? 15
     : Math.max(0, 15 - Math.min(15, Math.round((overduePromises / activeCount) * 45)));
 
-  // ५. डेटा सुरक्षा व बॅकअप (10 गुण)
   const bkAgeMs = bkMeta?.ts ? (Date.now() - bkMeta.ts) : Infinity;
   let safetyScore = 0;
   if (bkAgeMs <= 86400000) safetyScore += 6;
@@ -257,31 +252,30 @@ export function computeBusinessHealthScore(st = getState(), report = getUnifiedM
   let grade = "A+";
   let label = "उत्कृष्ट स्थिती";
   let color = "#4ade80";
-  let icon = "🏆";
+  let icon = "●";
   if (totalScore < 50) {
-    grade = "C"; label = "सुधारणा आवश्यक"; color = "#f07178"; icon = "🚨";
+    grade = "C"; label = "सुधारणा आवश्यक"; color = "#f07178";
   } else if (totalScore < 70) {
-    grade = "B"; label = "लक्ष द्या"; color = "#e5a952"; icon = "⚠️";
+    grade = "B"; label = "लक्ष द्या"; color = "#e5a952";
   } else if (totalScore < 85) {
-    grade = "A"; label = "मजबूत स्थिती"; color = "#7dd3fc"; icon = "✅";
+    grade = "A"; label = "मजबूत स्थिती"; color = "#7dd3fc";
   }
 
   const pillars = [
-    { name: "💰 वसुली गती", pts: collectionScore, max: 30, note: collectionNote },
-    { name: "📉 मागील थकबाकी नियंत्रण", pts: pastDueScore, max: 25, note: s.pastPending > 0 ? `${s.pastPendingCount} खात्यांकडे थकबाकी` : "शून्य मागील थकबाकी" },
-    { name: "🎯 ग्राहक जोखीम संतुलन", pts: riskScore, max: 20, note: `जास्त जोखीम: ${highRiskCount} • मध्यम: ${medRiskCount}` },
-    { name: "📅 वायदा शिस्त", pts: promiseScore, max: 15, note: overduePromises > 0 ? `${overduePromises} थकीत वायदे` : "सर्व वायदे वेळेवर" },
-    { name: "🛡️ बॅकअप व सिंक सुरक्षा", pts: safetyScore, max: 10, note: bkAgeMs <= 86400000 ? "बॅकअप ताजा आहे" : "आजचा बॅकअप घ्या" }
+    { name: "वसुली गती", pts: collectionScore, max: 30, note: collectionNote },
+    { name: "मागील थकबाकी नियंत्रण", pts: pastDueScore, max: 25, note: s.pastPending > 0 ? `${s.pastPendingCount} खात्यांकडे थकबाकी` : "शून्य मागील थकबाकी" },
+    { name: "परतफेड जोखीम संतुलन", pts: riskScore, max: 20, note: `जास्त जोखीम: ${highRiskCount} • मध्यम: ${medRiskCount}` },
+    { name: "वायदा शिस्त", pts: promiseScore, max: 15, note: overduePromises > 0 ? `${overduePromises} थकीत वायदे` : "सर्व वायदे वेळेवर" },
+    { name: "बॅकअप व सिंक सुरक्षा", pts: safetyScore, max: 10, note: bkAgeMs <= 86400000 ? "बॅकअप ताजा आहे" : "आजचा बॅकअप घ्या" }
   ];
 
-  // सुधारण्यासाठी नेमक्या कृती-सूचना (Actionable Tips)
   const tips = [];
-  if (highRiskCount > 0) tips.push(`🔴 ${highRiskCount} 'जास्त जोखीम' खात्यांशी प्राधान्याने संपर्क साधा.`);
-  if (overduePromises > 0) tips.push(`⚠️ ${overduePromises} थकीत वायदे फॉलो-अप करा किंवा नवीन तारीख नोंदवा.`);
-  if (s.pastPending > 0) tips.push(`🟠 मागील थकबाकी (${s.pastPendingCount} खाती) कमी केल्यास स्कोर झपाट्याने वाढेल.`);
-  if (bkAgeMs > 86400000) tips.push("☁️ डेटा सुरक्षिततेसाठी आजचा Cloud + Local बॅकअप घ्या.");
-  if ((st.ui?.pendingOfflineCount || 0) > 0) tips.push(`⏳ ${st.ui.pendingOfflineCount} ऑफलाइन व्यवहार सिंक होणे बाकी आहेत.`);
-  if (!tips.length) tips.push("✅ तुमचा व्यवसाय अतिशय शिस्तबद्ध व सुरक्षित स्थितीत आहे!");
+  if (highRiskCount > 0) tips.push(`${highRiskCount} 'जास्त जोखीम' खात्यांशी प्राधान्याने संपर्क साधा.`);
+  if (overduePromises > 0) tips.push(`${overduePromises} थकीत वायदे फॉलो-अप करा किंवा नवीन तारीख नोंदवा.`);
+  if (s.pastPending > 0) tips.push(`मागील थकबाकी (${s.pastPendingCount} खाती) कमी केल्यास स्कोर झपाट्याने वाढेल.`);
+  if (bkAgeMs > 86400000) tips.push("डेटा सुरक्षिततेसाठी आजचा Cloud + Local बॅकअप घ्या.");
+  if ((st.ui?.pendingOfflineCount || 0) > 0) tips.push(`${st.ui.pendingOfflineCount} ऑफलाइन व्यवहार सिंक होणे बाकी आहेत.`);
+  if (!tips.length) tips.push("तुमचा व्यवसाय अतिशय शिस्तबद्ध व सुरक्षित स्थितीत आहे!");
 
   return {
     score: totalScore,
@@ -325,16 +319,16 @@ export function openBusinessHealthModal(actions = {}) {
   openModal("businessHealthModal", `
     <div class="modal-head">
       <div>
-        <h3>💚 Business Health Score (${esc(fmtYmMr(report.ym))})</h3>
+        <h3>${svgIcon("activity", 16)} Business Health Score (${esc(fmtYmMr(report.ym))})</h3>
         <div class="muted" style="font-size:0.7rem;">तुमच्या व्यवसायाचे ५-स्तरीय आर्थिक आरोग्य विश्लेषण</div>
       </div>
-      <button type="button" class="sm" id="bhCloseBtn">✕ बंद</button>
+      <button type="button" class="sm" id="bhCloseBtn">बंद</button>
     </div>
 
     <div class="meta-box row-between" style="margin-bottom:10px; padding:12px; border-left:4px solid ${h.color};">
       <div>
-        <div style="font-size:0.75rem;" class="muted">एकूण आरोग्य श्रेणी</div>
-        <div style="font-size:1.25rem; font-weight:900; color:${h.color};">${h.icon} ${h.score}/100 (${esc(h.grade)})</div>
+        <div style="font-size:0.74rem;" class="muted">एकूण आरोग्य श्रेणी</div>
+        <div style="font-size:1.25rem; font-weight:900; color:${h.color};">${h.score}/100 (${esc(h.grade)})</div>
         <div style="font-size:0.78rem; font-weight:700; margin-top:2px;">${esc(h.label)}</div>
         <div class="muted" style="font-size:0.68rem; margin-top:3px;">
           मुद्दल: ${formatRupeesInr(report.summary.totalPrincipal, hide)} • बाकी: ${formatRupeesInr(report.summary.totalPending, hide)}
@@ -343,17 +337,18 @@ export function openBusinessHealthModal(actions = {}) {
       <div style="flex-shrink:0;">${buildRingSvg(h.score, h.color)}</div>
     </div>
 
-    <div style="font-size:0.76rem; font-weight:800; margin-bottom:6px;">📊 घटकनिहाय गुण (१०० पैकी)</div>
+    <div style="font-size:0.76rem; font-weight:800; margin-bottom:6px;">घटकनिहाय गुण (१०० पैकी)</div>
     ${pillarsHtml}
 
     <div class="meta-box" style="margin-top:8px; margin-bottom:10px; border-left:3px solid var(--accent);">
-      <div style="font-size:0.76rem; font-weight:800; margin-bottom:5px;">💡 सुधारण्यासाठी नेमक्या सूचना</div>
+      <div style="font-size:0.76rem; font-weight:800; margin-bottom:5px;">सुधारण्यासाठी नेमक्या सूचना</div>
       ${tipsHtml}
     </div>
 
     <div class="row" style="gap:6px;">
-      <button type="button" class="danger sm" style="flex:1;" id="bhRiskBtn">🎯 Risk Radar (${h.highRiskCount})</button>
-      <button type="button" class="primary sm" style="flex:1;" id="bhAnalyticsBtn">📈 वार्षिक Analytics</button>
+      <button type="button" class="danger sm btn-ic-row" style="flex:1;" id="bhRiskBtn">${svgIcon("target", 13)} Risk (${h.highRiskCount})</button>
+      <button type="button" class="teal sm btn-ic-row" style="flex:1;" id="bhAuditBtn">${svgIcon("shieldCheck", 13)} Audit</button>
+      <button type="button" class="primary sm btn-ic-row" style="flex:1;" id="bhAnalyticsBtn">${svgIcon("barChart", 13)} Analytics</button>
     </div>
   `, {
     maxWidth: "520px",
@@ -362,6 +357,10 @@ export function openBusinessHealthModal(actions = {}) {
       card.querySelector("#bhRiskBtn")?.addEventListener("click", () => {
         closeModal("businessHealthModal");
         actions.onOpenAnalytics?.("risk");
+      });
+      card.querySelector("#bhAuditBtn")?.addEventListener("click", () => {
+        closeModal("businessHealthModal");
+        actions.onOpenAudit?.();
       });
       card.querySelector("#bhAnalyticsBtn")?.addEventListener("click", () => {
         closeModal("businessHealthModal");
@@ -380,12 +379,10 @@ export function buildSmartNotifications(st = getState(), report = getUnifiedMont
   const risk = [];
   const system = [];
 
-  // १. व्याज वायदे व जोखीम तपासणी
   (report.rows || []).forEach(({ b, ledger }) => {
     if (ledger.isClosed) return;
     const mob = cleanMobile(b.mobile);
 
-    // अ) आजचे व थकीत वायदे → तातडीचे
     if (ledger.totalPayable > 0) {
       const pendingDates = [];
       if (Array.isArray(b.promiseList)) {
@@ -413,7 +410,7 @@ export function buildSmartNotifications(st = getState(), report = getUnifiedMont
           name: b.name || "ग्राहक",
           mobile: mob,
           amount: ledger.totalPayable,
-          badge: "🔴 आजचा वायदा",
+          badge: "आजचा वायदा",
           sub: `दिनांक: ${fmtDateShort(todayIso)} • एकूण बाकी`
         });
       } else if (!hasFuture && pastDates.length) {
@@ -424,13 +421,12 @@ export function buildSmartNotifications(st = getState(), report = getUnifiedMont
           name: b.name || "ग्राहक",
           mobile: mob,
           amount: ledger.totalPayable,
-          badge: "⚠️ थकीत वायदा",
+          badge: "थकीत वायदा",
           sub: `मुदत संपली: ${fmtDateShort(pastDates[0])}`
         });
       }
     }
 
-    // ब) High Risk किंवा २+ महिने थकबाकी → जोखीम अलर्ट
     const r = computeCustomerRisk(b, ledger, todayIso);
     const pastMCount = (ledger.pastPendingMonths || []).filter((x) => x.remaining > 0).length;
     if (r.level === "high" || pastMCount >= 2) {
@@ -441,13 +437,12 @@ export function buildSmartNotifications(st = getState(), report = getUnifiedMont
         amount: ledger.totalPayable,
         score: r.score,
         level: r.level,
-        badge: `${r.icon} ${r.label} (${r.score})`,
+        badge: `${r.label} (${r.score})`,
         sub: r.reasons.join(" • ") || `${pastMCount} महिने बाकी`
       });
     }
   });
 
-  // २. उधारी वायदा अलर्ट → तातडीचे
   (report.udhaari?.rows || []).forEach((u) => {
     if (u.isFull || !u.promiseDate || u.promiseDate > todayIso) return;
     urgent.push({
@@ -457,7 +452,7 @@ export function buildSmartNotifications(st = getState(), report = getUnifiedMont
       name: u.name || "व्यक्ती",
       mobile: cleanMobile(u.mobile),
       amount: Number(u.remP || 0n) / 100,
-      badge: u.promiseDate === todayIso ? "🟣 आज उधारी वायदा" : "🟣 थकीत उधारी वायदा",
+      badge: u.promiseDate === todayIso ? "आज उधारी वायदा" : "थकीत उधारी वायदा",
       sub: `वायदा तारीख: ${fmtDateShort(u.promiseDate)}`
     });
   });
@@ -465,16 +460,15 @@ export function buildSmartNotifications(st = getState(), report = getUnifiedMont
   urgent.sort((a, c) => (a.priority - c.priority) || (c.amount - a.amount));
   risk.sort((a, c) => (c.score - a.score) || (c.amount - a.amount));
 
-  // ३. सिस्टीम अलर्ट्स (ऑफलाइन रांग, बॅकअप, नेटवर्क, Recycle Bin)
   const pendingOff = Number(st.ui?.pendingOfflineCount || 0);
   if (pendingOff > 0) {
     system.push({
       id: "sys_off_queue",
       level: "warn",
-      title: `⏳ ${pendingOff} ऑफलाइन व्यवहार सिंक बाकी`,
+      title: `${pendingOff} ऑफलाइन व्यवहार सिंक बाकी`,
       sub: "इंटरनेट येताच आपोआप Firebase वर सिंक होतील.",
       act: "guardian",
-      actLabel: "🛡️ Guardian पहा"
+      actLabel: "Guardian"
     });
   }
 
@@ -482,7 +476,7 @@ export function buildSmartNotifications(st = getState(), report = getUnifiedMont
     system.push({
       id: "sys_offline",
       level: "warn",
-      title: "📴 अ‍ॅप सध्या Offline Mode मध्ये आहे",
+      title: "अ‍ॅप सध्या Offline Mode मध्ये आहे",
       sub: "तुम्ही व्यवहार व QR पावती ऑफलाइन वापरू शकता.",
       act: "",
       actLabel: ""
@@ -495,19 +489,19 @@ export function buildSmartNotifications(st = getState(), report = getUnifiedMont
     system.push({
       id: "sys_backup",
       level: "warn",
-      title: bkMeta?.ts ? `☁️ शेवटचा बॅकअप ${bkAgeHours} तासांपूर्वीचा आहे` : "☁️ अजून बॅकअप घेतलेला नाही",
+      title: bkMeta?.ts ? `शेवटचा बॅकअप ${bkAgeHours} तासांपूर्वीचा आहे` : "अजून बॅकअप घेतलेला नाही",
       sub: "डेटा सुरक्षिततेसाठी Cloud + Local बॅकअप घ्या.",
       act: "backup",
-      actLabel: "⚡ आत्ता बॅकअप घ्या"
+      actLabel: "बॅकअप घ्या"
     });
   } else {
     system.push({
       id: "sys_backup_ok",
       level: "ok",
-      title: "✅ आजचा डेटा बॅकअप सुरक्षित आहे",
+      title: "आजचा डेटा बॅकअप सुरक्षित आहे",
       sub: `शेवटचा बॅकअप: ${new Date(bkMeta.ts).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}`,
       act: "vault",
-      actLabel: "🕒 Vault पहा"
+      actLabel: "Vault"
     });
   }
 
@@ -516,10 +510,10 @@ export function buildSmartNotifications(st = getState(), report = getUnifiedMont
     system.push({
       id: "sys_recycle",
       level: "info",
-      title: `🗑️ Recycle Bin मध्ये ${delCnt} खाती आहेत`,
+      title: `Recycle Bin मध्ये ${delCnt} खाती आहेत`,
       sub: "हवे असल्यास Restore करा किंवा कायमचे साफ करा.",
       act: "recycle",
-      actLabel: "🗑️ Recycle Bin"
+      actLabel: "Recycle Bin"
     });
   }
 
@@ -552,7 +546,7 @@ export function openSmartNotificationCenterModal(actions = {}, initialTab = "urg
             <div class="meta-box" style="margin-bottom:7px; border-left:3px solid ${item.kind === "udhaari" ? "var(--purple)" : "var(--danger)"};">
               <div class="row-between">
                 <div style="min-width:0;">
-                  <div style="font-weight:800; font-size:0.85rem;">${esc(item.name)}</div>
+                  <div style="font-weight:800; font-size:0.84rem;">${esc(item.name)}</div>
                   <div class="row" style="gap:5px; margin-top:2px; flex-wrap:wrap;">
                     <span class="badge ${item.kind === "udhaari" ? "purple" : "pending"}" style="font-size:0.64rem;">${esc(item.badge)}</span>
                     <span class="muted" style="font-size:0.69rem;">${esc(item.sub)}</span>
@@ -561,34 +555,34 @@ export function openSmartNotificationCenterModal(actions = {}, initialTab = "urg
                 <strong class="err" style="white-space:nowrap;">${formatRupeesInr(item.amount, hide)}</strong>
               </div>
               <div class="row" style="gap:5px; margin-top:7px;">
-                ${item.mobile.length >= 10 ? `<button type="button" class="success xs" data-sn-call="${esc(item.mobile)}">📞 Call</button>` : ""}
-                ${item.mobile.length >= 10 ? `<button type="button" class="teal xs" data-sn-wa="${esc(item.mobile)}" data-sn-name="${esc(item.name)}" data-sn-amt="${item.amount}">💬 WA</button>` : ""}
+                ${item.mobile.length >= 10 ? `<button type="button" class="success xs btn-ic-row" data-sn-call="${esc(item.mobile)}">${svgIcon("phone", 11)} Call</button>` : ""}
+                ${item.mobile.length >= 10 ? `<button type="button" class="teal xs" data-sn-wa="${esc(item.mobile)}" data-sn-name="${esc(item.name)}" data-sn-amt="${item.amount}">WA</button>` : ""}
                 ${item.kind === "borrower"
-                  ? `<button type="button" class="warn xs" data-sn-jump="${esc(item.id)}">⚡ कार्ड पहा</button>`
-                  : `<button type="button" class="purple xs" data-sn-udhaari="1">🤝 उधारी पहा</button>`}
+                  ? `<button type="button" class="warn xs" data-sn-jump="${esc(item.id)}">कार्ड पहा</button>`
+                  : `<button type="button" class="purple xs" data-sn-udhaari="1">उधारी पहा</button>`}
               </div>
             </div>
           `).join("")
-        : `<div class="meta-box ok" style="text-align:center; padding:18px;">✅ आज कोणतेही तातडीचे प्रलंबित अलर्ट नाहीत!</div>`;
+        : `<div class="meta-box ok" style="text-align:center; padding:18px;">आज कोणतेही तातडीचे प्रलंबित अलर्ट नाहीत!</div>`;
     } else if (tab === "risk") {
       bodyHtml = data.risk.length
         ? data.risk.map((item) => `
             <div class="meta-box" style="margin-bottom:7px; border-left:3px solid ${item.level === "high" ? "var(--danger)" : "var(--warn)"};">
               <div class="row-between">
                 <div style="min-width:0;">
-                  <div style="font-weight:800; font-size:0.85rem;">${esc(item.name)}</div>
+                  <div style="font-weight:800; font-size:0.84rem;">${esc(item.name)}</div>
                   <div class="badge ${item.level === "high" ? "pending" : "partial"}" style="font-size:0.64rem; margin-top:2px;">${esc(item.badge)}</div>
                   <div class="muted" style="font-size:0.69rem; margin-top:3px;">${esc(item.sub)}</div>
                 </div>
                 <strong class="err" style="white-space:nowrap;">${formatRupeesInr(item.amount, hide)}</strong>
               </div>
               <div class="row" style="gap:5px; margin-top:7px;">
-                ${item.mobile.length >= 10 ? `<button type="button" class="success xs" data-sn-call="${esc(item.mobile)}">📞 Call</button>` : ""}
-                <button type="button" class="warn xs" data-sn-jump="${esc(item.id)}">⚡ खाते उघडा</button>
+                ${item.mobile.length >= 10 ? `<button type="button" class="success xs btn-ic-row" data-sn-call="${esc(item.mobile)}">${svgIcon("phone", 11)} Call</button>` : ""}
+                <button type="button" class="warn xs" data-sn-jump="${esc(item.id)}">खाते उघडा</button>
               </div>
             </div>
           `).join("")
-        : `<div class="meta-box ok" style="text-align:center; padding:18px;">🟢 कोणतेही High-Risk खाते आढळले नाही.</div>`;
+        : `<div class="meta-box ok" style="text-align:center; padding:18px;">कोणतेही High-Risk खाते आढळले नाही.</div>`;
     } else {
       bodyHtml = data.system.map((item) => `
         <div class="meta-box row-between" style="margin-bottom:7px; gap:6px; border-left:3px solid ${item.level === "warn" ? "var(--warn)" : item.level === "ok" ? "var(--accent-2)" : "var(--accent)"};">
@@ -604,43 +598,37 @@ export function openSmartNotificationCenterModal(actions = {}, initialTab = "urg
     openModal("smartNotifModal", `
       <div class="modal-head">
         <div>
-          <h3>🔔 Smart Notification Center</h3>
+          <h3>${svgIcon("bell", 16)} Smart Notification Center</h3>
           <div class="muted" style="font-size:0.7rem;">तातडीचे, जोखीम व सिस्टीम सूचनांचे स्मार्ट वर्गीकरण</div>
         </div>
-        <button type="button" class="sm" id="snCloseBtn">✕ बंद</button>
+        <button type="button" class="sm" id="snCloseBtn">बंद</button>
       </div>
 
       <div class="tab-row-3">
-        <button type="button" class="seg-btn ${tab === "urgent" ? "is-active" : ""}" data-sntab="urgent">🔴 तातडीचे (${data.urgent.length})</button>
-        <button type="button" class="seg-btn ${tab === "risk" ? "is-active" : ""}" data-sntab="risk">🟠 जोखीम (${data.risk.length})</button>
-        <button type="button" class="seg-btn ${tab === "system" ? "is-active" : ""}" data-sntab="system">⚙️ सिस्टीम (${data.system.length})</button>
+        <button type="button" class="seg-btn ${tab === "urgent" ? "is-active" : ""}" data-sntab="urgent">तातडीचे (${data.urgent.length})</button>
+        <button type="button" class="seg-btn ${tab === "risk" ? "is-active" : ""}" data-sntab="risk">जोखीम (${data.risk.length})</button>
+        <button type="button" class="seg-btn ${tab === "system" ? "is-active" : ""}" data-sntab="system">सिस्टीम (${data.system.length})</button>
       </div>
 
       <div style="max-height:50vh; overflow-y:auto; margin-bottom:10px;">${bodyHtml}</div>
 
-      <button type="button" class="primary sm" style="width:100%;" id="snOpenPushBtn">
-        ⏰ 10/4/6 Push व WhatsApp रिमाइंडर सेटिंग्ज उघडा
+      <button type="button" class="primary sm btn-ic-row" style="width:100%;" id="snOpenPushBtn">
+        ${svgIcon("bell", 13)} 10/4/6 Push व WhatsApp रिमाइंडर सेटिंग्ज उघडा
       </button>
     `, {
       maxWidth: "540px",
       onAfterRender: (card) => {
         card.querySelector("#snCloseBtn")?.addEventListener("click", () => closeModal("smartNotifModal"));
         card.querySelectorAll("[data-sntab]").forEach((btn) => {
-          btn.addEventListener("click", () => {
-            tab = btn.getAttribute("data-sntab");
-            renderInner();
-          });
+          btn.addEventListener("click", () => { tab = btn.getAttribute("data-sntab"); renderInner(); });
         });
-
         card.querySelector("#snOpenPushBtn")?.addEventListener("click", () => {
           closeModal("smartNotifModal");
           actions.onOpenPushReminders?.();
         });
-
         card.querySelectorAll("[data-sn-call]").forEach((btn) => {
           btn.addEventListener("click", () => triggerCall(btn.getAttribute("data-sn-call")));
         });
-
         card.querySelectorAll("[data-sn-wa]").forEach((btn) => {
           btn.addEventListener("click", () => {
             const mob = btn.getAttribute("data-sn-wa");
@@ -649,21 +637,18 @@ export function openSmartNotificationCenterModal(actions = {}, initialTab = "urg
             openWhatsApp(mob, `नमस्कार *${name}*,\nआपली *₹${amt.toLocaleString("en-IN")}* रक्कम देय आहे. कृपया वेळेवर जमा करावी.\n— *${biz}*`);
           });
         });
-
         card.querySelectorAll("[data-sn-jump]").forEach((btn) => {
           btn.addEventListener("click", () => {
             closeModal("smartNotifModal");
             actions.onJumpBorrower?.(btn.getAttribute("data-sn-jump"));
           });
         });
-
         card.querySelectorAll("[data-sn-udhaari]").forEach((btn) => {
           btn.addEventListener("click", () => {
             closeModal("smartNotifModal");
             actions.onOpenUdhaari?.("due");
           });
         });
-
         card.querySelectorAll("[data-sn-sys]").forEach((btn) => {
           btn.addEventListener("click", async () => {
             const act = btn.getAttribute("data-sn-sys");
@@ -682,7 +667,7 @@ export function openSmartNotificationCenterModal(actions = {}, initialTab = "urg
 }
 
 // =========================================================================
-// ४. Marathi Voice Entry (मराठीत बोलून सुरक्षित पेमेंट नोंद — कन्फर्मेशनसह)
+// ४. Marathi Voice Entry (Strict 2-Step Confirmation Guard + OCR Shortcut)
 // =========================================================================
 const DEVANAGARI_DIGITS = { "०": "0", "१": "1", "२": "2", "३": "3", "४": "4", "५": "5", "६": "6", "७": "7", "८": "8", "९": "9" };
 
@@ -710,7 +695,6 @@ function normalizeVoiceText(raw) {
   MARATHI_NUM_PHRASES.forEach(([phrase, num]) => {
     s = s.split(phrase).join(` ${num} `);
   });
-  // उदा. "5 हजार" → 5000, "2 शंभर" → 200
   s = s.replace(/(\d+(?:\.\d+)?)\s*हजार/g, (_, n) => String(Math.round(Number(n) * 1000)));
   s = s.replace(/(\d+(?:\.\d+)?)\s*शंभर/g, (_, n) => String(Math.round(Number(n) * 100)));
   return s;
@@ -720,7 +704,6 @@ export function parseMarathiVoiceCommand(rawText, activeRows) {
   const normalized = normalizeVoiceText(rawText);
   const lower = normalized.toLowerCase();
 
-  // १. पेमेंट माध्यम ओळखा
   let mode = "Cash";
   if (/(upi|यूपीआय|युपिआय|फोनपे|phonepe|gpay|गुगल|paytm|पेटीएम|ऑनलाइन|online)/i.test(lower)) {
     mode = "UPI";
@@ -728,7 +711,6 @@ export function parseMarathiVoiceCommand(rawText, activeRows) {
     mode = "Bank";
   }
 
-  // २. रक्कम ओळखा (१०-अंकी मोबाईल नंबर सोडून)
   let amount = 0;
   const numMatches = normalized.match(/\d[\d,]*(?:\.\d{1,2})?/g) || [];
   for (const m of numMatches) {
@@ -739,7 +721,6 @@ export function parseMarathiVoiceCommand(rawText, activeRows) {
     }
   }
 
-  // ३. ग्राहकाचे नाव ओळखा (अंक व सामान्य शब्द काढून)
   const nameTokens = normalized
     .replace(/\d[\d,]*(?:\.\d{1,2})?/g, " ")
     .split(/[\s,।.!?:/\\-]+/)
@@ -781,6 +762,7 @@ export function openMarathiVoiceModal(actions = {}) {
   const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
   let recognition = null;
   let listening = false;
+  let step = "input"; // input | confirm (Strict 2-Step Confirmation Guard)
   let spokenText = "";
   let selectedBorrowerId = "";
   let selectedAmt = "";
@@ -805,11 +787,11 @@ export function openMarathiVoiceModal(actions = {}) {
         ? parsed.matched.ledger.remainingThisMonth
         : parsed.matched.ledger.monthlyInterest;
       selectedAmt = parsed.amount > 0 ? String(parsed.amount) : String(sug || "");
-      matchStatusTxt = `✅ ग्राहक ओळखला: ${parsed.matched.b.name} (${parsed.mode})`;
+      matchStatusTxt = `ग्राहक ओळखला: ${parsed.matched.b.name} (${parsed.mode})`;
     } else {
       if (parsed.amount > 0) selectedAmt = String(parsed.amount);
       matchStatusTxt = parsed.queryStr
-        ? `⚠️ '${parsed.queryStr}' नावाचा अचूक ग्राहक सापडला नाही — खाली यादीतून निवडा.`
+        ? `'${parsed.queryStr}' नावाचा अचूक ग्राहक सापडला नाही — खाली यादीतून निवडा.`
         : "कृपया ग्राहकाचे नाव आणि रक्कम बोला किंवा खाली निवडा.";
     }
   };
@@ -819,8 +801,91 @@ export function openMarathiVoiceModal(actions = {}) {
     const report = getUnifiedMonthReport();
     const activeRows = (report.rows || []).filter(({ ledger }) => !ledger.isClosed);
     const hide = st.ui.hideAmounts;
-
     const chosen = activeRows.find(({ b }) => b.id === selectedBorrowerId) || null;
+
+    // पायरी २: अंतिम कन्फर्मेशन स्क्रीन (तुमच्या स्पष्ट परवानगीशिवाय सेव्ह नाही)
+    if (step === "confirm" && chosen) {
+      const amtNum = Number(selectedAmt || 0);
+      const amtP = toPaise(amtNum);
+      const curRemP = toPaise(chosen.ledger.totalPayable || 0);
+      const afterRemP = curRemP > amtP ? curRemP - amtP : 0n;
+
+      openModal("marathiVoiceModal", `
+        <div class="modal-head">
+          <div>
+            <h3>${svgIcon("shieldCheck", 16)} अंतिम पडताळणी (Voice जमा)</h3>
+            <div class="muted" style="font-size:0.7rem;">सेव्ह करण्यापूर्वी सर्व तपशील काळजीपूर्वक तपासा</div>
+          </div>
+          <button type="button" class="sm" id="vmCloseBtn">बंद</button>
+        </div>
+
+        <div class="meta-box" style="margin-bottom:10px; border-left:3px solid var(--warn);">
+          <div style="font-size:0.75rem; font-weight:800; color:var(--warn); margin-bottom:6px;">
+            तुमच्या कन्फर्मेशननंतरच हा व्यवहार खात्यात सेव्ह होईल:
+          </div>
+          <div class="row-between" style="padding:4px 0; border-bottom:1px dashed var(--border);">
+            <span class="muted">ग्राहक खाते</span>
+            <strong>${esc(chosen.b.name)}</strong>
+          </div>
+          <div class="row-between" style="padding:4px 0; border-bottom:1px dashed var(--border);">
+            <span class="muted">महिना</span>
+            <strong>${esc(fmtYmMr(report.ym))}</strong>
+          </div>
+          <div class="row-between" style="padding:4px 0; border-bottom:1px dashed var(--border);">
+            <span class="muted">सध्याची एकूण बाकी</span>
+            <strong class="err">${formatRupeesInr(chosen.ledger.totalPayable, hide)}</strong>
+          </div>
+          <div class="row-between" style="padding:4px 0; border-bottom:1px dashed var(--border);">
+            <span class="muted">जमा होणारी रक्कम</span>
+            <strong class="ok" style="font-size:1.05rem;">${formatRupeesInr(amtNum, hide)} (${esc(selectedMode)})</strong>
+          </div>
+          <div class="row-between" style="padding:4px 0;">
+            <span class="muted">जमा केल्यानंतर उरणारी बाकी</span>
+            <strong>${formatRupeesInr(paiseToRupees(afterRemP), hide)}</strong>
+          </div>
+        </div>
+
+        <div class="row" style="gap:7px;">
+          <button type="button" class="sm" style="flex:1;" id="vmBackEditBtn">मागे जाऊन बदला</button>
+          <button type="button" class="success sm" style="flex:1.4;" id="vmFinalSaveBtn">हो, खात्री आहे — सेव्ह करा</button>
+        </div>
+      `, {
+        maxWidth: "480px",
+        onAfterRender: (card) => {
+          card.querySelector("#vmCloseBtn")?.addEventListener("click", () => { stopMic(); closeModal("marathiVoiceModal"); });
+          card.querySelector("#vmBackEditBtn")?.addEventListener("click", () => { step = "input"; renderInner(); });
+          card.querySelector("#vmFinalSaveBtn")?.addEventListener("click", async (ev) => {
+            const curSt = getState();
+            const uid = curSt.user?.uid;
+            if (!uid) return;
+            const btn = ev.currentTarget;
+            btn.disabled = true;
+            btn.textContent = "सेव्ह होत आहे...";
+            try {
+              stopMic();
+              const res = await collectMonthlyPayment(uid, chosen.b, {
+                ym: report.ym,
+                amount: amtNum,
+                mode: selectedMode,
+                userEmail: curSt.user.email
+              });
+              closeModal("marathiVoiceModal");
+              if (res.status === "queued_offline") showToast("ऑफलाइन: Encrypted रांगेत सेव्ह झाले!", "ok");
+              else if (res.status === "duplicate") showToast("दुहेरी पेमेंट रोखले गेले.", "err");
+              else showToast(`${chosen.b.name}: ₹${amtNum.toLocaleString("en-IN")} (${selectedMode}) जमा!`, "ok");
+              actions.onJumpBorrower?.(chosen.b.id);
+            } catch (err) {
+              btn.disabled = false;
+              btn.textContent = "हो, खात्री आहे — सेव्ह करा";
+              showToast(err?.message || "एरर आला", "err");
+            }
+          });
+        }
+      });
+      return;
+    }
+
+    // पायरी १: आवाज नोंद व तपशील संपादन
     const optionsHtml = [
       `<option value="">-- ग्राहक निवडा (${activeRows.length}) --</option>`,
       ...activeRows.map(({ b, ledger }) =>
@@ -831,17 +896,18 @@ export function openMarathiVoiceModal(actions = {}) {
     openModal("marathiVoiceModal", `
       <div class="modal-head">
         <div>
-          <h3>🎙️ मराठी Voice Entry (${esc(fmtYmMr(report.ym))})</h3>
-          <div class="muted" style="font-size:0.7rem;">बोलून पेमेंट भरा — तुमच्या कन्फर्मेशनशिवाय सेव्ह होणार नाही</div>
+          <h3>${svgIcon("mic", 16)} मराठी Voice Entry (${esc(fmtYmMr(report.ym))})</h3>
+          <div class="muted" style="font-size:0.7rem;">बोलून पेमेंट भरा — तुमच्या Confirmation शिवाय सेव्ह होणार नाही</div>
         </div>
-        <button type="button" class="sm" id="vmCloseBtn">✕ बंद</button>
+        <button type="button" class="sm" id="vmCloseBtn">बंद</button>
       </div>
 
-      <div class="meta-box" style="text-align:center; margin-bottom:10px; border-left:3px solid ${listening ? "var(--danger)" : "var(--accent)"};">
-        <button type="button" id="vmMicBtn" class="${listening ? "danger" : "primary"}" style="width:100%; padding:11px; font-size:0.95rem; font-weight:800;">
-          ${listening ? "🔴 ऐकत आहे... थांबवण्यासाठी टॅप करा" : (SpeechRec ? "🎙️ मराठीत बोला (Tap to Speak)" : "⌨️ या ब्राउझरवर माईक नाही — खाली मजकूर लिहा")}
+      <div class="meta-box" style="text-align:center; margin-bottom:9px; border-left:3px solid ${listening ? "var(--danger)" : "var(--accent)"};">
+        <button type="button" id="vmMicBtn" class="${listening ? "danger" : "primary"} btn-ic-row" style="width:100%; padding:10px; font-size:0.9rem; font-weight:800;">
+          ${svgIcon("mic", 16)}
+          <span>${listening ? "ऐकत आहे... थांबवण्यासाठी टॅप करा" : (SpeechRec ? "मराठीत बोला (Tap to Speak)" : "खाली मजकूर लिहा")}</span>
         </button>
-        <div class="muted" style="font-size:0.71rem; margin-top:6px;">${esc(matchStatusTxt)}</div>
+        <div class="muted" style="font-size:0.7rem; margin-top:6px;">${esc(matchStatusTxt)}</div>
       </div>
 
       <div class="field" style="margin-bottom:8px;">
@@ -852,20 +918,20 @@ export function openMarathiVoiceModal(actions = {}) {
         </div>
       </div>
 
-      <div class="meta-box" style="margin-bottom:10px;">
-        <div style="font-size:0.75rem; font-weight:800; margin-bottom:7px;">✅ कन्फर्मेशन प्रीव्ह्यू (तपासून सेव्ह करा)</div>
+      <div class="meta-box" style="margin-bottom:9px;">
+        <div style="font-size:0.74rem; font-weight:800; margin-bottom:6px;">प्रीव्ह्यू (गरज असल्यास दुरुस्त करा)</div>
         <div class="field" style="margin-bottom:7px;">
-          <label>ग्राहक खाते</label>
+          <label>ग्राहक खाते *</label>
           <select id="vmBorrowerSel">${optionsHtml}</select>
         </div>
         ${chosen ? `
-          <div class="muted" style="font-size:0.7rem; margin-bottom:7px;">
+          <div class="muted" style="font-size:0.69rem; margin-bottom:7px;">
             मासिक व्याज: <strong>${formatRupeesInr(chosen.ledger.monthlyInterest, hide)}</strong> • चालू बाकी: <strong class="err">${formatRupeesInr(chosen.ledger.remainingThisMonth, hide)}</strong> • एकूण बाकी: <strong class="err">${formatRupeesInr(chosen.ledger.totalPayable, hide)}</strong>
           </div>
         ` : ""}
         <div class="grid-2" style="gap:7px;">
           <div class="field">
-            <label>रक्कम (₹)</label>
+            <label>रक्कम (₹) *</label>
             <input type="number" id="vmAmtInp" min="1" step="0.01" value="${esc(selectedAmt)}" placeholder="उदा. 1000" />
           </div>
           <div class="field">
@@ -879,15 +945,26 @@ export function openMarathiVoiceModal(actions = {}) {
         </div>
       </div>
 
-      <button type="button" class="success" style="width:100%;" id="vmConfirmPayBtn">
-        ✅ कन्फर्म करून जमा करा
-      </button>
+      <div class="row" style="gap:6px;">
+        ${typeof actions.onOpenOcr === "function"
+          ? `<button type="button" class="teal sm btn-ic-row" id="vmSwitchOcrBtn">${svgIcon("scan", 14)} पावती OCR</button>`
+          : ""}
+        <button type="button" class="warn sm btn-ic-row" style="flex:1;" id="vmNextConfirmBtn">
+          ${svgIcon("shieldCheck", 14)} पुढे जा (अंतिम पडताळणी)
+        </button>
+      </div>
     `, {
       maxWidth: "480px",
       onAfterRender: (card) => {
         card.querySelector("#vmCloseBtn")?.addEventListener("click", () => {
           stopMic();
           closeModal("marathiVoiceModal");
+        });
+
+        card.querySelector("#vmSwitchOcrBtn")?.addEventListener("click", () => {
+          stopMic();
+          closeModal("marathiVoiceModal");
+          actions.onOpenOcr?.();
         });
 
         card.querySelector("#vmMicBtn")?.addEventListener("click", () => {
@@ -907,7 +984,7 @@ export function openMarathiVoiceModal(actions = {}) {
             recognition.interimResults = false;
             recognition.maxAlternatives = 1;
             listening = true;
-            matchStatusTxt = "🔴 ऐकत आहे... स्पष्ट बोला (उदा. 'प्रशांत १००० रुपये UPI जमा')";
+            matchStatusTxt = "ऐकत आहे... स्पष्ट बोला (उदा. 'प्रशांत १००० रुपये UPI जमा')";
             renderInner();
 
             recognition.onresult = (ev) => {
@@ -922,8 +999,8 @@ export function openMarathiVoiceModal(actions = {}) {
               listening = false;
               recognition = null;
               matchStatusTxt = ev.error === "not-allowed"
-                ? "❌ माईक परवानगी नाकारली गेली. ब्राउझर सेटिंग्जमध्ये Microphone Allow करा."
-                : "❌ आवाज स्पष्ट ऐकू आला नाही — पुन्हा प्रयत्न करा किंवा वर टाइप करा.";
+                ? "माईक परवानगी नाकारली गेली. ब्राउझर सेटिंग्जमध्ये Microphone Allow करा."
+                : "आवाज स्पष्ट ऐकू आला नाही — पुन्हा प्रयत्न करा किंवा वर टाइप करा.";
               renderInner();
             };
 
@@ -938,7 +1015,7 @@ export function openMarathiVoiceModal(actions = {}) {
             recognition.start();
           } catch (err) {
             stopMic();
-            matchStatusTxt = "❌ Voice सुरू करण्यात अडचण: " + (err?.message || "");
+            matchStatusTxt = "Voice सुरू करण्यात अडचण: " + (err?.message || "");
             renderInner();
           }
         });
@@ -961,38 +1038,18 @@ export function openMarathiVoiceModal(actions = {}) {
         card.querySelector("#vmAmtInp")?.addEventListener("input", (ev) => { selectedAmt = ev.target.value; });
         card.querySelector("#vmModeSel")?.addEventListener("change", (ev) => { selectedMode = ev.target.value; });
 
-        card.querySelector("#vmConfirmPayBtn")?.addEventListener("click", async (ev) => {
-          const curSt = getState();
-          const uid = curSt.user?.uid;
+        card.querySelector("#vmNextConfirmBtn")?.addEventListener("click", () => {
           const bId = card.querySelector("#vmBorrowerSel")?.value || selectedBorrowerId;
           const amt = Number(card.querySelector("#vmAmtInp")?.value || 0);
-          const mode = card.querySelector("#vmModeSel")?.value || "Cash";
-          const target = activeRows.find(({ b }) => b.id === bId);
+          selectedBorrowerId = bId;
+          selectedAmt = String(amt || "");
+          selectedMode = card.querySelector("#vmModeSel")?.value || selectedMode;
 
-          if (!uid || !target) { showToast("कृपया ग्राहक खाते निवडा.", "err"); return; }
+          if (!bId) { showToast("कृपया ग्राहक खाते निवडा.", "err"); return; }
           if (!Number.isFinite(amt) || amt <= 0) { showToast("कृपया वैध रक्कम (₹) टाका.", "err"); return; }
-
-          const btn = ev.currentTarget;
-          btn.disabled = true;
-          btn.textContent = "⏳ जमा होत आहे...";
-          try {
-            stopMic();
-            const res = await collectMonthlyPayment(uid, target.b, {
-              ym: report.ym,
-              amount: amt,
-              mode,
-              userEmail: curSt.user.email
-            });
-            closeModal("marathiVoiceModal");
-            if (res.status === "queued_offline") showToast("📴 ऑफलाइन: Encrypted रांगेत सेव्ह झाले!", "ok");
-            else if (res.status === "duplicate") showToast("⚠️ दुहेरी पेमेंट रोखले गेले.", "err");
-            else showToast(`✅ ${target.b.name}: ₹${amt.toLocaleString("en-IN")} (${mode}) जमा!`, "ok");
-            actions.onJumpBorrower?.(target.b.id);
-          } catch (err) {
-            btn.disabled = false;
-            btn.textContent = "✅ कन्फर्म करून जमा करा";
-            showToast("❌ " + (err?.message || "एरर आला"), "err");
-          }
+          stopMic();
+          step = "confirm";
+          renderInner();
         });
       }
     });
