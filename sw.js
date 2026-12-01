@@ -1,5 +1,5 @@
-// व्याज Infinity X - Modular Service Worker (v2.2 • Fresh Network-First + Reliable One-Click Update + Offline First)
-const CACHE_NAME = "vyaj-infinity-cache-v2-2";
+// व्याज Infinity X - Modular Service Worker (v2.3 • Silent Auto-Update + Fresh Network-First + Offline First)
+const CACHE_NAME = "vyaj-infinity-cache-v2-3";
 const CORE_ASSETS = [
   "./",
   "./index.html",
@@ -36,20 +36,22 @@ const CORE_ASSETS = [
   "./src/features/reminders-fcm.js"
 ];
 
-// प्रत्येक फाईल GitHub HTTP कॅश बायपास करून ताजी कॅश करा
+// नवीन फाईल्स ताज्या कॅश करून लगेच आपोआप सक्रिय (Auto-Activate) करा
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) =>
-      Promise.allSettled(
-        CORE_ASSETS.map((url) =>
-          cache.add(new Request(url, { cache: "reload" })).catch(() => {})
+    caches.open(CACHE_NAME)
+      .then((cache) =>
+        Promise.allSettled(
+          CORE_ASSETS.map((url) =>
+            cache.add(new Request(url, { cache: "reload" })).catch(() => {})
+          )
         )
       )
-    )
+      .then(() => self.skipWaiting())
   );
 });
 
-// जुन्या व्हर्जनचा कॅश आपोआप साफ करा
+// जुन्या व्हर्जनचा कॅश आपोआप साफ करून तात्काळ नियंत्रण घ्या
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches.keys()
@@ -58,14 +60,13 @@ self.addEventListener("activate", (event) => {
   );
 });
 
-// १-क्लिक अपडेट बटनासाठी त्वरित activate करा
 self.addEventListener("message", (event) => {
   if (event.data && event.data.type === "SKIP_WAITING") {
     self.skipWaiting();
   }
 });
 
-// ऑनलाइन असताना नेहमी ताजा कोड आणणे (no-cache) व ऑफलाइन असताना स्थानिक कॅशमधून चालवणे
+// ऑनलाइन असताना ताजा कोड (no-cache) व ऑफलाइन असताना स्थानिक कॅशमधून चालवा
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
   const url = new URL(event.request.url);
