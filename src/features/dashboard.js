@@ -1,4 +1,4 @@
-// व्याज Infinity X - Reactive Single-Signal Dashboard (Custom Dashboard Layout + Business Health Score + Dual-Ring Split + Smart Promises + Date-Wise Day Summary + Clickable Accounts KPI + Visual Month Picker) (src/features/dashboard.js)
+// व्याज Infinity X - Compact Enterprise 360 Dashboard (Lucide Vector Icons + Zero-Load Memoization + Custom Layout + Business Health Score + Dual-Ring Split + Day Summary) (src/features/dashboard.js)
 
 import { getState, setState, getUnifiedMonthReport } from "../core/store.js";
 import { getOperatingMode, setOperatingMode, isFeatureEnabled } from "../core/feature-flags.js";
@@ -12,15 +12,44 @@ import { getDashboardLayout, computeBusinessHealthScore } from "./smart-suite.js
 import {
   esc, fmtDateShort, cleanMobile, triggerCall, openWhatsApp, openModal, closeModal, buildRingSvg, showToast, printPureWhiteA4
 } from "../ui/dom-utils.js";
+import { svgIcon } from "../ui/icons.js";
 
 let promiseExpanded = false;
 let promiseTab = "today"; // today | tomorrow | overdue
 let lastDashSig = "";
 let pendingModalTab = "current"; // current | past
 let pendingSearch = "";
-let daySummaryDateIso = ""; // निवडलेली तारीख (YYYY-MM-DD)
+let daySummaryDateIso = "";
 let dayModalTab = "all"; // all | in | out
 let daySearch = "";
+
+// Zero-Load Memoization Cache (सर्च टाइप करताना Risk / Health / Promises पुन्हा मोजू नका)
+let derivedCacheReportRef = null;
+let derivedCacheMetaKey = "";
+let derivedCacheVal = null;
+
+function getMemoizedDashboardMetrics(st, report, bkMeta, todayIso) {
+  const metaKey = `${todayIso}|${st.ui.pendingOfflineCount}|${bkMeta?.ts || 0}`;
+  if (derivedCacheReportRef === report && derivedCacheMetaKey === metaKey && derivedCacheVal) {
+    return derivedCacheVal;
+  }
+
+  const promises = collectPromiseBuckets(report);
+  const health = computeBusinessHealthScore(st, report);
+  const dueUdhaari = report.udhaari.rows.filter((u) => !u.isFull && u.promiseDate && u.promiseDate <= todayIso);
+  const dueUdSum = dueUdhaari.reduce((acc, u) => acc + Number(u.remP) / 100, 0);
+
+  let highRiskCount = 0;
+  (report.rows || []).forEach(({ b, ledger }) => {
+    if (ledger.isClosed) return;
+    if (computeCustomerRisk(b, ledger, todayIso).level === "high") highRiskCount += 1;
+  });
+
+  derivedCacheReportRef = report;
+  derivedCacheMetaKey = metaKey;
+  derivedCacheVal = { promises, health, dueUdhaari, dueUdSum, highRiskCount };
+  return derivedCacheVal;
+}
 
 // कोणतीही तारीख किंवा UTC Timestamp अचूक IST तारखेत (YYYY-MM-DD) रूपांतरित करा
 function toIstDateIso(val) {
@@ -45,7 +74,7 @@ function toIstDateIso(val) {
   return "";
 }
 
-// दिलेल्या तारखेत दिवस मागे किंवा पुढे करा (Timezone शिवाय अचूक गणना)
+// दिलेल्या तारखेत दिवस मागे किंवा पुढे करा
 function shiftIsoDate(iso, deltaDays) {
   const p = parseStrictDate(iso);
   if (!p.valid) return getIstTodayIso(0);
@@ -56,7 +85,6 @@ function shiftIsoDate(iso, deltaDays) {
   return `${y}-${m}-${day}`;
 }
 
-// Timestamp मधून IST वेळ काढा (उदा. 01:24 pm)
 function formatIstTimeShort(val) {
   if (!val) return "";
   try {
@@ -73,22 +101,14 @@ function formatIstTimeShort(val) {
   }
 }
 
-// निवडलेल्या तारखेच्या सर्व नोंदी गोळा करा (फक्त Read-Only, BigInt अचूकता)
+// निवडलेल्या तारखेच्या सर्व नोंदी गोळा करा (Read-Only, Reversal वगळून)
 function collectDaySummary(st, requestedIso) {
   const chk = parseStrictDate(requestedIso);
   const targetIso = chk.valid ? chk.iso : getIstTodayIso(0);
   const items = [];
 
-  let inCashP = 0n;
-  let outCashP = 0n;
-  let interestInP = 0n;
-  let prinRedInP = 0n;
-  let udRetInP = 0n;
-  let otherInP = 0n;
-  let newAccOutP = 0n;
-  let extraPrinOutP = 0n;
-  let udGivenOutP = 0n;
-  let nonCashP = 0n;
+  let inCashP = 0n, outCashP = 0n, interestInP = 0n, prinRedInP = 0n, udRetInP = 0n;
+  let otherInP = 0n, newAccOutP = 0n, extraPrinOutP = 0n, udGivenOutP = 0n, nonCashP = 0n;
 
   try {
     const borrowers = (st.borrowers || []).filter((b) => b && !b.isDeleted);
@@ -103,7 +123,7 @@ function collectDaySummary(st, requestedIso) {
       const bName = b.name || "ग्राहक";
       const bId = b.id || "";
 
-      // १. निवडलेल्या तारखेचे नवीन खाते
+      // १. नवीन खाते
       const loanIso = toIstDateIso(b.loanDate);
       const createdIso = toIstDateIso(b.createdAt);
       const slot = String(b.createdAt || "").slice(0, 15);
@@ -119,7 +139,7 @@ function collectDaySummary(st, requestedIso) {
           newAccOutP += initP;
           items.push({
             dir: "out",
-            tag: "🆕 नवीन खाते",
+            tag: "नवीन खाते",
             borrowerId: bId,
             name: bName,
             amount: paiseToRupees(initP),
@@ -130,7 +150,7 @@ function collectDaySummary(st, requestedIso) {
         }
       }
 
-      // २. निवडलेल्या तारखेला जमा झालेले व्याज (रद्द झालेल्या Reset नोंदी वगळून)
+      // २. व्याज जमा (रद्द Reset नोंदी वगळून)
       (Array.isArray(b.paymentHistory) ? b.paymentHistory : []).forEach((p) => {
         if (!p || p.isReversed || p.type === "PAYMENT_REVERSAL" || toIstDateIso(p.date) !== targetIso) return;
         const amtP = toPaise(p.amount || 0);
@@ -141,7 +161,7 @@ function collectDaySummary(st, requestedIso) {
           nonCashP += amtP;
           items.push({
             dir: "noncash",
-            tag: "👛 वॉलेट लागू (रोख नाही)",
+            tag: "वॉलेट लागू (रोख नाही)",
             borrowerId: bId,
             name: bName,
             amount: paiseToRupees(amtP),
@@ -154,7 +174,7 @@ function collectDaySummary(st, requestedIso) {
           interestInP += amtP;
           items.push({
             dir: "in",
-            tag: "💰 व्याज जमा",
+            tag: "व्याज जमा",
             borrowerId: bId,
             name: bName,
             amount: paiseToRupees(amtP),
@@ -165,7 +185,7 @@ function collectDaySummary(st, requestedIso) {
         }
       });
 
-      // ३. निवडलेल्या तारखेला दिलेले अतिरिक्त मुद्दल किंवा चक्रवाढ
+      // ३. अतिरिक्त मुद्दल / चक्रवाढ
       (Array.isArray(b.extraPrincipals) ? b.extraPrincipals : []).forEach((ev) => {
         if (!ev || toIstDateIso(ev.date) !== targetIso) return;
         const amtP = toPaise(ev.amount || 0);
@@ -176,7 +196,7 @@ function collectDaySummary(st, requestedIso) {
           nonCashP += amtP;
           items.push({
             dir: "noncash",
-            tag: "🔁 चक्रवाढ (रोख नाही)",
+            tag: "चक्रवाढ (रोख नाही)",
             borrowerId: bId,
             name: bName,
             amount: paiseToRupees(amtP),
@@ -189,7 +209,7 @@ function collectDaySummary(st, requestedIso) {
           extraPrinOutP += amtP;
           items.push({
             dir: "out",
-            tag: "➕ अतिरिक्त मुद्दल",
+            tag: "अतिरिक्त मुद्दल",
             borrowerId: bId,
             name: bName,
             amount: paiseToRupees(amtP),
@@ -200,7 +220,7 @@ function collectDaySummary(st, requestedIso) {
         }
       });
 
-      // ४. निवडलेल्या तारखेला परत आलेले मुद्दल
+      // ४. मुद्दल परत
       (Array.isArray(b.principalReductions) ? b.principalReductions : []).forEach((ev) => {
         if (!ev || toIstDateIso(ev.date) !== targetIso) return;
         const amtP = toPaise(ev.amount || 0);
@@ -209,7 +229,7 @@ function collectDaySummary(st, requestedIso) {
         prinRedInP += amtP;
         items.push({
           dir: "in",
-          tag: "➖ मुद्दल परत",
+          tag: "मुद्दल परत",
           borrowerId: bId,
           name: bName,
           amount: paiseToRupees(amtP),
@@ -219,7 +239,7 @@ function collectDaySummary(st, requestedIso) {
         });
       });
 
-      // ५. निवडलेल्या तारखेला खाते बंद सेटलमेंट
+      // ५. खाते बंद सेटलमेंट
       if (b.accountStatus === "closed" && b.settlement) {
         const setIso = toIstDateIso(b.settlement.closedAt || b.settlement.date);
         const amtP = toPaise(b.settlement.amount || 0);
@@ -228,7 +248,7 @@ function collectDaySummary(st, requestedIso) {
           otherInP += amtP;
           items.push({
             dir: "in",
-            tag: "🔒 खाते बंद सेटलमेंट",
+            tag: "खाते बंद सेटलमेंट",
             borrowerId: bId,
             name: bName,
             amount: paiseToRupees(amtP),
@@ -251,7 +271,7 @@ function collectDaySummary(st, requestedIso) {
         otherInP += amtP;
         items.push({
           dir: "in",
-          tag: "👛 अ‍ॅडव्हान्स वॉलेट जमा",
+          tag: "अ‍ॅडव्हान्स वॉलेट जमा",
           borrowerId: bId,
           name: bName,
           amount: paiseToRupees(amtP),
@@ -274,7 +294,7 @@ function collectDaySummary(st, requestedIso) {
           udGivenOutP += amtP;
           items.push({
             dir: "out",
-            tag: "🤝 उधारी दिली",
+            tag: "उधारी दिली",
             borrowerId: "",
             name: uName,
             amount: paiseToRupees(amtP),
@@ -295,7 +315,7 @@ function collectDaySummary(st, requestedIso) {
           udRetInP += pP;
           items.push({
             dir: "in",
-            tag: "🤝 उधारी परत",
+            tag: "उधारी परत",
             borrowerId: "",
             name: uName,
             amount: paiseToRupees(pP),
@@ -311,7 +331,7 @@ function collectDaySummary(st, requestedIso) {
           udRetInP += pP;
           items.push({
             dir: "in",
-            tag: "🤝 उधारी परत",
+            tag: "उधारी परत",
             borrowerId: "",
             name: uName,
             amount: paiseToRupees(pP),
@@ -346,7 +366,7 @@ function collectDaySummary(st, requestedIso) {
   };
 }
 
-// कोणत्याही एका दिवसाचा सारांश मोडल उघडा
+// दिवसाचा सारांश मोडल
 export function openTodaySummaryModal(actions = {}, initialDateIso = "") {
   daySummaryDateIso = parseStrictDate(initialDateIso).valid ? parseStrictDate(initialDateIso).iso : getIstTodayIso(0);
   dayModalTab = "all";
@@ -377,17 +397,17 @@ export function openTodaySummaryModal(actions = {}, initialDateIso = "") {
             <div class="meta-box" style="margin-bottom:6px; border-left:3px solid ${borderCol};">
               <div class="row-between">
                 <div style="min-width:0;">
-                  <div style="font-weight:800; font-size:0.85rem;">${esc(x.name)}</div>
+                  <div style="font-weight:800; font-size:0.84rem;">${esc(x.name)}</div>
                   <div class="muted" style="font-size:0.7rem; margin-top:2px;">
-                    ${esc(x.tag)}${x.time ? ` • 🕒 ${esc(x.time)}` : ""}
+                    ${esc(x.tag)}${x.time ? ` • ${esc(x.time)}` : ""}
                   </div>
-                  ${x.note ? `<div class="muted" style="font-size:0.69rem; margin-top:2px;">${esc(x.note)}</div>` : ""}
+                  ${x.note ? `<div class="muted" style="font-size:0.68rem; margin-top:2px;">${esc(x.note)}</div>` : ""}
                 </div>
-                <strong style="color:${amtCol}; font-size:0.92rem; white-space:nowrap;">${flowPrefix}${formatRupeesInr(x.amount, hide)}</strong>
+                <strong style="color:${amtCol}; font-size:0.9rem; white-space:nowrap;">${flowPrefix}${formatRupeesInr(x.amount, hide)}</strong>
               </div>
               ${x.borrowerId ? `
                 <div class="row" style="margin-top:6px;">
-                  <button type="button" class="warn xs" data-ts-jump="${esc(x.borrowerId)}">⚡ कार्ड पहा</button>
+                  <button type="button" class="warn xs" data-ts-jump="${esc(x.borrowerId)}">कार्ड पहा</button>
                 </div>
               ` : ""}
             </div>
@@ -398,12 +418,12 @@ export function openTodaySummaryModal(actions = {}, initialDateIso = "") {
     const html = `
       <div class="modal-head">
         <div>
-          <h3>📅 दिवसाचा सारांश (${esc(fmtDateShort(data.targetIso))})${isToday ? ` <span class="badge paid">आज</span>` : ""}</h3>
-          <div class="muted" style="font-size:0.7rem;">एकूण नोंदी: <strong>${data.items.length}</strong> • अचूक IST हिशोब</div>
+          <h3>${svgIcon("calendar", 16)} दिवसाचा सारांश (${esc(fmtDateShort(data.targetIso))})${isToday ? ` <span class="badge paid">आज</span>` : ""}</h3>
+          <div class="muted" style="font-size:0.7rem;">एकूण नोंदी: <strong>${data.items.length}</strong></div>
         </div>
         <div class="row" style="gap:5px;">
-          <button type="button" class="primary xs" id="tsPdfBtn">🖨️ PDF</button>
-          <button type="button" class="xs" id="tsCloseBtn">✕</button>
+          <button type="button" class="primary xs btn-ic-row" id="tsPdfBtn">${svgIcon("printer", 12)} PDF</button>
+          <button type="button" class="xs" id="tsCloseBtn">बंद</button>
         </div>
       </div>
 
@@ -418,66 +438,45 @@ export function openTodaySummaryModal(actions = {}, initialDateIso = "") {
 
       <div class="grid-2" style="margin-bottom:8px;">
         <div class="meta-box">
-          <div class="muted" style="font-size:0.68rem;">📥 आलेले रोख पैसे</div>
+          <div class="muted" style="font-size:0.68rem;">आलेले रोख पैसे</div>
           <div class="ok" style="font-size:1rem; font-weight:900;">${formatRupeesInr(t.inCash, hide)}</div>
           <div class="muted" style="font-size:0.64rem;">व्याज: ${formatRupeesInr(t.interestIn, hide)} • मुद्दल: ${formatRupeesInr(t.prinRedIn, hide)} • उधारी: ${formatRupeesInr(t.udRetIn, hide)}</div>
         </div>
         <div class="meta-box">
-          <div class="muted" style="font-size:0.68rem;">📤 दिलेले रोख पैसे</div>
+          <div class="muted" style="font-size:0.68rem;">दिलेले रोख पैसे</div>
           <div class="gold-text" style="font-size:1rem; font-weight:900;">${formatRupeesInr(t.outCash, hide)}</div>
           <div class="muted" style="font-size:0.64rem;">नवीन: ${formatRupeesInr(t.newAccOut, hide)} • अति.: ${formatRupeesInr(t.extraPrinOut, hide)} • उधारी: ${formatRupeesInr(t.udGivenOut, hide)}</div>
         </div>
       </div>
 
-      ${t.nonCash > 0 ? `<div class="meta-box" style="margin-bottom:8px; font-size:0.72rem;">🔁 चक्रवाढ / वॉलेट लागू (रोख नाही): <strong class="warn-text">${formatRupeesInr(t.nonCash, hide)}</strong></div>` : ""}
+      ${t.nonCash > 0 ? `<div class="meta-box" style="margin-bottom:8px; font-size:0.72rem;">चक्रवाढ / वॉलेट लागू (रोख नाही): <strong class="warn-text">${formatRupeesInr(t.nonCash, hide)}</strong></div>` : ""}
 
       <div class="tab-row-3">
-        <button type="button" class="seg-btn ${dayModalTab === "all" ? "is-active" : ""}" data-tstab="all">📋 सर्व (${data.items.length})</button>
-        <button type="button" class="seg-btn ${dayModalTab === "in" ? "is-active" : ""}" data-tstab="in">📥 आलेले (${inList.length})</button>
-        <button type="button" class="seg-btn ${dayModalTab === "out" ? "is-active" : ""}" data-tstab="out">📤 दिलेले (${outList.length})</button>
+        <button type="button" class="seg-btn ${dayModalTab === "all" ? "is-active" : ""}" data-tstab="all">सर्व (${data.items.length})</button>
+        <button type="button" class="seg-btn ${dayModalTab === "in" ? "is-active" : ""}" data-tstab="in">आलेले (${inList.length})</button>
+        <button type="button" class="seg-btn ${dayModalTab === "out" ? "is-active" : ""}" data-tstab="out">दिलेले (${outList.length})</button>
       </div>
 
-      <input type="text" id="tsSearchInp" class="search-input" value="${esc(daySearch)}" placeholder="🔍 नाव किंवा प्रकार शोधा..." />
+      <input type="text" id="tsSearchInp" class="search-input" value="${esc(daySearch)}" placeholder="नाव किंवा प्रकार शोधा..." />
       <div style="max-height:42vh; overflow-y:auto;">${rowsHtml}</div>
     `;
 
     openModal("todaySummaryModal", html, {
       onAfterRender: (card) => {
         card.querySelector("#tsCloseBtn")?.addEventListener("click", () => closeModal("todaySummaryModal"));
-
-        card.querySelector("#tsPrevDayBtn")?.addEventListener("click", () => {
-          daySummaryDateIso = shiftIsoDate(data.targetIso, -1);
-          renderInner();
-        });
-
+        card.querySelector("#tsPrevDayBtn")?.addEventListener("click", () => { daySummaryDateIso = shiftIsoDate(data.targetIso, -1); renderInner(); });
         card.querySelector("#tsNextDayBtn")?.addEventListener("click", () => {
           const nextIso = shiftIsoDate(data.targetIso, 1);
-          if (nextIso <= todayIso) {
-            daySummaryDateIso = nextIso;
-            renderInner();
-          }
+          if (nextIso <= todayIso) { daySummaryDateIso = nextIso; renderInner(); }
         });
-
-        card.querySelector("#tsTodayBtn")?.addEventListener("click", () => {
-          daySummaryDateIso = todayIso;
-          renderInner();
-        });
-
+        card.querySelector("#tsTodayBtn")?.addEventListener("click", () => { daySummaryDateIso = todayIso; renderInner(); });
         card.querySelector("#tsDateInp")?.addEventListener("change", (ev) => {
           const picked = parseStrictDate(ev.target.value);
-          if (picked.valid) {
-            daySummaryDateIso = picked.iso;
-            renderInner();
-          }
+          if (picked.valid) { daySummaryDateIso = picked.iso; renderInner(); }
         });
-
         card.querySelectorAll("[data-tstab]").forEach((btn) => {
-          btn.addEventListener("click", () => {
-            dayModalTab = btn.getAttribute("data-tstab");
-            renderInner();
-          });
+          btn.addEventListener("click", () => { dayModalTab = btn.getAttribute("data-tstab"); renderInner(); });
         });
-
         const inp = card.querySelector("#tsSearchInp");
         inp?.addEventListener("input", () => {
           daySearch = inp.value;
@@ -486,7 +485,6 @@ export function openTodaySummaryModal(actions = {}, initialDateIso = "") {
           const next = document.getElementById("tsSearchInp");
           if (next) { next.focus(); next.setSelectionRange(pos, pos); }
         });
-
         card.querySelectorAll("[data-ts-jump]").forEach((btn) => {
           btn.addEventListener("click", () => {
             const id = btn.getAttribute("data-ts-jump");
@@ -494,22 +492,12 @@ export function openTodaySummaryModal(actions = {}, initialDateIso = "") {
             actions.onJumpBorrower?.(id);
           });
         });
-
         card.querySelector("#tsPdfBtn")?.addEventListener("click", () => {
           const biz = st.profile?.bizName || "व्याज हिशोब वही";
           const tblRows = data.items.map((x, i) => {
             const pdfFlow = x.dir === "out" ? "दिले " : x.dir === "in" ? "आले " : "";
-            return `
-              <tr>
-                <td>${i + 1}</td>
-                <td>${esc(x.name)}</td>
-                <td>${esc(x.tag)}${x.time ? ` (${esc(x.time)})` : ""}</td>
-                <td>${esc(x.note || "-")}</td>
-                <td class="pw-num">${pdfFlow}${formatRupeesInr(x.amount)}</td>
-              </tr>
-            `;
+            return `<tr><td>${i + 1}</td><td>${esc(x.name)}</td><td>${esc(x.tag)}${x.time ? ` (${esc(x.time)})` : ""}</td><td>${esc(x.note || "-")}</td><td class="pw-num">${pdfFlow}${formatRupeesInr(x.amount)}</td></tr>`;
           }).join("") || `<tr><td colspan="5" style="text-align:center;">या तारखेला कोणतीही नोंद नाही</td></tr>`;
-
           printPureWhiteA4(`
             <div class="pw-head">
               <div><h2 class="pw-title">${esc(biz)} — दिवसाचा सारांश (${esc(fmtDateShort(data.targetIso))})</h2></div>
@@ -581,7 +569,7 @@ function collectPromiseBuckets(report) {
   return out;
 }
 
-// बाकी व्याज विभागणी तपशील मोडल (चालू महिना vs मागील महिने)
+// बाकी व्याज विभागणी तपशील मोडल
 export function openPendingSplitModal(initialTab = "current", actions = {}) {
   pendingModalTab = initialTab;
 
@@ -607,24 +595,24 @@ export function openPendingSplitModal(initialTab = "current", actions = {}) {
           const amt = isPast ? ledger.pastDue : ledger.remainingThisMonth;
           const mob = cleanMobile(b.mobile);
           const sub = isPast
-            ? `📅 ${esc(ledger.pastBreakdownText)}`
+            ? esc(ledger.pastBreakdownText)
             : `मासिक: ${formatRupeesInr(ledger.monthlyInterest, ui.hideAmounts)} • जमा: ${formatRupeesInr(ledger.collectedInMonth, ui.hideAmounts)}`;
           return `
             <div class="meta-box" style="margin-bottom:7px; border-left:3px solid ${isPast ? "var(--warn)" : "var(--danger)"};">
               <div class="row-between">
                 <div style="min-width:0;">
-                  <div style="font-weight:800; font-size:0.86rem;">${esc(b.name || "ग्राहक")}</div>
-                  <div class="muted" style="font-size:0.71rem; margin-top:2px;">${sub}</div>
+                  <div style="font-weight:800; font-size:0.85rem;">${esc(b.name || "ग्राहक")}</div>
+                  <div class="muted" style="font-size:0.7rem; margin-top:2px;">${sub}</div>
                 </div>
                 <div style="text-align:right; white-space:nowrap;">
-                  <strong style="color:${isPast ? "var(--warn)" : "var(--danger)"}; font-size:0.94rem;">${formatRupeesInr(amt, ui.hideAmounts)}</strong>
+                  <strong style="color:${isPast ? "var(--warn)" : "var(--danger)"}; font-size:0.92rem;">${formatRupeesInr(amt, ui.hideAmounts)}</strong>
                   <div class="muted" style="font-size:0.65rem;">एकूण: ${formatRupeesInr(ledger.totalPayable, ui.hideAmounts)}</div>
                 </div>
               </div>
               <div class="row" style="margin-top:7px; gap:5px;">
-                ${mob.length >= 10 ? `<button type="button" class="success xs" data-ps-call="${esc(mob)}">📞 Call</button>` : ""}
-                ${mob.length >= 10 ? `<button type="button" class="teal xs" data-ps-wa="${esc(b.id)}">💬 WA</button>` : ""}
-                <button type="button" class="warn xs" data-ps-jump="${esc(b.id)}">⚡ जमा / कार्ड</button>
+                ${mob.length >= 10 ? `<button type="button" class="success xs btn-ic-row" data-ps-call="${esc(mob)}">${svgIcon("phone", 11)} Call</button>` : ""}
+                ${mob.length >= 10 ? `<button type="button" class="teal xs" data-ps-wa="${esc(b.id)}">WA</button>` : ""}
+                <button type="button" class="warn xs" data-ps-jump="${esc(b.id)}">जमा / कार्ड</button>
               </div>
             </div>
           `;
@@ -634,16 +622,16 @@ export function openPendingSplitModal(initialTab = "current", actions = {}) {
     const html = `
       <div class="modal-head">
         <div>
-          <h3>📊 बाकी व्याज विभागणी (${esc(fmtYmMr(report.ym))})</h3>
+          <h3>${svgIcon("barChart", 16)} बाकी व्याज विभागणी (${esc(fmtYmMr(report.ym))})</h3>
           <div class="muted">एकूण थकबाकी: <strong class="err">${formatRupeesInr(s.totalPending, ui.hideAmounts)}</strong></div>
         </div>
-        <button type="button" class="sm" id="psCloseBtn">✕ बंद</button>
+        <button type="button" class="sm" id="psCloseBtn">बंद</button>
       </div>
       <div class="tab-row-2">
-        <button type="button" class="seg-btn ${!isPast ? "is-active" : ""}" data-pstab="current">🔴 चालू महिना (${s.curPendingCount}) • ${formatRupeesInr(s.currentPending, ui.hideAmounts)}</button>
-        <button type="button" class="seg-btn ${isPast ? "is-active" : ""}" data-pstab="past">🟠 मागील महिने (${s.pastPendingCount}) • ${formatRupeesInr(s.pastPending, ui.hideAmounts)}</button>
+        <button type="button" class="seg-btn ${!isPast ? "is-active" : ""}" data-pstab="current">चालू महिना (${s.curPendingCount}) • ${formatRupeesInr(s.currentPending, ui.hideAmounts)}</button>
+        <button type="button" class="seg-btn ${isPast ? "is-active" : ""}" data-pstab="past">मागील महिने (${s.pastPendingCount}) • ${formatRupeesInr(s.pastPending, ui.hideAmounts)}</button>
       </div>
-      <input type="text" id="psSearchInp" class="search-input" value="${esc(pendingSearch)}" placeholder="🔍 नाव किंवा मोबाईल शोधा..." />
+      <input type="text" id="psSearchInp" class="search-input" value="${esc(pendingSearch)}" placeholder="नाव किंवा मोबाईल शोधा..." />
       <div style="max-height:56vh; overflow-y:auto;">${cardsHtml}</div>
     `;
 
@@ -674,7 +662,7 @@ export function openPendingSplitModal(initialTab = "current", actions = {}) {
           btn.addEventListener("click", () => {
             const id = btn.getAttribute("data-ps-jump");
             closeModal("pendingSplitModal");
-            if (typeof actions.onJumpBorrower === "function") actions.onJumpBorrower(id);
+            actions.onJumpBorrower?.(id);
           });
         });
       }
@@ -684,7 +672,9 @@ export function openPendingSplitModal(initialTab = "current", actions = {}) {
   renderInner();
 }
 
-// मुख्य डॅशबोर्ड रेंडर (Smart Diff + Custom Dashboard Layout + Business Health Score)
+// =========================================================================
+// मुख्य Compact Enterprise 360 डॅशबोर्ड रेंडर (Zero-Load Memoized + Lucide SVG Icons)
+// =========================================================================
 export function renderDashboard(containerEl, actions = {}, forceRender = false) {
   if (!containerEl) return;
   const st = getState();
@@ -693,24 +683,15 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
   const hide = st.ui.hideAmounts;
   const mode = getOperatingMode();
   const bkMeta = getLastBackupMeta();
-  const promises = collectPromiseBuckets(report);
   const layout = getDashboardLayout();
-  const health = computeBusinessHealthScore(st, report);
-
   const todayIso = getIstTodayIso(0);
-  const dueUdhaari = report.udhaari.rows.filter((u) => !u.isFull && u.promiseDate && u.promiseDate <= todayIso);
-  const dueUdSum = dueUdhaari.reduce((acc, u) => acc + Number(u.remP) / 100, 0);
 
-  let highRiskCount = 0;
-  (report.rows || []).forEach(({ b, ledger }) => {
-    if (ledger.isClosed) return;
-    if (computeCustomerRisk(b, ledger, todayIso).level === "high") highRiskCount += 1;
-  });
+  const { promises, health, dueUdhaari, dueUdSum, highRiskCount } = getMemoizedDashboardMetrics(st, report, bkMeta, todayIso);
 
   const layoutSig = layout.map((x) => `${x.id}:${x.visible ? 1 : 0}`).join(",");
   const sig = [
     report.ym, mode, hide, st.ui.pendingOfflineCount,
-    s.activeCount, s.totalPrincipal, s.expectedInterest, s.collectedInterest,
+    s.activeCount, s.zeroInterestCount || 0, s.totalPrincipal, s.expectedInterest, s.collectedInterest,
     s.currentPending, s.pastPending, s.totalPending, s.collectionPct,
     promises.today.length, promises.tomorrow.length, promises.overdue.length,
     promiseExpanded, promiseTab, report.udhaari.rows.filter((u) => !u.isFull).length,
@@ -732,19 +713,23 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
     else if (tmrCnt > 0) promiseTab = "tomorrow";
   }
 
-  let promTitle = "✅ आज कोणताही बाकी वायदा नाही";
+  let promTitle = "आज कोणताही बाकी वायदा नाही";
   let promSub = tmrCnt || ovCnt ? `उद्या: ${tmrCnt} • थकीत वायदे: ${ovCnt}` : "सर्व वायदे वेळेवर आहेत";
   let promCls = "calm";
+  let promIcon = svgIcon("checkCircle", 14, "ok");
+
   if (todayCnt > 0) {
     const tSum = promises.today.reduce((acc, x) => acc + x.ledger.totalPayable, 0);
-    promTitle = `🔔 आजचे ${todayCnt} वायदे • ${formatRupeesInr(tSum, hide)}`;
+    promTitle = `आजचे ${todayCnt} वायदे • ${formatRupeesInr(tSum, hide)}`;
     promSub = `उद्या: ${tmrCnt} • थकीत: ${ovCnt} • पाहण्यासाठी टॅप करा`;
     promCls = "";
+    promIcon = svgIcon("bell", 14, "err");
   } else if (ovCnt > 0) {
     const oSum = promises.overdue.reduce((acc, x) => acc + x.ledger.totalPayable, 0);
-    promTitle = `⚠️ ${ovCnt} थकीत वायदे • ${formatRupeesInr(oSum, hide)}`;
+    promTitle = `${ovCnt} थकीत वायदे • ${formatRupeesInr(oSum, hide)}`;
     promSub = `आज: 0 • उद्या: ${tmrCnt} • पाहण्यासाठी टॅप करा`;
     promCls = "";
+    promIcon = svgIcon("alertTriangle", 14, "warn-text");
   }
 
   const activePromItems = promises[promiseTab] || [];
@@ -755,16 +740,16 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
           <div class="meta-box" style="margin-bottom:6px;">
             <div class="row-between">
               <div style="min-width:0;">
-                <div style="font-weight:800; font-size:0.84rem;">${esc(b.name || "ग्राहक")}</div>
-                <div class="muted" style="font-size:0.7rem;">📅 ${esc(fmtDateShort(date))}${mob ? ` • 📱 ${esc(mob)}` : ""}</div>
+                <div style="font-weight:800; font-size:0.83rem;">${esc(b.name || "ग्राहक")}</div>
+                <div class="muted" style="font-size:0.69rem;">${esc(fmtDateShort(date))}${mob ? ` • ${esc(mob)}` : ""}</div>
               </div>
               <strong class="gold-text">${formatRupeesInr(ledger.totalPayable, hide)}</strong>
             </div>
             <div class="row" style="margin-top:6px; gap:5px;">
-              ${mob.length >= 10 ? `<button type="button" class="success xs" data-dp-call="${esc(mob)}">📞 Call</button>` : ""}
-              ${mob.length >= 10 ? `<button type="button" class="teal xs" data-dp-wa="${esc(b.id)}">💬 WA</button>` : ""}
-              <button type="button" class="warn xs" data-dp-jump="${esc(b.id)}">⚡ जमा</button>
-              <button type="button" class="danger xs" data-dp-snooze="${esc(b.id)}" data-field="${esc(field)}">⏰ +३ दिन</button>
+              ${mob.length >= 10 ? `<button type="button" class="success xs btn-ic-row" data-dp-call="${esc(mob)}">${svgIcon("phone", 11)} Call</button>` : ""}
+              ${mob.length >= 10 ? `<button type="button" class="teal xs" data-dp-wa="${esc(b.id)}">WA</button>` : ""}
+              <button type="button" class="warn xs" data-dp-jump="${esc(b.id)}">जमा</button>
+              <button type="button" class="danger xs" data-dp-snooze="${esc(b.id)}" data-field="${esc(field)}">+३ दिन</button>
             </div>
           </div>
         `;
@@ -773,22 +758,24 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
 
   const bkTag = bkMeta?.reason === "daily_auto" ? " (ऑटो)" : "";
   const bkLabel = bkMeta?.ts
-    ? `☁️ बॅकअप${bkTag}: ${new Date(bkMeta.ts).toLocaleDateString("en-IN", { day: "2-digit", month: "short" })} ${new Date(bkMeta.ts).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}`
-    : "☁️ बॅकअप: अजून घेतलेला नाही";
+    ? `बॅकअप${bkTag}: ${new Date(bkMeta.ts).toLocaleDateString("en-IN", { day: "2-digit", month: "short" })} ${new Date(bkMeta.ts).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}`
+    : "बॅकअप: अजून घेतलेला नाही";
 
-  // प्रत्येक डॅशबोर्ड सेक्शन स्वतंत्र ब्लॉक म्हणून तयार करा (Custom Layout साठी)
+  const zeroHint = (s.zeroInterestCount || 0) > 0
+    ? ` (${s.zeroInterestCount} खाती ₹0 व्याज)`
+    : "";
+
   const sectionHtmlMap = {
     modeStrip: `
       <div class="mode-strip">
-        <span class="muted" style="font-size:0.7rem; font-weight:800;">⚡ Mode:</span>
         <div class="mode-pills">
           <button type="button" class="mode-pill ${mode === "simple" ? "is-active" : ""}" data-setmode="simple">Simple</button>
           <button type="button" class="mode-pill ${mode === "pro" ? "is-active" : ""}" data-setmode="pro">Pro</button>
-          <button type="button" class="mode-pill ${mode === "ultra" ? "is-active" : ""}" data-setmode="ultra">Ultra</button>
+          <button type="button" class="mode-pill ent360 btn-ic-row ${mode === "enterprise360" ? "is-active" : ""}" data-setmode="enterprise360">${svgIcon("crown", 11)} Enterprise 360</button>
         </div>
-        <div class="row" style="gap:5px; align-items:center;">
-          ${st.ui.pendingOfflineCount > 0 ? `<span class="badge partial">⏳ ${st.ui.pendingOfflineCount}</span>` : `<span class="badge paid">BigInt</span>`}
-          <button type="button" class="xs" id="dashCustomizeBtn" title="कस्टम डॅशबोर्ड (कार्ड्स हलवा/लपवा)" style="padding:3px 7px;">🎛️</button>
+        <div class="row" style="gap:4px; align-items:center; flex-shrink:0;">
+          ${st.ui.pendingOfflineCount > 0 ? `<span class="badge partial">Sync: ${st.ui.pendingOfflineCount}</span>` : ""}
+          <button type="button" class="xs btn-ic-row" id="dashCustomizeBtn" title="कस्टम डॅशबोर्ड लेआउट" aria-label="कस्टम डॅशबोर्ड">${svgIcon("sliders", 13)}</button>
         </div>
       </div>
     `,
@@ -798,10 +785,12 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
         <div class="alert-bar purple" id="dashUdAlertBtn">
           <div class="alert-bar-head">
             <div style="min-width:0;">
-              <div style="font-size:0.78rem; font-weight:800; color:var(--purple);">🤝 उधारी वायदा अलर्ट (${dueUdhaari.length} जण)</div>
-              <div class="muted" style="font-size:0.69rem;">येणे बाकी: <strong>${formatRupeesInr(dueUdSum, hide)}</strong> • ${esc(dueUdhaari.slice(0, 2).map((x) => x.name).join(", "))}</div>
+              <div style="font-size:0.76rem; font-weight:800; color:var(--purple); display:flex; align-items:center; gap:5px;">
+                ${svgIcon("handshake", 14)} उधारी वायदा अलर्ट (${dueUdhaari.length} जण)
+              </div>
+              <div class="muted" style="font-size:0.68rem;">येणे बाकी: <strong>${formatRupeesInr(dueUdSum, hide)}</strong> • ${esc(dueUdhaari.slice(0, 2).map((x) => x.name).join(", "))}</div>
             </div>
-            <span class="badge purple">पहा ▸</span>
+            <span class="badge purple">पहा</span>
           </div>
         </div>
       ` : ""}
@@ -809,17 +798,19 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
       <section class="alert-bar ${promCls}">
         <div class="alert-bar-head" id="dashPromiseToggle">
           <div style="min-width:0;">
-            <div style="font-size:0.79rem; font-weight:800;">${esc(promTitle)}</div>
-            <div class="muted" style="font-size:0.68rem;">${esc(promSub)}</div>
+            <div style="font-size:0.77rem; font-weight:800; display:flex; align-items:center; gap:5px;">
+              ${promIcon} <span>${esc(promTitle)}</span>
+            </div>
+            <div class="muted" style="font-size:0.67rem;">${esc(promSub)}</div>
           </div>
-          <span class="badge">${promiseExpanded ? "बंद ▴" : "पहा ▾"}</span>
+          <span class="badge">${promiseExpanded ? "बंद" : "पहा"}</span>
         </div>
         ${promiseExpanded ? `
           <div class="alert-bar-drawer">
             <div class="tab-row-3">
-              <button type="button" class="seg-btn ${promiseTab === "today" ? "is-active" : ""}" data-dptab="today">🔴 आज (${todayCnt})</button>
-              <button type="button" class="seg-btn ${promiseTab === "tomorrow" ? "is-active" : ""}" data-dptab="tomorrow">🟠 उद्या (${tmrCnt})</button>
-              <button type="button" class="seg-btn ${promiseTab === "overdue" ? "is-active" : ""}" data-dptab="overdue">⚠️ थकीत (${ovCnt})</button>
+              <button type="button" class="seg-btn ${promiseTab === "today" ? "is-active" : ""}" data-dptab="today">आज (${todayCnt})</button>
+              <button type="button" class="seg-btn ${promiseTab === "tomorrow" ? "is-active" : ""}" data-dptab="tomorrow">उद्या (${tmrCnt})</button>
+              <button type="button" class="seg-btn ${promiseTab === "overdue" ? "is-active" : ""}" data-dptab="overdue">थकीत (${ovCnt})</button>
             </div>
             <div style="max-height:290px; overflow-y:auto;">${promCardsHtml}</div>
           </div>
@@ -829,19 +820,18 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
 
     monthHero: `
       <section class="month-hero-card">
-        <div class="month-hero-sub">चालू खातेवही महिना (IST)</div>
-        <div class="month-hero-title" id="dashMonthPickerBtn" title="महिना बदलण्यासाठी टॅप करा" style="cursor:pointer;">
+        <div class="month-hero-sub">चालू खातेवही महिना</div>
+        <div class="month-hero-title" id="dashMonthPickerBtn" title="महिना बदलण्यासाठी टॅप करा">
           <span>${esc(fmtYmMr(report.ym))}</span>
-          <span style="font-size:0.8rem; color:var(--accent);">▾</span>
+          <span style="color:var(--accent); display:inline-flex;">${svgIcon("chevronDown", 16)}</span>
         </div>
+        <!-- 5 Compact Action Buttons (मोठ्या वेगळ्या बटनाऐवजी एकाच स्वच्छ ओळीत) -->
         <div class="hero-action-grid">
-          <button type="button" class="primary" id="dashPdfBtn">🖨️ PDF</button>
-          <button type="button" class="success" id="dashExcelBtn">📊 Excel</button>
-          <button type="button" style="background:#1d4ed8; color:#fff; border-color:rgba(125,211,252,0.45);" id="dashMonthActBtn">📋 नोंदी</button>
-          <button type="button" class="teal" id="dashPreviewBtn">🧮 अंदाज</button>
-        </div>
-        <div style="margin-top:6px;">
-          <button type="button" class="primary sm" style="width:100%;" id="dashTodaySummaryBtn">📅 दिवसाचा सारांश (आज / तारीख निवडा)</button>
+          <button type="button" class="primary" id="dashPdfBtn">${svgIcon("printer", 14)}<span>PDF</span></button>
+          <button type="button" class="success" id="dashExcelBtn">${svgIcon("spreadsheet", 14)}<span>Excel</span></button>
+          <button type="button" style="background:#1d4ed8; color:#fff; border-color:rgba(125,211,252,0.45);" id="dashMonthActBtn">${svgIcon("list", 14)}<span>नोंदी</span></button>
+          <button type="button" class="teal" id="dashPreviewBtn">${svgIcon("calculator", 14)}<span>अंदाज</span></button>
+          <button type="button" class="purple" id="dashTodaySummaryBtn">${svgIcon("calendar", 14)}<span>दिवस</span></button>
         </div>
         <div class="hero-prog-wrap">
           <div class="hero-prog-head">
@@ -854,37 +844,43 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
     `,
 
     healthCard: `
-      <section class="card-box row-between" id="dashHealthTile" style="padding:9px 11px; margin-bottom:9px; cursor:pointer; border-left:3px solid ${health.color};">
+      <section class="card-box row-between" id="dashHealthTile" style="padding:8px 10px; cursor:pointer; border-left:3px solid ${health.color};">
         <div style="min-width:0; flex:1; padding-right:8px;">
-          <div style="font-size:0.74rem; font-weight:800;">${health.icon} Business Health Score <span style="color:${health.color};">• ${health.score}/100 (${esc(health.grade)})</span></div>
-          <div style="font-size:0.71rem; font-weight:700; color:${health.color}; margin-top:1px;">${esc(health.label)}</div>
-          <div class="muted" style="font-size:0.65rem; margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(health.tips[0] || "तपशील पाहण्यासाठी टॅप करा")}</div>
+          <div style="font-size:0.74rem; font-weight:800; display:flex; align-items:center; gap:5px;">
+            <span style="color:${health.color}; display:inline-flex;">${svgIcon("activity", 14)}</span>
+            <span>Business Health Score</span>
+            <span style="color:${health.color};">• ${health.score}/100 (${esc(health.grade)})</span>
+          </div>
+          <div style="font-size:0.7rem; font-weight:700; color:${health.color}; margin-top:1px;">${esc(health.label)}</div>
+          <div class="muted" style="font-size:0.64rem; margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(health.tips[0] || "तपशील पाहण्यासाठी टॅप करा")}</div>
         </div>
         <div style="flex-shrink:0;">${buildRingSvg(health.score, health.color)}</div>
       </section>
     `,
 
     backupBar: `
-      <section class="card-box row-between" style="padding:8px 10px;">
+      <section class="card-box row-between" style="padding:7px 10px;">
         <div style="min-width:0;">
-          <div style="font-size:0.75rem; font-weight:800;">${esc(bkLabel)}</div>
-          <div class="muted" style="font-size:0.66rem;">${s.activeCount} खाती • ${activeUdCount} बाकी उधारी</div>
+          <div style="font-size:0.74rem; font-weight:800; display:flex; align-items:center; gap:5px;">
+            ${svgIcon("cloud", 14, "ok")} <span>${esc(bkLabel)}</span>
+          </div>
+          <div class="muted" style="font-size:0.65rem;">${s.activeCount} सक्रिय खाती • ${activeUdCount} बाकी उधारी</div>
         </div>
         <div class="row" style="gap:5px; flex-shrink:0;">
-          <button type="button" class="primary xs" id="dashQuickBackupBtn">⚡ बॅकअप</button>
-          <button type="button" class="xs" id="dashSnapshotsBtn">🕒 Vault</button>
+          <button type="button" class="primary xs btn-ic-row" id="dashQuickBackupBtn">${svgIcon("zap", 11)} बॅकअप</button>
+          <button type="button" class="xs btn-ic-row" id="dashSnapshotsBtn">${svgIcon("vault", 11)} Vault</button>
         </div>
       </section>
     `,
 
     kpiPair: `
-      <section class="grid-2" style="margin-bottom:9px;">
-        <div class="stat-tile" id="dashAccountsTile" style="cursor:pointer;">
-          <div class="stat-tile-lbl"><span>एकूण सक्रिय खाती</span><span class="purple-text">पहा ▸</span></div>
+      <section class="grid-2" style="margin-bottom:8px;">
+        <div class="stat-tile" id="dashAccountsTile">
+          <div class="stat-tile-lbl"><span>एकूण सक्रिय खाती</span><span class="purple-text">पहा ${svgIcon("chevronRight", 11)}</span></div>
           <div class="stat-tile-val purple-text">${s.activeCount}</div>
         </div>
-        <div class="stat-tile gold" id="dashPrincipalTile" style="cursor:pointer;">
-          <div class="stat-tile-lbl"><span>एकूण मुद्दल</span><span class="gold-text">पहा ▸</span></div>
+        <div class="stat-tile gold" id="dashPrincipalTile">
+          <div class="stat-tile-lbl"><span>एकूण मुद्दल</span><span class="gold-text">पहा ${svgIcon("chevronRight", 11)}</span></div>
           <div class="stat-tile-val gold-text">${formatRupeesInr(s.totalPrincipal, hide)}</div>
         </div>
       </section>
@@ -893,23 +889,23 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
     interestRing: `
       <section class="split-bar">
         <div class="split-head">
-          <span>💰 मासिक व्याज व जमा (${esc(fmtYmMr(report.ym))})</span>
-          <span>टॅप करून पहा ▸</span>
+          <span>मासिक व्याज व जमा (${esc(fmtYmMr(report.ym))})</span>
+          <span>टॅप करून पहा ${svgIcon("chevronRight", 11)}</span>
         </div>
         <div class="split-grid">
           <div class="split-tile cyan" id="dashExpectedTile">
             <div class="split-info">
-              <span class="split-lbl">🔵 मासिक व्याज</span>
+              <span class="split-lbl" style="color:var(--accent);">मासिक व्याज</span>
               <span class="split-amt" style="color:var(--accent);">${formatRupeesInr(s.expectedInterest, hide)}</span>
-              <span class="split-sub">${s.activeCount} खाती ▸</span>
+              <span class="split-sub">${s.activeCount} खाती${esc(zeroHint)}</span>
             </div>
             ${buildRingSvg(100, "#7dd3fc")}
           </div>
           <div class="split-tile green" id="dashCollectedTile">
             <div class="split-info">
-              <span class="split-lbl">🟢 जमा व्याज</span>
+              <span class="split-lbl ok">जमा व्याज</span>
               <span class="split-amt ok">${formatRupeesInr(s.collectedInterest, hide)}</span>
-              <span class="split-sub">${s.paidCount} खाती जमा ▸</span>
+              <span class="split-sub">${s.paidCount} खाती जमा</span>
             </div>
             ${buildRingSvg(s.collectionPct, "#4ade80")}
           </div>
@@ -920,23 +916,23 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
     pendingRing: `
       <section class="split-bar">
         <div class="split-head">
-          <span>📊 बाकी व्याज विभागणी <span class="badge pending">एकूण ${formatRupeesInr(s.totalPending, hide)}</span></span>
-          <span>यादी पहा ▸</span>
+          <span>बाकी व्याज विभागणी <span class="badge pending">एकूण ${formatRupeesInr(s.totalPending, hide)}</span></span>
+          <span>यादी पहा ${svgIcon("chevronRight", 11)}</span>
         </div>
         <div class="split-grid">
           <div class="split-tile red" id="dashCurPendTile">
             <div class="split-info">
-              <span class="split-lbl">🔴 चालू महिना बाकी</span>
+              <span class="split-lbl err">चालू महिना बाकी</span>
               <span class="split-amt err">${formatRupeesInr(s.currentPending, hide)}</span>
-              <span class="split-sub">${s.curPendingCount} खाती बाकी ▸</span>
+              <span class="split-sub">${s.curPendingCount} खाती बाकी</span>
             </div>
             ${buildRingSvg(curPendPct, "#f07178")}
           </div>
           <div class="split-tile orange" id="dashPastPendTile">
             <div class="split-info">
-              <span class="split-lbl">🟠 मागील महिने बाकी</span>
+              <span class="split-lbl warn-text">मागील महिने बाकी</span>
               <span class="split-amt warn-text">${formatRupeesInr(s.pastPending, hide)}</span>
-              <span class="split-sub">${s.pastPendingCount} खाती थकीत ▸</span>
+              <span class="split-sub">${s.pastPendingCount} खाती थकीत</span>
             </div>
             ${buildRingSvg(pastPendPct, "#e5a952")}
           </div>
@@ -946,32 +942,33 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
 
     toolsStrip: `
       <section class="pro-strip-grid ${isFeatureEnabled("systemGuardian") ? "" : "cols-3"}">
-        <button type="button" class="purple" id="dashOpenUdhaariBtn">🤝 उधारी (${activeUdCount})</button>
-        <button type="button" class="primary" id="dashOpenCashbookBtn">📒 कॅशबुक</button>
-        <button type="button" class="teal" id="dashOpenEmiBtn">🧮 EMI</button>
-        ${isFeatureEnabled("systemGuardian") ? `<button type="button" class="warn" id="dashOpenGuardianBtn">🛡️ Guardian</button>` : ""}
+        <button type="button" class="purple" id="dashOpenUdhaariBtn">${svgIcon("handshake", 13)}<span>उधारी (${activeUdCount})</span></button>
+        <button type="button" class="primary" id="dashOpenCashbookBtn">${svgIcon("book", 13)}<span>कॅशबुक</span></button>
+        <button type="button" class="teal" id="dashOpenEmiBtn">${svgIcon("calculator", 13)}<span>EMI</span></button>
+        ${isFeatureEnabled("systemGuardian") ? `<button type="button" class="warn" id="dashOpenGuardianBtn">${svgIcon("shield", 13)}<span>Guardian</span></button>` : ""}
       </section>
 
-      <section class="grid-3" style="gap:6px; margin-top:6px; margin-bottom:9px;">
-        <button type="button" class="primary sm" id="dashOpenAnalyticsBtn" style="padding:8px 4px; font-size:0.74rem;">📈 Analytics</button>
-        <button type="button" class="${highRiskCount > 0 ? "danger" : "success"} sm" id="dashOpenRiskBtn" style="padding:8px 4px; font-size:0.74rem;">🎯 Risk (${highRiskCount})</button>
-        <button type="button" class="warn sm" id="dashOpenGlobalSearchBtn" style="padding:8px 4px; font-size:0.74rem;">🔍 ग्लोबल शोध</button>
+      <section class="grid-4" style="margin-bottom:8px;">
+        <button type="button" class="primary xs btn-ic-row" id="dashOpenAnalyticsBtn" style="padding:7px 2px;">${svgIcon("barChart", 12)} Analytics</button>
+        <button type="button" class="${highRiskCount > 0 ? "danger" : "success"} xs btn-ic-row" id="dashOpenRiskBtn" style="padding:7px 2px;">${svgIcon("target", 12)} Risk (${highRiskCount})</button>
+        <button type="button" class="teal xs btn-ic-row" id="dashOpenAuditBtn" style="padding:7px 2px;">${svgIcon("shieldCheck", 12)} Audit</button>
+        <button type="button" class="warn xs btn-ic-row" id="dashOpenGlobalSearchBtn" style="padding:7px 2px;">${svgIcon("search", 12)} शोध</button>
       </section>
     `
   };
 
-  // युजरने ठरवलेल्या क्रमानुसार व निवडीनुसार डॅशबोर्ड रेंडर करा
   containerEl.innerHTML = layout
     .filter((sec) => sec.visible && sectionHtmlMap[sec.id])
     .map((sec) => sectionHtmlMap[sec.id])
     .join("");
 
-  // इव्हेंट बाइंडिंग्स (कोणताही सेक्शन लपवला असला तरी सुरक्षित optional chaining)
+  // इव्हेंट बाइंडिंग्स
   containerEl.querySelectorAll("[data-setmode]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const m = btn.getAttribute("data-setmode");
       setOperatingMode(m);
-      showToast(`✅ ${m.toUpperCase()} Mode सक्रिय झाले!`, "ok");
+      const lbl = m === "enterprise360" ? "Enterprise 360" : m.toUpperCase();
+      showToast(`${lbl} Mode सक्रिय झाले!`, "ok");
       renderDashboard(containerEl, actions, true);
     });
   });
@@ -1025,7 +1022,7 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
           curList.push({ id: `pr_${Date.now()}`, date: nextIso, amount: hit.ledger.totalPayable, note: "+३ दिन पुढे ढकलले", status: "pending" });
         }
         await saveUnifiedPromises(st.user.uid, hit.b.id, curList);
-        showToast(`⏰ नवीन वायदा ३ दिवसांनी (${fmtDateShort(nextIso)}) सेव्ह झाला!`, "ok");
+        showToast(`नवीन वायदा ३ दिवसांनी (${fmtDateShort(nextIso)}) सेव्ह झाला!`, "ok");
       } catch (err) {
         showToast("वायदा बदल एरर: " + err.message, "err");
       }
@@ -1038,9 +1035,7 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
       return;
     }
     const nextM = prompt("महिना निवडा (YYYY-MM स्वरूपात, उदा. 2026-12):", report.ym);
-    if (nextM && /^\d{4}-\d{2}$/.test(nextM.trim())) {
-      setState({ activeYm: nextM.trim() });
-    }
+    if (nextM && /^\d{4}-\d{2}$/.test(nextM.trim())) setState({ activeYm: nextM.trim() });
   });
 
   containerEl.querySelector("#dashPdfBtn")?.addEventListener("click", () => actions.onOpenPdf?.());
@@ -1065,5 +1060,6 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
 
   containerEl.querySelector("#dashOpenAnalyticsBtn")?.addEventListener("click", () => actions.onOpenAnalytics?.("yearly"));
   containerEl.querySelector("#dashOpenRiskBtn")?.addEventListener("click", () => actions.onOpenAnalytics?.("risk"));
+  containerEl.querySelector("#dashOpenAuditBtn")?.addEventListener("click", () => actions.onOpenAudit?.());
   containerEl.querySelector("#dashOpenGlobalSearchBtn")?.addEventListener("click", () => actions.onOpenUniversalSearch?.());
 }
