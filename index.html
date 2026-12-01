@@ -55,8 +55,10 @@
         <span id="netBadge" class="badge paid">Online 🟢</span>
         <span id="syncBadge" class="badge">Synced</span>
       </div>
-      <div class="header-right">
-        <button type="button" id="headerBellBtn" class="sm" title="रिमाइंडर व 10/4/6 Push">
+      <div class="header-right" style="display:flex; align-items:center; gap:5px;">
+        <button type="button" id="headerPrivacyBtn" class="xs" style="padding:5px 7px;" title="रकमा लपवा / दाखवा (Privacy Mode)" aria-label="Privacy Mode">👁️</button>
+        <button type="button" id="headerVoiceBtn" class="xs" style="padding:5px 7px;" title="मराठी Voice Entry (बोलून जमा करा)" aria-label="Voice Entry">🎙️</button>
+        <button type="button" id="headerBellBtn" class="sm" title="Smart Notification Center">
           🔔 <span id="bellCountPill" class="badge pending" style="padding:0 5px;">0</span>
         </button>
       </div>
@@ -84,7 +86,7 @@
     </nav>
   </div>
 
-  <!-- आधुनिक ES Module एंट्री पॉईंट (v2.3) -->
-  <script type="module" src="./src/main.js?v=2.3"></script>
+  <!-- आधुनिक ES Module एंट्री पॉईंट (v2.5) -->
+  <script type="module" src="./src/main.js?v=2.5"></script>
 </body>
 </html>
