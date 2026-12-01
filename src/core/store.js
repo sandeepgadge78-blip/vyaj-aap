@@ -1,4 +1,4 @@
-// व्याज Infinity X - सिंगल रिअ‍ॅक्टिव्ह State Store (शून्य MutationObserver, ०% ब्लिंकिंग) (src/core/store.js)
+// व्याज Infinity X - Zero-Load सिंगल रिअ‍ॅक्टिव्ह State Store (Reference-Memoized Cache + Account Reconciliation Counts) (src/core/store.js)
 
 import { computeBorrowerLedger, getIstCurrentYm, toPaise, paiseToRupees, extractYm } from "./ledger-v16.js";
 
@@ -28,8 +28,11 @@ const initialState = {
 
 let state = initialState;
 const listeners = new Set();
-let cachedMonthSig = "";
-let cachedMonthReport = null;
+
+// Zero-Load Cache: फक्त borrowers किंवा udhaari डेटा बदलल्यासच मासिक रिपोर्ट पुन्हा मोजा
+const reportCacheByYm = new Map();
+let cachedBorrowersRef = null;
+let cachedUdhaariRef = null;
 
 function loadJson(key, fallback) {
   try {
@@ -45,9 +48,17 @@ export function getState() {
 }
 
 export function setState(patch) {
-  const next = typeof patch === "function" ? patch(state) : { ...state, ...patch };
+  const prev = state;
+  const next = typeof patch === "function" ? patch(prev) : { ...prev, ...patch };
   state = next;
-  cachedMonthSig = ""; // डेटा बदलला तरच रिपोर्ट कॅश ताजा करा
+
+  // सर्च किंवा UI बदलांवर कॅश पुसू नका — फक्त प्रत्यक्ष आर्थिक डेटा बदलल्यासच कॅश साफ करा
+  if (prev.borrowers !== next.borrowers || prev.udhaari !== next.udhaari) {
+    reportCacheByYm.clear();
+    cachedBorrowersRef = next.borrowers;
+    cachedUdhaariRef = next.udhaari;
+  }
+
   listeners.forEach((fn) => {
     try { fn(state); } catch (err) { console.warn("Store Listener Error:", err); }
   });
@@ -66,19 +77,28 @@ export function subscribeStore(fn) {
   return () => listeners.delete(fn);
 }
 
-// संपूर्ण अ‍ॅपसाठी एकच Single Source of Truth मासिक रिपोर्ट (Dashboard, Cards, Month Activity व PDF साठी)
+// संपूर्ण अ‍ॅपसाठी एकच Single Source of Truth मासिक रिपोर्ट (Dashboard, Cards, Audit, Analytics व PDF साठी)
 export function getUnifiedMonthReport(forceYm) {
   const ym = forceYm || state.activeYm || getIstCurrentYm();
-  const sig = `${ym}|b:${state.borrowers.length}|u:${state.udhaari.length}|h:${state.ui.hideAmounts}`;
-  if (cachedMonthReport && cachedMonthSig === sig) return cachedMonthReport;
+
+  if (cachedBorrowersRef !== state.borrowers || cachedUdhaariRef !== state.udhaari) {
+    reportCacheByYm.clear();
+    cachedBorrowersRef = state.borrowers;
+    cachedUdhaariRef = state.udhaari;
+  }
+
+  if (reportCacheByYm.has(ym)) {
+    return reportCacheByYm.get(ym);
+  }
 
   const validBorrowers = state.borrowers.filter((b) => b && !b.isDeleted);
   const rows = [];
 
   let totalPrincipalP = 0n, expectedIntP = 0n, collectedIntP = 0n;
-  let curPendingP = 0n, pastPendingP = 0n, totalPendingP = 0n;
+  let curPendingP = 0n, pastPendingP = 0n, lateFeeTotalP = 0n, totalPendingP = 0n;
   let extraAddedP = 0n, extraReducedP = 0n, compoundedP = 0n, walletTotalP = 0n;
-  let activeCount = 0, paidCount = 0, curPendingCount = 0, pastPendingCount = 0;
+  let activeCount = 0, paidCount = 0, fullPaidCount = 0, partialCount = 0;
+  let unpaidCount = 0, zeroInterestCount = 0, curPendingCount = 0, pastPendingCount = 0;
 
   validBorrowers.forEach((b) => {
     const ledger = computeBorrowerLedger(b, ym);
@@ -89,7 +109,19 @@ export function getUnifiedMonthReport(forceYm) {
       totalPrincipalP += ledger.principalPaise;
       expectedIntP += ledger.monthlyInterestPaise;
       collectedIntP += ledger.collectedInMonthPaise;
+      lateFeeTotalP += ledger.lateFeePaise;
       walletTotalP += ledger.walletBalancePaise;
+
+      if (ledger.monthlyInterestPaise === 0n) {
+        zeroInterestCount += 1;
+      } else if (ledger.status === "paid") {
+        fullPaidCount += 1;
+      } else if (ledger.status === "partial") {
+        partialCount += 1;
+      } else {
+        unpaidCount += 1;
+      }
+
       if (ledger.status === "paid" || ledger.collectedInMonthPaise > 0n) paidCount += 1;
       if (ledger.remainingThisMonthPaise > 0n) { curPendingP += ledger.remainingThisMonthPaise; curPendingCount += 1; }
       if (ledger.pastDuePaise > 0n) { pastPendingP += ledger.pastDuePaise; pastPendingCount += 1; }
@@ -125,12 +157,16 @@ export function getUnifiedMonthReport(forceYm) {
     ? Math.min(100, Number((collectedIntP * 100n) / expectedIntP))
     : 0;
 
-  cachedMonthReport = {
+  const report = {
     ym,
     rows,
     summary: {
       activeCount,
       paidCount,
+      fullPaidCount,
+      partialCount,
+      unpaidCount,
+      zeroInterestCount,
       curPendingCount,
       pastPendingCount,
       collectionPct,
@@ -139,6 +175,7 @@ export function getUnifiedMonthReport(forceYm) {
       collectedInterest: paiseToRupees(collectedIntP),
       currentPending: paiseToRupees(curPendingP),
       pastPending: paiseToRupees(pastPendingP),
+      lateFeeTotal: paiseToRupees(lateFeeTotalP),
       totalPending: paiseToRupees(totalPendingP),
       extraPrincipalAdded: paiseToRupees(extraAddedP),
       extraPrincipalReduced: paiseToRupees(extraReducedP),
@@ -152,6 +189,7 @@ export function getUnifiedMonthReport(forceYm) {
       totalRemaining: paiseToRupees(udRemP)
     }
   };
-  cachedMonthSig = sig;
-  return cachedMonthReport;
+
+  reportCacheByYm.set(ym, report);
+  return report;
 }
