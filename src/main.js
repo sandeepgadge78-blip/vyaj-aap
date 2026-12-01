@@ -1,4 +1,4 @@
-// व्याज Infinity X - मुख्य Application Shell व Controller (1-Click Privacy + Marathi Voice + Business Health Score + Smart Notifications + Custom Dashboard + Auto-Migration + Daily Auto-Backup) (src/main.js)
+// व्याज Infinity X - मुख्य Application Shell व Controller (Enterprise 360 + Zero-Load Memoized Header + Lucide Vector Icons + Financial Audit + System Info) (src/main.js)
 
 import { auth, initOfflinePersistence } from "./core/firebase.js";
 import { getState, setState, updateUi, subscribeStore, getUnifiedMonthReport } from "./core/store.js";
@@ -11,7 +11,9 @@ import { initOfflineQueueWatcher, refreshPendingCount, syncPendingQueue } from "
 import { performLiveBackup, maybeRunDailyAutoBackup } from "./data/backup-vault.js";
 import { runAutoMigrationIfNeeded, resetMigrationSession } from "./data/migration-engine.js";
 import { initErrorMonitor, captureAppError, showCrashRecoveryBanner } from "./guardian/error-monitor.js";
+import { openFinancialAuditModal } from "./guardian/financial-audit.js";
 import { esc, showToast, openModal, closeModal, closeAllModals } from "./ui/dom-utils.js";
+import { svgIcon } from "./ui/icons.js";
 import { renderDashboard } from "./features/dashboard.js";
 import { renderBorrowersSection, jumpToBorrowerCard, openAddBorrowerModal, openDrillListModal } from "./features/borrowers.js";
 import { openUdhaariModal } from "./features/udhaari.js";
@@ -34,6 +36,13 @@ let wasLoggedOut = false;
 let quickCollectMode = "Cash";
 let quickCollectSearch = "";
 let maintenanceTimer = null;
+let maintenanceDoneUid = "";
+
+// Zero-Load Header Cache (सर्च टाइप करताना बेल अलर्ट पुन्हा मोजू नयेत म्हणून)
+let lastNotifBorrowersRef = null;
+let lastNotifUdhaariRef = null;
+let lastNotifKey = "";
+let cachedBellBadgeCount = 0;
 
 // =========================================================================
 // १. Global Error Monitor, Crash Guard व Theme Init
@@ -50,27 +59,30 @@ function hideSplashScreen() {
   if (sp) sp.classList.add("splash-hide");
 }
 
-// लॉगिननंतर डेटा लोड झाल्यावर बॅकग्राउंडमध्ये Auto-Migration व Daily Auto-Backup चालवा
+// लॉगिननंतर डेटा लोड झाल्यावर एकदाच बॅकग्राउंडमध्ये Auto-Migration व Daily Auto-Backup चालवा
 function scheduleBackgroundMaintenance() {
   const st = getState();
-  if (!st.user || (!st.borrowers.length && !st.udhaari.length)) return;
-  if (maintenanceTimer) clearTimeout(maintenanceTimer);
+  if (!st.user || maintenanceDoneUid === st.user.uid) return;
+  if (!st.borrowers.length && !st.udhaari.length) return;
+  if (maintenanceTimer) return;
 
   maintenanceTimer = setTimeout(async () => {
+    maintenanceTimer = null;
     try {
       const cur = getState();
       if (!cur.user) return;
+      maintenanceDoneUid = cur.user.uid;
 
       if (cur.borrowers.length) {
         const mig = await runAutoMigrationIfNeeded(cur.user.uid, cur.borrowers, cur.user.email);
         if (mig.ran && mig.migratedCount > 0) {
-          showToast(`⚙️ ${mig.migratedCount} खाती नवीन सुरक्षित स्वरूपात अपग्रेड झाली.`, "ok", 2800);
+          showToast(`${mig.migratedCount} खाती नवीन सुरक्षित स्वरूपात अपग्रेड झाली.`, "ok", 2800);
         }
       }
 
       const bk = await maybeRunDailyAutoBackup(cur.user.uid, cur.user.email);
       if (bk.ran && bk.ok) {
-        showToast(bk.cloudOk ? "☁️ आजचा ऑटो-बॅकअप (Cloud + Local) पूर्ण!" : "💾 आजचा Local ऑटो-बॅकअप सेव्ह!", "ok", 2600);
+        showToast(bk.cloudOk ? "आजचा ऑटो-बॅकअप (Cloud + Local) पूर्ण!" : "आजचा Local ऑटो-बॅकअप सेव्ह!", "ok", 2600);
         renderAll(true);
       }
     } catch (err) {
@@ -80,7 +92,7 @@ function scheduleBackgroundMaintenance() {
 }
 
 // =========================================================================
-// २. सर्व डॅशबोर्ड, Smart Suite व मेन्यू अ‍ॅक्शन्सचे एकच केंद्रीय ऑब्जेक्ट
+// २. सर्व डॅशबोर्ड, Smart Suite व Enterprise 360 अ‍ॅक्शन्सचे केंद्रीय ऑब्जेक्ट
 // =========================================================================
 const analyticsCallbacks = {
   onJumpBorrower: (bId) => jumpToBorrowerCard(document.getElementById("borrowersRoot"), bId),
@@ -94,6 +106,8 @@ const appActions = {
   onOpenHealth: () => openBusinessHealthModal(appActions),
   onOpenCustomDash: () => openCustomDashboardModal(() => renderAll(true)),
   onOpenVoice: () => openMarathiVoiceModal(appActions),
+  onOpenAudit: () => openFinancialAuditModal(analyticsCallbacks),
+  onOpenSystemInfo: () => openSystemGuardianModal((bId) => jumpToBorrowerCard(document.getElementById("borrowersRoot"), bId), "sysinfo"),
   onOpenPushReminders: () => openRemindersModal(),
   onOpenRecycle: () => openRecycleAndAuditModal("recycle"),
   onOpenPdf: () => generateMasterMonthlyPdf(),
@@ -112,19 +126,18 @@ const appActions = {
   onTriggerBackup: async () => {
     const st = getState();
     if (!st.user) return;
-    showToast("⏳ बॅकअप घेत आहे...", "info", 1500);
+    showToast("बॅकअप घेत आहे...", "info", 1500);
     const res = await performLiveBackup(st.user.uid, { reason: "manual", userEmail: st.user.email });
-    showToast(res.ok ? (res.cloudOk ? "✅ Cloud + Local बॅकअप पूर्ण!" : "✅ Local Snapshot सेव्ह!") : res.message, res.ok ? "ok" : "err");
+    showToast(res.ok ? (res.cloudOk ? "Cloud + Local बॅकअप पूर्ण!" : "Local Snapshot सेव्ह!") : res.message, res.ok ? "ok" : "err");
     renderAll(true);
   }
 };
 
 // =========================================================================
-// ३. हेडर (1-Click Privacy, Voice, Smart Bell), साइडबार ड्रॉवर व बॉटम नेव्हिगेशन
+// ३. हेडर (Clean Name + SVG Icons + Zero-Load Bell), साइडबार ड्रॉवर व नेव्हिगेशन
 // =========================================================================
 function updateHeaderStatus() {
   const st = getState();
-  const report = getUnifiedMonthReport();
   const brandEl = document.getElementById("brandTitleText");
   const netEl = document.getElementById("netBadge");
   const syncEl = document.getElementById("syncBadge");
@@ -133,24 +146,35 @@ function updateHeaderStatus() {
 
   if (brandEl) brandEl.textContent = (st.profile?.bizName || "व्याज हिशोब वही").trim();
   if (netEl) {
-    netEl.textContent = st.ui.isOnline ? "Online 🟢" : "Offline 🔴";
+    netEl.textContent = st.ui.isOnline ? "● Online" : "● Offline";
     netEl.className = `badge ${st.ui.isOnline ? "paid" : "pending"}`;
   }
   if (syncEl) syncEl.textContent = st.ui.syncStatus || "Synced";
 
-  // १-क्लिक Privacy Mode आयकॉन अपडेट करा
+  // १-क्लिक Privacy Mode SVG आयकॉन अपडेट करा
   if (privEl) {
     const hide = Boolean(st.ui.hideAmounts);
-    privEl.textContent = hide ? "🙈" : "👁️";
-    privEl.title = hide ? "रकमा दाखवा (Privacy ON)" : "रकमा लपवा (Privacy Mode)";
-    privEl.classList.toggle("warn", hide);
+    const nextState = hide ? "1" : "0";
+    if (privEl.getAttribute("data-hide-state") !== nextState) {
+      privEl.setAttribute("data-hide-state", nextState);
+      privEl.innerHTML = hide ? svgIcon("eyeOff", 16) : svgIcon("eye", 16);
+      privEl.title = hide ? "रकमा दाखवा (Privacy ON)" : "रकमा लपवा (Privacy Mode)";
+      privEl.classList.toggle("is-active", hide);
+    }
   }
 
-  // Smart Notification Center च्या तातडीच्या व सिस्टीम अलर्ट्सची अचूक मोजणी
+  // Zero-Load Smart Bell Counter: फक्त डेटा किंवा नेटवर्क बदलल्यासच अलर्ट मोजा
   if (dueBadge) {
-    const notif = buildSmartNotifications(st, report);
-    dueBadge.textContent = String(notif.totalBadge);
-    dueBadge.className = `badge ${notif.totalBadge > 0 ? "pending" : "paid"}`;
+    const curNotifKey = `${st.activeYm}|${st.ui.pendingOfflineCount}|${st.ui.isOnline ? 1 : 0}`;
+    if (lastNotifBorrowersRef !== st.borrowers || lastNotifUdhaariRef !== st.udhaari || lastNotifKey !== curNotifKey) {
+      const report = getUnifiedMonthReport();
+      cachedBellBadgeCount = buildSmartNotifications(st, report).totalBadge;
+      lastNotifBorrowersRef = st.borrowers;
+      lastNotifUdhaariRef = st.udhaari;
+      lastNotifKey = curNotifKey;
+    }
+    dueBadge.textContent = String(cachedBellBadgeCount);
+    dueBadge.className = `badge ${cachedBellBadgeCount > 0 ? "pending" : "paid"}`;
   }
 }
 
@@ -170,41 +194,43 @@ function openSideDrawer() {
         <div style="font-weight:900; font-size:0.95rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(biz)}</div>
         <div class="muted" style="font-size:0.7rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(st.profile?.ownerName || email || "प्रोफाईल सेट करा")}</div>
       </div>
-      <span class="badge">प्रोफाईल ▸</span>
+      <span class="badge">प्रोफाईल ${svgIcon("chevronRight", 11)}</span>
     </div>
 
-    <div class="muted" style="font-size:0.68rem; font-weight:800; margin:8px 2px 5px;">⚡ मुख्य साधने</div>
+    <div class="muted" style="font-size:0.68rem; font-weight:800; margin:8px 2px 5px;">मुख्य साधने</div>
     <div class="grid-2" style="gap:6px; margin-bottom:10px;">
-      <button type="button" class="primary sm" data-dr="new">➕ नवीन ग्राहक</button>
-      <button type="button" class="success sm" data-dr="qpay">⚡ फास्ट वसुली</button>
-      <button type="button" class="teal sm" data-dr="voice">🎙️ Voice जमा</button>
-      <button type="button" class="purple sm" data-dr="udhaari">🤝 उधारी</button>
-      <button type="button" class="primary sm" data-dr="analytics">📈 Analytics</button>
-      <button type="button" class="warn sm" data-dr="usearch">🔍 ग्लोबल शोध</button>
+      <button type="button" class="primary sm btn-ic-row" data-dr="new">${svgIcon("plus", 14)} नवीन ग्राहक</button>
+      <button type="button" class="success sm btn-ic-row" data-dr="qpay">${svgIcon("zap", 14)} फास्ट वसुली</button>
+      <button type="button" class="teal sm btn-ic-row" data-dr="voice">${svgIcon("mic", 14)} Voice जमा</button>
+      <button type="button" class="purple sm btn-ic-row" data-dr="udhaari">${svgIcon("handshake", 14)} उधारी</button>
+      <button type="button" class="primary sm btn-ic-row" data-dr="analytics">${svgIcon("barChart", 14)} Analytics</button>
+      <button type="button" class="warn sm btn-ic-row" data-dr="usearch">${svgIcon("search", 14)} ग्लोबल शोध</button>
     </div>
 
-    <div class="muted" style="font-size:0.68rem; font-weight:800; margin:8px 2px 5px;">📊 अहवाल व स्मार्ट साधने</div>
+    <div class="muted" style="font-size:0.68rem; font-weight:800; margin:8px 2px 5px;">अहवाल व स्मार्ट साधने</div>
     <div style="display:flex; flex-direction:column; gap:5px; margin-bottom:10px;">
-      <button type="button" class="success sm" style="text-align:left;" data-dr="health">💚 Business Health Score (0–100)</button>
-      <button type="button" class="sm" style="text-align:left;" data-dr="notifs">🔔 Smart Notification Center</button>
-      <button type="button" class="sm" style="text-align:left;" data-dr="customdash">🎛️ कस्टम डॅशबोर्ड (कार्ड्स हलवा / लपवा)</button>
-      <button type="button" class="sm" style="text-align:left;" data-dr="risk">🎯 Customer Risk Radar (जोखीम तपासणी)</button>
-      <button type="button" class="sm" style="text-align:left;" data-dr="preview">🧮 व्याज अंदाज कॅल्क्युलेटर</button>
-      <button type="button" class="sm" style="text-align:left;" data-dr="mact">📋 महिना नोंदी (नवीन / मुद्दल / व्याज)</button>
-      <button type="button" class="sm" style="text-align:left;" data-dr="pdf">🖨️ Master A4 Portrait PDF</button>
-      <button type="button" class="sm" style="text-align:left;" data-dr="excel">📊 महिन्याची Excel / CSV</button>
-      <button type="button" class="sm" style="text-align:left;" data-dr="cashbook">📒 रोजचा कॅशबुक</button>
-      <button type="button" class="sm" style="text-align:left;" data-dr="emi">📊 BigInt EMI कॅल्क्युलेटर</button>
-      <button type="button" class="sm" style="text-align:left;" data-dr="reminders">⏰ 10/4/6 Push व WhatsApp रिमाइंडर</button>
+      <button type="button" class="success sm btn-ic-left" data-dr="health">${svgIcon("activity", 14)} Business Health Score (0–100)</button>
+      <button type="button" class="teal sm btn-ic-left" data-dr="audit">${svgIcon("shieldCheck", 14)} स्वतंत्र आर्थिक पडताळणी (Audit)</button>
+      <button type="button" class="sm btn-ic-left" data-dr="notifs">${svgIcon("bell", 14)} Smart Notification Center</button>
+      <button type="button" class="sm btn-ic-left" data-dr="customdash">${svgIcon("sliders", 14)} कस्टम डॅशबोर्ड लेआउट</button>
+      <button type="button" class="sm btn-ic-left" data-dr="risk">${svgIcon("target", 14)} Customer Risk Radar (परतफेड इतिहास)</button>
+      <button type="button" class="sm btn-ic-left" data-dr="preview">${svgIcon("calculator", 14)} व्याज अंदाज कॅल्क्युलेटर</button>
+      <button type="button" class="sm btn-ic-left" data-dr="mact">${svgIcon("list", 14)} महिना नोंदी (नवीन / मुद्दल / व्याज)</button>
+      <button type="button" class="sm btn-ic-left" data-dr="pdf">${svgIcon("printer", 14)} Master A4 Portrait PDF</button>
+      <button type="button" class="sm btn-ic-left" data-dr="excel">${svgIcon("spreadsheet", 14)} महिन्याची Excel / CSV</button>
+      <button type="button" class="sm btn-ic-left" data-dr="cashbook">${svgIcon("book", 14)} रोजचा कॅशबुक</button>
+      <button type="button" class="sm btn-ic-left" data-dr="emi">${svgIcon("calculator", 14)} EMI कॅल्क्युलेटर</button>
+      <button type="button" class="sm btn-ic-left" data-dr="reminders">${svgIcon("bell", 14)} 10/4/6 Push व WhatsApp रिमाइंडर</button>
     </div>
 
-    <div class="muted" style="font-size:0.68rem; font-weight:800; margin:8px 2px 5px;">🛡️ सुरक्षा, बॅकअप व Guardian</div>
+    <div class="muted" style="font-size:0.68rem; font-weight:800; margin:8px 2px 5px;">सुरक्षा, बॅकअप व सिस्टम</div>
     <div style="display:flex; flex-direction:column; gap:5px;">
-      <button type="button" class="warn sm" style="text-align:left;" data-dr="guardian">🛡️ System Guardian (Error / Crash / Time Machine)</button>
-      <button type="button" class="sm" style="text-align:left;" data-dr="backup">☁️ Encrypted Backup & 3-Snapshot Vault</button>
-      <button type="button" class="sm" style="text-align:left;" data-dr="settings">⚙️ सेटिंग्ज, PIN / फिंगरप्रिंट व Feature Flags</button>
-      <button type="button" class="sm" style="text-align:left;" data-dr="recycle">🗑️ Recycle Bin (${delCnt}) व Audit Log</button>
-      <button type="button" class="danger sm" style="text-align:left; margin-top:4px;" data-dr="logout">🚪 सुरक्षित लॉगआउट (Sign Out)</button>
+      <button type="button" class="warn sm btn-ic-left" data-dr="guardian">${svgIcon("shield", 14)} System Guardian व Crash Monitor</button>
+      <button type="button" class="sm btn-ic-left" data-dr="sysinfo">${svgIcon("info", 14)} System Information (तांत्रिक माहिती)</button>
+      <button type="button" class="sm btn-ic-left" data-dr="backup">${svgIcon("cloud", 14)} Backup & Recovery Center (Vault)</button>
+      <button type="button" class="sm btn-ic-left" data-dr="settings">${svgIcon("settings", 14)} सेटिंग्ज, PIN / फिंगरप्रिंट व मोड</button>
+      <button type="button" class="sm btn-ic-left" data-dr="recycle">${svgIcon("trash", 14)} Recycle Bin (${delCnt}) व Audit Log</button>
+      <button type="button" class="danger sm btn-ic-left" style="margin-top:4px;" data-dr="logout">${svgIcon("logout", 14)} सुरक्षित लॉगआउट (Sign Out)</button>
     </div>
   `;
 
@@ -221,6 +247,7 @@ function openSideDrawer() {
       else if (k === "analytics") appActions.onOpenAnalytics("yearly");
       else if (k === "risk") appActions.onOpenAnalytics("risk");
       else if (k === "health") appActions.onOpenHealth();
+      else if (k === "audit") appActions.onOpenAudit();
       else if (k === "notifs") openSmartNotificationCenterModal(appActions);
       else if (k === "customdash") appActions.onOpenCustomDash();
       else if (k === "usearch") appActions.onOpenUniversalSearch();
@@ -231,6 +258,7 @@ function openSideDrawer() {
       else if (k === "emi") openEmiModal();
       else if (k === "reminders") openRemindersModal();
       else if (k === "guardian") appActions.onOpenGuardian();
+      else if (k === "sysinfo") appActions.onOpenSystemInfo();
       else if (k === "backup") openBackupVaultModal();
       else if (k === "settings") openSettingsModal();
       else if (k === "recycle") openRecycleAndAuditModal("recycle");
@@ -262,8 +290,8 @@ function openMonthsPickerModal() {
 
   openModal("monthsPickerModal", `
     <div class="modal-head">
-      <h3>📅 महिना निवडा (IST)</h3>
-      <button type="button" class="sm" id="mpCloseBtn">✕ बंद</button>
+      <h3>${svgIcon("calendar", 16)} महिना निवडा</h3>
+      <button type="button" class="sm" id="mpCloseBtn">बंद</button>
     </div>
     <div class="grid-2" style="gap:6px; margin-bottom:10px;">
       ${months.map((m) => `<button type="button" class="seg-btn ${m === curActive ? "is-active" : ""}" data-pick-ym="${m}">${esc(fmtYmMr(m))}</button>`).join("")}
@@ -290,7 +318,7 @@ function openMonthsPickerModal() {
   });
 }
 
-// ⚡ फास्ट १-क्लिक वसुली Modal (BigInt + Duplicate Guard + Offline Queue)
+// फास्ट १-क्लिक वसुली Modal
 function openQuickCollectModal() {
   const renderInner = () => {
     const st = getState();
@@ -312,20 +340,20 @@ function openQuickCollectModal() {
               </div>
               <div class="row" style="gap:5px; flex-shrink:0;">
                 <input type="number" class="qc-amt" data-qc-inp="${esc(b.id)}" value="${sug}" min="1" style="width:82px; padding:5px 7px;" />
-                <button type="button" class="success xs" data-qc-pay="${esc(b.id)}">✅ जमा</button>
+                <button type="button" class="success xs" data-qc-pay="${esc(b.id)}">जमा</button>
               </div>
             </div>
           `;
         }).join("")
-      : `<div class="meta-box ok" style="text-align:center; padding:18px;">✅ या महिन्याचे सर्व बाकी व्याज पूर्ण जमा झाले आहे!</div>`;
+      : `<div class="meta-box ok" style="text-align:center; padding:18px;">या महिन्याचे सर्व बाकी व्याज पूर्ण जमा झाले आहे!</div>`;
 
     openModal("quickCollectModal", `
       <div class="modal-head">
-        <div><h3>⚡ फास्ट १-क्लिक वसुली (${esc(fmtYmMr(report.ym))})</h3><div class="muted" style="font-size:0.7rem;">BigInt + ऑफलाइन रांग + दुहेरी पेमेंट संरक्षण</div></div>
-        <button type="button" class="sm" id="qcCloseBtn">✕ बंद</button>
+        <div><h3>${svgIcon("zap", 16)} फास्ट १-क्लिक वसुली (${esc(fmtYmMr(report.ym))})</h3><div class="muted" style="font-size:0.7rem;">ऑफलाइन रांग व दुहेरी पेमेंट संरक्षणासह</div></div>
+        <button type="button" class="sm" id="qcCloseBtn">बंद</button>
       </div>
       <div class="row" style="gap:6px; margin-bottom:8px;">
-        <input type="text" id="qcSearch" value="${esc(quickCollectSearch)}" placeholder="🔍 नाव शोधा..." style="flex:1;" />
+        <input type="text" id="qcSearch" value="${esc(quickCollectSearch)}" placeholder="नाव शोधा..." style="flex:1;" />
         <select id="qcModeSel" style="width:94px;">
           <option value="Cash" ${quickCollectMode === "Cash" ? "selected" : ""}>Cash</option>
           <option value="UPI" ${quickCollectMode === "UPI" ? "selected" : ""}>UPI</option>
@@ -354,17 +382,17 @@ function openQuickCollectModal() {
             const amt = Number(card.querySelector(`[data-qc-inp="${bId}"]`)?.value || 0);
             if (amt <= 0) return;
             btn.disabled = true;
-            btn.textContent = "⏳";
+            btn.textContent = "...";
             try {
               const res = await collectMonthlyPayment(curSt.user.uid, found.b, {
                 ym: report.ym, amount: amt, mode: quickCollectMode, userEmail: curSt.user.email
               });
-              showToast(res.status === "queued_offline" ? "📴 ऑफलाइन रांगेत सेव्ह!" : `✅ ${found.b.name}: ₹${amt} जमा!`, "ok");
+              showToast(res.status === "queued_offline" ? "ऑफलाइन रांगेत सेव्ह!" : `${found.b.name}: ₹${amt} जमा!`, "ok");
               setTimeout(renderInner, 220);
             } catch (err) {
               btn.disabled = false;
-              btn.textContent = "✅ जमा";
-              showToast("❌ " + err.message, "err");
+              btn.textContent = "जमा";
+              showToast(err.message, "err");
             }
           });
         });
@@ -403,7 +431,7 @@ function bindAuthAndShellEvents() {
       await auth.signInWithEmailAndPassword(email, pass);
       msg.textContent = "";
     } catch (e) {
-      msg.textContent = `❌ ${e.message}`;
+      msg.textContent = e.message;
     }
   });
 
@@ -414,7 +442,7 @@ function bindAuthAndShellEvents() {
       await auth.signInWithPopup(new window.firebase.auth.GoogleAuthProvider());
       msg.textContent = "";
     } catch (e) {
-      msg.textContent = `❌ ${e.message}`;
+      msg.textContent = e.message;
     }
   });
 
@@ -424,9 +452,9 @@ function bindAuthAndShellEvents() {
     if (!email) { msg.textContent = "आधी वर तुमचा Gmail पत्ता टाका."; return; }
     try {
       await auth.sendPasswordResetEmail(email);
-      msg.textContent = `✅ ${email} वर Password Reset लिंक पाठवली आहे.`;
+      msg.textContent = `${email} वर Password Reset लिंक पाठवली आहे.`;
     } catch (e) {
-      msg.textContent = `❌ ${e.message}`;
+      msg.textContent = e.message;
     }
   });
 
@@ -437,7 +465,7 @@ function bindAuthAndShellEvents() {
   document.getElementById("headerPrivacyBtn")?.addEventListener("click", () => {
     const nextHide = !getState().ui.hideAmounts;
     updateUi({ hideAmounts: nextHide });
-    showToast(nextHide ? "🙈 Privacy Mode चालू — सर्व रकमा लपवल्या!" : "👁️ सर्व रकमा पुन्हा दाखवल्या.", "ok", 1800);
+    showToast(nextHide ? "Privacy Mode चालू — सर्व रकमा लपवल्या!" : "सर्व रकमा पुन्हा दाखवल्या.", "ok", 1800);
   });
 
   // १-क्लिक Marathi Voice Entry
@@ -468,7 +496,7 @@ function bindAuthAndShellEvents() {
   document.getElementById("navPayBtn")?.addEventListener("click", () => { closeSideDrawer(); openQuickCollectModal(); });
 }
 
-// Silent Auto-Update: Service Worker शांतपणे स्वतः अपडेट होईल
+// Silent Auto-Update Service Worker
 function registerServiceWorkerSilent() {
   if (!("serviceWorker" in navigator)) return;
 
@@ -515,7 +543,8 @@ function bootstrap() {
 
     if (!user) {
       wasLoggedOut = true;
-      if (maintenanceTimer) clearTimeout(maintenanceTimer);
+      maintenanceDoneUid = "";
+      if (maintenanceTimer) { clearTimeout(maintenanceTimer); maintenanceTimer = null; }
       resetMigrationSession();
       stopBorrowersSync();
       stopUdhaariSync();
@@ -551,7 +580,6 @@ function bootstrap() {
     initAutoPushScheduler(() => getState().user?.uid);
   });
 
-  // सुरक्षितता: कोणतीही अडचण आली तरी Splash २.२ सेकंदांत नक्की बंद होईल
   setTimeout(hideSplashScreen, 2200);
 }
 
