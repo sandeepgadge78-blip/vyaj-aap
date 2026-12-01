@@ -1,5 +1,5 @@
-// व्याज Infinity X - Modular Service Worker (v2.5 • Smart Suite + Offline UPI QR Cached + Silent Auto-Update)
-const CACHE_NAME = "vyaj-infinity-cache-v2-5";
+// व्याज Infinity X - Fast Stale-While-Revalidate Service Worker (v3.0 • Enterprise 360 + Offline Icons + Financial Audit + Instant Launch)
+const CACHE_NAME = "vyaj-infinity-cache-v3-0";
 const CORE_ASSETS = [
   "./",
   "./index.html",
@@ -20,11 +20,13 @@ const CORE_ASSETS = [
   "./src/data/backup-vault.js",
   "./src/data/migration-engine.js",
   "./src/guardian/error-detector.js",
+  "./src/guardian/financial-audit.js",
   "./src/guardian/time-machine.js",
   "./src/guardian/version-compare.js",
   "./src/guardian/self-tests.js",
   "./src/guardian/error-monitor.js",
   "./src/ui/dom-utils.js",
+  "./src/ui/icons.js",
   "./src/ui/qr-offline.js",
   "./src/features/dashboard.js",
   "./src/features/borrowers.js",
@@ -68,27 +70,49 @@ self.addEventListener("message", (event) => {
   }
 });
 
-// ऑनलाइन असताना ताजा कोड (no-cache) व ऑफलाइन असताना स्थानिक कॅशमधून चालवा
+// जलद लोडिंगसाठी Stale-While-Revalidate: कॅशमधून त्वरित उघडेल व बॅकग्राउंडला शांतपणे ताजी फाईल अपडेट होईल
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
 
-  const isCodeFile = /\.(js|html|css|json)$/i.test(url.pathname) || url.pathname.endsWith("/");
-  const netReq = isCodeFile ? new Request(event.request, { cache: "no-cache" }) : event.request;
+  const isHtmlNav = event.request.mode === "navigate" || url.pathname.endsWith("/") || url.pathname.endsWith(".html");
 
+  // HTML साठी Network-First (ताजे व्हर्जन मिळण्यासाठी)
+  if (isHtmlNav) {
+    event.respondWith(
+      fetch(new Request(event.request, { cache: "no-cache" }))
+        .then((netRes) => {
+          if (netRes && netRes.status === 200) {
+            const clone = netRes.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+          }
+          return netRes;
+        })
+        .catch(() => caches.match(event.request).then((c) => c || caches.match("./index.html")))
+    );
+    return;
+  }
+
+  // JS / CSS / Icons साठी Stale-While-Revalidate (० लोडिंग प्रतीक्षा + बॅकग्राउंड अपडेट)
   event.respondWith(
-    fetch(netReq)
-      .then((netRes) => {
-        if (netRes && netRes.status === 200) {
-          const clone = netRes.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
-        }
-        return netRes;
-      })
-      .catch(() =>
-        caches.match(event.request).then((cached) => cached || caches.match(event.request, { ignoreSearch: true }))
-      )
+    caches.match(event.request, { ignoreSearch: true }).then((cached) => {
+      const networkFetch = fetch(new Request(event.request, { cache: "no-cache" }))
+        .then((netRes) => {
+          if (netRes && netRes.status === 200) {
+            const clone = netRes.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+          }
+          return netRes;
+        })
+        .catch(() => null);
+
+      if (cached) {
+        event.waitUntil(networkFetch);
+        return cached;
+      }
+      return networkFetch.then((netRes) => netRes || caches.match(event.request, { ignoreSearch: true }));
+    })
   );
 });
 
