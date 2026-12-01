@@ -1,4 +1,4 @@
-// व्याज Infinity X - मुख्य Application Shell व Controller (Auto-Migration + Daily Auto-Backup + Error Monitor + Analytics Pro + Silent Auto-Update) (src/main.js)
+// व्याज Infinity X - मुख्य Application Shell व Controller (Auto-Migration + Daily Auto-Backup + Error Monitor + Analytics Pro + Visual Month Picker + Silent Auto-Update) (src/main.js)
 
 import { auth, initOfflinePersistence } from "./core/firebase.js";
 import { getState, setState, updateUi, subscribeStore, getUnifiedMonthReport } from "./core/store.js";
@@ -57,7 +57,6 @@ function scheduleBackgroundMaintenance() {
       const cur = getState();
       if (!cur.user) return;
 
-      // पायरी १: आवश्यक असल्यास जुनी खाती सुरक्षितपणे Schema v2 वर अपग्रेड करा
       if (cur.borrowers.length) {
         const mig = await runAutoMigrationIfNeeded(cur.user.uid, cur.borrowers, cur.user.email);
         if (mig.ran && mig.migratedCount > 0) {
@@ -65,7 +64,6 @@ function scheduleBackgroundMaintenance() {
         }
       }
 
-      // पायरी २: आज (IST) अजून बॅकअप झाला नसल्यास आपोआप Daily Auto-Backup घ्या
       const bk = await maybeRunDailyAutoBackup(cur.user.uid, cur.user.email);
       if (bk.ran && bk.ok) {
         showToast(bk.cloudOk ? "☁️ आजचा ऑटो-बॅकअप (Cloud + Local) पूर्ण!" : "💾 आजचा Local ऑटो-बॅकअप सेव्ह!", "ok", 2600);
@@ -88,6 +86,7 @@ const analyticsCallbacks = {
 };
 
 const appActions = {
+  onOpenMonthsPicker: () => openMonthsPickerModal(),
   onOpenPdf: () => generateMasterMonthlyPdf(),
   onExportExcel: () => exportMonthlyExcelCsv(),
   onOpenMonthActivity: () => openMonthActivityModal(),
@@ -362,7 +361,7 @@ function renderAll(forceDash = false) {
   try {
     updateHeaderStatus();
     renderDashboard(document.getElementById("dashboardRoot"), appActions, forceDash);
-    renderBorrowersSection(document.getElementById("borrowersRoot"));
+    renderBorrowersSection(document.getElementById("borrowersRoot"), forceDash);
   } catch (err) {
     captureAppError("RENDER_CYCLE", err);
     showCrashRecoveryBanner("स्क्रीन रेंडर करताना तांत्रिक त्रुटी आली. कृपया Reload करा.");
@@ -428,7 +427,7 @@ function bindAuthAndShellEvents() {
   document.getElementById("navPayBtn")?.addEventListener("click", () => { closeSideDrawer(); openQuickCollectModal(); });
 }
 
-// Silent Auto-Update: वर अडकणारी हिरवी पट्टी कायमची बंद — Service Worker शांतपणे स्वतः अपडेट होईल
+// Silent Auto-Update: Service Worker शांतपणे स्वतः अपडेट होईल
 function registerServiceWorkerSilent() {
   if (!("serviceWorker" in navigator)) return;
 
