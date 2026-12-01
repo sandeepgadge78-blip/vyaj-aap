@@ -1,24 +1,68 @@
-// व्याज Infinity X - Advanced Business Analytics, Customer Risk Radar व Universal Search Engine (src/features/analytics-pro.js)
+// व्याज Infinity X - Advanced Business Analytics, Repayment-History-Only Risk Radar, Financial Audit Link व Universal Search Engine (src/features/analytics-pro.js)
 
 import { getState, getUnifiedMonthReport } from "../core/store.js";
 import {
-  toPaise, paiseToRupees, formatRupeesInr, formatPaiseInr,
+  toPaise, formatRupeesInr, formatPaiseInr, compareYm,
   fmtYmMr, prevYm, nextYm, getIstTodayIso, getIstCurrentYm, getIstParts
 } from "../core/ledger-v16.js";
+import { openFinancialAuditModal } from "../guardian/financial-audit.js";
 import { esc, fmtDateShort, openModal, closeModal } from "../ui/dom-utils.js";
+import { svgIcon } from "../ui/icons.js";
 
 // =========================================================================
-// १. Customer Risk Indicator इंजिन (ग्राहकाच्या पेमेंट सवयीनुसार जोखीम स्कोर)
+// १. प्रत्यक्ष परतफेडीच्या इतिहासावर आधारित Customer Risk इंजिन
+// (सरकारी / खासगी नोकरीचा कोणताही वापर नाही — फक्त वास्तविक पेमेंट वर्तन)
 // =========================================================================
+function evaluateRepaymentHistory(b, targetYm) {
+  const startYm = String(b?.startYm || "").trim().slice(0, 7);
+  const curYm = String(targetYm || getIstCurrentYm()).trim().slice(0, 7);
+  const paidMonths = b?.paidMonths || {};
+  const partialPayments = b?.partialPayments || {};
+
+  // गेल्या जास्तीत जास्त २४ पूर्ण झालेल्या महिन्यांतील वेळेवर परतफेडीचा इतिहास काढा
+  let elapsedMonths = 0;
+  let fullyPaidPast = 0;
+  let partialPast = 0;
+
+  if (/^\d{4}-\d{2}$/.test(startYm) && compareYm(startYm, curYm) < 0) {
+    let cursor = startYm;
+    let guard = 0;
+    const monthsList = [];
+    while (compareYm(cursor, curYm) < 0 && guard < 120) {
+      monthsList.push(cursor);
+      cursor = nextYm(cursor);
+      guard += 1;
+    }
+    const recentMonths = monthsList.slice(-24);
+    elapsedMonths = recentMonths.length;
+    recentMonths.forEach((m) => {
+      if (paidMonths[m]) fullyPaidPast += 1;
+      else if (toPaise(partialPayments[m] || 0) > 0n) partialPast += 1;
+    });
+  }
+
+  // Passbook मधील रद्द न झालेल्या प्रत्यक्ष जमा नोंदी मोजा
+  const validPayCount = (Array.isArray(b?.paymentHistory) ? b.paymentHistory : [])
+    .filter((p) => p && !p.isReversed && p.type !== "PAYMENT_REVERSAL" && toPaise(p.amount || 0) > 0n)
+    .length;
+
+  const repaymentRatePct = elapsedMonths > 0
+    ? Math.round(((fullyPaidPast + partialPast * 0.5) / elapsedMonths) * 100)
+    : 100;
+
+  return { elapsedMonths, fullyPaidPast, partialPast, validPayCount, repaymentRatePct };
+}
+
 export function computeCustomerRisk(b, ledger, todayIso = getIstTodayIso()) {
   if (!b || ledger?.isClosed || b.accountStatus === "closed") {
     return {
       level: "closed",
-      icon: "⚪",
+      icon: "●",
       label: "बंद खाते",
       color: "var(--muted)",
       score: 0,
-      reasons: ["खाते बंद आहे"]
+      reasons: ["खाते बंद आहे"],
+      historyStats: null
     };
   }
 
@@ -29,103 +73,137 @@ export function computeCustomerRisk(b, ledger, todayIso = getIstTodayIso()) {
   const pastDueP = toPaise(ledger?.pastDue || 0);
   const remCurP = toPaise(ledger?.remainingThisMonth || 0);
   const totPayP = toPaise(ledger?.totalPayable || 0);
+  const pastPendingMonthsCount = (ledger?.pastPendingMonths || []).filter((x) => x.remaining > 0).length;
+  const hist = evaluateRepaymentHistory(b, ledger?.ym || getIstCurrentYm());
 
-  // १. मागील थकबाकीची तपासणी
+  // १. मागील थकीत महिने व थकबाकीचे प्रमाण (सर्वाधिक महत्त्व)
   if (pastDueP > 0n) {
-    if (mIntP > 0n && pastDueP >= mIntP * 2n) {
-      score += 55;
-      reasons.push(`२+ महिन्यांची मोठी थकबाकी (${formatPaiseInr(pastDueP)})`);
+    if (pastPendingMonthsCount >= 3 || (mIntP > 0n && pastDueP >= mIntP * 3n)) {
+      score += 58;
+      reasons.push(`${Math.max(3, pastPendingMonthsCount)} महिन्यांची मोठी थकबाकी (${formatPaiseInr(pastDueP)})`);
+    } else if (pastPendingMonthsCount >= 2 || (mIntP > 0n && pastDueP >= mIntP * 2n)) {
+      score += 46;
+      reasons.push(`२ महिन्यांची थकबाकी (${formatPaiseInr(pastDueP)})`);
     } else if (mIntP > 0n && pastDueP >= mIntP) {
-      score += 38;
-      reasons.push(`१+ महिन्याची मागील थकबाकी (${formatPaiseInr(pastDueP)})`);
+      score += 32;
+      reasons.push(`१ महिन्याची मागील थकबाकी (${formatPaiseInr(pastDueP)})`);
     } else {
-      score += 22;
-      reasons.push(`मागील बाकी शिल्लक (${formatPaiseInr(pastDueP)})`);
+      score += 18;
+      reasons.push(`मागील अर्धवट बाकी (${formatPaiseInr(pastDueP)})`);
     }
   }
 
-  // २. निघून गेलेल्या (Expired) वायदा तारखांची तपासणी
-  const pendingPromises = new Set();
-  [b.promiseDate1, b.promiseDate2, b.promiseDate3].forEach((d) => {
-    const s = String(d || "").slice(0, 10);
-    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) pendingPromises.add(s);
-  });
+  // २. प्रत्यक्ष परतफेडीच्या इतिहासाचा दर (नोकरीऐवजी खऱ्या पेमेंट ट्रॅक रेकॉर्डवर आधारित)
+  if (hist.elapsedMonths >= 2) {
+    if (hist.repaymentRatePct < 45) {
+      score += 22;
+      reasons.push(`परतफेड इतिहास कमकुवत (${hist.fullyPaidPast}/${hist.elapsedMonths} महिने पूर्ण)`);
+    } else if (hist.repaymentRatePct < 75) {
+      score += 10;
+      reasons.push(`अनियमित परतफेड (${hist.repaymentRatePct}%)`);
+    } else if (hist.repaymentRatePct >= 90 && hist.fullyPaidPast >= 3 && pastDueP === 0n) {
+      score = Math.max(0, score - 8);
+    }
+  }
+
+  // ३. तुटलेले / निघून गेलेले वायदे (पुढचा नवीन वायदा असल्यास दुहेरी दंड टाळा)
+  const pendingDates = new Set();
+  const doneDates = new Set();
+
   if (Array.isArray(b.promiseList)) {
     b.promiseList.forEach((p) => {
-      if (p && p.status !== "done") {
-        const s = String(p.date || "").slice(0, 10);
-        if (/^\d{4}-\d{2}-\d{2}$/.test(s)) pendingPromises.add(s);
-      }
+      if (!p || !p.date) return;
+      const s = String(p.date).slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return;
+      if (p.status === "done") doneDates.add(s);
+      else pendingDates.add(s);
     });
   }
-
-  let expiredPromises = 0;
-  pendingPromises.forEach((d) => {
-    if (d < todayIso) expiredPromises += 1;
+  [b.promiseDate1, b.promiseDate2, b.promiseDate3].forEach((d) => {
+    const s = String(d || "").slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s) && !doneDates.has(s)) pendingDates.add(s);
   });
 
-  if (expiredPromises >= 2) {
-    score += 30;
-    reasons.push(`${expiredPromises} वायदे तारखा निघून गेल्या`);
-  } else if (expiredPromises === 1) {
-    score += 18;
-    reasons.push("१ वायदा तारीख निघून गेली");
+  let expiredPromises = 0;
+  let hasUpcomingPromise = false;
+  pendingDates.forEach((d) => {
+    if (d < todayIso) expiredPromises += 1;
+    else hasUpcomingPromise = true;
+  });
+
+  if (totPayP > 0n && expiredPromises > 0) {
+    const weight = hasUpcomingPromise ? 0.5 : 1;
+    if (expiredPromises >= 2) {
+      score += Math.round(24 * weight);
+      reasons.push(`${expiredPromises} वायदे वेळेवर पूर्ण झाले नाहीत`);
+    } else {
+      score += Math.round(14 * weight);
+      reasons.push("१ वायदा तारीख निघून गेली");
+    }
   }
 
-  // ३. चालू महिन्याच्या देय तारखेची तपासणी
+  // ४. चालू महिन्याच्या देय तारखेपेक्षा विलंब
   const todayDay = getIstParts().day;
   const dueDay = Number(b.interestDay || 0);
   if (ledger?.status !== "paid" && remCurP > 0n) {
     if (dueDay > 0 && todayDay > dueDay) {
-      score += 15;
-      reasons.push(`व्याज तारीख (${dueDay}) उलटली`);
-    } else {
+      score += 14;
+      reasons.push(`देय तारीख (${dueDay}) उलटली`);
+    } else if (ledger?.status === "partial") {
       score += 6;
+      reasons.push("चालू महिना अर्धवट जमा");
     }
   }
 
-  score = Math.min(100, score);
+  score = Math.max(0, Math.min(100, score));
 
   if (totPayP === 0n && pastDueP === 0n) {
+    const goodTxt = hist.fullyPaidPast >= 2
+      ? `उत्कृष्ट परतफेड इतिहास (${hist.fullyPaidPast} महिने पूर्ण जमा)`
+      : "सर्व व्याज वेळेवर पूर्ण जमा";
     return {
       level: "low",
-      icon: "🟢",
+      icon: "●",
       label: "वेळेवर / सुरक्षित",
       color: "var(--accent-2)",
       score: 0,
-      reasons: ["सर्व व्याज वेळेवर पूर्ण जमा"]
+      reasons: [goodTxt],
+      historyStats: hist
     };
   }
 
   if (score >= 50) {
     return {
       level: "high",
-      icon: "🔴",
+      icon: "●",
       label: "जास्त जोखीम",
       color: "var(--danger)",
       score,
-      reasons: reasons.length ? reasons : ["मोठी थकबाकी प्रलंबित"]
+      reasons: reasons.length ? reasons : ["मोठी थकबाकी प्रलंबित"],
+      historyStats: hist
     };
   }
 
   if (score >= 20) {
     return {
       level: "medium",
-      icon: "🟡",
+      icon: "●",
       label: "मध्यम जोखीम",
       color: "var(--warn)",
       score,
-      reasons: reasons.length ? reasons : ["थकबाकीकडे लक्ष देणे आवश्यक"]
+      reasons: reasons.length ? reasons : ["परतफेडीवर लक्ष देणे आवश्यक"],
+      historyStats: hist
     };
   }
 
   return {
     level: "low",
-    icon: "🟢",
+    icon: "●",
     label: "वेळेवर / सुरक्षित",
     color: "var(--accent-2)",
     score,
-    reasons: reasons.length ? reasons : ["नियमित खाते"]
+    reasons: reasons.length ? reasons : (hist.fullyPaidPast > 0 ? [`नियमित परतफेड (${hist.repaymentRatePct}%)`] : ["नियमित खाते"]),
+    historyStats: hist
   };
 }
 
@@ -141,7 +219,7 @@ function buildYearlyAnalyticsSnapshot() {
     months.push(cursor);
     cursor = prevYm(cursor);
   }
-  months.reverse(); // जुन्यापासून नवीन महिन्यापर्यंत क्रम
+  months.reverse();
 
   let yearlyExpectedP = 0n;
   let yearlyCollectedP = 0n;
@@ -185,7 +263,6 @@ function buildYearlyAnalyticsSnapshot() {
     };
   });
 
-  // चालू महिन्याचा पोर्टफोलिओ सारांश
   const curRep = getUnifiedMonthReport(endYm);
   const todayIso = getIstTodayIso();
   let totalPrincipalP = 0n;
@@ -212,7 +289,6 @@ function buildYearlyAnalyticsSnapshot() {
     riskRows.push({ b, ledger, risk });
   });
 
-  // मागील ३ महिन्यांच्या सरासरी वसुली टक्केवारीवरून पुढच्या महिन्याचा वास्तववादी अंदाज
   const recent3 = monthlySeries.slice(-3);
   let r3ExpP = 0n;
   let r3ColP = 0n;
@@ -307,7 +383,7 @@ function runUniversalSearch(query) {
 function renderUniversalSearchResultsHtml(query, hideAmounts) {
   const res = runUniversalSearch(query);
   if (!res.hasQuery) {
-    return `<div class="meta-box muted" style="text-align:center; padding:18px;">🔍 ग्राहकाचे नाव, मोबाईल, जामीनदार, उधारी, कॅशबुक खर्च किंवा Audit Log शोधण्यासाठी वर टाइप करा.</div>`;
+    return `<div class="meta-box muted" style="text-align:center; padding:18px;">ग्राहकाचे नाव, मोबाईल, जामीनदार, उधारी, कॅशबुक खर्च किंवा Audit Log शोधण्यासाठी वर टाइप करा.</div>`;
   }
 
   const totalHits = res.borrowers.length + res.udhaari.length + res.cashbook.length + res.auditLogs.length;
@@ -319,7 +395,7 @@ function renderUniversalSearchResultsHtml(query, hideAmounts) {
 
   if (res.borrowers.length) {
     sections.push(`
-      <div class="muted" style="font-size:0.7rem; font-weight:800; margin:6px 0 4px;">👥 ग्राहक खाती (${res.borrowers.length})</div>
+      <div class="muted" style="font-size:0.7rem; font-weight:800; margin:6px 0 4px;">${svgIcon("users", 12)} ग्राहक खाती (${res.borrowers.length})</div>
       ${res.borrowers.map(({ b, ledger }) => `
         <div class="meta-box row-between" style="margin-bottom:5px; gap:6px;">
           <div style="min-width:0;">
@@ -328,10 +404,10 @@ function renderUniversalSearchResultsHtml(query, hideAmounts) {
             <div class="muted" style="font-size:0.69rem;">
               मुद्दल: <strong class="gold-text">${formatRupeesInr(b.principal || 0, hideAmounts)}</strong>
               ${ledger ? ` • बाकी: <strong class="${ledger.totalPayable > 0 ? "err" : "ok"}">${formatRupeesInr(ledger.totalPayable, hideAmounts)}</strong>` : ""}
-              ${b.mobile ? ` • 📞 ${esc(b.mobile)}` : ""}
+              ${b.mobile ? ` • ${esc(b.mobile)}` : ""}
             </div>
           </div>
-          ${!b.isDeleted ? `<button type="button" class="primary xs" data-us-jump="${esc(b.id)}">पहा ▸</button>` : `<button type="button" class="warn xs" data-us-recycle="1">Bin ▸</button>`}
+          ${!b.isDeleted ? `<button type="button" class="primary xs" data-us-jump="${esc(b.id)}">पहा</button>` : `<button type="button" class="warn xs" data-us-recycle="1">Bin</button>`}
         </div>
       `).join("")}
     `);
@@ -339,7 +415,7 @@ function renderUniversalSearchResultsHtml(query, hideAmounts) {
 
   if (res.udhaari.length) {
     sections.push(`
-      <div class="muted" style="font-size:0.7rem; font-weight:800; margin:8px 0 4px;">🤝 स्वतंत्र उधारी (${res.udhaari.length})</div>
+      <div class="muted" style="font-size:0.7rem; font-weight:800; margin:8px 0 4px;">${svgIcon("handshake", 12)} स्वतंत्र उधारी (${res.udhaari.length})</div>
       ${res.udhaari.map((u) => {
         const rem = Math.max(0, Number(u.amount || 0) - Number(u.paidAmount || 0));
         return `
@@ -348,7 +424,7 @@ function renderUniversalSearchResultsHtml(query, hideAmounts) {
               <strong style="font-size:0.8rem;">${esc(u.name || "व्यक्ती")}</strong>
               <div class="muted" style="font-size:0.69rem;">एकूण: ${formatRupeesInr(u.amount || 0, hideAmounts)} • बाकी: <strong class="${rem > 0 ? "err" : "ok"}">${formatRupeesInr(rem, hideAmounts)}</strong></div>
             </div>
-            <button type="button" class="purple xs" data-us-udhaari="1">उघडा ▸</button>
+            <button type="button" class="purple xs" data-us-udhaari="1">उघडा</button>
           </div>
         `;
       }).join("")}
@@ -357,12 +433,12 @@ function renderUniversalSearchResultsHtml(query, hideAmounts) {
 
   if (res.cashbook.length) {
     sections.push(`
-      <div class="muted" style="font-size:0.7rem; font-weight:800; margin:8px 0 4px;">📒 कॅशबुक नोंदी (${res.cashbook.length})</div>
+      <div class="muted" style="font-size:0.7rem; font-weight:800; margin:8px 0 4px;">${svgIcon("book", 12)} कॅशबुक नोंदी (${res.cashbook.length})</div>
       ${res.cashbook.map((c) => `
         <div class="meta-box row-between" style="margin-bottom:5px;">
           <div>
             <strong style="font-size:0.78rem;">${esc(c.note || "")}</strong>
-            <div class="muted" style="font-size:0.68rem;">📅 ${esc(fmtDateShort(c.date))} • ${esc(c.mode || "Cash")}</div>
+            <div class="muted" style="font-size:0.68rem;">${esc(fmtDateShort(c.date))} • ${esc(c.mode || "Cash")}</div>
           </div>
           <div class="row" style="gap:5px;">
             <strong class="${c.type === "in" ? "ok" : "err"}">${c.type === "in" ? "+" : "-"}${formatRupeesInr(c.amount || 0, hideAmounts)}</strong>
@@ -375,7 +451,7 @@ function renderUniversalSearchResultsHtml(query, hideAmounts) {
 
   if (res.auditLogs.length) {
     sections.push(`
-      <div class="muted" style="font-size:0.7rem; font-weight:800; margin:8px 0 4px;">📜 Audit Log नोंदी (${res.auditLogs.length})</div>
+      <div class="muted" style="font-size:0.7rem; font-weight:800; margin:8px 0 4px;">${svgIcon("list", 12)} Audit Log नोंदी (${res.auditLogs.length})</div>
       ${res.auditLogs.map((l) => `
         <div class="meta-box" style="margin-bottom:5px; font-size:0.73rem;">
           <div class="row-between">
@@ -392,7 +468,7 @@ function renderUniversalSearchResultsHtml(query, hideAmounts) {
 }
 
 // =========================================================================
-// ४. मुख्य Analytics Pro, Customer Risk Radar व Universal Search Modal
+// ४. मुख्य Analytics Pro, Repayment Risk Radar व Universal Search Modal
 // =========================================================================
 let analyticsTab = "yearly"; // yearly | risk | search
 let riskFilter = "all"; // all | high | medium | low
@@ -408,7 +484,6 @@ export function openAnalyticsProModal(callbacks = {}, initialTab = "yearly") {
     let bodyHtml = "";
 
     if (analyticsTab === "yearly") {
-      // १२ महिन्यांचा बार चार्ट (अधिकतम मूल्यानुसार प्रमाण)
       let maxValP = 1n;
       snap.monthlySeries.forEach((m) => {
         if (m.expectedP > maxValP) maxValP = m.expectedP;
@@ -443,32 +518,36 @@ export function openAnalyticsProModal(callbacks = {}, initialTab = "yearly") {
         : 0;
 
       bodyHtml = `
-        <div class="grid-2" style="gap:7px; margin-bottom:9px;">
+        <div class="grid-2" style="gap:7px; margin-bottom:8px;">
           <div class="meta-box">
-            <div class="muted" style="font-size:0.68rem;">💰 एकूण सक्रिय गुंतवणूक</div>
+            <div class="muted" style="font-size:0.68rem;">एकूण सक्रिय गुंतवणूक</div>
             <strong class="gold-text" style="font-size:1rem;">${formatPaiseInr(snap.totalPrincipalP, false, hide)}</strong>
             <div class="muted" style="font-size:0.66rem;">सक्रिय: ${snap.activeCount} • बंद: ${snap.closedCount}</div>
           </div>
           <div class="meta-box">
-            <div class="muted" style="font-size:0.68rem;">📈 १२ महिन्यांत जमा व्याज</div>
+            <div class="muted" style="font-size:0.68rem;">१२ महिन्यांत जमा व्याज</div>
             <strong class="ok" style="font-size:1rem;">${formatPaiseInr(snap.yearlyCollectedP, false, hide)}</strong>
             <div class="muted" style="font-size:0.66rem;">वसुली दर: <strong>${yearlyPct}%</strong></div>
           </div>
           <div class="meta-box">
-            <div class="muted" style="font-size:0.68rem;">⚠️ एकूण थकबाकी (चालू + मागील)</div>
+            <div class="muted" style="font-size:0.68rem;">एकूण थकबाकी (चालू + मागील)</div>
             <strong class="err" style="font-size:1rem;">${formatPaiseInr(snap.totalPayableP, false, hide)}</strong>
             <div class="muted" style="font-size:0.66rem;">स्वतंत्र उधारी बाकी: ${formatRupeesInr(snap.udhaariRemaining, hide)}</div>
           </div>
           <div class="meta-box" style="border-left:3px solid var(--accent);">
-            <div class="muted" style="font-size:0.68rem;">🔮 पुढील महिना अंदाज (${esc(snap.nextYmLabel)})</div>
+            <div class="muted" style="font-size:0.68rem;">पुढील महिना अंदाज (${esc(snap.nextYmLabel)})</div>
             <strong style="color:var(--accent); font-size:1rem;">${formatPaiseInr(snap.estNextMonthP, false, hide)}</strong>
             <div class="muted" style="font-size:0.66rem;">कमाल: ${formatPaiseInr(snap.nextMonthBaseIntP, false, hide)} (${snap.avgEfficiencyPct}% गती)</div>
           </div>
         </div>
 
-        <div class="meta-box" style="margin-bottom:9px;">
+        <button type="button" class="primary sm btn-ic-row" style="width:100%; margin-bottom:8px;" id="anOpenAuditBtn">
+          ${svgIcon("shieldCheck", 14)} स्वतंत्र आर्थिक पडताळणी व खाती ताळमेळ (Audit)
+        </button>
+
+        <div class="meta-box" style="margin-bottom:8px;">
           <div class="row-between" style="font-size:0.75rem;">
-            <strong>📒 वार्षिक कॅशबुक Cash Flow (१२ महिने)</strong>
+            <strong>वार्षिक कॅशबुक Cash Flow (१२ महिने)</strong>
             <strong class="${snap.yearlyCbNetP >= 0n ? "ok" : "err"}">${snap.yearlyCbNetP >= 0n ? "+" : ""}${formatPaiseInr(snap.yearlyCbNetP, false, hide)}</strong>
           </div>
           <div class="muted" style="font-size:0.69rem; margin-top:3px;">
@@ -479,10 +558,10 @@ export function openAnalyticsProModal(callbacks = {}, initialTab = "yearly") {
 
         <div class="meta-box">
           <div class="row-between" style="margin-bottom:4px;">
-            <strong style="font-size:0.78rem;">📊 महिनानिहाय व्याज वसुली चार्ट (शेवटचे १२ महिने)</strong>
+            <strong style="font-size:0.78rem;">महिनानिहाय व्याज वसुली चार्ट (शेवटचे १२ महिने)</strong>
             <span class="muted" style="font-size:0.66rem;">${esc(fmtYmMr(snap.endYm))} पर्यंत</span>
           </div>
-          <div style="max-height:34vh; overflow-y:auto;">${barsHtml}</div>
+          <div style="max-height:32vh; overflow-y:auto;">${barsHtml}</div>
         </div>
       `;
     } else if (analyticsTab === "risk") {
@@ -495,14 +574,15 @@ export function openAnalyticsProModal(callbacks = {}, initialTab = "yearly") {
             <div class="meta-box" style="margin-bottom:6px; border-left:3px solid ${risk.color};">
               <div class="row-between" style="gap:6px;">
                 <div style="min-width:0;">
-                  <strong style="font-size:0.84rem;">${risk.icon} ${esc(b.name)}</strong>
-                  <span class="badge" style="margin-left:4px; border-color:${risk.color};">${esc(risk.label)} (${risk.score})</span>
+                  <strong style="font-size:0.84rem;"><span style="color:${risk.color};">●</span> ${esc(b.name)}</strong>
+                  <span class="badge" style="margin-left:4px; border-color:${risk.color}; color:${risk.color};">${esc(risk.label)} (${risk.score})</span>
                 </div>
-                <button type="button" class="primary xs" data-an-jump="${esc(b.id)}">पहा ▸</button>
+                <button type="button" class="primary xs" data-an-jump="${esc(b.id)}">पहा</button>
               </div>
               <div class="muted" style="font-size:0.7rem; margin-top:3px;">
                 मुद्दल: <strong class="gold-text">${formatRupeesInr(ledger.principal, hide)}</strong> •
                 एकूण बाकी: <strong class="${ledger.totalPayable > 0 ? "err" : "ok"}">${formatRupeesInr(ledger.totalPayable, hide)}</strong>
+                ${risk.historyStats?.elapsedMonths ? ` • परतफेड दर: <strong>${risk.historyStats.repaymentRatePct}%</strong>` : ""}
               </div>
               <div style="font-size:0.7rem; margin-top:2px; color:${risk.color};">
                 ${esc(risk.reasons.join(" • "))}
@@ -512,28 +592,31 @@ export function openAnalyticsProModal(callbacks = {}, initialTab = "yearly") {
         : `<div class="meta-box muted" style="text-align:center; padding:18px;">या गटामध्ये एकही ग्राहक खाते नाही.</div>`;
 
       bodyHtml = `
+        <div class="muted" style="font-size:0.69rem; margin-bottom:7px;">
+          ही जोखीम केवळ प्रत्यक्ष परतफेडीचा इतिहास, थकीत महिने आणि वायद्यांवर आधारित आहे.
+        </div>
         <div class="grid-3" style="gap:6px; margin-bottom:8px;">
           <button type="button" class="meta-box" data-rf="high" style="text-align:center; cursor:pointer; border-color:${riskFilter === "high" ? "var(--danger)" : "var(--border)"};">
-            <div style="font-size:0.68rem;">🔴 जास्त जोखीम</div>
+            <div style="font-size:0.68rem;" class="err">● जास्त जोखीम</div>
             <strong class="err" style="font-size:1.05rem;">${snap.highRiskCount}</strong>
           </button>
           <button type="button" class="meta-box" data-rf="medium" style="text-align:center; cursor:pointer; border-color:${riskFilter === "medium" ? "var(--warn)" : "var(--border)"};">
-            <div style="font-size:0.68rem;">🟡 मध्यम जोखीम</div>
+            <div style="font-size:0.68rem;" class="warn-text">● मध्यम जोखीम</div>
             <strong class="warn-text" style="font-size:1.05rem;">${snap.medRiskCount}</strong>
           </button>
           <button type="button" class="meta-box" data-rf="low" style="text-align:center; cursor:pointer; border-color:${riskFilter === "low" ? "var(--accent-2)" : "var(--border)"};">
-            <div style="font-size:0.68rem;">🟢 सुरक्षित</div>
+            <div style="font-size:0.68rem;" class="ok">● सुरक्षित</div>
             <strong class="ok" style="font-size:1.05rem;">${snap.lowRiskCount}</strong>
           </button>
         </div>
         ${riskFilter !== "all" ? `<button type="button" class="xs" style="width:100%; margin-bottom:7px;" data-rf="all">सर्व सक्रिय खाती दाखवा (${snap.riskRows.length})</button>` : ""}
-        <div style="max-height:46vh; overflow-y:auto;">${listHtml}</div>
+        <div style="max-height:44vh; overflow-y:auto;">${listHtml}</div>
       `;
     } else {
       bodyHtml = `
         <div class="row" style="gap:6px; margin-bottom:8px;">
-          <input type="text" id="usSearchInput" value="${esc(lastSearchText)}" placeholder="🔍 नाव, मोबाईल, जामीनदार, उधारी, कॅशबुक शोधा..." style="flex:1;" />
-          <button type="button" class="xs" id="usClearBtn">✕</button>
+          <input type="text" id="usSearchInput" value="${esc(lastSearchText)}" placeholder="नाव, मोबाईल, जामीनदार, उधारी, कॅशबुक शोधा..." style="flex:1;" />
+          <button type="button" class="xs" id="usClearBtn">साफ</button>
         </div>
         <div id="usResultsBox" style="max-height:52vh; overflow-y:auto;">
           ${renderUniversalSearchResultsHtml(lastSearchText, hide)}
@@ -544,16 +627,16 @@ export function openAnalyticsProModal(callbacks = {}, initialTab = "yearly") {
     openModal("analyticsProModal", `
       <div class="modal-head">
         <div>
-          <h3>📊 Business Analytics व स्मार्ट शोध</h3>
-          <div class="muted" style="font-size:0.7rem;">वार्षिक नफा, Cash Flow, ग्राहक जोखीम व Universal Search</div>
+          <h3>${svgIcon("barChart", 16)} Business Analytics व स्मार्ट शोध</h3>
+          <div class="muted" style="font-size:0.7rem;">वार्षिक नफा, Cash Flow, परतफेड जोखीम व Universal Search</div>
         </div>
-        <button type="button" class="sm" id="anCloseBtn">✕ बंद</button>
+        <button type="button" class="sm" id="anCloseBtn">बंद</button>
       </div>
 
       <div class="grid-3" style="gap:5px; margin-bottom:10px;">
-        <button type="button" class="seg-btn ${analyticsTab === "yearly" ? "is-active" : ""}" data-antab="yearly">📈 वार्षिक नफा</button>
-        <button type="button" class="seg-btn ${analyticsTab === "risk" ? "is-active" : ""}" data-antab="risk">🎯 Risk (${snap.highRiskCount})</button>
-        <button type="button" class="seg-btn ${analyticsTab === "search" ? "is-active" : ""}" data-antab="search">🔍 ग्लोबल शोध</button>
+        <button type="button" class="seg-btn btn-ic-row ${analyticsTab === "yearly" ? "is-active" : ""}" data-antab="yearly">${svgIcon("barChart", 13)} वार्षिक नफा</button>
+        <button type="button" class="seg-btn btn-ic-row ${analyticsTab === "risk" ? "is-active" : ""}" data-antab="risk">${svgIcon("target", 13)} Risk (${snap.highRiskCount})</button>
+        <button type="button" class="seg-btn btn-ic-row ${analyticsTab === "search" ? "is-active" : ""}" data-antab="search">${svgIcon("search", 13)} शोध</button>
       </div>
 
       <div>${bodyHtml}</div>
@@ -561,6 +644,12 @@ export function openAnalyticsProModal(callbacks = {}, initialTab = "yearly") {
       maxWidth: "600px",
       onAfterRender: (card) => {
         card.querySelector("#anCloseBtn")?.addEventListener("click", () => closeModal("analyticsProModal"));
+
+        card.querySelector("#anOpenAuditBtn")?.addEventListener("click", () => {
+          closeModal("analyticsProModal");
+          openFinancialAuditModal(callbacks);
+        });
+
         card.querySelectorAll("[data-antab]").forEach((btn) => {
           btn.addEventListener("click", () => {
             analyticsTab = btn.getAttribute("data-antab");
@@ -582,7 +671,6 @@ export function openAnalyticsProModal(callbacks = {}, initialTab = "yearly") {
           });
         });
 
-        // Universal Search इव्हेंट डेलीगेशन (कीबोर्ड फोकस न जाता वेगवान शोध)
         const usInp = card.querySelector("#usSearchInput");
         const usBox = card.querySelector("#usResultsBox");
         if (usInp && usBox) {
