@@ -1,5 +1,5 @@
-// व्याज Infinity X - Fast Stale-While-Revalidate Service Worker (v3.0 • Enterprise 360 + Offline Icons + Financial Audit + Instant Launch)
-const CACHE_NAME = "vyaj-infinity-cache-v3-0";
+// व्याज Infinity X - Fast Stale-While-Revalidate Service Worker (v3.1 • Enterprise 360 + On-Demand OCR + Offline Icons + Financial Audit)
+const CACHE_NAME = "vyaj-infinity-cache-v3-1";
 const CORE_ASSETS = [
   "./",
   "./index.html",
@@ -36,6 +36,7 @@ const CORE_ASSETS = [
   "./src/features/tools-suite.js",
   "./src/features/analytics-pro.js",
   "./src/features/smart-suite.js",
+  "./src/features/ocr-scanner.js",
   "./src/features/security-pin.js",
   "./src/features/reminders-fcm.js"
 ];
@@ -70,7 +71,7 @@ self.addEventListener("message", (event) => {
   }
 });
 
-// जलद लोडिंगसाठी Stale-While-Revalidate: कॅशमधून त्वरित उघडेल व बॅकग्राउंडला शांतपणे ताजी फाईल अपडेट होईल
+// जलद लोडिंगसाठी Stale-While-Revalidate (० लोडिंग प्रतीक्षा + बॅकग्राउंड अपडेट)
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
   const url = new URL(event.request.url);
@@ -78,7 +79,6 @@ self.addEventListener("fetch", (event) => {
 
   const isHtmlNav = event.request.mode === "navigate" || url.pathname.endsWith("/") || url.pathname.endsWith(".html");
 
-  // HTML साठी Network-First (ताजे व्हर्जन मिळण्यासाठी)
   if (isHtmlNav) {
     event.respondWith(
       fetch(new Request(event.request, { cache: "no-cache" }))
@@ -94,7 +94,6 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // JS / CSS / Icons साठी Stale-While-Revalidate (० लोडिंग प्रतीक्षा + बॅकग्राउंड अपडेट)
   event.respondWith(
     caches.match(event.request, { ignoreSearch: true }).then((cached) => {
       const networkFetch = fetch(new Request(event.request, { cache: "no-cache" }))
