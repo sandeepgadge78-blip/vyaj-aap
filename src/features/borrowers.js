@@ -1,4 +1,4 @@
-// व्याज Infinity X - 4-Tab Fintech ग्राहक कार्ड, BigInt पेमेंट, V16 बँकिंग कंट्रोल्स, Customer Risk बॅज, 1-Click Rate Sync, Safe Past-Due Ops, Passbook Reversal View व स्मार्ट वायदा Modal (src/features/borrowers.js)
+// व्याज Infinity X - 4-Tab Fintech ग्राहक कार्ड, Smart Diff + Typing Protection, BigInt पेमेंट, V16 बँकिंग कंट्रोल्स, Customer Risk बॅज, 1-Click Rate Sync, Passbook व स्मार्ट वायदा Modal (src/features/borrowers.js)
 
 import { getState, updateFilters, getUnifiedMonthReport } from "../core/store.js";
 import { isFeatureEnabled } from "../core/feature-flags.js";
@@ -23,6 +23,19 @@ import {
 let openCardId = null;
 const activeTabByCard = new Map(); // borrowerId -> ledger | loan | contact | tools
 const busyPayIds = new Set();      // Double-Tap Payment Guard
+
+// Smart Diff व Typing Protection स्टेट (बॅकग्राउंड Sync मुळे टाइपिंग पुसले जाऊ नये म्हणून)
+let lastBorrowersSig = "";
+let lastBorrowersScopeSig = "";
+let pendingDeferredRender = false;
+let deferredFlushTimer = null;
+
+function isUserEditingInList(listEl) {
+  const active = document.activeElement;
+  if (!active || !listEl || !listEl.contains(active)) return false;
+  const tag = String(active.tagName || "").toUpperCase();
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+}
 
 function jobLabelMr(jobType) {
   if (jobType === "govt") return "सरकारी";
@@ -124,9 +137,9 @@ function getPromiseBadgeMeta(p) {
 }
 
 // =========================================================================
-// १. ग्राहक यादी + सर्च + फिल्टर पिल्स रेंडर
+// १. ग्राहक यादी + सर्च + फिल्टर पिल्स रेंडर (Smart Diff + Typing Protection)
 // =========================================================================
-export function renderBorrowersSection(containerEl) {
+export function renderBorrowersSection(containerEl, forceRender = false) {
   if (!containerEl) return;
   const st = getState();
   const report = getUnifiedMonthReport();
@@ -170,6 +183,27 @@ export function renderBorrowersSection(containerEl) {
         updateFilters({ account: curF.account === "closed" ? "active" : "closed", status: "all" });
       }
     });
+
+    // युजरने टाइपिंग पूर्ण करून रकान्याबाहेर टॅप करताच प्रलंबित अपडेट शांतपणे लागू करा (बटण क्लिकला अडथळा न आणता)
+    const createdListEl = containerEl.querySelector("#vyajBorrowersList");
+    createdListEl?.addEventListener("focusout", () => {
+      if (!pendingDeferredRender) return;
+      if (deferredFlushTimer) clearTimeout(deferredFlushTimer);
+      deferredFlushTimer = setTimeout(() => {
+        if (!pendingDeferredRender) return;
+        const liveList = containerEl.querySelector("#vyajBorrowersList");
+        if (liveList && !isUserEditingInList(liveList)) {
+          pendingDeferredRender = false;
+          renderBorrowersSection(containerEl, true);
+        }
+      }, 320);
+    });
+  }
+
+  // जर फिल्टर प्रोग्रॅमद्वारे बदलला (उदा. Jump to Card), तर सर्च इनपुटची किंमत सिंक ठेवा
+  const searchInp = containerEl.querySelector("#vyajSearchInput");
+  if (searchInp && document.activeElement !== searchInp && searchInp.value !== f.search) {
+    searchInp.value = f.search;
   }
 
   // सक्रिय फिल्टर पिल्स हायलाईट करा
@@ -194,12 +228,79 @@ export function renderBorrowersSection(containerEl) {
   const listEl = containerEl.querySelector("#vyajBorrowersList");
   if (!listEl) return;
 
+  const todayIso = getIstTodayIso(0);
+  const v16Enabled = isFeatureEnabled("bankingV16Controls") ? 1 : 0;
+  const openTab = openCardId ? (activeTabByCard.get(openCardId) || "ledger") : "";
+
+  // स्कोप सिग्नेचर (महिना, फिल्टर, उघडे कार्ड, टॅब, प्रायव्हसी मोड)
+  const scopeSig = [
+    report.ym, hide ? 1 : 0, v16Enabled, todayIso,
+    f.search, f.status, f.job, f.account,
+    openCardId || "", openTab
+  ].join("|");
+
+  // संपूर्ण डेटा सिग्नेचर (फक्त प्रत्यक्ष ग्राहक/हिशोब बदलल्यासच DOM अपडेट करा)
+  const rowsSig = filtered.map(({ b, ledger }) => [
+    b.id,
+    b.docVersion || 0,
+    b.updatedAt || "",
+    b.name || "",
+    b.mobile || "",
+    b.guarantor || "",
+    b.jobType || "",
+    b.companyDept || "",
+    b.rate || 0,
+    b.interestDay || 0,
+    b.note || "",
+    b.accountStatus || "",
+    b.v18Compound?.enabled ? 1 : 0,
+    ledger.principal,
+    ledger.monthlyInterest,
+    ledger.paidThisMonth,
+    ledger.remainingThisMonth,
+    ledger.pastDue,
+    ledger.lateFee,
+    ledger.walletBalance,
+    ledger.status,
+    ledger.isLocked ? 1 : 0,
+    ledger.isFixedInterest ? 1 : 0,
+    ledger.fixedInterest || 0,
+    ledger.effectivePrincipal || 0,
+    ledger.interestType,
+    ledger.ratePeriod,
+    (ledger.extraOutList || []).length,
+    (b.promiseList || []).length,
+    b.promiseDate1 || "",
+    b.promiseDate2 || "",
+    b.promiseDate3 || ""
+  ].join("~")).join(";");
+
+  const fullSig = `${scopeSig}##${rowsSig}`;
+
+  // १. Smart Diff: जर ग्राहक डेटा किंवा फिल्टरमध्ये कोणताही बदल नसेल, तर अजिबात री-रेंडर करू नका
+  if (!forceRender && fullSig === lastBorrowersSig && listEl.children.length > 0) {
+    return;
+  }
+
+  // २. Active Typing Guard: युजर कार्डमध्ये रक्कम/टीप टाइप करत असताना बॅकग्राउंड Sync ने मजकूर पुसू नका
+  if (!forceRender && scopeSig === lastBorrowersScopeSig && isUserEditingInList(listEl)) {
+    pendingDeferredRender = true;
+    return;
+  }
+
+  lastBorrowersScopeSig = scopeSig;
+  lastBorrowersSig = fullSig;
+  pendingDeferredRender = false;
+  if (deferredFlushTimer) {
+    clearTimeout(deferredFlushTimer);
+    deferredFlushTimer = null;
+  }
+
   if (!filtered.length) {
     listEl.innerHTML = `<div class="card-box muted" style="text-align:center; padding:22px;">कोणतेही ग्राहक खाते आढळले नाही.</div>`;
     return;
   }
 
-  const todayIso = getIstTodayIso(0);
   listEl.innerHTML = filtered.map(({ b, ledger }, idx) => buildBorrowerCardHtml(b, ledger, idx, report.ym, hide, todayIso)).join("");
   bindListEvents(listEl, filtered, report.ym);
 }
@@ -596,7 +697,7 @@ function bindListEvents(listEl, rows, activeYm) {
     if (tabBtn) {
       ev.stopPropagation();
       activeTabByCard.set(tabBtn.getAttribute("data-id"), tabBtn.getAttribute("data-card-tab"));
-      renderBorrowersSection(listEl.parentElement);
+      renderBorrowersSection(listEl.parentElement, true);
       return;
     }
 
@@ -628,7 +729,7 @@ function bindListEvents(listEl, rows, activeYm) {
         if (act === "quick-focus-pay") {
           openCardId = b.id;
           activeTabByCard.set(b.id, "ledger");
-          renderBorrowersSection(listEl.parentElement);
+          renderBorrowersSection(listEl.parentElement, true);
           setTimeout(() => document.getElementById(`payInp_${b.id}`)?.focus(), 60);
           return;
         }
@@ -839,7 +940,7 @@ function bindListEvents(listEl, rows, activeYm) {
     if (front) {
       const id = front.getAttribute("data-toggle-card");
       openCardId = openCardId === id ? null : id;
-      renderBorrowersSection(listEl.parentElement);
+      renderBorrowersSection(listEl.parentElement, true);
     }
   };
 }
@@ -849,7 +950,7 @@ export function jumpToBorrowerCard(containerEl, borrowerId) {
   openCardId = borrowerId;
   activeTabByCard.set(borrowerId, "ledger");
   updateFilters({ search: "", status: "all", job: "all", account: "active" });
-  renderBorrowersSection(containerEl);
+  renderBorrowersSection(containerEl, true);
   setTimeout(() => {
     const card = containerEl?.querySelector(`[data-card-id="${borrowerId}"]`);
     if (card) card.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -1350,7 +1451,6 @@ export function openAddBorrowerModal() {
 }
 
 export function openEditBorrowerModal(b) {
-  // जुन्या fixedInterest फील्डमधील रक्कमही एडिट फॉर्ममध्ये अचूक दाखवा
   const curFixedInt = b.fixedMonthlyInterest !== undefined && b.fixedMonthlyInterest !== null && b.fixedMonthlyInterest !== ""
     ? b.fixedMonthlyInterest
     : (b.fixedInterest || 0);
