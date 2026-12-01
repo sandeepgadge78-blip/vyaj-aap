@@ -1,7 +1,7 @@
-// व्याज Infinity X - Tools Suite: व्याज अंदाज कॅल्क्युलेटर, BigInt EMI, कॅशबुक व System Guardian Center (Crash & Error Monitor सहित) (src/features/tools-suite.js)
+// व्याज Infinity X - Tools Suite: व्याज अंदाज, EMI कॅल्क्युलेटर, कॅशबुक व Enterprise System Guardian (System Info + Financial Audit + Crash Monitor) (src/features/tools-suite.js)
 
 import { getState } from "../core/store.js";
-import { isFeatureEnabled } from "../core/feature-flags.js";
+import { isFeatureEnabled, getOperatingMode } from "../core/feature-flags.js";
 import {
   toPaise, divRoundHalfUp, calcInterestPaise, formatPaiseInr, formatRupeesInr,
   getIstTodayIso, getIstParts, getIstCurrentYm, daysInMonth, diffDaysStrict,
@@ -9,7 +9,10 @@ import {
 } from "../core/ledger-v16.js";
 import { addCashbookEntry, deleteCashbookEntry } from "../data/cashbook-repo.js";
 import { getPendingTxList, syncPendingQueue } from "../data/offline-queue.js";
+import { CURRENT_SCHEMA_VERSION } from "../data/migration-engine.js";
+import { getLastBackupMeta, getLocalSnapshots } from "../data/backup-vault.js";
 import { runFinancialErrorScan } from "../guardian/error-detector.js";
+import { runFinancialReconciliationAudit, openFinancialAuditModal } from "../guardian/financial-audit.js";
 import { inspectPortfolioAtDate } from "../guardian/time-machine.js";
 import { captureVersionBaseline, compareWithBaseline } from "../guardian/version-compare.js";
 import { runAllFinancialSelfTests } from "../guardian/self-tests.js";
@@ -17,6 +20,7 @@ import {
   getErrorLogs, clearErrorLogs, buildErrorReportText, triggerSafeRecovery
 } from "../guardian/error-monitor.js";
 import { esc, fmtDateShort, openModal, closeModal, openWhatsApp, showToast } from "../ui/dom-utils.js";
+import { svgIcon } from "../ui/icons.js";
 
 // =========================================================================
 // १. स्वतंत्र व्याज अंदाज कॅल्क्युलेटर (Zero DB Writes + Strict Date Check)
@@ -36,22 +40,22 @@ export function openInterestPreviewModal() {
     const html = `
       <div class="modal-head">
         <div>
-          <h3>🧮 स्वतंत्र व्याज अंदाज कॅल्क्युलेटर</h3>
-          <div class="muted" style="font-size:0.7rem;">खात्यात नोंद न करता अचूक BigInt कोटेशन (IST • लीप वर्ष अचूक)</div>
+          <h3>${svgIcon("calculator", 16)} व्याज अंदाज कॅल्क्युलेटर</h3>
+          <div class="muted" style="font-size:0.7rem;">खात्यात नोंद न करता अचूक कोटेशन (लीप वर्ष अचूक)</div>
         </div>
-        <button type="button" class="sm" id="ipCloseBtn">✕ बंद</button>
+        <button type="button" class="sm" id="ipCloseBtn">बंद</button>
       </div>
 
       <div class="tab-row-2">
-        <button type="button" class="seg-btn ${previewMode === "dates" ? "is-active" : ""}" data-ipm="dates">📅 तारखांनुसार (Daily/Yearly)</button>
-        <button type="button" class="seg-btn ${previewMode === "duration" ? "is-active" : ""}" data-ipm="duration">⏱️ महिने / दिवसांनुसार</button>
+        <button type="button" class="seg-btn btn-ic-row ${previewMode === "dates" ? "is-active" : ""}" data-ipm="dates">${svgIcon("calendar", 13)} तारखांनुसार</button>
+        <button type="button" class="seg-btn btn-ic-row ${previewMode === "duration" ? "is-active" : ""}" data-ipm="duration">${svgIcon("activity", 13)} महिने / दिवस</button>
       </div>
 
       <div class="grid-2 stack-sm" style="margin-bottom:9px;">
         <div class="field"><label>मुद्दल रक्कम (₹) *</label><input type="number" id="ipPrin" value="50000" min="1" step="0.01" /></div>
         <div class="field"><label>व्याज दर (%) *</label><input type="number" id="ipRate" value="2" min="0" step="0.01" /></div>
         <div class="field">
-          <label>दर कालावधी (Rate Period)</label>
+          <label>दर कालावधी</label>
           <select id="ipPeriod">
             <option value="monthly" ${previewMode === "duration" ? "selected" : ""}>मासिक (Monthly %)</option>
             <option value="daily">दैनिक (Daily %)</option>
@@ -61,13 +65,13 @@ export function openInterestPreviewModal() {
         <div class="field">
           <label>हिशोब पद्धत</label>
           <select id="ipMethod">
-            <option value="simple">सरळ व्याज (Exact BigInt)</option>
+            <option value="simple">सरळ व्याज</option>
             <option value="compound_monthly">मासिक चक्रवाढ अंदाज</option>
           </select>
         </div>
         ${previewMode === "dates" ? `
           <div class="field"><label>सुरू तारीख (YYYY-MM-DD / DD/MM/YYYY)</label><input type="text" id="ipStart" value="${todayIso}" /></div>
-          <div class="field"><label>शेवट तारीख (उदा. 30 फेब्रु. नाकारले जाईल)</label><input type="text" id="ipEnd" value="${nextMonthIso}" /></div>
+          <div class="field"><label>शेवट तारीख</label><input type="text" id="ipEnd" value="${nextMonthIso}" /></div>
         ` : `
           <div class="field"><label>कालावधी संख्या</label><input type="number" id="ipCount" value="1" min="1" /></div>
           <div class="field"><label>एकक</label><select id="ipUnit"><option value="months">महिने</option><option value="days">दिवस</option></select></div>
@@ -75,8 +79,8 @@ export function openInterestPreviewModal() {
       </div>
 
       <div class="row" style="gap:6px; margin-bottom:9px;">
-        <button type="button" class="primary sm" style="flex:1;" id="ipCalcBtn">⚡ अचूक व्याज काढा</button>
-        <button type="button" class="success sm hidden" id="ipWaBtn">💬 WA कोटेशन</button>
+        <button type="button" class="primary sm btn-ic-row" style="flex:1;" id="ipCalcBtn">${svgIcon("zap", 13)} अचूक व्याज काढा</button>
+        <button type="button" class="success sm hidden" id="ipWaBtn">WA कोटेशन</button>
       </div>
       <div id="ipOutBox"></div>
     `;
@@ -98,7 +102,7 @@ export function openInterestPreviewModal() {
           const method = card.querySelector("#ipMethod")?.value || "simple";
 
           if (pPaise <= 0n || !Number.isFinite(rate) || rate < 0) {
-            out.innerHTML = `<div class="meta-box err" style="border-color:var(--danger);">⚠️ कृपया वैध मुद्दल व व्याज दर टाका.</div>`;
+            out.innerHTML = `<div class="meta-box err" style="border-color:var(--danger);">कृपया वैध मुद्दल व व्याज दर टाका.</div>`;
             waBtn?.classList.add("hidden");
             return;
           }
@@ -107,7 +111,7 @@ export function openInterestPreviewModal() {
           if (previewMode === "dates") {
             const diff = diffDaysStrict(card.querySelector("#ipStart")?.value, card.querySelector("#ipEnd")?.value);
             if (!diff.valid) {
-              out.innerHTML = `<div class="meta-box err" style="border-color:var(--danger);">🚫 ${esc(diff.error)}</div>`;
+              out.innerHTML = `<div class="meta-box err" style="border-color:var(--danger);">${esc(diff.error)}</div>`;
               waBtn?.classList.add("hidden");
               return;
             }
@@ -135,7 +139,7 @@ export function openInterestPreviewModal() {
               note = `मासिक ${rate}% प्रमाणशीर (${days} दिवस)`;
             } else {
               intPaise = calcInterestPaise({ principalPaise: pPaise, rate, ratePeriod: "monthly", months });
-              note = `मासिक ${rate}% × ${months} महिने (Half-Up BigInt)`;
+              note = `मासिक ${rate}% × ${months} महिने`;
             }
           } else if (period === "daily") {
             intPaise = calcInterestPaise({ principalPaise: pPaise, rate, ratePeriod: "daily", days });
@@ -175,13 +179,13 @@ export function openInterestPreviewModal() {
 }
 
 // =========================================================================
-// २. BigInt EMI कॅल्क्युलेटर (Flat व Reducing + हप्ता वेळापत्रक)
+// २. अचूक EMI कॅल्क्युलेटर (Flat व Reducing + हप्ता वेळापत्रक)
 // =========================================================================
 export function openEmiModal() {
   const html = `
     <div class="modal-head">
-      <div><h3>📊 BigInt EMI कॅल्क्युलेटर</h3><div class="muted" style="font-size:0.7rem;">१ पैसा अचूकता • शेवटच्या हप्त्यापर्यंत अचूक वेळापत्रक</div></div>
-      <button type="button" class="sm" id="emiCloseBtn">✕ बंद</button>
+      <div><h3>${svgIcon("calculator", 16)} EMI कॅल्क्युलेटर</h3><div class="muted" style="font-size:0.7rem;">१ पैसा अचूकता • शेवटच्या हप्त्यापर्यंत अचूक वेळापत्रक</div></div>
+      <button type="button" class="sm" id="emiCloseBtn">बंद</button>
     </div>
     <div class="grid-2" style="margin-bottom:9px;">
       <div class="field"><label>मुद्दल (₹)</label><input type="number" id="emiP" value="100000" min="1" /></div>
@@ -189,7 +193,7 @@ export function openEmiModal() {
       <div class="field"><label>महिने</label><input type="number" id="emiM" value="12" min="1" max="360" /></div>
       <div class="field"><label>पद्धत</label><select id="emiT"><option value="reducing">Reducing Balance</option><option value="flat">Flat Interest</option></select></div>
     </div>
-    <button type="button" class="primary sm" style="width:100%; margin-bottom:10px;" id="emiCalcBtn">⚡ EMI मोजा (BigInt)</button>
+    <button type="button" class="primary sm btn-ic-row" style="width:100%; margin-bottom:10px;" id="emiCalcBtn">${svgIcon("zap", 13)} EMI मोजा</button>
     <div id="emiOutBox"></div>
   `;
 
@@ -205,7 +209,7 @@ export function openEmiModal() {
           type: card.querySelector("#emiT").value
         });
         const box = card.querySelector("#emiOutBox");
-        if (!res.valid) { box.innerHTML = `<div class="meta-box err">⚠️ ${esc(res.error)}</div>`; return; }
+        if (!res.valid) { box.innerHTML = `<div class="meta-box err">${esc(res.error)}</div>`; return; }
 
         const rows = res.schedule.slice(0, 36).map((r) => `
           <tr>
@@ -227,7 +231,7 @@ export function openEmiModal() {
             </div>
             ${rows ? `
               <details style="margin-top:8px;">
-                <summary style="cursor:pointer; font-size:0.75rem; color:var(--accent); font-weight:800;">📋 हप्ता वेळापत्रक पहा (पहिले ${Math.min(36, res.schedule.length)} महिने)</summary>
+                <summary style="cursor:pointer; font-size:0.75rem; color:var(--accent); font-weight:800;">हप्ता वेळापत्रक पहा (पहिले ${Math.min(36, res.schedule.length)} महिने)</summary>
                 <div style="max-height:220px; overflow-y:auto;">
                   <table class="data-tbl"><thead><tr><th>म.</th><th>हप्ता</th><th>मुद्दल</th><th>व्याज</th><th>शिल्लक</th></tr></thead><tbody>${rows}</tbody></table>
                 </div>
@@ -266,11 +270,11 @@ export function openCashbookModal() {
           <div class="meta-box row-between" style="margin-bottom:6px; border-left:3px solid ${e.type === "in" ? "var(--accent-2)" : "var(--danger)"};">
             <div>
               <strong>${esc(e.note)}</strong>
-              <div class="muted" style="font-size:0.7rem;">📅 ${esc(fmtDateShort(e.date))} • ${esc(e.mode || "Cash")}</div>
+              <div class="muted" style="font-size:0.7rem;">${esc(fmtDateShort(e.date))} • ${esc(e.mode || "Cash")}</div>
             </div>
             <div class="row" style="gap:6px;">
               <strong class="${e.type === "in" ? "ok" : "err"}">${e.type === "in" ? "+" : "-"}${formatRupeesInr(e.amount)}</strong>
-              <button type="button" class="danger xs" data-cb-del="${esc(e.id)}">🗑️</button>
+              <button type="button" class="danger xs" data-cb-del="${esc(e.id)}" aria-label="डिलीट">${svgIcon("trash", 12)}</button>
             </div>
           </div>
         `).join("")
@@ -278,10 +282,10 @@ export function openCashbookModal() {
 
     openModal("cashbookModal", `
       <div class="modal-head">
-        <h3>📒 रोजचा कॅशबुक (Cashbook)</h3>
+        <h3>${svgIcon("book", 16)} रोजचा कॅशबुक</h3>
         <div class="row" style="gap:5px;">
-          <button type="button" class="success xs" id="cbCsvBtn">📊 CSV</button>
-          <button type="button" class="xs" id="cbCloseBtn">✕</button>
+          <button type="button" class="success xs btn-ic-row" id="cbCsvBtn">${svgIcon("spreadsheet", 12)} CSV</button>
+          <button type="button" class="xs" id="cbCloseBtn">बंद</button>
         </div>
       </div>
 
@@ -299,12 +303,12 @@ export function openCashbookModal() {
       <div class="meta-box" style="margin-bottom:9px;">
         <div class="grid-2" style="gap:6px;">
           <div class="field"><label>तारीख</label><input type="date" id="cbDate" value="${getIstTodayIso()}" /></div>
-          <div class="field"><label>प्रकार</label><select id="cbType"><option value="in">🟢 जमा (In)</option><option value="out">🔴 खर्च (Out)</option></select></div>
+          <div class="field"><label>प्रकार</label><select id="cbType"><option value="in">जमा (In)</option><option value="out">खर्च (Out)</option></select></div>
           <div class="field"><label>रक्कम (₹) *</label><input type="number" id="cbAmt" min="1" placeholder="रक्कम" /></div>
           <div class="field"><label>माध्यम</label><select id="cbMode"><option value="Cash">Cash</option><option value="UPI">UPI</option><option value="Bank">Bank</option></select></div>
         </div>
         <div class="field" style="margin-top:6px;"><label>तपशील / कारण *</label><input type="text" id="cbNote" placeholder="उदा. ऑफिस खर्च / रोख जमा" /></div>
-        <button type="button" class="success sm" style="width:100%; margin-top:7px;" id="cbAddBtn">💾 नोंद सेव्ह करा</button>
+        <button type="button" class="success sm" style="width:100%; margin-top:7px;" id="cbAddBtn">नोंद सेव्ह करा</button>
       </div>
 
       <div style="max-height:36vh; overflow-y:auto;">${listHtml}</div>
@@ -322,10 +326,10 @@ export function openCashbookModal() {
               mode: card.querySelector("#cbMode").value,
               note: card.querySelector("#cbNote").value
             });
-            showToast("✅ कॅशबुक नोंद सेव्ह झाली!", "ok");
+            showToast("कॅशबुक नोंद सेव्ह झाली!", "ok");
             renderInner();
           } catch (err) {
-            showToast("❌ " + err.message, "err");
+            showToast(err.message, "err");
           }
         });
         card.querySelectorAll("[data-cb-del]").forEach((btn) => {
@@ -351,7 +355,7 @@ export function openCashbookModal() {
   renderInner();
 }
 
-// मजकूर सुरक्षित कॉपी करण्यासाठी सहाय्यक (Android WebView व PC दोन्हीवर चालेल)
+// मजकूर सुरक्षित कॉपी करण्यासाठी सहाय्यक
 async function copyTextSafe(text) {
   if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
     try {
@@ -375,12 +379,15 @@ async function copyTextSafe(text) {
 }
 
 // =========================================================================
-// ४. System Guardian Control Center (Error Detector, Time Machine, Version Compare, Self-Tests & Crash Monitor)
+// ४. Enterprise System Guardian & System Information Center
+// (Error Detector, Financial Audit, Time Machine, Version Compare, Tests, Crash Monitor व System Info)
 // =========================================================================
-let guardianTab = "errors"; // errors | timemachine | compare | tests | crashlogs
+let guardianTab = "errors"; // errors | timemachine | compare | tests | crashlogs | sysinfo
 let tmSelectedDate = getIstTodayIso(-30);
 
-export function openSystemGuardianModal(onJumpBorrower) {
+export function openSystemGuardianModal(onJumpBorrower, initialTab = null) {
+  if (initialTab) guardianTab = initialTab;
+
   const renderInner = async () => {
     const st = getState();
     const uid = st.user?.uid;
@@ -389,6 +396,7 @@ export function openSystemGuardianModal(onJumpBorrower) {
 
     if (guardianTab === "errors") {
       const scan = runFinancialErrorScan();
+      const audit = runFinancialReconciliationAudit(st.activeYm);
       const scoreCol = scan.score >= 85 ? "var(--accent-2)" : scan.score >= 60 ? "var(--warn)" : "var(--danger)";
       const listHtml = scan.issues.length
         ? scan.issues.map((it) => {
@@ -397,32 +405,35 @@ export function openSystemGuardianModal(onJumpBorrower) {
               <div class="meta-box" style="margin-bottom:6px; border-left:3px solid ${bCol};">
                 <div class="row-between">
                   <strong style="font-size:0.82rem;">${esc(it.title)}</strong>
-                  ${it.borrowerId ? `<button type="button" class="primary xs" data-gd-jump="${esc(it.borrowerId)}">पहा ▸</button>` : ""}
+                  ${it.borrowerId ? `<button type="button" class="primary xs" data-gd-jump="${esc(it.borrowerId)}">पहा</button>` : ""}
                 </div>
                 <div class="muted" style="font-size:0.71rem; margin-top:2px;">${esc(it.detail)}</div>
               </div>
             `;
           }).join("")
-        : `<div class="meta-box ok" style="text-align:center; padding:18px;">🎉 अप्रतिम! एकही आर्थिक त्रुटी किंवा Ledger Mismatch आढळला नाही.</div>`;
+        : `<div class="meta-box ok" style="text-align:center; padding:16px;">एकही आर्थिक त्रुटी किंवा Ledger Mismatch आढळला नाही.</div>`;
 
       bodyHtml = `
-        <div class="meta-box row-between" style="margin-bottom:9px;">
+        <div class="meta-box row-between" style="margin-bottom:8px;">
           <div>
-            <div class="muted" style="font-size:0.7rem;">System Health Score (${esc(fmtYmMr(scan.ym))})</div>
-            <div style="font-size:1.35rem; font-weight:900; color:${scoreCol};">${scan.score} / 100</div>
+            <div class="muted" style="font-size:0.7rem;">System Integrity Score (${esc(fmtYmMr(scan.ym))})</div>
+            <div style="font-size:1.3rem; font-weight:900; color:${scoreCol};">${scan.score} / 100</div>
           </div>
-          <div style="text-align:right; font-size:0.72rem;">
+          <div style="text-align:right; font-size:0.71rem;">
             <div class="err">Critical: ${scan.criticalCount}</div>
             <div class="warn-text">Warning: ${scan.warningCount}</div>
-            <div class="muted">Info: ${scan.infoCount}</div>
+            <div class="muted">₹0 व्याज खाती: ${audit.zeroInterestAccounts.length}</div>
           </div>
         </div>
-        <div style="max-height:46vh; overflow-y:auto;">${listHtml}</div>
+        <button type="button" class="primary sm btn-ic-row" style="width:100%; margin-bottom:8px;" id="gdOpenAuditBtn">
+          ${svgIcon("shieldCheck", 14)} स्वतंत्र आर्थिक पडताळणी व खाती ताळमेळ (${audit.activeCount} खाती)
+        </button>
+        <div style="max-height:42vh; overflow-y:auto;">${listHtml}</div>
       `;
     } else if (guardianTab === "timemachine") {
       const enabled = isFeatureEnabled("timeMachine");
       if (!enabled) {
-        bodyHtml = `<div class="meta-box" style="text-align:center; padding:18px;">⏳ <strong>Financial Time Machine</strong> वापरण्यासाठी डॅशबोर्डवर वरून <strong>Ultra Mode</strong> निवडा.</div>`;
+        bodyHtml = `<div class="meta-box" style="text-align:center; padding:18px;"><strong>Financial Time Machine</strong> वापरण्यासाठी डॅशबोर्डवर वरून <strong>Enterprise 360</strong> मोड निवडा.</div>`;
       } else {
         const snap = inspectPortfolioAtDate(tmSelectedDate);
         bodyHtml = `
@@ -430,7 +441,7 @@ export function openSystemGuardianModal(onJumpBorrower) {
             <span class="muted">कोणत्या जुन्या तारखेचा हिशोब पाहायचा?</span>
             <input type="date" id="tmDateInp" value="${esc(tmSelectedDate)}" />
           </div>
-          ${!snap.valid ? `<div class="meta-box err">🚫 ${esc(snap.error)}</div>` : `
+          ${!snap.valid ? `<div class="meta-box err">${esc(snap.error)}</div>` : `
             <div class="grid-2" style="margin-bottom:8px;">
               <div class="meta-box"><div class="muted" style="font-size:0.68rem;">त्या दिवशी सक्रिय खाती</div><strong class="purple-text">${snap.activeCount}</strong> (बंद: ${snap.closedCount})</div>
               <div class="meta-box"><div class="muted" style="font-size:0.68rem;">त्या दिवशी एकूण मुद्दल</div><strong class="gold-text">${formatRupeesInr(snap.totalPrincipal)}</strong></div>
@@ -452,11 +463,11 @@ export function openSystemGuardianModal(onJumpBorrower) {
       const cmp = compareWithBaseline();
       bodyHtml = `
         <div class="row" style="margin-bottom:9px;">
-          <button type="button" class="primary sm" style="flex:1;" id="vcCaptureBtn">📌 आत्ताचा Baseline जतन करा</button>
+          <button type="button" class="primary sm" style="flex:1;" id="vcCaptureBtn">आत्ताचा Baseline जतन करा</button>
         </div>
         ${!cmp.hasBaseline ? `<div class="meta-box muted" style="text-align:center; padding:16px;">${esc(cmp.message)}</div>` : `
           <div class="meta-box" style="margin-bottom:8px; border-color:${cmp.allMatched ? "var(--accent-2)" : "var(--warn)"};">
-            <strong>${cmp.allMatched ? "✅ सर्व आकडे १००% जुळले!" : "⚠️ खालील आकड्यांत फरक आढळला:"}</strong>
+            <strong>${cmp.allMatched ? "सर्व आकडे १००% जुळले!" : "खालील आकड्यांत फरक आढळला:"}</strong>
             <div class="muted" style="font-size:0.69rem;">Baseline: ${esc(fmtDateShort(cmp.baselineSavedAt))} (${esc(fmtYmMr(cmp.ym))})</div>
           </div>
           <table class="data-tbl">
@@ -467,7 +478,7 @@ export function openSystemGuardianModal(onJumpBorrower) {
                   <td>${esc(m.labelMr)}</td>
                   <td>${m.isMoney ? formatRupeesInr(m.before) : m.before}</td>
                   <td>${m.isMoney ? formatRupeesInr(m.after) : m.after}</td>
-                  <td class="${m.matched ? "ok" : "err"}">${m.matched ? "✓ 0" : (m.delta > 0 ? "+" : "") + (m.isMoney ? formatRupeesInr(m.delta) : m.delta)}</td>
+                  <td class="${m.matched ? "ok" : "err"}">${m.matched ? "0" : (m.delta > 0 ? "+" : "") + (m.isMoney ? formatRupeesInr(m.delta) : m.delta)}</td>
                 </tr>
               `).join("")}
             </tbody>
@@ -488,27 +499,84 @@ export function openSystemGuardianModal(onJumpBorrower) {
                 <span class="muted" style="font-size:0.66rem;">${esc(l.istTime)}</span>
               </div>
               <div style="font-size:0.74rem; margin-top:3px; word-break:break-word;">${esc(l.message)}</div>
-              ${l.file ? `<div class="muted" style="font-size:0.66rem; margin-top:2px;">📄 ${esc(l.file)}${l.line ? ` : ओळ ${l.line}` : ""}</div>` : ""}
+              ${l.file ? `<div class="muted" style="font-size:0.66rem; margin-top:2px;">${esc(l.file)}${l.line ? ` : ओळ ${l.line}` : ""}</div>` : ""}
             </div>
           `).join("")
-        : `<div class="meta-box ok" style="text-align:center; padding:18px;">✅ छान! आतापर्यंत एकही Runtime Error किंवा Crash नोंदवलेला नाही.</div>`;
+        : `<div class="meta-box ok" style="text-align:center; padding:18px;">आतापर्यंत एकही Runtime Error किंवा Crash नोंदवलेला नाही.</div>`;
 
       bodyHtml = `
         <div class="meta-box" style="margin-bottom:8px;">
           <div class="row-between" style="margin-bottom:7px;">
             <div>
-              <strong>🚨 Runtime Error & Crash Monitor</strong>
-              <div class="muted" style="font-size:0.69rem;">नोंदवलेले एरर्स: <strong>${crashLogs.length}</strong> (लोकल स्टोरेजमध्ये सुरक्षित)</div>
+              <strong>Runtime Error & Crash Monitor</strong>
+              <div class="muted" style="font-size:0.69rem;">नोंदवलेले एरर्स: <strong>${crashLogs.length}</strong></div>
             </div>
             <span class="badge ${crashLogs.length ? "pending" : "paid"}">${crashLogs.length ? `${crashLogs.length} LOGS` : "CLEAN"}</span>
           </div>
           <div class="row" style="gap:5px; flex-wrap:wrap;">
-            <button type="button" class="primary xs" style="flex:1;" id="gdCopyErrBtn">📋 लॉग कॉपी</button>
-            <button type="button" class="danger xs" id="gdClearErrBtn" ${crashLogs.length ? "" : "disabled style='opacity:0.45;'"}>🗑️ साफ करा</button>
-            <button type="button" class="warn xs" style="flex:1;" id="gdSafeRecBtn">🛡️ Safe Recovery</button>
+            <button type="button" class="primary xs" style="flex:1;" id="gdCopyErrBtn">लॉग कॉपी</button>
+            <button type="button" class="danger xs" id="gdClearErrBtn" ${crashLogs.length ? "" : "disabled style='opacity:0.45;'"}>साफ करा</button>
+            <button type="button" class="warn xs" style="flex:1;" id="gdSafeRecBtn">Safe Recovery</button>
           </div>
         </div>
         <div style="max-height:42vh; overflow-y:auto;">${logItemsHtml}</div>
+      `;
+    } else if (guardianTab === "sysinfo") {
+      // सर्व तांत्रिक माहिती (BigInt Engine, Schema, Cache, Storage, Offline Queue) फक्त इथेच
+      const pendingTx = await getPendingTxList(uid);
+      const bkMeta = getLastBackupMeta();
+      const localSnaps = getLocalSnapshots();
+      let cacheList = [];
+      let swState = "असमर्थित";
+      let storageTxt = "माहिती उपलब्ध नाही";
+
+      try {
+        if ("caches" in window) cacheList = await caches.keys();
+      } catch (_) {}
+      try {
+        if ("serviceWorker" in navigator) {
+          const reg = await navigator.serviceWorker.getRegistration();
+          swState = reg?.active ? "सक्रिय (Offline Ready)" : "नोंदणी प्रतीक्षेत";
+        }
+      } catch (_) {}
+      try {
+        if (navigator.storage && typeof navigator.storage.estimate === "function") {
+          const est = await navigator.storage.estimate();
+          const usedMb = ((est.usage || 0) / (1024 * 1024)).toFixed(2);
+          const quotaMb = ((est.quota || 0) / (1024 * 1024)).toFixed(0);
+          storageTxt = `${usedMb} MB वापरलेले (एकूण क्षमता ~${quotaMb} MB)`;
+        }
+      } catch (_) {}
+
+      const modeName = getOperatingMode() === "enterprise360" ? "Enterprise 360" : getOperatingMode().toUpperCase();
+      const activeBorrowers = (st.borrowers || []).filter((b) => b && !b.isDeleted).length;
+
+      bodyHtml = `
+        <div class="meta-box" style="margin-bottom:8px; border-left:3px solid var(--gold);">
+          <div class="row-between" style="margin-bottom:5px;">
+            <strong>Vyaj Infinity X — System Information</strong>
+            <span class="badge gold">${esc(modeName)}</span>
+          </div>
+          <table class="data-tbl">
+            <tbody>
+              <tr><td><strong>आवृत्ती (Version)</strong></td><td>v3.0 Enterprise 360</td></tr>
+              <tr><td><strong>गणित इंजिन</strong></td><td>BigInt Paise Fixed-Point (10^18 • Half-Up • Actual/365)</td></tr>
+              <tr><td><strong>वेळ मानक</strong></td><td>IST (Asia/Kolkata) • Strict Calendar Validator</td></tr>
+              <tr><td><strong>डेटाबेस Schema</strong></td><td>v${CURRENT_SCHEMA_VERSION} (Atomic Transactions + Conflict Guard)</td></tr>
+              <tr><td><strong>सुरक्षा स्तर</strong></td><td>SHA-256 PIN + WebAuthn Biometric + AES-256-GCM Vault</td></tr>
+              <tr><td><strong>UPI QR इंजिन</strong></td><td>ISO-18004 100% Offline Vector SVG (Zero External API)</td></tr>
+              <tr><td><strong>Service Worker</strong></td><td>${esc(swState)} (${cacheList.length} Cache)</td></tr>
+              <tr><td><strong>स्टोरेज वापर</strong></td><td>${esc(storageTxt)}</td></tr>
+              <tr><td><strong>सक्रिय डेटा नोंदी</strong></td><td>${activeBorrowers} खाती • ${(st.udhaari || []).length} उधारी • ${(st.cashbook || []).length} कॅशबुक</td></tr>
+              <tr><td><strong>Offline Queue / Errors</strong></td><td>${pendingTx.length} प्रलंबित • ${crashLogs.length} Crash Logs • ${localSnaps.length} Snapshots</td></tr>
+              <tr><td><strong>शेवटचा बॅकअप</strong></td><td>${bkMeta?.ts ? esc(new Date(bkMeta.ts).toLocaleString("en-IN")) : "अजून घेतलेला नाही"}</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="row" style="gap:6px;">
+          <button type="button" class="primary sm" style="flex:1;" id="gdSysAuditBtn">आर्थिक पडताळणी</button>
+          <button type="button" class="warn sm" style="flex:1;" id="gdSafeRecBtn">Safe Recovery</button>
+        </div>
       `;
     } else {
       const tests = runAllFinancialSelfTests();
@@ -516,18 +584,18 @@ export function openSystemGuardianModal(onJumpBorrower) {
       bodyHtml = `
         <div class="meta-box row-between" style="margin-bottom:8px; border-color:${tests.allPassed ? "var(--accent-2)" : "var(--danger)"};">
           <div>
-            <strong>🧪 BigInt बँकिंग चाचण्या: ${tests.passed} / ${tests.total} पास</strong>
+            <strong>BigInt बँकिंग चाचण्या: ${tests.passed} / ${tests.total} पास</strong>
             <div class="muted" style="font-size:0.7rem;">IST दिनांक: ${esc(tests.istDate)} (${esc(tests.istYm)})</div>
           </div>
           <span class="badge ${tests.allPassed ? "paid" : "pending"}">${tests.allPassed ? "ALL PASS" : "CHECK"}</span>
         </div>
         <div style="max-height:24vh; overflow-y:auto; margin-bottom:9px;">
-          ${tests.results.map((r) => `<div style="font-size:0.74rem; padding:3px 0; border-bottom:1px dashed var(--border);">${r.ok ? "✅" : "❌"} ${esc(r.name)}</div>`).join("")}
+          ${tests.results.map((r) => `<div style="font-size:0.74rem; padding:3px 0; border-bottom:1px dashed var(--border);"><strong class="${r.ok ? "ok" : "err"}">${r.ok ? "PASS" : "FAIL"}</strong> — ${esc(r.name)}</div>`).join("")}
         </div>
         <div class="meta-box">
           <div class="row-between">
-            <strong>📴 Offline Encrypted Queue (${pendingTx.length} प्रलंबित)</strong>
-            <button type="button" class="success xs" id="gdSyncQueueBtn" ${pendingTx.length ? "" : "disabled style='opacity:0.5;'"}>🔄 आत्ता Sync करा</button>
+            <strong>Offline Encrypted Queue (${pendingTx.length} प्रलंबित)</strong>
+            <button type="button" class="success xs" id="gdSyncQueueBtn" ${pendingTx.length ? "" : "disabled style='opacity:0.5;'"}>आत्ता Sync करा</button>
           </div>
           <div class="muted" style="font-size:0.7rem; margin-top:4px;">
             ${pendingTx.length ? pendingTx.map((t) => `• ${esc(t.action)} (${esc(t.txId)})`).join("<br/>") : "कोणताही ऑफलाइन व्यवहार प्रलंबित नाही."}
@@ -538,15 +606,16 @@ export function openSystemGuardianModal(onJumpBorrower) {
 
     openModal("systemGuardianModal", `
       <div class="modal-head">
-        <div><h3>🛡️ System Guardian Control Center</h3><div class="muted" style="font-size:0.7rem;">त्रुटी शोध, Time Machine, तुलना, चाचण्या व Crash Monitor</div></div>
-        <button type="button" class="sm" id="gdCloseBtn">✕ बंद</button>
+        <div><h3>${svgIcon("shield", 16)} System Guardian & Information</h3><div class="muted" style="font-size:0.7rem;">त्रुटी शोध, पडताळणी, Time Machine, चाचण्या व System Info</div></div>
+        <button type="button" class="sm" id="gdCloseBtn">बंद</button>
       </div>
-      <div class="tab-row-2">
-        <button type="button" class="seg-btn ${guardianTab === "errors" ? "is-active" : ""}" data-gdtab="errors">🔍 Error Detector</button>
-        <button type="button" class="seg-btn ${guardianTab === "timemachine" ? "is-active" : ""}" data-gdtab="timemachine">⏳ Time Machine</button>
-        <button type="button" class="seg-btn ${guardianTab === "compare" ? "is-active" : ""}" data-gdtab="compare">⚖️ Version Compare</button>
-        <button type="button" class="seg-btn ${guardianTab === "tests" ? "is-active" : ""}" data-gdtab="tests">🧪 Tests & Queue</button>
-        <button type="button" class="seg-btn ${guardianTab === "crashlogs" ? "is-active" : ""}" data-gdtab="crashlogs" style="grid-column:1 / -1;">🚨 Crash & Error Monitor (${crashLogs.length})</button>
+      <div class="grid-3" style="gap:5px; margin-bottom:9px;">
+        <button type="button" class="seg-btn ${guardianTab === "errors" ? "is-active" : ""}" data-gdtab="errors">त्रुटी व Audit</button>
+        <button type="button" class="seg-btn ${guardianTab === "timemachine" ? "is-active" : ""}" data-gdtab="timemachine">Time Machine</button>
+        <button type="button" class="seg-btn ${guardianTab === "compare" ? "is-active" : ""}" data-gdtab="compare">तुलना</button>
+        <button type="button" class="seg-btn ${guardianTab === "tests" ? "is-active" : ""}" data-gdtab="tests">Tests & Queue</button>
+        <button type="button" class="seg-btn ${guardianTab === "crashlogs" ? "is-active" : ""}" data-gdtab="crashlogs">Crash (${crashLogs.length})</button>
+        <button type="button" class="seg-btn ${guardianTab === "sysinfo" ? "is-active" : ""}" data-gdtab="sysinfo">System Info</button>
       </div>
       <div>${bodyHtml}</div>
     `, {
@@ -554,6 +623,14 @@ export function openSystemGuardianModal(onJumpBorrower) {
         card.querySelector("#gdCloseBtn")?.addEventListener("click", () => closeModal("systemGuardianModal"));
         card.querySelectorAll("[data-gdtab]").forEach((btn) => {
           btn.addEventListener("click", () => { guardianTab = btn.getAttribute("data-gdtab"); renderInner(); });
+        });
+        card.querySelector("#gdOpenAuditBtn")?.addEventListener("click", () => {
+          closeModal("systemGuardianModal");
+          openFinancialAuditModal({ onJumpBorrower });
+        });
+        card.querySelector("#gdSysAuditBtn")?.addEventListener("click", () => {
+          closeModal("systemGuardianModal");
+          openFinancialAuditModal({ onJumpBorrower });
         });
         card.querySelectorAll("[data-gd-jump]").forEach((btn) => {
           btn.addEventListener("click", () => {
@@ -566,23 +643,23 @@ export function openSystemGuardianModal(onJumpBorrower) {
         });
         card.querySelector("#vcCaptureBtn")?.addEventListener("click", () => {
           captureVersionBaseline("मॅन्युअल Snapshot");
-          showToast("📌 Baseline Snapshot सेव्ह झाला!", "ok");
+          showToast("Baseline Snapshot सेव्ह झाला!", "ok");
           renderInner();
         });
         card.querySelector("#gdSyncQueueBtn")?.addEventListener("click", async () => {
           if (!uid) return;
           const res = await syncPendingQueue(uid);
-          showToast(`🔄 Sync पूर्ण: ${res.synced} यशस्वी, ${res.failed} अयशस्वी`, res.failed ? "err" : "ok");
+          showToast(`Sync पूर्ण: ${res.synced} यशस्वी, ${res.failed} अयशस्वी`, res.failed ? "err" : "ok");
           renderInner();
         });
         card.querySelector("#gdCopyErrBtn")?.addEventListener("click", async () => {
           const ok = await copyTextSafe(buildErrorReportText());
-          showToast(ok ? "📋 Error Report कॉपी झाला!" : "❌ कॉपी करता आले नाही.", ok ? "ok" : "err");
+          showToast(ok ? "Error Report कॉपी झाला!" : "कॉपी करता आले नाही.", ok ? "ok" : "err");
         });
         card.querySelector("#gdClearErrBtn")?.addEventListener("click", () => {
           if (!confirm("सर्व नोंदवलेले Error Logs साफ करायचे का?")) return;
           clearErrorLogs();
-          showToast("🗑️ Error Logs साफ झाले.", "ok");
+          showToast("Error Logs साफ झाले.", "ok");
           renderInner();
         });
         card.querySelector("#gdSafeRecBtn")?.addEventListener("click", async () => {
