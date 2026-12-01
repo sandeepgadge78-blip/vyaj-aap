@@ -1,5 +1,5 @@
-// व्याज Infinity X - Modular Service Worker (v2.3 • Silent Auto-Update + Fresh Network-First + Offline First)
-const CACHE_NAME = "vyaj-infinity-cache-v2-3";
+// व्याज Infinity X - Modular Service Worker (v2.4 • Offline UPI QR Cached + Silent Auto-Update + Fresh Network-First)
+const CACHE_NAME = "vyaj-infinity-cache-v2-4";
 const CORE_ASSETS = [
   "./",
   "./index.html",
@@ -25,6 +25,7 @@ const CORE_ASSETS = [
   "./src/guardian/self-tests.js",
   "./src/guardian/error-monitor.js",
   "./src/ui/dom-utils.js",
+  "./src/ui/qr-offline.js",
   "./src/features/dashboard.js",
   "./src/features/borrowers.js",
   "./src/features/udhaari.js",
