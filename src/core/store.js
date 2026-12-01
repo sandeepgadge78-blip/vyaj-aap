@@ -9,8 +9,8 @@ const initialState = {
   udhaari: [],
   cashbook: [],
   auditLogs: [],
-  profile: loadJson("hishob_biz_profile", {}),
-  settings: loadJson("vyaj_aap_settings_v1", { autoLockMs: 300000, defaultRate: 2 }),
+  profile: {},
+  settings: { autoLockMs: 300000, defaultRate: 2 },
   filters: {
     search: "",
     account: "active", // active | closed
@@ -91,7 +91,7 @@ export function getUnifiedMonthReport(forceYm) {
     return reportCacheByYm.get(ym);
   }
 
-  const validBorrowers = state.borrowers.filter((b) => b && !b.isDeleted);
+  const validBorrowers = state.borrowers.filter((b) => b && !b.isDeleted && (!b.startYm || b.startYm <= ym));
   const rows = [];
 
   let totalPrincipalP = 0n, expectedIntP = 0n, collectedIntP = 0n;
@@ -141,16 +141,28 @@ export function getUnifiedMonthReport(forceYm) {
     const gYm = extractYm(u.givenYm || u.givenDate) || ym;
     if (gYm > ym) return;
     const amtP = toPaise(u.amount || 0);
-    const paidP = toPaise(u.paidAmount || 0);
-    const remP = amtP > paidP ? amtP - paidP : 0n;
-    const isFull = remP === 0n || u.status === "paid";
+    const recorded = toPaise(u.paidAmount || 0);
     const retYm = extractYm(u.returnedYm || u.returnedDate);
+    let dated = 0n, asOf = 0n;
+    for (const p of u.payments || []) {
+      const month = extractYm(p.ym || p.date || p.ts);
+      if (!month) continue;
+      const amount = toPaise(p.amount);
+      dated += amount;
+      if (month <= ym) asOf += amount;
+    }
+    const undated = recorded > dated ? recorded - dated : 0n;
+    const uncertain = undated > 0n && !retYm && ym < getIstCurrentYm();
+    if ((retYm && retYm <= ym) || (!retYm && !uncertain)) asOf += undated;
+    const paidP = asOf < recorded ? asOf : recorded;
+    const remP = amtP > paidP ? amtP - paidP : 0n;
+    const isFull = remP === 0n;
     if (isFull && retYm && retYm < ym) return;
 
     udGivenP += amtP;
     udPaidP += paidP;
     udRemP += remP;
-    udRows.push({ ...u, givenYm: gYm, retYm, amtP, paidP, remP, isFull });
+    udRows.push({ ...u, givenYm: gYm, retYm, amtP, paidP, remP, isFull, uncertain });
   });
 
   const collectionPct = expectedIntP > 0n

@@ -1,6 +1,6 @@
 // व्याज Infinity X - १००% स्वतंत्र उधारी Repository (व्याजाच्या हिशोबापेक्षा वेगळे) (src/data/udhaari-repo.js)
 
-import { getUserPaths } from "../core/firebase.js";
+import { db, getUserPaths } from "../core/firebase.js";
 import { setState } from "../core/store.js";
 import { toPaise, paiseToRupees, getIstTodayIso, getIstCurrentYm } from "../core/ledger-v16.js";
 import { createTxId, isDuplicateTx, markTxProcessed, enqueueOfflineTx, registerOfflineHandler } from "./offline-queue.js";
@@ -60,7 +60,7 @@ export async function collectUdhaariReturn(uid, u, payAmount, activeYm, { txId, 
   if (!u?.id) throw new Error("उधारी नोंद सापडली नाही.");
 
   const safeTxId = txId || createTxId("udpay");
-  if (isDuplicateTx(safeTxId)) return { status: "duplicate", txId: safeTxId };
+
 
   if (!navigator.onLine && !_fromOfflineQueue) {
     const res = await enqueueOfflineTx({
@@ -72,25 +72,30 @@ export async function collectUdhaariReturn(uid, u, payAmount, activeYm, { txId, 
     return { status: "queued_offline", txId: res.txId };
   }
 
-  const totP = toPaise(u.amount || 0);
-  const prevPaidP = toPaise(u.paidAmount || 0);
-  const nextPaidP = prevPaidP + payP > totP ? totP : prevPaidP + payP;
-  const isNowFull = nextPaidP >= totP;
-
-  const todayIso = getIstTodayIso();
-  const ym = String(activeYm || getIstCurrentYm()).slice(0, 7);
-  const nowIso = new Date().toISOString();
-  const prevPayments = Array.isArray(u.payments) ? u.payments : [];
-
-  await getUserPaths(uid).udhaariDoc(u.id).update({
-    paidAmount: paiseToRupees(nextPaidP),
-    status: isNowFull ? "paid" : "partial",
-    returnedDate: isNowFull ? todayIso : (u.returnedDate || ""),
-    returnedYm: isNowFull ? ym : (u.returnedYm || ""),
-    payments: [...prevPayments, { id: safeTxId, amount: paiseToRupees(payP), date: todayIso, ym, ts: nowIso }],
-    updatedAt: nowIso
+  const ref = getUserPaths(uid).udhaariDoc(u.id);
+  const ym = activeYm || getIstCurrentYm();
+  const result = await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists || snap.data().isDeleted) throw new Error("उधारी सापडली नाही. नोंद तपासा.");
+    const live = snap.data();
+    const payments = live.payments || [];
+    if (payments.some(p => p.id === safeTxId)) return "duplicate";
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(ym) || ym < (live.givenYm || "")) throw new Error("परतफेडीचा महिना तपासा.");
+    const total = toPaise(live.amount);
+    const next = toPaise(live.paidAmount || 0) + payP;
+    if (next > total) throw new Error("परतफेड सध्याच्या बाकीपेक्षा जास्त आहे.");
+    const full = next === total;
+    const date = getIstTodayIso();
+    const ts = new Date().toISOString();
+    tx.update(ref, {
+      paidAmount: paiseToRupees(next), status: full ? "paid" : "partial",
+      returnedDate: full ? date : "", returnedYm: full ? ym : "",
+      payments: [...payments, { id: safeTxId, amount: paiseToRupees(payP), date, ym, ts, mode: "Cash" }],
+      updatedAt: ts
+    });
+    return "committed";
   });
-
+  if (result === "duplicate") return { status: result, txId: safeTxId };
   markTxProcessed(safeTxId);
   await appendAuditLog(uid, "UDHAARI_RETURNED", `${u.name} परत ₹${paiseToRupees(payP)}`, userEmail);
   return { status: "committed", txId: safeTxId };
@@ -103,11 +108,7 @@ export async function deleteUdhaari(uid, u, userEmail = "") {
 }
 
 registerOfflineHandler("UDHAARI_RETURN", async (payload) => {
-  const uid = window.firebase?.auth?.()?.currentUser?.uid;
-  if (!uid || !payload.udhaariId) return;
-  const snap = await getUserPaths(uid).udhaariDoc(payload.udhaariId).get();
-  if (!snap.exists) return;
-  await collectUdhaariReturn(uid, { id: snap.id, ...snap.data() }, payload.payAmount, payload.activeYm, {
+  return collectUdhaariReturn(payload.uid, { id: payload.udhaariId }, payload.payAmount, payload.activeYm, {
     txId: payload.txId, userEmail: payload.userEmail, _fromOfflineQueue: true
   });
 });

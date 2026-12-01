@@ -1,0 +1,120 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+// Deterministic Firestore double. Writes commit together under a transaction lock.
+const docs = new Map(), listeners = new Map(), cache = new Map();
+let serial = Promise.resolve(), denyPath = "";
+class Ref {
+  constructor(path) { this.path = path; this.id = path.split("/").at(-1); }
+  collection(k) { return new Ref(this.path + "/" + k); }
+  doc(k = crypto.randomUUID()) { return new Ref(this.path + "/" + k); }
+  async add(value) { const ref = this.doc(); await ref.set(value); return ref; }
+  async set(value, options) {
+    if (this.path === denyPath) throw new Error("write interrupted");
+    docs.set(this.path, structuredClone(options?.merge ? { ...docs.get(this.path), ...value } : value));
+    listeners.get(this.path)?.(await this.get());
+  }
+  async get() {
+    const value = structuredClone(docs.get(this.path));
+    if (this.path.split("/").length % 2 === 0)
+      return { id: this.id, exists: value !== undefined, data: () => value, metadata: {} };
+    const children = [...docs.keys()].filter(k => k.startsWith(this.path + "/") && !k.slice(this.path.length + 1).includes("/"));
+    return { docs: await Promise.all(children.map(k => new Ref(k).get())) };
+  }
+  onSnapshot(f) { listeners.set(this.path, f); this.get().then(f); return () => listeners.delete(this.path); }
+}
+const db = {
+  collection: k => new Ref(k),
+  runTransaction(fn) {
+    const run = serial.then(async () => {
+      const writes = [];
+      const t = { get: ref => ref.get(), set: (...args) => writes.push(args),
+        update: (ref, p) => writes.push([ref, p, { merge: true }]) };
+      const result = await fn(t);
+      if (writes.some(([r]) => r.path === denyPath)) throw new Error("write interrupted");
+      for (const [ref, value, opt] of writes) await ref.set(value, opt);
+      return result;
+    });
+    serial = run.catch(() => {});
+    return run;
+  }
+};
+const user = { uid: "A" };
+const firestore = Object.assign(() => db, { Timestamp: class {}, FieldValue: {} });
+globalThis.window = { firebase: { apps: [1], app: () => ({}), auth: () => ({ currentUser: user }), firestore } };
+globalThis.localStorage = { getItem: k => cache.get(k) ?? null, setItem: (k,v) => cache.set(k,v) };
+Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
+const { setState, getUnifiedMonthReport, getState } = await import("../src/core/store.js");
+const { runAllFinancialSelfTests } = await import("../src/guardian/self-tests.js");
+const { collectUdhaariReturn } = await import("../src/data/udhaari-repo.js");
+const { accountDefaults, addCashbookEntry, pullUserMetaAndCashbook } = await import("../src/data/cashbook-repo.js");
+const vault = await import("../src/data/backup-vault.js");
+const { getUserPaths } = await import("../src/core/firebase.js");
+const paths = getUserPaths("A");
+const approve = async () => true;
+const borrower = { id: "b", name: "नमुना", principal: 10000, rate: 2, startYm: "2026-06" };
+
+test("existing financial checks", () => assert.equal(runAllFinancialSelfTests().passed, 17));
+
+test("a future loan and repayment stay out of the previous month", () => {
+  setState({ borrowers: [borrower], udhaari: [{ givenYm: "2026-05", amount: 100, paidAmount: 80, payments: [{ ym:"2026-06",amount:80 }] }] });
+  const r = getUnifiedMonthReport("2026-05");
+  assert.equal(r.summary.totalPrincipal, 0);
+  assert.equal(r.summary.expectedInterest, 0);
+  assert.equal(r.udhaari.totalReturned, 0);
+});
+
+test("two returns add up, retry is idempotent and overpayment fails", async () => {
+  const u = { id: "u", amount: 100, givenYm: "2026-05", payments: [] };
+  const ref = paths.udhaariDoc("u");
+  await ref.set(u);
+  const pay = (n,id) => collectUdhaariReturn("A", u, n, "2026-06", {txId:id});
+  await Promise.all([pay(30,"one"),pay(40,"two")]);
+  assert.equal((await pay(30,"one")).status,"duplicate");
+  await assert.rejects(pay(50,"three"));
+  const live = (await ref.get()).data();
+  assert.equal(live.paidAmount,70);
+  assert.equal(live.payments.length,2);
+  await assert.rejects(collectUdhaariReturn("A",{id:"missing"},1,"2026-06",{_fromOfflineQueue:true}));
+});
+
+test("cashbook concurrency and account switch", async () => {
+  setState({user, ...accountDefaults("A")});
+  await pullUserMetaAndCashbook("A");
+  const entry = { date:"2026-06-01", amount:123, type:"in", note:"test" };
+  await Promise.all([addCashbookEntry("A",entry),addCashbookEntry("A",entry)]);
+  assert.equal((await paths.cashbook.get()).data().entries.length,2);
+  setState({ user:{uid:"B"}, ...accountDefaults("B") });
+  await pullUserMetaAndCashbook("B");
+  assert.deepEqual(getState().cashbook,[]);
+  setState({user,...accountDefaults("A")});
+});
+
+test("storage quota and unavailable network cannot report a verified backup",async()=>{
+  const save=localStorage.setItem;
+  Object.defineProperty(navigator,"onLine",{value:false});
+  localStorage.setItem=()=>{throw new Error("quota")};
+  try { assert.equal((await vault.performLiveBackup("A")).ok,false); }
+  finally { localStorage.setItem=save;Object.defineProperty(navigator,"onLine",{value:true}); }
+});
+
+test("backup retains attachments and versions, requires confirmation, and retries recover",async()=>{
+  const ref=paths.borrowerDoc("b");
+  await ref.set({...borrower, versionHistory:[{rate:1}]});
+  await paths.borrowerDocs("b").doc("scan").set({docName:"scan",dataUrl:"sample"});
+  assert.equal((await vault.performLiveBackup("A")).cloudOk,true);
+  const copy=await vault.loadLatestCloudBackup("A");
+  assert.equal(copy.documents[0].doc.docName,"scan");
+  assert.deepEqual(copy.borrowers[0].versionHistory,[{rate:1}]);
+  const input={borrowers:[{...borrower,name:"changed"},{...borrower,id:"b2"}]};
+  await assert.rejects(vault.restoreFromPayload("A",input));
+  assert.equal((await ref.get()).data().name,borrower.name);
+  denyPath=paths.borrowerDoc("b2").path;
+  await assert.rejects(vault.restoreFromPayload("A",input,"",approve));
+  denyPath="";
+  assert.equal((await vault.loadRecovery("A")).borrowers[0].name,borrower.name);
+  await vault.restoreFromPayload("A",input,"",approve);
+  assert.equal((await ref.get()).data().name,"changed");
+  assert.deepEqual((await ref.get()).data().versionHistory,[{rate:1}]);
+  assert.equal((await paths.borrowerDoc("b2").get()).exists,true);
+});

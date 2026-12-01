@@ -1,6 +1,6 @@
 // व्याज Infinity X - AES-256-GCM Encrypted IndexedDB Offline Queue + Duplicate Payment Guard (src/data/offline-queue.js)
 
-import { updateUi } from "../core/store.js";
+import { getState, updateUi } from "../core/store.js";
 
 const DB_NAME = "vyaj_infinity_offline_v1";
 const DB_VERSION = 1;
@@ -148,12 +148,12 @@ export async function getPendingTxList(uid) {
     });
     const out = [];
     for (const row of rawItems) {
-      if (uid && row.uid !== uid) continue;
+      if (!uid || row.uid !== uid) continue;
       try {
         const payload = await decryptObj(row.uid, row.encrypted);
         out.push({ txId: row.txId, uid: row.uid, action: row.action, createdAt: row.createdAt, retries: row.retries || 0, payload });
       } catch (err) {
-        console.warn("Offline Queue Decrypt Warning:", row.txId, err);
+        out.push({ txId: row.txId, action: row.action, createdAt: row.createdAt, unreadable: true });
       }
     }
     out.sort((a, b) => Number(a.createdAt || 0) - Number(b.createdAt || 0));
@@ -165,13 +165,13 @@ export async function getPendingTxList(uid) {
 
 export async function refreshPendingCount(uid) {
   const list = await getPendingTxList(uid);
-  updateUi({ pendingOfflineCount: list.length });
+  if (getState().user?.uid === uid) updateUi({ pendingOfflineCount: list.length });
   return list.length;
 }
 
 export async function enqueueOfflineTx({ uid, action, payload, txId }) {
   const id = txId || createTxId(action || "tx");
-  if (isDuplicateTx(id)) return { queued: false, duplicate: true, txId: id };
+  if (!uid) throw new Error("लॉगिन आवश्यक आहे.");
 
   const encrypted = await encryptObj(uid, payload);
   const db = await openQueueDb();
@@ -223,24 +223,22 @@ export async function syncPendingQueue(uid) {
 
     updateUi({ syncStatus: "Syncing..." });
     for (const item of items) {
-      if (isDuplicateTx(item.txId)) {
-        await removePendingTx(item.txId, uid);
-        continue;
-      }
+      if (getState().user?.uid !== uid) break;
       const handler = handlers.get(item.action);
-      if (!handler) continue;
-
       try {
-        await handler({ ...item.payload, txId: item.txId, _fromOfflineQueue: true });
+        if (!handler || item.unreadable) throw new Error("ऑफलाइन नोंद वाचता आली नाही.");
+        const result = await handler({ ...item.payload, uid, txId: item.txId, _fromOfflineQueue: true });
+        if (!["committed", "duplicate"].includes(result?.status)) throw new Error("जमा झाल्याची खात्री मिळाली नाही.");
         markTxProcessed(item.txId);
         await removePendingTx(item.txId, uid);
         synced += 1;
       } catch (err) {
+        updateUi({ syncError: err.message });
         console.warn("Offline Sync Failed for:", item.txId, err);
         failed += 1;
       }
     }
-    updateUi({ syncStatus: failed > 0 ? "Sync Partial" : "Synced" });
+    if (getState().user?.uid === uid) updateUi({ syncStatus: failed ? "Sync अपूर्ण" : "Synced", ...(failed ? {} : { syncError: "" }) });
   } finally {
     syncRunning = false;
     await refreshPendingCount(uid);

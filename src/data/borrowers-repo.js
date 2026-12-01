@@ -500,10 +500,6 @@ export async function collectMonthlyPayment(uid, borrower, { ym, amount, mode = 
   });
 
   const safeTxId = txId || createTxId("pay");
-  if (isDuplicateTx(safeTxId)) {
-    return { status: "duplicate", txId: safeTxId };
-  }
-
   const enqueueForLater = async () => {
     const res = await enqueueOfflineTx({
       uid,
@@ -539,7 +535,7 @@ export async function collectMonthlyPayment(uid, borrower, { ym, amount, mode = 
         return { status: "duplicate", txId: safeTxId };
       }
 
-      if (liveBorrower.accountStatus === "closed") {
+      if (liveBorrower.isDeleted || liveBorrower.accountStatus === "closed") {
         throw new Error("हे खाते बंद झाले आहे. पेमेंट सेव्ह करता येणार नाही.");
       }
       if (!_fromOfflineQueue) {
@@ -1078,7 +1074,7 @@ export async function applyAdvanceWalletToMonth(uid, borrower, amount, activeYm,
     if (hasServerDuplicateTx(liveBorrower, safeTxId)) {
       return { status: "duplicate", txId: safeTxId };
     }
-    if (liveBorrower.accountStatus === "closed") {
+    if (liveBorrower.isDeleted || liveBorrower.accountStatus === "closed") {
       throw new Error("हे खाते बंद झाले आहे. वॉलेट लागू करता येणार नाही.");
     }
     assertNoVersionConflict(borrower, liveBorrower);
@@ -1170,11 +1166,9 @@ export async function saveUnifiedPromises(uid, borrowerId, promiseList) {
 
 registerOfflineHandler("COLLECT_PAYMENT", async (payload) => {
   const { borrowerId, ym, amount, mode, sendExtraToWallet, txId, userEmail } = payload;
-  const uid = window.firebase?.auth?.()?.currentUser?.uid;
-  if (!uid || !borrowerId) throw new Error("ऑफलाइन सिंकसाठी युजर किंवा ग्राहक सापडला नाही.");
-  const snap = await getUserPaths(uid).borrowerDoc(borrowerId).get();
-  if (!snap.exists) return;
-  await collectMonthlyPayment(uid, { id: snap.id, ...snap.data() }, {
+  const uid = payload.uid;
+  if (!borrowerId) throw new Error("ग्राहक ID उपलब्ध नाही.");
+  return collectMonthlyPayment(uid, { id: borrowerId }, {
     ym, amount, mode, sendExtraToWallet, txId, userEmail, _fromOfflineQueue: true
   });
 });

@@ -6,7 +6,7 @@ import { subscribeFeatureFlags, isFeatureEnabled } from "./core/feature-flags.js
 import { fmtYmMr, formatRupeesInr, prevYm, getIstCurrentYm } from "./core/ledger-v16.js";
 import { startBorrowersSync, stopBorrowersSync, collectMonthlyPayment } from "./data/borrowers-repo.js";
 import { startUdhaariSync, stopUdhaariSync } from "./data/udhaari-repo.js";
-import { pullUserMetaAndCashbook } from "./data/cashbook-repo.js";
+import { stopCashbookSync, accountDefaults, pullUserMetaAndCashbook } from "./data/cashbook-repo.js";
 import { initOfflineQueueWatcher, refreshPendingCount, syncPendingQueue } from "./data/offline-queue.js";
 import { performLiveBackup, maybeRunDailyAutoBackup } from "./data/backup-vault.js";
 import { runAutoMigrationIfNeeded, resetMigrationSession } from "./data/migration-engine.js";
@@ -83,7 +83,7 @@ function scheduleBackgroundMaintenance() {
 
       const bk = await maybeRunDailyAutoBackup(cur.user.uid, cur.user.email);
       if (bk.ran && bk.ok) {
-        showToast(bk.cloudOk ? "आजचा ऑटो-बॅकअप (Cloud + Local) पूर्ण!" : "आजचा Local ऑटो-बॅकअप सेव्ह!", "ok", 2600);
+        showToast(bk.message, "ok", 2600);
         renderAll(true);
       }
     } catch (err) {
@@ -130,7 +130,7 @@ const appActions = {
     if (!st.user) return;
     showToast("बॅकअप घेत आहे...", "info", 1500);
     const res = await performLiveBackup(st.user.uid, { reason: "manual", userEmail: st.user.email });
-    showToast(res.ok ? (res.cloudOk ? "Cloud + Local बॅकअप पूर्ण!" : "Local Snapshot सेव्ह!") : res.message, res.ok ? "ok" : "err");
+    showToast(res.message, res.ok ? "ok" : "err");
     renderAll(true);
   }
 };
@@ -151,7 +151,7 @@ function updateHeaderStatus() {
     netEl.textContent = st.ui.isOnline ? "● Online" : "● Offline";
     netEl.className = `badge ${st.ui.isOnline ? "paid" : "pending"}`;
   }
-  if (syncEl) syncEl.textContent = st.ui.syncStatus || "Synced";
+  if (syncEl) syncEl.textContent = st.ui.syncError || st.ui.syncStatus || "Synced";
 
   // १-क्लिक Privacy Mode SVG आयकॉन अपडेट करा
   if (privEl) {
@@ -550,11 +550,12 @@ function bootstrap() {
       maintenanceDoneUid = "";
       if (maintenanceTimer) { clearTimeout(maintenanceTimer); maintenanceTimer = null; }
       resetMigrationSession();
+      stopCashbookSync();
       stopBorrowersSync();
       stopUdhaariSync();
       closeAllModals();
-      setState({ user: null, borrowers: [], udhaari: [], auditLogs: [] });
-      updateUi({ syncStatus: "Locked" });
+      setState({ ...accountDefaults(null), user: null });
+      updateUi({ syncStatus: "Locked", pendingOfflineCount: 0, syncError: "" });
       authScreen?.classList.remove("hidden");
       appShell?.classList.add("hidden");
       hideSplashScreen();
@@ -562,6 +563,7 @@ function bootstrap() {
     }
 
     await initOfflinePersistence();
+    if (auth.currentUser?.uid !== user.uid) return;
     if (wasLoggedOut) {
       wasLoggedOut = false;
       markSessionUnlocked();
@@ -569,7 +571,7 @@ function bootstrap() {
       showPinOverlay({ mode: "unlock" });
     }
 
-    setState({ user: { uid: user.uid, email: user.email || "" } });
+    setState({ ...accountDefaults(user.uid), user: { uid: user.uid, email: user.email || "" } });
     updateUi({ syncStatus: navigator.onLine ? "Synced" : "Offline Mode" });
     authScreen?.classList.add("hidden");
     appShell?.classList.remove("hidden");

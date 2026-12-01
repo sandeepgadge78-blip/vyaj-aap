@@ -1,5 +1,5 @@
 // व्याज Infinity X - Fast Stale-While-Revalidate Service Worker (v3.1 • Enterprise 360 + On-Demand OCR + Offline Icons + Financial Audit)
-const CACHE_NAME = "vyaj-infinity-cache-v3-1";
+const CACHE_NAME = "vyaj-infinity-cache-v4-0";
 const CORE_ASSETS = [
   "./",
   "./index.html",
@@ -18,6 +18,7 @@ const CORE_ASSETS = [
   "./src/data/udhaari-repo.js",
   "./src/data/cashbook-repo.js",
   "./src/data/backup-vault.js",
+  "./src/data/account-image.js",
   "./src/data/migration-engine.js",
   "./src/guardian/error-detector.js",
   "./src/guardian/financial-audit.js",
@@ -45,13 +46,7 @@ const CORE_ASSETS = [
 self.addEventListener("install", (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME)
-      .then((cache) =>
-        Promise.allSettled(
-          CORE_ASSETS.map((url) =>
-            cache.add(new Request(url, { cache: "reload" })).catch(() => {})
-          )
-        )
-      )
+      .then((cache) => cache.addAll(CORE_ASSETS.map(url => new Request(url, { cache: "reload" }))))
       .then(() => self.skipWaiting())
   );
 });
@@ -60,7 +55,7 @@ self.addEventListener("install", (event) => {
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.map((k) => (k !== CACHE_NAME ? caches.delete(k) : null))))
+      .then((keys) => Promise.all(keys.map((k) => (k.startsWith("vyaj-infinity-cache-") && k !== CACHE_NAME ? caches.delete(k) : null))))
       .then(() => self.clients.claim())
   );
 });

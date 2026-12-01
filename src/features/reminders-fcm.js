@@ -46,7 +46,7 @@ export async function syncFcmTokenToFirestore(uid) {
   if (typeof window.firebase?.messaging !== "function" || !("serviceWorker" in navigator)) return null;
 
   try {
-    const swReg = await navigator.serviceWorker.register("./firebase-messaging-sw.js");
+    const swReg = await navigator.serviceWorker.register("./firebase-messaging-sw.js", { scope: "./push/" });
     const messaging = window.firebase.messaging();
     const token = await messaging.getToken({ vapidKey: FIREBASE_VAPID_KEY, serviceWorkerRegistration: swReg });
     if (token) {
@@ -76,7 +76,7 @@ export async function enableFcmAndAutoPush(uid) {
   if (perm !== "granted") perm = await Notification.requestPermission();
   if (perm !== "granted") return false;
 
-  await syncFcmTokenToFirestore(uid);
+  if (!await syncFcmTokenToFirestore(uid)) { showToast("Push नोंदणी अयशस्वी. पुन्हा प्रयत्न करा.", "err"); return false; }
   await showNativeNotification(
     "✅ 10 / 4 / 6 Push अलर्ट चालू!",
     "दररोज सकाळी १०, दुपारी ४ आणि संध्याकाळी ६ वाजता व्याज व उधारी वायद्यांचे अलर्ट येतील.",

@@ -46,7 +46,7 @@ export function openUdhaariModal(initialTab = "pending") {
               <div class="row-between">
                 <div style="min-width:0;">
                   <div style="font-weight:800; font-size:0.87rem;">${esc(u.name)} ${u.givenYm < report.ym && !u.isFull ? `<span class="badge partial">मागील महिना</span>` : ""}</div>
-                  <div class="muted" style="font-size:0.71rem; margin-top:2px;">${timeline}</div>
+                  <div class="muted" style="font-size:0.71rem; margin-top:2px;">${timeline}</div>${u.uncertain ? "<small>जुन्या परतफेडीची तारीख उपलब्ध नाही. या महिन्याची शिल्लक अंदाजित आहे.</small>" : ""}
                   ${u.paidP > 0n && !u.isFull ? `<div class="ok" style="font-size:0.71rem;">अर्धवट जमा: ${formatPaiseInr(u.paidP)} / ${formatPaiseInr(u.amtP)}</div>` : ""}
                   ${u.note ? `<div class="muted" style="font-size:0.71rem;">📝 ${esc(u.note)}</div>` : ""}
                 </div>
