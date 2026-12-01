@@ -1,4 +1,4 @@
-// व्याज Infinity X - Reactive Single-Signal Dashboard (Zero Blinking + 3 Operating Modes + Dual-Ring Split + Smart Promises + Date-Wise Day Summary + Analytics/Risk/Global Search Shortcuts) (src/features/dashboard.js)
+// व्याज Infinity X - Reactive Single-Signal Dashboard (Zero Blinking + 3 Operating Modes + Dual-Ring Split + Smart Promises + Date-Wise Day Summary + Clickable Accounts KPI + Visual Month Picker + Analytics/Risk/Search Shortcuts) (src/features/dashboard.js)
 
 import { getState, setState, getUnifiedMonthReport } from "../core/store.js";
 import { getOperatingMode, setOperatingMode, isFeatureEnabled } from "../core/feature-flags.js";
@@ -130,9 +130,9 @@ function collectDaySummary(st, requestedIso) {
         }
       }
 
-      // २. निवडलेल्या तारखेला जमा झालेले व्याज (paymentHistory मधून)
+      // २. निवडलेल्या तारखेला जमा झालेले व्याज (रद्द झालेल्या Reset नोंदी वगळून)
       (Array.isArray(b.paymentHistory) ? b.paymentHistory : []).forEach((p) => {
-        if (!p || toIstDateIso(p.date) !== targetIso) return;
+        if (!p || p.isReversed || p.type === "PAYMENT_REVERSAL" || toIstDateIso(p.date) !== targetIso) return;
         const amtP = toPaise(p.amount || 0);
         if (amtP <= 0n) return;
         const isWalletApply = String(p.mode || "").toLowerCase() === "advance wallet";
@@ -407,7 +407,6 @@ export function openTodaySummaryModal(actions = {}, initialDateIso = "") {
         </div>
       </div>
 
-      <!-- तारीख निवड पट्टी (आधीचा दिवस / कॅलेंडर / पुढचा दिवस / आज) -->
       <div class="meta-box" style="margin-bottom:8px; padding:7px 8px;">
         <div class="row" style="gap:6px; align-items:center;">
           <button type="button" class="xs" id="tsPrevDayBtn" title="आधीचा दिवस">◀</button>
@@ -572,7 +571,7 @@ function collectPromiseBuckets(report) {
 
     if (hitToday) out.today.push({ b, ledger, date: hitToday.iso, field: hitToday.field });
     else if (hitTmr) out.tomorrow.push({ b, ledger, date: hitTmr.iso, field: hitTmr.field });
-    else if (hitFuture.length) return; // पुढचा नवीन वायदा नोंदवलेला आहे, त्यामुळे थकीत दाखवू नका
+    else if (hitFuture.length) return;
     else if (hitPast.length) out.overdue.push({ b, ledger, date: hitPast[0].iso, field: hitPast[0].field });
   });
 
@@ -723,7 +722,6 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
   const pastPendPct = s.expectedInterest > 0 ? Math.min(100, Math.round((s.pastPending / s.expectedInterest) * 100)) : 0;
   const activeUdCount = report.udhaari.rows.filter((u) => !u.isFull).length;
 
-  // वायदा पट्टीची शीर्षक माहिती
   const todayCnt = promises.today.length;
   const tmrCnt = promises.tomorrow.length;
   const ovCnt = promises.overdue.length;
@@ -825,7 +823,7 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
     <!-- ४. महिना Hero Card -->
     <section class="month-hero-card">
       <div class="month-hero-sub">चालू खातेवही महिना (IST)</div>
-      <div class="month-hero-title" id="dashMonthPickerBtn" title="महिना बदलण्यासाठी टॅप करा">
+      <div class="month-hero-title" id="dashMonthPickerBtn" title="महिना बदलण्यासाठी टॅप करा" style="cursor:pointer;">
         <span>${esc(fmtYmMr(report.ym))}</span>
         <span style="font-size:0.8rem; color:var(--accent);">▾</span>
       </div>
@@ -859,13 +857,13 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
       </div>
     </section>
 
-    <!-- ६. मुख्य २ KPI कार्ड्स (एकूण खाती व एकूण मुद्दल) -->
+    <!-- ६. मुख्य २ KPI कार्ड्स (दोन्ही क्लिकेबल: सक्रिय खाती व एकूण मुद्दल) -->
     <section class="grid-2" style="margin-bottom:9px;">
-      <div class="stat-tile" id="dashAccountsTile">
-        <div class="stat-tile-lbl"><span>एकूण सक्रिय खाती</span><span>▾</span></div>
+      <div class="stat-tile" id="dashAccountsTile" style="cursor:pointer;">
+        <div class="stat-tile-lbl"><span>एकूण सक्रिय खाती</span><span class="purple-text">पहा ▸</span></div>
         <div class="stat-tile-val purple-text">${s.activeCount}</div>
       </div>
-      <div class="stat-tile gold" id="dashPrincipalTile">
+      <div class="stat-tile gold" id="dashPrincipalTile" style="cursor:pointer;">
         <div class="stat-tile-lbl"><span>एकूण मुद्दल</span><span class="gold-text">पहा ▸</span></div>
         <div class="stat-tile-val gold-text">${formatRupeesInr(s.totalPrincipal, hide)}</div>
       </div>
@@ -982,7 +980,6 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
       if (!hit || !st.user) return;
       const nextIso = getIstTodayIso(3);
       try {
-        // जुना वायदा इतिहासात 'मुदत संपली' म्हणून सुरक्षित ठेवून +३ दिवसांचा नवीन वायदा जोडा
         const curList = Array.isArray(hit.b.promiseList) ? [...hit.b.promiseList] : [];
         const existingDates = new Set(curList.map((p) => p?.date));
         [hit.b.promiseDate1, hit.b.promiseDate2, hit.b.promiseDate3].forEach((d, idx) => {
@@ -1003,8 +1000,13 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
     });
   });
 
+  // महिना Hero Title वर क्लिक करताच सुंदर १२ महिन्यांचा Visual Month Picker उघडा
   containerEl.querySelector("#dashMonthPickerBtn")?.addEventListener("click", () => {
-    const nextM = prompt("महिना निवडा (YYYY-MM स्वरूपात, उदा. 2026-11):", report.ym);
+    if (typeof actions.onOpenMonthsPicker === "function") {
+      actions.onOpenMonthsPicker();
+      return;
+    }
+    const nextM = prompt("महिना निवडा (YYYY-MM स्वरूपात, उदा. 2026-12):", report.ym);
     if (nextM && /^\d{4}-\d{2}$/.test(nextM.trim())) {
       setState({ activeYm: nextM.trim() });
     }
@@ -1018,6 +1020,7 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
   containerEl.querySelector("#dashQuickBackupBtn")?.addEventListener("click", () => actions.onTriggerBackup?.());
   containerEl.querySelector("#dashSnapshotsBtn")?.addEventListener("click", () => actions.onOpenBackupSnapshots?.());
 
+  containerEl.querySelector("#dashAccountsTile")?.addEventListener("click", () => actions.onOpenDrill?.("accounts"));
   containerEl.querySelector("#dashPrincipalTile")?.addEventListener("click", () => actions.onOpenDrill?.("principal"));
   containerEl.querySelector("#dashExpectedTile")?.addEventListener("click", () => actions.onOpenDrill?.("interest"));
   containerEl.querySelector("#dashCollectedTile")?.addEventListener("click", () => actions.onOpenDrill?.("collected"));
@@ -1029,7 +1032,6 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
   containerEl.querySelector("#dashOpenEmiBtn")?.addEventListener("click", () => actions.onOpenEmi?.());
   containerEl.querySelector("#dashOpenGuardianBtn")?.addEventListener("click", () => actions.onOpenGuardian?.());
 
-  // स्मार्ट Analytics, Customer Risk व ग्लोबल शोध शॉर्टकट इव्हेंट्स
   containerEl.querySelector("#dashOpenAnalyticsBtn")?.addEventListener("click", () => actions.onOpenAnalytics?.("yearly"));
   containerEl.querySelector("#dashOpenRiskBtn")?.addEventListener("click", () => actions.onOpenAnalytics?.("risk"));
   containerEl.querySelector("#dashOpenGlobalSearchBtn")?.addEventListener("click", () => actions.onOpenUniversalSearch?.());
