@@ -1,9 +1,9 @@
-// व्याज Infinity X - मुख्य Application Shell व Controller (Auto-Migration + Daily Auto-Backup + Error Monitor + Analytics Pro + Visual Month Picker + Silent Auto-Update) (src/main.js)
+// व्याज Infinity X - मुख्य Application Shell व Controller (1-Click Privacy + Marathi Voice + Business Health Score + Smart Notifications + Custom Dashboard + Auto-Migration + Daily Auto-Backup) (src/main.js)
 
 import { auth, initOfflinePersistence } from "./core/firebase.js";
 import { getState, setState, updateUi, subscribeStore, getUnifiedMonthReport } from "./core/store.js";
 import { subscribeFeatureFlags, isFeatureEnabled } from "./core/feature-flags.js";
-import { fmtYmMr, formatRupeesInr, getIstTodayIso, prevYm, getIstCurrentYm } from "./core/ledger-v16.js";
+import { fmtYmMr, formatRupeesInr, prevYm, getIstCurrentYm } from "./core/ledger-v16.js";
 import { startBorrowersSync, stopBorrowersSync, collectMonthlyPayment } from "./data/borrowers-repo.js";
 import { startUdhaariSync, stopUdhaariSync } from "./data/udhaari-repo.js";
 import { pullUserMetaAndCashbook } from "./data/cashbook-repo.js";
@@ -19,6 +19,10 @@ import { openMonthActivityModal } from "./features/month-activity.js";
 import { generateMasterMonthlyPdf, exportMonthlyExcelCsv } from "./features/pdf-reports.js";
 import { openInterestPreviewModal, openEmiModal, openCashbookModal, openSystemGuardianModal } from "./features/tools-suite.js";
 import { openAnalyticsProModal, openUniversalSearchModal } from "./features/analytics-pro.js";
+import {
+  openCustomDashboardModal, openBusinessHealthModal,
+  buildSmartNotifications, openSmartNotificationCenterModal, openMarathiVoiceModal
+} from "./features/smart-suite.js";
 import {
   isPinEnabled, isUnlockedInSession, markSessionUnlocked, showPinOverlay,
   initSecurityWatcher, resetAutoLockTimer, secureSignOut,
@@ -76,7 +80,7 @@ function scheduleBackgroundMaintenance() {
 }
 
 // =========================================================================
-// २. सर्व डॅशबोर्ड व मेन्यू अ‍ॅक्शन्सचे एकच केंद्रीय ऑब्जेक्ट
+// २. सर्व डॅशबोर्ड, Smart Suite व मेन्यू अ‍ॅक्शन्सचे एकच केंद्रीय ऑब्जेक्ट
 // =========================================================================
 const analyticsCallbacks = {
   onJumpBorrower: (bId) => jumpToBorrowerCard(document.getElementById("borrowersRoot"), bId),
@@ -87,6 +91,11 @@ const analyticsCallbacks = {
 
 const appActions = {
   onOpenMonthsPicker: () => openMonthsPickerModal(),
+  onOpenHealth: () => openBusinessHealthModal(appActions),
+  onOpenCustomDash: () => openCustomDashboardModal(() => renderAll(true)),
+  onOpenVoice: () => openMarathiVoiceModal(appActions),
+  onOpenPushReminders: () => openRemindersModal(),
+  onOpenRecycle: () => openRecycleAndAuditModal("recycle"),
   onOpenPdf: () => generateMasterMonthlyPdf(),
   onExportExcel: () => exportMonthlyExcelCsv(),
   onOpenMonthActivity: () => openMonthActivityModal(),
@@ -111,7 +120,7 @@ const appActions = {
 };
 
 // =========================================================================
-// ३. हेडर, साइडबार ड्रॉवर व बॉटम नेव्हिगेशन (Months / Quick Pay)
+// ३. हेडर (1-Click Privacy, Voice, Smart Bell), साइडबार ड्रॉवर व बॉटम नेव्हिगेशन
 // =========================================================================
 function updateHeaderStatus() {
   const st = getState();
@@ -119,6 +128,7 @@ function updateHeaderStatus() {
   const brandEl = document.getElementById("brandTitleText");
   const netEl = document.getElementById("netBadge");
   const syncEl = document.getElementById("syncBadge");
+  const privEl = document.getElementById("headerPrivacyBtn");
   const dueBadge = document.getElementById("bellCountPill");
 
   if (brandEl) brandEl.textContent = (st.profile?.bizName || "व्याज हिशोब वही").trim();
@@ -128,16 +138,20 @@ function updateHeaderStatus() {
   }
   if (syncEl) syncEl.textContent = st.ui.syncStatus || "Synced";
 
-  const todayIso = getIstTodayIso();
-  let dueCount = 0;
-  report.rows.forEach(({ b, ledger }) => {
-    if (ledger.isClosed || ledger.totalPayable <= 0) return;
-    const dates = [b.promiseDate1, b.promiseDate2, b.promiseDate3]
-      .concat(Array.isArray(b.promiseList) ? b.promiseList.filter((p) => p && p.status !== "done").map((p) => p.date) : [])
-      .filter(Boolean);
-    if (dates.some((d) => String(d).slice(0, 10) <= todayIso) || ledger.status !== "paid") dueCount += 1;
-  });
-  if (dueBadge) dueBadge.textContent = String(dueCount);
+  // १-क्लिक Privacy Mode आयकॉन अपडेट करा
+  if (privEl) {
+    const hide = Boolean(st.ui.hideAmounts);
+    privEl.textContent = hide ? "🙈" : "👁️";
+    privEl.title = hide ? "रकमा दाखवा (Privacy ON)" : "रकमा लपवा (Privacy Mode)";
+    privEl.classList.toggle("warn", hide);
+  }
+
+  // Smart Notification Center च्या तातडीच्या व सिस्टीम अलर्ट्सची अचूक मोजणी
+  if (dueBadge) {
+    const notif = buildSmartNotifications(st, report);
+    dueBadge.textContent = String(notif.totalBadge);
+    dueBadge.className = `badge ${notif.totalBadge > 0 ? "pending" : "paid"}`;
+  }
 }
 
 function openSideDrawer() {
@@ -163,21 +177,25 @@ function openSideDrawer() {
     <div class="grid-2" style="gap:6px; margin-bottom:10px;">
       <button type="button" class="primary sm" data-dr="new">➕ नवीन ग्राहक</button>
       <button type="button" class="success sm" data-dr="qpay">⚡ फास्ट वसुली</button>
+      <button type="button" class="teal sm" data-dr="voice">🎙️ Voice जमा</button>
       <button type="button" class="purple sm" data-dr="udhaari">🤝 उधारी</button>
-      <button type="button" class="teal sm" data-dr="preview">🧮 व्याज अंदाज</button>
-      <button type="button" class="primary sm" data-dr="analytics">📈 वार्षिक Analytics</button>
+      <button type="button" class="primary sm" data-dr="analytics">📈 Analytics</button>
       <button type="button" class="warn sm" data-dr="usearch">🔍 ग्लोबल शोध</button>
     </div>
 
-    <div class="muted" style="font-size:0.68rem; font-weight:800; margin:8px 2px 5px;">📊 अहवाल व साधने</div>
+    <div class="muted" style="font-size:0.68rem; font-weight:800; margin:8px 2px 5px;">📊 अहवाल व स्मार्ट साधने</div>
     <div style="display:flex; flex-direction:column; gap:5px; margin-bottom:10px;">
+      <button type="button" class="success sm" style="text-align:left;" data-dr="health">💚 Business Health Score (0–100)</button>
+      <button type="button" class="sm" style="text-align:left;" data-dr="notifs">🔔 Smart Notification Center</button>
+      <button type="button" class="sm" style="text-align:left;" data-dr="customdash">🎛️ कस्टम डॅशबोर्ड (कार्ड्स हलवा / लपवा)</button>
       <button type="button" class="sm" style="text-align:left;" data-dr="risk">🎯 Customer Risk Radar (जोखीम तपासणी)</button>
+      <button type="button" class="sm" style="text-align:left;" data-dr="preview">🧮 व्याज अंदाज कॅल्क्युलेटर</button>
       <button type="button" class="sm" style="text-align:left;" data-dr="mact">📋 महिना नोंदी (नवीन / मुद्दल / व्याज)</button>
       <button type="button" class="sm" style="text-align:left;" data-dr="pdf">🖨️ Master A4 Portrait PDF</button>
       <button type="button" class="sm" style="text-align:left;" data-dr="excel">📊 महिन्याची Excel / CSV</button>
       <button type="button" class="sm" style="text-align:left;" data-dr="cashbook">📒 रोजचा कॅशबुक</button>
       <button type="button" class="sm" style="text-align:left;" data-dr="emi">📊 BigInt EMI कॅल्क्युलेटर</button>
-      <button type="button" class="sm" style="text-align:left;" data-dr="reminders">🔔 10/4/6 Push व WhatsApp रिमाइंडर</button>
+      <button type="button" class="sm" style="text-align:left;" data-dr="reminders">⏰ 10/4/6 Push व WhatsApp रिमाइंडर</button>
     </div>
 
     <div class="muted" style="font-size:0.68rem; font-weight:800; margin:8px 2px 5px;">🛡️ सुरक्षा, बॅकअप व Guardian</div>
@@ -197,10 +215,14 @@ function openSideDrawer() {
       closeSideDrawer();
       if (k === "new") openAddBorrowerModal();
       else if (k === "qpay") openQuickCollectModal();
+      else if (k === "voice") appActions.onOpenVoice();
       else if (k === "udhaari") openUdhaariModal("pending");
       else if (k === "preview") openInterestPreviewModal();
       else if (k === "analytics") appActions.onOpenAnalytics("yearly");
       else if (k === "risk") appActions.onOpenAnalytics("risk");
+      else if (k === "health") appActions.onOpenHealth();
+      else if (k === "notifs") openSmartNotificationCenterModal(appActions);
+      else if (k === "customdash") appActions.onOpenCustomDash();
       else if (k === "usearch") appActions.onOpenUniversalSearch();
       else if (k === "mact") openMonthActivityModal();
       else if (k === "pdf") generateMasterMonthlyPdf();
@@ -410,7 +432,26 @@ function bindAuthAndShellEvents() {
 
   document.getElementById("menuOpenBtn")?.addEventListener("click", openSideDrawer);
   document.getElementById("drawerBackdrop")?.addEventListener("click", closeSideDrawer);
-  document.getElementById("headerBellBtn")?.addEventListener("click", openRemindersModal);
+
+  // १-क्लिक Header Privacy Mode टॉगल
+  document.getElementById("headerPrivacyBtn")?.addEventListener("click", () => {
+    const nextHide = !getState().ui.hideAmounts;
+    updateUi({ hideAmounts: nextHide });
+    showToast(nextHide ? "🙈 Privacy Mode चालू — सर्व रकमा लपवल्या!" : "👁️ सर्व रकमा पुन्हा दाखवल्या.", "ok", 1800);
+  });
+
+  // १-क्लिक Marathi Voice Entry
+  document.getElementById("headerVoiceBtn")?.addEventListener("click", () => {
+    closeSideDrawer();
+    openMarathiVoiceModal(appActions);
+  });
+
+  // Smart Notification Center
+  document.getElementById("headerBellBtn")?.addEventListener("click", () => {
+    closeSideDrawer();
+    openSmartNotificationCenterModal(appActions);
+  });
+
   document.getElementById("fabNewBorrower")?.addEventListener("click", openAddBorrowerModal);
 
   document.getElementById("navHomeBtn")?.addEventListener("click", () => {
