@@ -1,4 +1,4 @@
-// व्याज Infinity X - मुख्य Application Shell व Controller (Enterprise 360 + Zero-Load Memoized Header + Lucide Vector Icons + Financial Audit + System Info) (src/main.js)
+// व्याज Infinity X - मुख्य Application Shell व Controller (Enterprise 360 + On-Demand OCR Scanner + Strict 2-Step Confirmation Voice + Zero-Load Header + Financial Audit) (src/main.js)
 
 import { auth, initOfflinePersistence } from "./core/firebase.js";
 import { getState, setState, updateUi, subscribeStore, getUnifiedMonthReport } from "./core/store.js";
@@ -25,6 +25,7 @@ import {
   openCustomDashboardModal, openBusinessHealthModal,
   buildSmartNotifications, openSmartNotificationCenterModal, openMarathiVoiceModal
 } from "./features/smart-suite.js";
+import { openOcrScannerModal } from "./features/ocr-scanner.js";
 import {
   isPinEnabled, isUnlockedInSession, markSessionUnlocked, showPinOverlay,
   initSecurityWatcher, resetAutoLockTimer, secureSignOut,
@@ -92,7 +93,7 @@ function scheduleBackgroundMaintenance() {
 }
 
 // =========================================================================
-// २. सर्व डॅशबोर्ड, Smart Suite व Enterprise 360 अ‍ॅक्शन्सचे केंद्रीय ऑब्जेक्ट
+// २. सर्व डॅशबोर्ड, Smart Suite, OCR व Enterprise 360 अ‍ॅक्शन्सचे केंद्रीय ऑब्जेक्ट
 // =========================================================================
 const analyticsCallbacks = {
   onJumpBorrower: (bId) => jumpToBorrowerCard(document.getElementById("borrowersRoot"), bId),
@@ -106,6 +107,7 @@ const appActions = {
   onOpenHealth: () => openBusinessHealthModal(appActions),
   onOpenCustomDash: () => openCustomDashboardModal(() => renderAll(true)),
   onOpenVoice: () => openMarathiVoiceModal(appActions),
+  onOpenOcr: () => openOcrScannerModal(appActions),
   onOpenAudit: () => openFinancialAuditModal(analyticsCallbacks),
   onOpenSystemInfo: () => openSystemGuardianModal((bId) => jumpToBorrowerCard(document.getElementById("borrowersRoot"), bId), "sysinfo"),
   onOpenPushReminders: () => openRemindersModal(),
@@ -202,8 +204,8 @@ function openSideDrawer() {
       <button type="button" class="primary sm btn-ic-row" data-dr="new">${svgIcon("plus", 14)} नवीन ग्राहक</button>
       <button type="button" class="success sm btn-ic-row" data-dr="qpay">${svgIcon("zap", 14)} फास्ट वसुली</button>
       <button type="button" class="teal sm btn-ic-row" data-dr="voice">${svgIcon("mic", 14)} Voice जमा</button>
+      <button type="button" class="primary sm btn-ic-row" data-dr="ocr">${svgIcon("scan", 14)} OCR स्कॅनर</button>
       <button type="button" class="purple sm btn-ic-row" data-dr="udhaari">${svgIcon("handshake", 14)} उधारी</button>
-      <button type="button" class="primary sm btn-ic-row" data-dr="analytics">${svgIcon("barChart", 14)} Analytics</button>
       <button type="button" class="warn sm btn-ic-row" data-dr="usearch">${svgIcon("search", 14)} ग्लोबल शोध</button>
     </div>
 
@@ -211,6 +213,7 @@ function openSideDrawer() {
     <div style="display:flex; flex-direction:column; gap:5px; margin-bottom:10px;">
       <button type="button" class="success sm btn-ic-left" data-dr="health">${svgIcon("activity", 14)} Business Health Score (0–100)</button>
       <button type="button" class="teal sm btn-ic-left" data-dr="audit">${svgIcon("shieldCheck", 14)} स्वतंत्र आर्थिक पडताळणी (Audit)</button>
+      <button type="button" class="sm btn-ic-left" data-dr="analytics">${svgIcon("barChart", 14)} वार्षिक Analytics व नफा चार्ट</button>
       <button type="button" class="sm btn-ic-left" data-dr="notifs">${svgIcon("bell", 14)} Smart Notification Center</button>
       <button type="button" class="sm btn-ic-left" data-dr="customdash">${svgIcon("sliders", 14)} कस्टम डॅशबोर्ड लेआउट</button>
       <button type="button" class="sm btn-ic-left" data-dr="risk">${svgIcon("target", 14)} Customer Risk Radar (परतफेड इतिहास)</button>
@@ -242,6 +245,7 @@ function openSideDrawer() {
       if (k === "new") openAddBorrowerModal();
       else if (k === "qpay") openQuickCollectModal();
       else if (k === "voice") appActions.onOpenVoice();
+      else if (k === "ocr") appActions.onOpenOcr();
       else if (k === "udhaari") openUdhaariModal("pending");
       else if (k === "preview") openInterestPreviewModal();
       else if (k === "analytics") appActions.onOpenAnalytics("yearly");
@@ -468,7 +472,7 @@ function bindAuthAndShellEvents() {
     showToast(nextHide ? "Privacy Mode चालू — सर्व रकमा लपवल्या!" : "सर्व रकमा पुन्हा दाखवल्या.", "ok", 1800);
   });
 
-  // १-क्लिक Marathi Voice Entry
+  // १-क्लिक Marathi Voice Entry (आतूनच OCR वरही जाता येते)
   document.getElementById("headerVoiceBtn")?.addEventListener("click", () => {
     closeSideDrawer();
     openMarathiVoiceModal(appActions);
