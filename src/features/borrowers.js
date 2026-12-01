@@ -1,4 +1,4 @@
-// व्याज Infinity X - 4-Tab Fintech ग्राहक कार्ड, Smart Diff + Typing Protection, BigInt पेमेंट, V16 बँकिंग कंट्रोल्स, Customer Risk बॅज, 1-Click Rate Sync, Passbook व स्मार्ट वायदा Modal (src/features/borrowers.js)
+// व्याज Infinity X - 4-Tab Fintech ग्राहक कार्ड, Smart Diff + Typing Protection, BigInt पेमेंट, V16 बँकिंग कंट्रोल्स, Customer Risk बॅज, 1-Click Rate Sync, Offline UPI QR, Passbook व स्मार्ट वायदा Modal (src/features/borrowers.js)
 
 import { getState, updateFilters, getUnifiedMonthReport } from "../core/store.js";
 import { isFeatureEnabled } from "../core/feature-flags.js";
@@ -15,6 +15,7 @@ import {
   creditAdvanceWallet, applyAdvanceWalletToMonth, saveUnifiedPromises
 } from "../data/borrowers-repo.js";
 import { computeCustomerRisk } from "./analytics-pro.js";
+import { buildSafeUpiUri, generateQrSvgDataUrl } from "../ui/qr-offline.js";
 import {
   esc, cleanMobile, fmtDateShort, matchesSmartSearch, showToast,
   triggerCall, openWhatsApp, openModal, closeModal, printPureWhiteA4
@@ -184,7 +185,7 @@ export function renderBorrowersSection(containerEl, forceRender = false) {
       }
     });
 
-    // युजरने टाइपिंग पूर्ण करून रकान्याबाहेर टॅप करताच प्रलंबित अपडेट शांतपणे लागू करा (बटण क्लिकला अडथळा न आणता)
+    // युजरने टाइपिंग पूर्ण करून रकान्याबाहेर टॅप करताच प्रलंबित अपडेट शांतपणे लागू करा
     const createdListEl = containerEl.querySelector("#vyajBorrowersList");
     createdListEl?.addEventListener("focusout", () => {
       if (!pendingDeferredRender) return;
@@ -232,14 +233,12 @@ export function renderBorrowersSection(containerEl, forceRender = false) {
   const v16Enabled = isFeatureEnabled("bankingV16Controls") ? 1 : 0;
   const openTab = openCardId ? (activeTabByCard.get(openCardId) || "ledger") : "";
 
-  // स्कोप सिग्नेचर (महिना, फिल्टर, उघडे कार्ड, टॅब, प्रायव्हसी मोड)
   const scopeSig = [
     report.ym, hide ? 1 : 0, v16Enabled, todayIso,
     f.search, f.status, f.job, f.account,
     openCardId || "", openTab
   ].join("|");
 
-  // संपूर्ण डेटा सिग्नेचर (फक्त प्रत्यक्ष ग्राहक/हिशोब बदलल्यासच DOM अपडेट करा)
   const rowsSig = filtered.map(({ b, ledger }) => [
     b.id,
     b.docVersion || 0,
@@ -277,12 +276,10 @@ export function renderBorrowersSection(containerEl, forceRender = false) {
 
   const fullSig = `${scopeSig}##${rowsSig}`;
 
-  // १. Smart Diff: जर ग्राहक डेटा किंवा फिल्टरमध्ये कोणताही बदल नसेल, तर अजिबात री-रेंडर करू नका
   if (!forceRender && fullSig === lastBorrowersSig && listEl.children.length > 0) {
     return;
   }
 
-  // २. Active Typing Guard: युजर कार्डमध्ये रक्कम/टीप टाइप करत असताना बॅकग्राउंड Sync ने मजकूर पुसू नका
   if (!forceRender && scopeSig === lastBorrowersScopeSig && isUserEditingInList(listEl)) {
     pendingDeferredRender = true;
     return;
@@ -315,7 +312,6 @@ function buildBorrowerCardHtml(b, ledger, idx, activeYm, hide, todayIso = getIst
   const cardProm = pickCardPromise(promises);
   const pastMonthsCount = ledger.pastPendingMonths.filter((x) => x.remaining > 0).length;
 
-  // सक्रिय खात्यासाठी थेट Customer Risk बॅज तयार करा
   const risk = ledger.isClosed ? null : computeCustomerRisk(b, ledger, todayIso);
   const riskBadgeCls = risk?.level === "high" ? "pending" : risk?.level === "medium" ? "partial" : "paid";
   const riskShortLabel = risk?.level === "high" ? "जास्त जोखीम" : risk?.level === "medium" ? "मध्यम जोखीम" : "सुरक्षित";
@@ -323,7 +319,6 @@ function buildBorrowerCardHtml(b, ledger, idx, activeYm, hide, todayIso = getIst
     ? `<span class="badge ${riskBadgeCls}" title="${esc(risk.reasons.join(" • "))}">${risk.icon} ${esc(riskShortLabel)}</span>`
     : "";
 
-  // निश्चित व्याज, लॉक किंवा मुद्दल नियम तफावत स्पष्ट बॅज
   const hasPrincipalMismatch = !ledger.isClosed && !ledger.isFixedInterest && ledger.interestType !== "flat" && ledger.effectivePrincipalPaise !== ledger.principalPaise;
   const overrideChipHtml = !ledger.isClosed
     ? (ledger.isFixedInterest
@@ -431,7 +426,6 @@ function buildExpandedTabsHtml(b, ledger, activeYm, tab, promises, hide, risk = 
   const suggestedPay = ledger.remainingThisMonth > 0 ? ledger.remainingThisMonth : ledger.monthlyInterest;
   const compEval = evaluateCompound(b, activeYm, ledger.pastDuePaise);
 
-  // निश्चित व्याज, लॉक किंवा जुन्या मुद्दल नियमामुळे व्याजात फरक असल्यास स्पष्ट सूचना व १-क्लिक दुरुस्ती बॉक्स
   const expectedRateIntP = calcExpectedRateInterestPaise(b, ledger, activeYm);
   const hasPrincipalMismatch = !ledger.isFixedInterest && ledger.interestType !== "flat" && ledger.effectivePrincipalPaise !== ledger.principalPaise;
   const showRateSyncBox = ledger.isFixedInterest || ((ledger.isLocked || hasPrincipalMismatch) && expectedRateIntP !== ledger.monthlyInterestPaise);
@@ -1031,7 +1025,6 @@ function openPromiseModal(b, ledger, initialEditId = null) {
         <button type="button" class="sm" id="pmCloseBtn">✕ बंद</button>
       </div>
 
-      <!-- कॅलेंडर Date Picker + ◀ / ▶ + झटपट तारीख बटणे -->
       <div class="meta-box" style="margin-bottom:9px;">
         <div class="row-between" style="margin-bottom:6px;">
           <strong style="font-size:0.78rem;">${editingId ? "✏️ वायदा तारीख एडिट करा" : "➕ नवीन वायदा जोडा"}</strong>
@@ -1067,7 +1060,6 @@ function openPromiseModal(b, ledger, initialEditId = null) {
         </button>
       </div>
 
-      <!-- सर्व वायद्यांची यादी (पुढील + मुदत संपली इतिहास + पूर्ण) -->
       <div style="font-size:0.75rem; font-weight:800; margin-bottom:6px;">📋 सर्व वायदे व इतिहास (${ordered.length})</div>
       <div style="max-height:34vh; overflow-y:auto;">${listHtml}</div>
     `;
@@ -1384,7 +1376,7 @@ function openManualPastDueModal(b, ledger, activeYm) {
 }
 
 // =========================================================================
-// ५. नवीन ग्राहक / Edit / Passbook / Receipt / Docs / Drill Modals
+// ५. नवीन ग्राहक / Edit / Passbook / Offline UPI QR Receipt / Docs / Drill Modals
 // =========================================================================
 export function openAddBorrowerModal() {
   const st = getState();
@@ -1970,13 +1962,16 @@ function openPassbookModal(b) {
   renderInner();
 }
 
+// १००% ऑफलाइन Vector UPI QR डिजिटल पावती (बाहेरील सर्व्हरशिवाय • प्रिंटमध्येही स्पष्ट QR)
 function openDigitalReceiptModal(b, ledger, activeYm) {
   const { profile } = getState();
   const biz = profile?.bizName || "व्याज हिशोब वही";
-  const upi = profile?.upiId || "";
+  const upi = (profile?.upiId || "").trim();
   const qrAmt = ledger.totalPayable > 0 ? ledger.totalPayable : ledger.monthlyInterest;
-  const upiStr = upi ? `upi://pay?pa=${encodeURIComponent(upi)}&pn=${encodeURIComponent(biz)}&am=${qrAmt}&cu=INR&tn=${encodeURIComponent("Vyaj " + b.name)}` : "";
-  const qrUrl = upiStr ? `https://api.qrserver.com/v1/create-qr-code/?size=190x190&data=${encodeURIComponent(upiStr)}` : "";
+  const upiUri = upi
+    ? buildSafeUpiUri({ upiId: upi, payeeName: biz, amount: qrAmt, note: `Vyaj ${b.name || ""}` })
+    : "";
+  const qrDataUrl = upiUri ? generateQrSvgDataUrl(upiUri) : "";
 
   const paperHtml = `
     <div class="pw-head">
@@ -1993,11 +1988,17 @@ function openDigitalReceiptModal(b, ledger, activeYm) {
         <tr><td><strong>एकूण बाकी</strong></td><td class="pw-num"><strong>₹${ledger.totalPayable.toLocaleString("en-IN")}</strong></td></tr>
       </tbody>
     </table>
+    ${qrDataUrl ? `
+      <div style="text-align:center; margin-top:14px;">
+        <img src="${qrDataUrl}" alt="UPI QR" style="width:155px; height:155px; border:1px solid #cbd5e1; padding:4px; background:#fff;" />
+        <div style="font-size:12px; margin-top:4px;"><strong>UPI Scan & Pay (₹${qrAmt.toLocaleString("en-IN")})</strong> • ${esc(upi)}</div>
+      </div>
+    ` : ""}
   `;
 
   openModal("receiptModal", `
     <div class="modal-head">
-      <h3>🧾 डिजिटल पावती व UPI QR</h3>
+      <h3>🧾 डिजिटल पावती व ऑफलाइन UPI QR</h3>
       <button type="button" class="sm" id="rcCloseBtn">✕ बंद</button>
     </div>
     <div class="meta-box" style="margin-bottom:10px;">
@@ -2006,7 +2007,13 @@ function openDigitalReceiptModal(b, ledger, activeYm) {
       <div class="row-between"><span class="muted">मासिक व्याज</span><strong>₹${ledger.monthlyInterest.toLocaleString("en-IN")}</strong></div>
       <div class="row-between"><span class="muted">जमा व्याज</span><strong class="ok">₹${ledger.collectedInMonth.toLocaleString("en-IN")}</strong></div>
       <div class="row-between"><span class="muted">एकूण बाकी</span><strong class="err">₹${ledger.totalPayable.toLocaleString("en-IN")}</strong></div>
-      ${qrUrl ? `<div style="text-align:center; margin-top:10px;"><img src="${qrUrl}" alt="UPI QR" style="width:170px; height:170px; border-radius:10px; background:#fff; padding:6px;" /><div class="muted" style="margin-top:4px;">UPI: ${esc(upi)}</div></div>` : `<div class="muted" style="text-align:center; margin-top:8px;">QR साठी बिझनेस प्रोफाईलमध्ये UPI ID सेव्ह करा.</div>`}
+      ${qrDataUrl ? `
+        <div style="text-align:center; margin-top:10px;">
+          <img src="${qrDataUrl}" alt="Offline UPI QR" style="width:185px; height:185px; border-radius:10px; background:#fff; padding:4px; image-rendering:pixelated;" />
+          <div class="muted" style="margin-top:5px; font-size:0.74rem;">UPI: <strong>${esc(upi)}</strong> • ₹${qrAmt.toLocaleString("en-IN")}</div>
+          <div class="ok" style="font-size:0.66rem; margin-top:2px;">🛡️ १००% ऑफलाइन सुरक्षित QR (PhonePe / GPay / Paytm)</div>
+        </div>
+      ` : `<div class="muted" style="text-align:center; margin-top:8px;">QR साठी बिझनेस प्रोफाईलमध्ये UPI ID सेव्ह करा.</div>`}
     </div>
     <div class="row" style="gap:6px;">
       <button type="button" class="primary sm" style="flex:1;" id="rcPrintBtn">🖨️ प्रिंट / PDF</button>
@@ -2110,7 +2117,7 @@ function openDocsModal(b) {
   });
 }
 
-// डॅशबोर्ड KPI कार्ड्सवरील क्लिकसाठी तपशील यादी (मुद्दल / व्याज / जमा)
+// डॅशबोर्ड KPI कार्ड्सवरील क्लिकसाठी तपशील यादी (सक्रिय खाती / मुद्दल / व्याज / जमा)
 export function openDrillListModal(drillType, onJumpBorrower) {
   const { ui } = getState();
   const report = getUnifiedMonthReport();
@@ -2119,7 +2126,14 @@ export function openDrillListModal(drillType, onJumpBorrower) {
   let title = "एकूण मुद्दल यादी";
   let list = active.map(({ b, ledger }) => ({ b, val: ledger.principal, sub: `दर: ${b.rate || 0}% • व्याज: ${formatRupeesInr(ledger.monthlyInterest, ui.hideAmounts)}` }));
 
-  if (drillType === "interest") {
+  if (drillType === "accounts") {
+    title = `एकूण सक्रिय खाती (${fmtYmMr(report.ym)})`;
+    list = active.map(({ b, ledger }) => ({
+      b,
+      val: ledger.principal,
+      sub: `व्याज: ${formatRupeesInr(ledger.monthlyInterest, ui.hideAmounts)} • स्थिती: ${ledger.statusLabel}${ledger.totalPayable > 0 ? ` • बाकी: ${formatRupeesInr(ledger.totalPayable, ui.hideAmounts)}` : ""}`
+    }));
+  } else if (drillType === "interest") {
     title = `मासिक व्याज यादी (${fmtYmMr(report.ym)})`;
     list = active.map(({ b, ledger }) => ({ b, val: ledger.monthlyInterest, sub: `मुद्दल: ${formatRupeesInr(ledger.principal, ui.hideAmounts)} • स्थिती: ${ledger.statusLabel}` }));
   } else if (drillType === "collected") {
