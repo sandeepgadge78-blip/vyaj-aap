@@ -1,4 +1,4 @@
-// व्याज Infinity X - सुरक्षित Database Migration Engine (जुना डेटा न बदलता नवीन Schema अपग्रेड) (src/data/migration-engine.js)
+// व्याज Infinity X - सुरक्षित Database Migration Engine (Pre-Migration Local Snapshot + जुना डेटा न बदलता नवीन Schema अपग्रेड) (src/data/migration-engine.js)
 
 import { db, getUserPaths } from "../core/firebase.js";
 import { toPaise, paiseToRupees } from "../core/ledger-v16.js";
@@ -6,9 +6,45 @@ import { assertSafeFirestorePayload } from "../core/financial-validator.js";
 import { appendAuditLog } from "./borrowers-repo.js";
 
 export const CURRENT_SCHEMA_VERSION = 2;
+const PRE_MIGRATION_SNAP_KEY = "vyaj_pre_migration_safety_snap_v1";
 
 const migratedSessionUids = new Set();
 let migrationInProgress = false;
+
+// Migration करण्याआधी जुन्या डेटाचा सुरक्षित Pre-Migration Snapshot लोकल स्टोरेजमध्ये जतन करा
+function savePreMigrationSnapshot(uid, borrowers) {
+  try {
+    const snap = {
+      uid,
+      savedAt: new Date().toISOString(),
+      targetSchema: CURRENT_SCHEMA_VERSION,
+      count: Array.isArray(borrowers) ? borrowers.length : 0,
+      borrowers: (Array.isArray(borrowers) ? borrowers : []).map((b) => ({
+        id: b.id,
+        name: b.name || "",
+        principal: b.principal ?? 0,
+        originalPrincipal: b.originalPrincipal ?? null,
+        v17OpeningPrincipal: b.v17OpeningPrincipal ?? null,
+        rate: b.rate ?? 0,
+        schemaVersion: b.schemaVersion ?? 0,
+        docVersion: b.docVersion ?? 0,
+        accountStatus: b.accountStatus || "active"
+      }))
+    };
+    localStorage.setItem(PRE_MIGRATION_SNAP_KEY, JSON.stringify(snap));
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+export function getPreMigrationSnapshot() {
+  try {
+    return JSON.parse(localStorage.getItem(PRE_MIGRATION_SNAP_KEY) || "null");
+  } catch (_) {
+    return null;
+  }
+}
 
 // खात्याला Migration ची गरज आहे का ते तपासा (Read-Only)
 export function needsBorrowerMigration(b) {
@@ -33,7 +69,6 @@ export function buildBorrowerMigrationPatch(b) {
     patch.docVersion = 1;
   }
 
-  // जुन्या paymentHistory मधून आधीचे txId गोळा करा (Duplicate Guard साठी)
   if (!Array.isArray(b.processedTxIds)) {
     const hist = Array.isArray(b.paymentHistory) ? b.paymentHistory : [];
     const txIds = [];
@@ -44,7 +79,6 @@ export function buildBorrowerMigrationPatch(b) {
     patch.processedTxIds = txIds.slice(-80);
   }
 
-  // सुरुवातीचे खरे मुद्दल सुरक्षित जतन करा (Passbook व Flat व्याज अचूकतेसाठी)
   if (b.v17OpeningPrincipal === undefined || b.v17OpeningPrincipal === null || b.v17OpeningPrincipal === "") {
     const curP = toPaise(b.principal || 0);
     let extraP = 0n;
@@ -61,14 +95,12 @@ export function buildBorrowerMigrationPatch(b) {
       : null;
 
     let safeOpeningP = origP ?? curP;
-    // जुन्या बगमुळे originalPrincipal चुकून वाढले असल्यास खरे सुरुवातीचे मुद्दल काढा
     if (b.accountStatus !== "closed" && extraP > 0n && origP !== null && origP === curP && curP - extraP + redP > 0n) {
       safeOpeningP = curP - extraP + redP;
     }
     patch.v17OpeningPrincipal = Math.max(0, paiseToRupees(safeOpeningP));
   }
 
-  // जुन्या promiseDate1/2/3 मधून unified promiseList तयार करा
   if (!Array.isArray(b.promiseList)) {
     const list = [];
     const seen = new Set();
@@ -82,7 +114,6 @@ export function buildBorrowerMigrationPatch(b) {
     patch.promiseList = list;
   }
 
-  // आवश्यक रिकामे Containers नसल्यास सुरक्षितपणे जोडा
   if (!b.paidMonths || typeof b.paidMonths !== "object" || Array.isArray(b.paidMonths)) patch.paidMonths = {};
   if (!b.partialPayments || typeof b.partialPayments !== "object" || Array.isArray(b.partialPayments)) patch.partialPayments = {};
   if (!Array.isArray(b.paymentHistory)) patch.paymentHistory = [];
@@ -96,7 +127,7 @@ export function buildBorrowerMigrationPatch(b) {
   return patch;
 }
 
-// लॉगिननंतर बॅकग्राउंडमध्ये सुरक्षित Auto-Migration चालवा (एका सेशनमध्ये एकदाच)
+// लॉगिननंतर बॅकग्राउंडमध्ये सुरक्षित Auto-Migration चालवा (आधी Pre-Migration Snapshot जतन करून)
 export async function runAutoMigrationIfNeeded(uid, borrowers, userEmail = "") {
   if (!uid || !navigator.onLine || migrationInProgress || migratedSessionUids.has(uid)) {
     return { ran: false, migratedCount: 0 };
@@ -115,10 +146,13 @@ export async function runAutoMigrationIfNeeded(uid, borrowers, userEmail = "") {
   let migratedCount = 0;
 
   try {
+    // पायरी १: कोणताही बदल करण्यापूर्वी जुन्या डेटाचा Pre-Migration Safety Snapshot सेव्ह करा
+    savePreMigrationSnapshot(uid, borrowers);
+
     const paths = getUserPaths(uid);
     const nowIso = new Date().toISOString();
 
-    // Firestore मर्यादेनुसार २५–२५ खात्यांच्या सुरक्षित बॅचमध्ये अपडेट करा
+    // पायरी २: २५–२५ खात्यांच्या सुरक्षित बॅचमध्ये फक्त नवीन फील्ड्स जोडा
     for (let i = 0; i < targets.length; i += 25) {
       const chunk = targets.slice(i, i + 25);
       const batch = db.batch();
@@ -145,7 +179,7 @@ export async function runAutoMigrationIfNeeded(uid, borrowers, userEmail = "") {
       await appendAuditLog(
         uid,
         "DB_MIGRATED",
-        `${migratedCount} खाती सुरक्षितपणे Schema v${CURRENT_SCHEMA_VERSION} वर अपग्रेड झाली`,
+        `${migratedCount} खाती Pre-Migration Snapshot सह Schema v${CURRENT_SCHEMA_VERSION} वर अपग्रेड झाली`,
         userEmail
       );
     }
