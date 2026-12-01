@@ -1,7 +1,7 @@
 // व्याज Infinity X - Banking-Grade BigInt Financial Engine (src/core/ledger-v16.js)
 // वैशिष्ट्ये: BigInt पैसे गणित, Half-Up Rounding, Monthly/Daily/Yearly Actual/365, Reducing/Flat,
-// IST (Asia/Kolkata) घड्याळ, Strict Date Validator, Smart Historical Locks & Principal Sync, Opt-in Compound, Advance Wallet,
-// BigInt EMI आणि जुन्या app.js डेटाशी (extraPrincipals, principalReductions, customPastDues) १००% सुसंगतता.
+// IST (Asia/Kolkata) घड्याळ, Strict Date Validator, Smart Historical Locks & Fixed-Interest Clean Sync,
+// Opt-in Compound, Advance Wallet, BigInt EMI आणि जुन्या app.js डेटाशी १००% सुसंगतता.
 
 const RATE_SCALE = 10000n;
 const PCT_DENOM = 1000000n;
@@ -147,7 +147,7 @@ export function getIstCurrentYm() {
 }
 
 export function compareYm(a, b) {
-  return String(a || "").localeCompare(String(b || ""));
+  return String(a || "").trim().slice(0, 7).localeCompare(String(b || "").trim().slice(0, 7));
 }
 
 export function nextYm(ym) {
@@ -244,27 +244,41 @@ export function getOpeningPrincipalPaise(b) {
   return toPaise(b.principal || 0);
 }
 
+// निश्चित मासिक व्याजाची रक्कम सुरक्षित काढा (fixedMonthlyInterest: 0 असल्यास जुने fixedInterest दुर्लक्षित करा)
+function getBaseFixedInterestPaise(b) {
+  if (!b) return 0n;
+  if (b.fixedMonthlyInterest !== undefined && b.fixedMonthlyInterest !== null && b.fixedMonthlyInterest !== "") {
+    return toPaise(b.fixedMonthlyInterest);
+  }
+  return toPaise(b.fixedInterest || 0);
+}
+
 export function resolveTermsForMonth(b, ym) {
+  const targetYm = String(ym || "").trim().slice(0, 7);
   const base = {
-    effectiveYm: String(b?.startYm || "").slice(0, 7) || "2000-01",
+    effectiveYm: String(b?.startYm || "").trim().slice(0, 7) || "2000-01",
     principalPaise: toPaise(b?.principal || 0),
     rate: Number(b?.rate || 0),
     ratePeriod: String(b?.ratePeriod || "monthly").toLowerCase(),
     interestType: String(b?.interestType || "reducing").toLowerCase(),
-    fixedInterestPaise: toPaise(b?.fixedMonthlyInterest ?? b?.fixedInterest ?? 0)
+    fixedInterestPaise: getBaseFixedInterestPaise(b)
   };
   const terms = Array.isArray(b?.v16Terms) ? b.v16Terms : [];
-  if (!terms.length || !ym) return base;
+  if (!terms.length || !targetYm) return base;
 
-  const sorted = terms.filter((t) => t && t.effectiveYm).slice().sort((a, c) => compareYm(a.effectiveYm, c.effectiveYm));
+  const sorted = terms
+    .filter((t) => t && t.effectiveYm)
+    .map((t) => ({ ...t, effectiveYm: String(t.effectiveYm).trim().slice(0, 7) }))
+    .sort((a, c) => compareYm(a.effectiveYm, c.effectiveYm));
+
   let matched = null;
   for (const t of sorted) {
-    if (compareYm(t.effectiveYm, ym) <= 0) matched = t;
+    if (compareYm(t.effectiveYm, targetYm) <= 0) matched = t;
     else break;
   }
   if (!matched) return { ...base, principalPaise: getOpeningPrincipalPaise(b) };
   return {
-    effectiveYm: String(matched.effectiveYm),
+    effectiveYm: matched.effectiveYm,
     principalPaise: matched.principal !== undefined ? toPaise(matched.principal) : base.principalPaise,
     rate: matched.rate !== undefined ? Number(matched.rate) : base.rate,
     ratePeriod: String(matched.ratePeriod || base.ratePeriod).toLowerCase(),
@@ -274,12 +288,14 @@ export function resolveTermsForMonth(b, ym) {
 }
 
 export function computeMonthInterestDetails(b, ym) {
-  const targetYm = String(ym || getIstCurrentYm()).slice(0, 7);
+  const targetYm = String(ym || getIstCurrentYm()).trim().slice(0, 7);
   const [yStr, mStr] = targetYm.split("-");
   const mDays = daysInMonth(parseInt(yStr, 10) || getIstParts().year, parseInt(mStr, 10) || getIstParts().month);
   const terms = resolveTermsForMonth(b, targetYm);
   const openingPaise = getOpeningPrincipalPaise(b);
   const locks = b && b.v16InterestLocks && typeof b.v16InterestLocks === "object" ? b.v16InterestLocks : null;
+  const basePrincipalPaise = terms.interestType === "flat" ? openingPaise : terms.principalPaise;
+  const isFixedInterest = terms.fixedInterestPaise > 0n;
 
   if (locks && locks[targetYm] !== undefined && locks[targetYm] !== null) {
     const entry = locks[targetYm];
@@ -288,19 +304,23 @@ export function computeMonthInterestDetails(b, ym) {
       : toPaise(entry);
     return {
       ym: targetYm, daysInMonth: mDays, isLocked: true,
+      isFixedInterest,
+      fixedInterestPaise: terms.fixedInterestPaise,
+      fixedInterestRupees: paiseToRupees(terms.fixedInterestPaise),
       interestPaise: lockedPaise, interestRupees: paiseToRupees(lockedPaise),
-      basePrincipalPaise: terms.interestType === "flat" ? openingPaise : terms.principalPaise,
-      openingPrincipalPaise: openingPaise, terms
+      basePrincipalPaise, openingPrincipalPaise: openingPaise, terms
     };
   }
 
-  const basePrincipalPaise = terms.interestType === "flat" ? openingPaise : terms.principalPaise;
-  const interestPaise = terms.fixedInterestPaise > 0n
+  const interestPaise = isFixedInterest
     ? terms.fixedInterestPaise
     : calcInterestPaise({ principalPaise: basePrincipalPaise, rate: terms.rate, ratePeriod: terms.ratePeriod, days: mDays, months: 1 });
 
   return {
     ym: targetYm, daysInMonth: mDays, isLocked: false,
+    isFixedInterest,
+    fixedInterestPaise: terms.fixedInterestPaise,
+    fixedInterestRupees: paiseToRupees(terms.fixedInterestPaise),
     interestPaise, interestRupees: paiseToRupees(interestPaise),
     basePrincipalPaise, openingPrincipalPaise: openingPaise, terms
   };
@@ -335,7 +355,6 @@ export function getPrincipalEventsInMonth(b, targetYm) {
   const items = [];
   const seen = new Set();
 
-  // १. जुन्या app.js मधील extraPrincipals
   (Array.isArray(b.extraPrincipals) ? b.extraPrincipals : []).forEach((ev, idx) => {
     if (!ev || extractYm(ev.date || ev.ym) !== targetYm) return;
     const amtP = toPaise(ev.amount || 0);
@@ -353,7 +372,6 @@ export function getPrincipalEventsInMonth(b, targetYm) {
     }
   });
 
-  // २. जुन्या app.js मधील principalReductions
   (Array.isArray(b.principalReductions) ? b.principalReductions : []).forEach((ev, idx) => {
     if (!ev || extractYm(ev.date || ev.ym) !== targetYm) return;
     const amtP = toPaise(ev.amount || 0);
@@ -365,7 +383,6 @@ export function getPrincipalEventsInMonth(b, targetYm) {
     items.push({ kind: "reduce", amountPaise: amtP, amount: paiseToRupees(amtP), date: ev.date || targetYm, note: ev.note || "मुद्दल परत" });
   });
 
-  // ३. नवीन V16 principalHistory (डुप्लिकेट टाळून)
   (Array.isArray(b.principalHistory) ? b.principalHistory : []).forEach((ev, idx) => {
     if (!ev || extractYm(ev.ym || ev.date || ev.ts) !== targetYm) return;
     const tStr = String(ev.type || "").toLowerCase();
@@ -401,7 +418,7 @@ export function getPrincipalEventsInMonth(b, targetYm) {
 // ५. एकच केंद्रीय ग्राहक महिना हिशोब (Single Source of Truth — BigInt)
 // =========================================================================
 export function computeBorrowerLedger(borrower, targetYm) {
-  const ym = String(targetYm || getIstCurrentYm()).slice(0, 7);
+  const ym = String(targetYm || getIstCurrentYm()).trim().slice(0, 7);
   const openingPaise = getOpeningPrincipalPaise(borrower);
   const walletPaise = getAdvanceWalletBalancePaise(borrower);
 
@@ -409,6 +426,8 @@ export function computeBorrowerLedger(borrower, targetYm) {
     return {
       ym, isClosed: true, status: "closed", statusLabel: "बंद",
       principalPaise: 0n, principal: 0, openingPrincipalPaise: openingPaise,
+      effectivePrincipalPaise: 0n, effectivePrincipal: 0, effectiveRate: Number(borrower?.rate || 0),
+      isFixedInterest: false, fixedInterestPaise: 0n, fixedInterest: 0,
       monthlyInterestPaise: 0n, monthlyInterest: 0,
       paidThisMonthPaise: 0n, paidThisMonth: 0,
       collectedInMonthPaise: 0n, collectedInMonth: 0,
@@ -437,7 +456,7 @@ export function computeBorrowerLedger(borrower, targetYm) {
   const principalPaise = toPaise(borrower.principal || 0);
   const monthlyIntPaise = curDet.interestPaise;
 
-  // १. targetYm पर्यंतची सर्व customCashPaid रक्कम (जुने मॅन्युअल बाकी कपात पूल)
+  // १. targetYm पर्यंतची सर्व customCashPaid रक्कम
   let remainingCashPool = 0n;
   Object.entries(customCashPaid).forEach(([k, v]) => {
     if (compareYm(k, ym) <= 0) remainingCashPool += toPaise(v || 0);
@@ -458,7 +477,7 @@ export function computeBorrowerLedger(borrower, targetYm) {
       }
     });
 
-  // ३. startYm पासून targetYm आधीपर्यंतच्या नियमित महिन्यांची बाकी (ऐतिहासिक लॉक्ससह)
+  // ३. startYm पासून targetYm आधीपर्यंतच्या नियमित महिन्यांची बाकी
   const combinedMap = new Map();
   let cursor = borrower.startYm || ym;
   let guard = 0;
@@ -495,7 +514,6 @@ export function computeBorrowerLedger(borrower, targetYm) {
   const pastPendingMonths = Array.from(combinedMap.values()).sort((a, b) => compareYm(a.ym, b.ym));
   const pastDuePaise = pastPendingMonths.reduce((s, x) => s + x.remainingPaise, 0n);
 
-  // मागील बाकीचे शेवटचे ३ महिने + त्याआधीची बाकी विभागणी
   let pastBreakdownText = "-";
   if (pastDuePaise > 0n) {
     const last3 = pastPendingMonths.slice(-3);
@@ -505,7 +523,7 @@ export function computeBorrowerLedger(borrower, targetYm) {
     pastBreakdownText = parts.join(" | ");
   }
 
-  // ४. चालू महिन्याची जमा रक्कम (वॉलेट यात आपोआप मिसळणार नाही)
+  // ४. चालू महिन्याची जमा रक्कम
   const paidThisMonthPaise = paidMonths[ym]
     ? monthlyIntPaise
     : (toPaise(partialPayments[ym] || 0) > monthlyIntPaise ? monthlyIntPaise : toPaise(partialPayments[ym] || 0));
@@ -531,6 +549,12 @@ export function computeBorrowerLedger(borrower, targetYm) {
     ym, isClosed: false, status, statusLabel,
     principalPaise, principal: paiseToRupees(principalPaise),
     openingPrincipalPaise: openingPaise,
+    effectivePrincipalPaise: curDet.basePrincipalPaise,
+    effectivePrincipal: paiseToRupees(curDet.basePrincipalPaise),
+    effectiveRate: curDet.terms.rate,
+    isFixedInterest: curDet.isFixedInterest,
+    fixedInterestPaise: curDet.fixedInterestPaise,
+    fixedInterest: curDet.fixedInterestRupees,
     monthlyInterestPaise: monthlyIntPaise, monthlyInterest: paiseToRupees(monthlyIntPaise),
     paidThisMonthPaise, paidThisMonth: paiseToRupees(paidThisMonthPaise),
     collectedInMonthPaise, collectedInMonth: paiseToRupees(collectedInMonthPaise),
@@ -552,15 +576,17 @@ export function computeBorrowerLedger(borrower, targetYm) {
 // ६. Historical Term Update, Principal/Edit Lock Sync, Opt-in Compound, Advance Wallet व BigInt EMI
 // =========================================================================
 export function buildHistoricalTermUpdate(b, newTerms, currentYm) {
-  const curYm = String(currentYm || getIstCurrentYm()).slice(0, 7);
-  const effectiveYm = String(newTerms.effectiveYm || nextYm(curYm)).slice(0, 7);
+  const curYm = String(currentYm || getIstCurrentYm()).trim().slice(0, 7);
+  const effectiveYm = String(newTerms.effectiveYm || nextYm(curYm)).trim().slice(0, 7);
   const openingPaise = getOpeningPrincipalPaise(b);
   const curDet = computeMonthInterestDetails(b, curYm);
+  const baseFixedRupees = paiseToRupees(getBaseFixedInterestPaise(b));
 
   // नवीन नियम effectiveYm पासून लागू होणार असल्याने, effectiveYm व त्यानंतरचे जुने व्याज लॉक काढून टाका
   const nextLocks = {};
   Object.entries(b.v16InterestLocks || {}).forEach(([k, v]) => {
-    if (compareYm(k, effectiveYm) < 0) nextLocks[k] = v;
+    const cleanK = String(k || "").trim().slice(0, 7);
+    if (cleanK && compareYm(cleanK, effectiveYm) < 0) nextLocks[cleanK] = v;
   });
 
   // नवीन नियम पुढच्या महिन्यापासून (effectiveYm > curYm) असल्यासच चालू महिना (curYm) सुरक्षित लॉक करा
@@ -572,26 +598,31 @@ export function buildHistoricalTermUpdate(b, newTerms, currentYm) {
     };
   }
 
-  const existingTerms = Array.isArray(b.v16Terms) ? b.v16Terms.slice() : [];
+  const existingTerms = Array.isArray(b.v16Terms)
+    ? b.v16Terms
+        .filter((t) => t && t.effectiveYm)
+        .map((t) => ({ ...t, effectiveYm: String(t.effectiveYm).trim().slice(0, 7) }))
+    : [];
+
   if (!existingTerms.length) {
     existingTerms.push({
-      effectiveYm: String(b.startYm || curYm).slice(0, 7),
+      effectiveYm: String(b.startYm || curYm).trim().slice(0, 7),
       principal: Number(b.principal || 0),
       rate: Number(b.rate || 0),
       ratePeriod: String(b.ratePeriod || "monthly").toLowerCase(),
       interestType: String(b.interestType || "reducing").toLowerCase(),
-      fixedInterest: Number(b.fixedMonthlyInterest ?? b.fixedInterest ?? 0)
+      fixedInterest: baseFixedRupees
     });
   }
 
-  const nextTerms = existingTerms.filter((t) => String(t.effectiveYm) !== effectiveYm);
+  const nextTerms = existingTerms.filter((t) => t.effectiveYm !== effectiveYm);
   nextTerms.push({
     effectiveYm,
     principal: newTerms.principal !== undefined ? Number(newTerms.principal) : Number(b.principal || 0),
     rate: newTerms.rate !== undefined ? Number(newTerms.rate) : Number(b.rate || 0),
     ratePeriod: String(newTerms.ratePeriod || b.ratePeriod || "monthly").toLowerCase(),
     interestType: String(newTerms.interestType || b.interestType || "reducing").toLowerCase(),
-    fixedInterest: newTerms.fixedInterest !== undefined ? Number(newTerms.fixedInterest) : Number(b.fixedMonthlyInterest || 0),
+    fixedInterest: newTerms.fixedInterest !== undefined ? Math.max(0, Number(newTerms.fixedInterest)) : baseFixedRupees,
     updatedAt: new Date().toISOString()
   });
   nextTerms.sort((a, c) => compareYm(a.effectiveYm, c.effectiveYm));
@@ -605,7 +636,7 @@ export function buildHistoricalTermUpdate(b, newTerms, currentYm) {
   };
 }
 
-// अतिरिक्त मुद्दल, मुद्दल कपात किंवा प्रोफाईल एडिट केल्यावर चालू व पुढील महिन्यांचे जुने लॉक/नियम सुरक्षित अद्ययावत करा (मागील महिने न बदलता)
+// अतिरिक्त मुद्दल, मुद्दल कपात, प्रोफाईल एडिट किंवा १-क्लिक Sync नंतर चालू व पुढील महिन्यांचे जुने लॉक/नियम अद्ययावत करा (मागील महिने न बदलता)
 export function syncTermsAfterPrincipalOrEdit(b, {
   effectiveYm,
   nextPrincipal,
@@ -621,7 +652,7 @@ export function syncTermsAfterPrincipalOrEdit(b, {
   );
   if (!hasTerms && !hasLocks) return {};
 
-  const effYm = String(effectiveYm || getIstCurrentYm()).slice(0, 7);
+  const effYm = String(effectiveYm || getIstCurrentYm()).trim().slice(0, 7);
   const out = {};
 
   // १. चालू (effYm) व पुढील महिन्यांचे जुने व्याज लॉक काढा — मागील महिन्यांचा लॉक तसाच सुरक्षित ठेवा
@@ -629,21 +660,22 @@ export function syncTermsAfterPrincipalOrEdit(b, {
     const nextLocks = {};
     let lockChanged = false;
     Object.entries(b.v16InterestLocks).forEach(([k, v]) => {
-      if (compareYm(k, effYm) < 0) nextLocks[k] = v;
+      const cleanK = String(k || "").trim().slice(0, 7);
+      if (cleanK && compareYm(cleanK, effYm) < 0) nextLocks[cleanK] = v;
       else lockChanged = true;
     });
     if (lockChanged) out.v16InterestLocks = nextLocks;
   }
 
-  // २. v16Terms मधील चालू (effYm) व पुढील महिन्यांचे मुद्दल/दर अपडेट करा — मागील महिने सुरक्षित राहतील
+  // २. v16Terms मधील चालू (effYm) व पुढील महिन्यांचे मुद्दल/दर/निश्चित व्याज अपडेट करा — मागील महिने सुरक्षित राहतील
   if (hasTerms) {
     const sorted = b.v16Terms
       .filter((t) => t && t.effectiveYm)
-      .map((t) => ({ ...t }))
+      .map((t) => ({ ...t, effectiveYm: String(t.effectiveYm).trim().slice(0, 7) }))
       .sort((a, c) => compareYm(a.effectiveYm, c.effectiveYm));
 
     const pastTerms = sorted.filter((t) => compareYm(t.effectiveYm, effYm) < 0);
-    const exactEntry = sorted.find((t) => String(t.effectiveYm) === effYm);
+    const exactEntry = sorted.find((t) => t.effectiveYm === effYm);
     const futureTerms = sorted.filter((t) => compareYm(t.effectiveYm, effYm) > 0);
 
     const resolvedBefore = resolveTermsForMonth(b, effYm);
@@ -658,7 +690,7 @@ export function syncTermsAfterPrincipalOrEdit(b, {
 
     if (nextPrincipal !== undefined) curEntry.principal = Number(nextPrincipal);
     if (nextRate !== undefined) curEntry.rate = Number(nextRate);
-    if (nextFixedInterest !== undefined) curEntry.fixedInterest = Number(nextFixedInterest);
+    if (nextFixedInterest !== undefined) curEntry.fixedInterest = Math.max(0, Number(nextFixedInterest));
     if (nextInterestType !== undefined) curEntry.interestType = String(nextInterestType).toLowerCase();
     if (nextRatePeriod !== undefined) curEntry.ratePeriod = String(nextRatePeriod).toLowerCase();
     curEntry.updatedAt = new Date().toISOString();
@@ -669,11 +701,11 @@ export function syncTermsAfterPrincipalOrEdit(b, {
         const curFtP = toPaise(copy.principal ?? nextPrincipal ?? b.principal ?? 0);
         const nextFtP = curFtP + toPaise(principalDelta);
         copy.principal = paiseToRupees(nextFtP > 0n ? nextFtP : 0n);
-      } else if (nextPrincipal !== undefined && !exactEntry) {
+      } else if (nextPrincipal !== undefined) {
         copy.principal = Number(nextPrincipal);
       }
       if (nextRate !== undefined) copy.rate = Number(nextRate);
-      if (nextFixedInterest !== undefined) copy.fixedInterest = Number(nextFixedInterest);
+      if (nextFixedInterest !== undefined) copy.fixedInterest = Math.max(0, Number(nextFixedInterest));
       if (nextInterestType !== undefined) copy.interestType = String(nextInterestType).toLowerCase();
       if (nextRatePeriod !== undefined) copy.ratePeriod = String(nextRatePeriod).toLowerCase();
       copy.updatedAt = new Date().toISOString();
@@ -689,7 +721,7 @@ export function syncTermsAfterPrincipalOrEdit(b, {
 export function evaluateCompound(b, activeYm, pastDuePaise) {
   const cfg = b && b.v18Compound && typeof b.v18Compound === "object" ? b.v18Compound : null;
   if (!cfg || cfg.enabled !== true) return { eligible: false, reason: "disabled" };
-  const ym = String(activeYm || getIstCurrentYm()).slice(0, 7);
+  const ym = String(activeYm || getIstCurrentYm()).trim().slice(0, 7);
   const hist = Array.isArray(cfg.history) ? cfg.history : [];
   if ((cfg.lastCompoundedYm && compareYm(cfg.lastCompoundedYm, ym) >= 0) || hist.some((h) => h && h.ym === ym)) {
     return { eligible: false, reason: "already_compounded_this_month" };
