@@ -1,14 +1,15 @@
-// व्याज Infinity X - 4-Tab Fintech ग्राहक कार्ड, BigInt पेमेंट, V16 बँकिंग कंट्रोल्स, Customer Risk बॅज, Safe Past-Due Ops, Passbook Reversal View व स्मार्ट वायदा Modal (src/features/borrowers.js)
+// व्याज Infinity X - 4-Tab Fintech ग्राहक कार्ड, BigInt पेमेंट, V16 बँकिंग कंट्रोल्स, Customer Risk बॅज, 1-Click Rate Sync, Safe Past-Due Ops, Passbook Reversal View व स्मार्ट वायदा Modal (src/features/borrowers.js)
 
 import { getState, updateFilters, getUnifiedMonthReport } from "../core/store.js";
 import { isFeatureEnabled } from "../core/feature-flags.js";
 import { getUserPaths } from "../core/firebase.js";
 import {
   formatRupeesInr, formatPaiseInr, fmtYmMr, fmtYmShortMr, getIstTodayIso, getIstCurrentYm,
-  getIstParts, parseStrictDate, nextYm, prevYm, MONTHS_MR, evaluateCompound, toPaise, paiseToRupees, computeBorrowerLedger
+  getIstParts, parseStrictDate, nextYm, prevYm, MONTHS_MR, evaluateCompound, toPaise, paiseToRupees,
+  computeBorrowerLedger, calcInterestPaise, daysInMonth
 } from "../core/ledger-v16.js";
 import {
-  addBorrower, updateBorrower, softDeleteBorrower, closeAccount, reopenAccount,
+  addBorrower, updateBorrower, syncInterestToCurrentRate, softDeleteBorrower, closeAccount, reopenAccount,
   collectMonthlyPayment, resetMonthPayment, payPastDueAmount, saveManualPastDue, deleteManualPastDue,
   addExtraPrincipal, reducePrincipal, saveHistoricalTerms, toggleOptInCompound, runOptInCompound,
   creditAdvanceWallet, applyAdvanceWalletToMonth, saveUnifiedPromises
@@ -28,6 +29,20 @@ function jobLabelMr(jobType) {
   if (jobType === "private") return "खाजगी";
   if (jobType === "business") return "व्यवसाय";
   return "";
+}
+
+// सध्याच्या मुद्दल व % दराप्रमाणे चालू महिन्याचे अपेक्षित व्याज (BigInt पैसे) काढा
+function calcExpectedRateInterestPaise(b, ledger, activeYm) {
+  const [yStr, mStr] = String(activeYm || getIstCurrentYm()).split("-");
+  const mDays = daysInMonth(parseInt(yStr, 10) || getIstParts().year, parseInt(mStr, 10) || getIstParts().month);
+  const baseP = ledger.interestType === "flat" ? ledger.openingPrincipalPaise : ledger.principalPaise;
+  return calcInterestPaise({
+    principalPaise: baseP,
+    rate: Number(b.rate || 0),
+    ratePeriod: ledger.ratePeriod || b.ratePeriod || "monthly",
+    days: mDays,
+    months: 1
+  });
 }
 
 // दिलेल्या तारखेत दिवस मागे किंवा पुढे करा (Timezone शिवाय अचूक गणना)
@@ -207,6 +222,16 @@ function buildBorrowerCardHtml(b, ledger, idx, activeYm, hide, todayIso = getIst
     ? `<span class="badge ${riskBadgeCls}" title="${esc(risk.reasons.join(" • "))}">${risk.icon} ${esc(riskShortLabel)}</span>`
     : "";
 
+  // निश्चित व्याज, लॉक किंवा मुद्दल नियम तफावत स्पष्ट बॅज
+  const hasPrincipalMismatch = !ledger.isClosed && !ledger.isFixedInterest && ledger.interestType !== "flat" && ledger.effectivePrincipalPaise !== ledger.principalPaise;
+  const overrideChipHtml = !ledger.isClosed
+    ? (ledger.isFixedInterest
+      ? `<span class="badge partial">📌 निश्चित व्याज</span>`
+      : (ledger.isLocked
+        ? `<span class="badge partial">🔒 व्याज लॉक</span>`
+        : (hasPrincipalMismatch ? `<span class="badge partial">⚠️ मुद्दल नियम फरक</span>` : "")))
+    : "";
+
   let cardPromHtml = `<span class="muted" style="font-size:0.71rem;">📅 नाही</span>`;
   if (cardProm) {
     if (cardProm.isOverdue) {
@@ -236,6 +261,7 @@ function buildBorrowerCardHtml(b, ledger, idx, activeYm, hide, todayIso = getIst
 
       <div class="b-chips">
         ${riskChipHtml}
+        ${overrideChipHtml}
         ${jobTxt ? `<span class="badge">💼 ${esc(jobTxt)}</span>` : ""}
         <span class="badge" data-act="edit-guar" data-id="${esc(b.id)}" style="cursor:pointer;">🤝 ${esc(b.guarantor || "+ जामीनदार")}</span>
         ${ledger.walletBalance > 0 ? `<span class="badge purple">💼 वॉलेट ${formatRupeesInr(ledger.walletBalance, hide)}</span>` : ""}
@@ -304,6 +330,32 @@ function buildExpandedTabsHtml(b, ledger, activeYm, tab, promises, hide, risk = 
   const suggestedPay = ledger.remainingThisMonth > 0 ? ledger.remainingThisMonth : ledger.monthlyInterest;
   const compEval = evaluateCompound(b, activeYm, ledger.pastDuePaise);
 
+  // निश्चित व्याज, लॉक किंवा जुन्या मुद्दल नियमामुळे व्याजात फरक असल्यास स्पष्ट सूचना व १-क्लिक दुरुस्ती बॉक्स
+  const expectedRateIntP = calcExpectedRateInterestPaise(b, ledger, activeYm);
+  const hasPrincipalMismatch = !ledger.isFixedInterest && ledger.interestType !== "flat" && ledger.effectivePrincipalPaise !== ledger.principalPaise;
+  const showRateSyncBox = ledger.isFixedInterest || ((ledger.isLocked || hasPrincipalMismatch) && expectedRateIntP !== ledger.monthlyInterestPaise);
+
+  let rateSyncAlertHtml = "";
+  if (showRateSyncBox) {
+    const expStr = formatPaiseInr(expectedRateIntP, false, hide);
+    const reasonTitle = ledger.isFixedInterest
+      ? `📌 या खात्यावर निश्चित व्याज (${formatRupeesInr(ledger.fixedInterest, hide)}) चालू आहे`
+      : (ledger.isLocked
+        ? `🔒 या महिन्याचे व्याज (${formatRupeesInr(ledger.monthlyInterest, hide)}) जुन्या लॉकवर आहे`
+        : `⚠️ जुन्या नियमामुळे ${formatRupeesInr(ledger.effectivePrincipal, hide)} वर व्याज मोजले जात आहे`);
+    const reasonSub = `सध्याच्या मुद्दल (${formatRupeesInr(ledger.principal, hide)}) × ${Number(b.rate || 0)}% प्रमाणे व्याज ${expStr} होते.`;
+
+    rateSyncAlertHtml = `
+      <div class="meta-box" style="margin-bottom:7px; padding:7px 9px; border-left:3px solid var(--warn);">
+        <div style="font-size:0.74rem; font-weight:800; color:var(--warn);">${esc(reasonTitle)}</div>
+        <div class="muted" style="font-size:0.69rem; margin-top:2px;">${esc(reasonSub)}</div>
+        <button type="button" class="warn xs" style="margin-top:6px; width:100%;" data-act="sync-rate-int" data-id="${esc(b.id)}">
+          ⚡ % दराने व्याज लागू करा (${esc(expStr)})
+        </button>
+      </div>
+    `;
+  }
+
   let paneHtml = "";
 
   if (tab === "ledger") {
@@ -328,6 +380,7 @@ function buildExpandedTabsHtml(b, ledger, activeYm, tab, promises, hide, risk = 
       : `<div class="ok" style="font-size:0.76rem; font-weight:700;">✅ मागील कोणतीही बाकी नाही.</div>`;
 
     paneHtml = `
+      ${rateSyncAlertHtml}
       ${riskAlertHtml}
       <div class="b-block">
         <div class="b-block-title">
@@ -367,10 +420,11 @@ function buildExpandedTabsHtml(b, ledger, activeYm, tab, promises, hide, risk = 
       </div>
     `;
   } else if (tab === "loan") {
-    const openingStr = formatPaiseInr(ledger.openingPrincipalPaise, false);
+    const openingStr = formatPaiseInr(ledger.openingPrincipalPaise, false, hide);
     const nextYmVal = nextYm(activeYm);
 
     paneHtml = `
+      ${rateSyncAlertHtml}
       <div class="b-block">
         <div class="b-block-title">
           <span>मुद्दल व इतिहास (मूळ: ${esc(openingStr)})</span>
@@ -382,6 +436,7 @@ function buildExpandedTabsHtml(b, ledger, activeYm, tab, promises, hide, risk = 
         </div>
         <div class="muted" style="font-size:0.72rem;">
           व्याज पद्धत: <strong>${ledger.interestType === "flat" ? "Flat (मूळ मुद्दलावर)" : "Reducing Balance"}</strong> • दरमहा तारीख: <strong>${b.interestDay || "-"}</strong>
+          ${ledger.isFixedInterest ? ` • <strong class="warn-text">निश्चित व्याज: ${formatRupeesInr(ledger.fixedInterest, hide)}</strong>` : ""}
         </div>
       </div>
 
@@ -434,7 +489,8 @@ function buildExpandedTabsHtml(b, ledger, activeYm, tab, promises, hide, risk = 
             </div>
             <div class="field"><label>नवीन दर (%)</label><input type="number" step="0.01" id="lkRate_${esc(b.id)}" value="${esc(b.rate || 0)}" /></div>
             <div class="field"><label>नवीन मुद्दल (₹)</label><input type="number" step="1" id="lkPrin_${esc(b.id)}" value="${esc(ledger.principal || 0)}" /></div>
-            <div class="field" style="grid-column:1 / -1;"><label>लागू महिना (जुने महिने बदलणार नाहीत)</label><input type="month" id="lkYm_${esc(b.id)}" value="${esc(nextYmVal)}" /></div>
+            <div class="field"><label>निश्चित व्याज (0 = % दर)</label><input type="number" step="1" min="0" id="lkFix_${esc(b.id)}" value="${esc(ledger.fixedInterest || 0)}" /></div>
+            <div class="field"><label>लागू महिना (जुने बदलणार नाहीत)</label><input type="month" id="lkYm_${esc(b.id)}" value="${esc(nextYmVal)}" /></div>
           </div>
           <button type="button" class="success sm" style="width:100%; margin-top:7px;" data-act="save-lock" data-id="${esc(b.id)}">🔒 ऐतिहासिक लॉकसह सेव्ह करा</button>
         </div>
@@ -559,6 +615,16 @@ function bindListEvents(listEl, rows, activeYm) {
       const { b, ledger } = item;
 
       try {
+        if (act === "sync-rate-int") {
+          const expIntP = calcExpectedRateInterestPaise(b, ledger, activeYm);
+          const ok = confirm(
+            `${fmtYmMr(activeYm)} पासून निश्चित व्याज / जुना लॉक साफ करून सध्याच्या मुद्दल (₹${ledger.principal.toLocaleString("en-IN")}) व ${Number(b.rate || 0)}% दराने व्याज (${formatPaiseInr(expIntP)}) लागू करायचे का?\n(मागील महिन्यांचा हिशोब बदलणार नाही.)`
+          );
+          if (!ok) return;
+          await syncInterestToCurrentRate(uid, b, activeYm, email);
+          showToast(`✅ व्याज आता % दराने (${formatPaiseInr(expIntP)}) अचूक लागू झाले!`, "ok");
+          return;
+        }
         if (act === "quick-focus-pay") {
           openCardId = b.id;
           activeTabByCard.set(b.id, "ledger");
@@ -617,14 +683,26 @@ function bindListEvents(listEl, rows, activeYm) {
           const amt = Number(prompt(`अतिरिक्त मुद्दल (₹) किती वाढवायचे?`, "") || 0);
           if (amt <= 0) return;
           const note = prompt("टीप (पर्यायी):", "अतिरिक्त मुद्दल") || "अतिरिक्त मुद्दल";
-          await addExtraPrincipal(uid, b, amt, note, email);
+          let clearFixedInterest = false;
+          if (ledger.isFixedInterest) {
+            clearFixedInterest = confirm(
+              `या खात्यावर सध्या निश्चित व्याज (₹${ledger.fixedInterest}) चालू आहे.\nनवीन मुद्दल जोडल्यावर निश्चित व्याज बंद करून ${Number(b.rate || 0)}% दराने व्याज मोजायचे का?`
+            );
+          }
+          await addExtraPrincipal(uid, b, amt, note, email, { clearFixedInterest });
           showToast(`✅ अतिरिक्त मुद्दल +₹${amt} जोडले!`, "ok");
           return;
         }
         if (act === "red-prin") {
           const amt = Number(prompt(`मुद्दल ₹${ledger.principal} मधून किती परत आले (कमी करायचे)?`, "") || 0);
           if (amt <= 0) return;
-          await reducePrincipal(uid, b, amt, "मुद्दल कपात", email);
+          let clearFixedInterest = false;
+          if (ledger.isFixedInterest) {
+            clearFixedInterest = confirm(
+              `या खात्यावर सध्या निश्चित व्याज (₹${ledger.fixedInterest}) चालू आहे.\nमुद्दल कमी केल्यावर निश्चित व्याज बंद करून ${Number(b.rate || 0)}% दराने व्याज मोजायचे का?`
+            );
+          }
+          await reducePrincipal(uid, b, amt, "मुद्दल कपात", email, { clearFixedInterest });
           showToast(`✅ मुद्दल -₹${amt} कमी झाले!`, "ok");
           return;
         }
@@ -668,6 +746,7 @@ function bindListEvents(listEl, rows, activeYm) {
             interestType: document.getElementById(`lkTyp_${b.id}`)?.value || "reducing",
             rate: Number(document.getElementById(`lkRate_${b.id}`)?.value || 0),
             principal: Number(document.getElementById(`lkPrin_${b.id}`)?.value || 0),
+            fixedInterest: Math.max(0, Number(document.getElementById(`lkFix_${b.id}`)?.value || 0)),
             effectiveYm: document.getElementById(`lkYm_${b.id}`)?.value || nextYm(activeYm)
           };
           await saveHistoricalTerms(uid, b, terms, activeYm, email);
@@ -1047,7 +1126,6 @@ function openManualPastDueModal(b, ledger, activeYm) {
   let selYear = parseInt(defYStr, 10) || getIstParts().year;
   let selMonth = defMStr || "01";
 
-  // स्थानिक कॉपी जेणेकरून सेव्ह/डिलीट होताच पॉपअपमधील यादी लगेच अपडेट होईल
   const localDues = { ...(b.customPastDues || {}) };
   const getLiveBorrower = () => (getState().borrowers || []).find((x) => x && x.id === b.id) || b;
 
@@ -1107,7 +1185,6 @@ function openManualPastDueModal(b, ledger, activeYm) {
         <button type="button" class="sm" id="mpdCloseBtn">✕ बंद</button>
       </div>
 
-      <!-- वरती वर्ष (Year) आणि महिना (Month) निवड -->
       <div class="meta-box" style="margin-bottom:9px;">
         <div class="grid-2" style="gap:8px; margin-bottom:8px;">
           <div class="field">
@@ -1120,7 +1197,6 @@ function openManualPastDueModal(b, ledger, activeYm) {
           </div>
         </div>
 
-        <!-- खाली त्या महिन्याचे मागील बाकी व्याज टाकण्याचा बॉक्स -->
         <div class="field" style="margin-bottom:8px;">
           <label>${esc(fmtYmMr(selYm))} — मागील बाकी व्याज (₹)</label>
           <input type="number" id="mpdAmtInp" min="1" step="0.01" value="${esc(inputVal)}" placeholder="उदा. ${esc(ledger.monthlyInterest || 1000)}" />
@@ -1136,7 +1212,6 @@ function openManualPastDueModal(b, ledger, activeYm) {
         </button>
       </div>
 
-      <!-- नोंदवलेल्या मागील बाकी महिन्यांचा तपशील -->
       <div style="font-size:0.75rem; font-weight:800; margin-bottom:6px;">📋 नोंदवलेला मागील बाकी तपशील</div>
       <div style="max-height:36vh; overflow-y:auto;">${listHtml}</div>
     `;
@@ -1275,6 +1350,11 @@ export function openAddBorrowerModal() {
 }
 
 export function openEditBorrowerModal(b) {
+  // जुन्या fixedInterest फील्डमधील रक्कमही एडिट फॉर्ममध्ये अचूक दाखवा
+  const curFixedInt = b.fixedMonthlyInterest !== undefined && b.fixedMonthlyInterest !== null && b.fixedMonthlyInterest !== ""
+    ? b.fixedMonthlyInterest
+    : (b.fixedInterest || 0);
+
   const html = `
     <div class="modal-head">
       <h3>✏️ माहिती Edit — ${esc(b.name)}</h3>
@@ -1286,7 +1366,7 @@ export function openEditBorrowerModal(b) {
       <div class="field"><label>सध्याचे मुद्दल (₹)</label><input type="number" id="ebPrin" value="${esc(b.principal || 0)}" /></div>
       <div class="field"><label>मूळ मुद्दल (₹)</label><input type="number" id="ebOrig" value="${esc(b.originalPrincipal || b.principal || 0)}" /></div>
       <div class="field"><label>व्याज दर (%)</label><input type="number" step="0.01" id="ebRate" value="${esc(b.rate || 0)}" /></div>
-      <div class="field"><label>निश्चित व्याज (₹)</label><input type="number" id="ebFix" value="${esc(b.fixedMonthlyInterest || 0)}" /></div>
+      <div class="field"><label>निश्चित व्याज (₹ • 0 = % दर)</label><input type="number" min="0" id="ebFix" value="${esc(curFixedInt)}" /></div>
       <div class="field"><label>मुद्दल तारीख</label><input type="date" id="ebDate" value="${esc(b.loanDate || "")}" /></div>
       <div class="field"><label>सुरू महिना</label><input type="month" id="ebYm" value="${esc(b.startYm || "")}" /></div>
       <div class="field"><label>व्याज तारीख (1-31)</label><input type="number" id="ebDay" value="${esc(b.interestDay || "")}" /></div>
@@ -1313,7 +1393,7 @@ export function openEditBorrowerModal(b) {
             principal: Number(card.querySelector("#ebPrin").value || 0),
             originalPrincipal: Number(card.querySelector("#ebOrig").value || 0),
             rate: Number(card.querySelector("#ebRate").value || 0),
-            fixedMonthlyInterest: Number(card.querySelector("#ebFix").value || 0),
+            fixedMonthlyInterest: Math.max(0, Number(card.querySelector("#ebFix").value || 0)),
             loanDate: card.querySelector("#ebDate").value || "",
             startYm: card.querySelector("#ebYm").value || b.startYm,
             interestDay: Number(card.querySelector("#ebDay").value || 0),
@@ -1367,7 +1447,6 @@ function buildPassbookData(b, activeYm) {
   let interestCashP = 0n;
   let interestWalletP = 0n;
 
-  // १. अतिरिक्त मुद्दल व चक्रवाढ गोळा करा
   (Array.isArray(b.extraPrincipals) ? b.extraPrincipals : []).forEach((x) => {
     if (!x) return;
     const amtP = toPaise(x.amount || 0);
@@ -1390,7 +1469,6 @@ function buildPassbookData(b, activeYm) {
     });
   });
 
-  // २. मुद्दल परत / कपात गोळा करा
   (Array.isArray(b.principalReductions) ? b.principalReductions : []).forEach((x) => {
     if (!x) return;
     const amtP = toPaise(x.amount || 0);
@@ -1411,7 +1489,6 @@ function buildPassbookData(b, activeYm) {
     });
   });
 
-  // ३. व्याज जमा व Reset Reversal नोंदी गोळा करा (रद्द झालेल्या नोंदी बेरजेत मोजू नका)
   (Array.isArray(b.paymentHistory) ? b.paymentHistory : []).forEach((x) => {
     if (!x || x.isReversed) return;
 
@@ -1459,7 +1536,6 @@ function buildPassbookData(b, activeYm) {
     });
   });
 
-  // ४. Auto-Fix: जुन्या खात्यात originalPrincipal चुकून वाढले असल्यास खरे सुरुवातीचे मुद्दल काढा
   const curPrinP = toPaise(b.principal || 0);
   const totalExtraP = extraCashP + compoundP;
   const v17P = (b.v17OpeningPrincipal !== undefined && b.v17OpeningPrincipal !== null && b.v17OpeningPrincipal !== "")
@@ -1484,7 +1560,6 @@ function buildPassbookData(b, activeYm) {
     openingP = v17P ?? origP ?? curPrinP;
   }
 
-  // कर्ज सुरुवातीची पहिली नोंद जोडा
   if (openingP > 0n || b.loanDate || b.createdAt) {
     events.push({
       category: "principal",
@@ -1500,7 +1575,6 @@ function buildPassbookData(b, activeYm) {
     });
   }
 
-  // खाते बंद असल्यास सेटलमेंट नोंद दाखवा
   if (ledger.isClosed && b.settlement) {
     const sAmtP = toPaise(b.settlement.amount || 0);
     events.push({
@@ -1517,7 +1591,6 @@ function buildPassbookData(b, activeYm) {
     });
   }
 
-  // तारखेनुसार क्रम लावा ('कर्ज सुरुवात' नेहमी सर्वात वर राहील)
   events.sort((a, c) => {
     if (a.orderRank === 0 && c.orderRank !== 0) return -1;
     if (c.orderRank === 0 && a.orderRank !== 0) return 1;
@@ -1527,7 +1600,6 @@ function buildPassbookData(b, activeYm) {
     return String(a.sortTs || "").localeCompare(String(c.sortTs || ""));
   });
 
-  // प्रत्येक ओळीसाठी अचूक चालू मुद्दल शिल्लक (Running Principal Balance) काढा
   let balP = 0n;
   events.forEach((ev) => {
     balP += ev.pDeltaP;
@@ -1538,7 +1610,6 @@ function buildPassbookData(b, activeYm) {
   const finalPrincipalP = ledger.isClosed ? 0n : balP;
   const totalInterestP = interestCashP + interestWalletP;
 
-  // आज खाते बंद करायची अंतिम रक्कम (Full Settlement)
   const pendingIntP = ledger.isClosed ? 0n : ledger.totalPayablePaise;
   const walletBalP = ledger.walletBalancePaise;
   const grossSettleP = finalPrincipalP + pendingIntP;
@@ -1655,7 +1726,6 @@ function openPassbookModal(b) {
 
         ${settleHtml}
 
-        <!-- मुद्दल व व्याज स्वतंत्र सारांश कार्ड्स -->
         <div class="grid-2" style="margin-bottom:8px; gap:6px;">
           <div class="meta-box" style="padding:7px 9px; border-left:3px solid var(--gold);">
             <div class="muted" style="font-size:0.67rem;">🏦 शिल्लक मुद्दल</div>
@@ -1673,14 +1743,12 @@ function openPassbookModal(b) {
           </div>
         </div>
 
-        <!-- झटपट फिल्टर टॅब्स -->
         <div class="tab-row-3">
           <button type="button" class="seg-btn ${pbTab === "all" ? "is-active" : ""}" data-pbtab="all">📋 सर्व (${data.events.length})</button>
           <button type="button" class="seg-btn ${pbTab === "principal" ? "is-active" : ""}" data-pbtab="principal">🏦 फक्त मुद्दल (${prinEvents.length})</button>
           <button type="button" class="seg-btn ${pbTab === "interest" ? "is-active" : ""}" data-pbtab="interest">💰 फक्त व्याज (${intEvents.length})</button>
         </div>
 
-        <!-- स्वतंत्र मुद्दल व व्याज कॉलमसह टेबल -->
         <div style="overflow-x:auto; max-height:46vh; overflow-y:auto;">
           <table class="data-tbl">
             <thead>
@@ -1717,7 +1785,6 @@ function openPassbookModal(b) {
             });
           });
 
-          // बँक-स्टाइल A4 PDF प्रिंट
           card.querySelector("#pbPdfBtn")?.addEventListener("click", () => {
             const biz = st.profile?.bizName || "व्याज हिशोब वही";
             const pdfRows = data.events.map((ev, i) => {
@@ -1773,7 +1840,6 @@ function openPassbookModal(b) {
             `);
           });
 
-          // एका क्लिकवर WhatsApp स्टेटमेंट
           card.querySelector("#pbWaBtn")?.addEventListener("click", () => {
             const biz = st.profile?.bizName || "व्याज हिशोब वही";
             const msg = [
