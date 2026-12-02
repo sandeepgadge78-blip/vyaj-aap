@@ -1312,7 +1312,7 @@ function openPromiseModal(b, ledger, initialEditId = null) {
             const uid = curSt.user?.uid;
             const pid = btn.getAttribute("data-pm-del");
             if (!uid || !pid) return;
-            if (!confirm("हा वायदा काढून टाकायचा का?")) return;
+            if (!await openConfirmDialog({ title: "वायदा काढा", message: "हा वायदा काढून टाकायचा का?", confirmText: "हो, काढा", danger: true })) return;
             const nextList = localList.filter((p) => p.id !== pid);
             try {
               await saveUnifiedPromises(uid, b.id, nextList);
@@ -1479,7 +1479,7 @@ function openManualPastDueModal(b, ledger, activeYm) {
             const curSt = getState();
             const uid = curSt.user?.uid;
             if (!ymKey || !uid) return;
-            if (!confirm(`${fmtYmMr(ymKey)} ची मॅन्युअल बाकी नोंद काढून टाकायची का?`)) return;
+            if (!await openConfirmDialog({ title: "बाकी नोंद काढा", message: `${fmtYmMr(ymKey)} ची मॅन्युअल बाकी नोंद काढून टाकायची का?`, confirmText: "हो, काढा", danger: true })) return;
             try {
               await deleteManualPastDue(uid, getLiveBorrower(), ymKey, curSt.user.email);
               delete localDues[ymKey];

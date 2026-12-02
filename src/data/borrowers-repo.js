@@ -66,37 +66,112 @@ export async function appendAuditLog(uid, action, details, userEmail = "") {
   if (!uid) return;
   try {
     const paths = getUserPaths(uid);
-    await paths.auditLogs.add({
+    const entry = {
       action,
       details,
       by: userEmail || uid,
       ts: new Date().toISOString()
-    });
+    };
+    if (typeof FieldValue?.serverTimestamp === "function") {
+      entry.recordedAt = FieldValue.serverTimestamp();
+    }
+    await paths.auditLogs.add(entry);
   } catch (_) {}
 }
 
+const MONTH_MAP_KEYS = [
+  "paidMonths",
+  "partialPayments",
+  "customPastDues",
+  "customCashPaid",
+  "extraOut",
+  "extraIn",
+  "v16InterestLocks"
+];
+
+export function computeTouchedMonths(liveDoc, patch, extraYms = []) {
+  const set = new Set();
+  for (const ym of extraYms || []) {
+    const s = String(ym || "").slice(0, 7);
+    if (VALID_YM_RE.test(s)) set.add(s);
+  }
+  for (const [k, v] of Object.entries(patch || {})) {
+    const dm = k.match(/^(?:paidMonths|partialPayments|customPastDues|customCashPaid|extraOut|extraIn|v16InterestLocks)\.(\d{4}-\d{2})$/);
+    if (dm) {
+      set.add(dm[1]);
+      continue;
+    }
+    if (MONTH_MAP_KEYS.includes(k) && v && typeof v === "object" && Object.getPrototypeOf(v) === Object.prototype) {
+      const prev = liveDoc && liveDoc[k] && typeof liveDoc[k] === "object" ? liveDoc[k] : {};
+      const allKeys = new Set([...Object.keys(prev), ...Object.keys(v)]);
+      for (const mk of allKeys) {
+        if (VALID_YM_RE.test(mk) && prev[mk] !== v[mk] && JSON.stringify(prev[mk] ?? null) !== JSON.stringify(v[mk] ?? null)) {
+          set.add(mk);
+        }
+      }
+    }
+  }
+  if (Array.isArray(patch?.paymentHistory)) {
+    const prevLen = Array.isArray(liveDoc?.paymentHistory) ? liveDoc.paymentHistory.length : 0;
+    patch.paymentHistory.forEach((p, idx) => {
+      const pYm = String(p?.ym || "").slice(0, 7);
+      if (!VALID_YM_RE.test(pYm)) return;
+      if (idx >= prevLen || JSON.stringify(liveDoc?.paymentHistory?.[idx] ?? null) !== JSON.stringify(p)) {
+        set.add(pYm);
+      }
+    });
+  }
+  if (Array.isArray(patch?.receiptCorrections)) {
+    const prevLen = Array.isArray(liveDoc?.receiptCorrections) ? liveDoc.receiptCorrections.length : 0;
+    patch.receiptCorrections.slice(prevLen).forEach((c) => {
+      const cYm = String(c?.ym || "").slice(0, 7);
+      if (VALID_YM_RE.test(cYm)) set.add(cYm);
+    });
+  }
+  return [...set].sort();
+}
+
+export function buildPaymentSubdoc(txId, { ym, amount, mode, type = "PAYMENT", nowIso = new Date().toISOString() }) {
+  const docObj = { id: txId, txId, ym, amount, mode, type, createdAt: nowIso };
+  if (typeof FieldValue?.serverTimestamp === "function") {
+    docObj.recordedAt = FieldValue.serverTimestamp();
+  }
+  return docObj;
+}
+
 // सर्व ग्राहक बदलांसाठी सुरक्षित Atomic Transaction + Conflict Check + Offline Fallback हँडलर
-async function runAtomicBorrowerMutation(uid, borrower, buildMutationFn, { checkConflict = true, ym = getState().activeYm } = {}) {
+async function runAtomicBorrowerMutation(uid, borrower, buildMutationFn, { checkConflict = true, ym = getState().activeYm, extraYms = [], paymentTxId = "" } = {}) {
   if (!uid || !borrower?.id) throw new Error("अवैध ग्राहक ID.");
-  const ref = getUserPaths(uid).borrowerDoc(borrower.id);
+  const paths = getUserPaths(uid);
+  const ref = paths.borrowerDoc(borrower.id);
+  const payRef = paymentTxId ? paths.borrowerPaymentDoc(borrower.id, paymentTxId) : null;
   return db.runTransaction(async tx => {
     const snap = await tx.get(ref);
     if (!snap.exists) throw new Error("ग्राहक खाते सापडले नाही.");
+    const paySnap = payRef ? await tx.get(payRef) : null;
+    if (paySnap?.exists) return { status: "duplicate", txId: paymentTxId };
     const live = { ...snap.data(), id: snap.id };
     if (checkConflict) assertNoVersionConflict(borrower, live);
     const version = Number(live.docVersion || 0);
     const out = buildMutationFn(live, { isOffline: false, serverVersion: version });
     if (!out || out.skip) return out?.result;
-    const payload = { ...out.payload, docVersion: version + 1, updatedAt: out.payload.updatedAt || new Date().toISOString() };
+    const touched = computeTouchedMonths(live, out.payload, [...extraYms, ...(out.touchedYms || [])]);
+    const needsTouchedYms = touched.length > 0 || "paymentHistory" in out.payload || "receiptCorrections" in out.payload || "v16Terms" in out.payload;
+    const safeTouched = needsTouchedYms ? (touched.length ? touched : [ym].filter((m) => VALID_YM_RE.test(String(m || "")))) : [];
+    const payload = {
+      ...out.payload,
+      ...(safeTouched.length ? { touchedYms: safeTouched } : {}),
+      docVersion: version + 1,
+      updatedAt: out.payload.updatedAt || new Date().toISOString()
+    };
     assertSafeFirestorePayload(payload);
-    await guardMonths(tx, uid, [ym, ...affectedMonths(payload)]);
+    await guardMonths(tx, uid, [ym, ...safeTouched]);
     tx.update(ref, payload);
+    if (out.paymentRecord && out.paymentRecord.id) {
+      tx.set(paths.borrowerPaymentDoc(borrower.id, out.paymentRecord.id), out.paymentRecord);
+    }
     return out.result;
   });
-}
-
-function affectedMonths(patch) {
-  return Object.keys(patch).map(k => k.match(/\.(\d{4}-\d{2})$/)?.[1]).filter(Boolean);
 }
 
 // =========================================================================
@@ -167,6 +242,7 @@ export async function addBorrower(uid, input, userEmail = "") {
     schemaVersion: 2,
     docVersion: 1,
     processedTxIds: [],
+    paymentIds: {},
     paidMonths: {},
     partialPayments: {},
     paymentHistory: [],
@@ -384,6 +460,7 @@ export function buildPaymentAllocationPayload(liveBorrower, {
   const updatePayload = {
     docVersion: serverVer + 1,
     processedTxIds: buildNextProcessedTxIds(liveBorrower, safeTxId),
+    [`paymentIds.${safeTxId}`]: true,
     updatedAt: nowIso
   };
   if (preDebitedWallet) {
@@ -484,18 +561,22 @@ export function buildPaymentAllocationPayload(liveBorrower, {
     return `एक्स्ट्रा ₹${tr.amount} → स्वतंत्र अ‍ॅडव्हान्स वॉलेट`;
   });
 
+  const payType = newTransfers.length ? "EXTRA_ADJUSTED" : (isNowFull ? "FULL_INTEREST" : "PARTIAL_INTEREST");
   updatePayload.paymentHistory = FieldValue.arrayUnion({
     id: safeTxId,
     txId: safeTxId,
     date: nowIso,
     ym: targetYm,
     mode: safeMode,
-    type: newTransfers.length ? "EXTRA_ADJUSTED" : (isNowFull ? "FULL_INTEREST" : "PARTIAL_INTEREST"),
+    type: payType,
     amount: amtRupees,
     note: noteParts.length ? `${targetYm} जमा ₹${amtRupees} (${noteParts.join(", ")})` : `${targetYm} ${isNowFull ? "पूर्ण जमा" : "अर्धवट जमा"} (${safeMode})`
   });
+  const touchedYms = computeTouchedMonths(liveBorrower, updatePayload, [targetYm]);
+  updatePayload.touchedYms = touchedYms;
+  const paymentRecord = buildPaymentSubdoc(safeTxId, { ym: targetYm, amount: amtRupees, mode: safeMode, type: payType, nowIso });
 
-  return { updatePayload, newTransfers, isNowFull, amtRupees };
+  return { updatePayload, newTransfers, isNowFull, amtRupees, touchedYms, paymentRecord };
 }
 
 // =========================================================================
@@ -532,13 +613,16 @@ export async function collectMonthlyPayment(uid, borrower, { ym, amount, mode = 
     return enqueueForLater();
   }
 
-  const docRef = getUserPaths(uid).borrowerDoc(borrower.id);
+  const paths = getUserPaths(uid);
+  const docRef = paths.borrowerDoc(borrower.id);
+  const payRef = paths.borrowerPaymentDoc(borrower.id, safeTxId);
 
   let txResult;
   try {
     txResult = await db.runTransaction(async (tx) => {
-      const snap = await tx.get(docRef);
+      const [snap, paySnap] = await Promise.all([tx.get(docRef), tx.get(payRef)]);
       if (!snap.exists) throw new Error("हे ग्राहक खाते सापडले नाही.");
+      if (paySnap.exists) return { status: "duplicate", txId: safeTxId };
       const liveBorrower = { id: snap.id, ...snap.data() };
 
       if (hasServerDuplicateTx(liveBorrower, safeTxId)) {
@@ -554,7 +638,7 @@ export async function collectMonthlyPayment(uid, borrower, { ym, amount, mode = 
 
       if (liveBorrower.startYm && targetYm < liveBorrower.startYm) throw new Error("कर्ज सुरू होण्यापूर्वी जमा नोंदवता येत नाही.");
       const nowIso = recordedAt;
-      const { updatePayload, newTransfers, isNowFull, amtRupees } = buildPaymentAllocationPayload(liveBorrower, {
+      const { updatePayload, newTransfers, isNowFull, amtRupees, touchedYms, paymentRecord } = buildPaymentAllocationPayload(liveBorrower, {
         targetYm,
         amtPaise,
         safeMode,
@@ -564,8 +648,9 @@ export async function collectMonthlyPayment(uid, borrower, { ym, amount, mode = 
       });
 
       assertSafeFirestorePayload(updatePayload);
-      await guardMonths(tx, uid, [targetYm, ...affectedMonths(updatePayload)]);
+      await guardMonths(tx, uid, touchedYms);
       tx.update(docRef, updatePayload);
+      tx.set(payRef, paymentRecord);
       return { status: "committed", txId: safeTxId, transfers: newTransfers, isNowFull, amtRupees, liveName: liveBorrower.name };
     });
   } catch (err) {
@@ -691,10 +776,12 @@ export async function resetMonthPayment(uid, borrower, ym, userEmail = "", reaso
       };
     });
 
+    let paymentRecord = null;
     if (historyChanged && reversedTotalP > 0n) {
+      const revId = createTxId("rev");
       const revRupees = paiseToRupees(reversedTotalP);
       nextHistory.push({
-        id: createTxId("rev"),
+        id: revId,
         date: nowIso,
         ym: targetYm,
         mode: "Reversal",
@@ -704,6 +791,9 @@ export async function resetMonthPayment(uid, borrower, ym, userEmail = "", reaso
         note: `${fmtYmMr(targetYm)} जमा Reset (₹${revRupees.toLocaleString("en-IN")} रद्द)`
       });
       updatePayload.paymentHistory = nextHistory;
+      updatePayload[`paymentIds.${revId}`] = true;
+      updatePayload.processedTxIds = buildNextProcessedTxIds(liveDoc, revId);
+      paymentRecord = buildPaymentSubdoc(revId, { ym: targetYm, amount: 0, mode: "Reversal", type: "PAYMENT_REVERSAL", nowIso });
     }
 
     if (walletCreditRevertP > 0n || walletApplyRefundP > 0n) {
@@ -749,12 +839,14 @@ export async function resetMonthPayment(uid, borrower, ym, userEmail = "", reaso
 
     return {
       payload: updatePayload,
+      paymentRecord,
+      touchedYms: [targetYm],
       result: {
         reversedRupees: paiseToRupees(reversedTotalP),
         walletAdjusted: walletCreditRevertP > 0n || walletApplyRefundP > 0n
       }
     };
-  }, { ym: targetYm });
+  }, { ym: targetYm, extraYms: [targetYm] });
 
   await appendAuditLog(
     uid,
@@ -807,6 +899,7 @@ export async function payPastDueAmount(uid, borrower, { ym, amount, mode = "Cash
       payload: {
         [`customCashPaid.${targetYm}`]: nextCashRupees,
         processedTxIds: buildNextProcessedTxIds(liveDoc, safeTxId),
+        [`paymentIds.${safeTxId}`]: true,
         paymentHistory: FieldValue.arrayUnion({
           id: safeTxId,
           txId: safeTxId,
@@ -819,9 +912,11 @@ export async function payPastDueAmount(uid, borrower, { ym, amount, mode = "Cash
         }),
         updatedAt: nowIso
       },
+      paymentRecord: buildPaymentSubdoc(safeTxId, { ym: targetYm, amount: amtRupees, mode: safeMode, type: "PAST_DUE_PAID", nowIso }),
+      touchedYms: [targetYm],
       result: { status: "committed", txId: safeTxId, amtRupees, liveName: liveDoc.name }
     };
-  }, { ym: targetYm });
+  }, { ym: targetYm, extraYms: [targetYm], paymentTxId: safeTxId });
 
   markTxProcessed(safeTxId);
   if (res?.status === "committed") {
@@ -851,7 +946,7 @@ export async function saveManualPastDue(uid, borrower, targetYm, amount, userEma
       [`customPastDues.${safeYm}`]: amtRupees,
       updatedAt: new Date().toISOString()
     }
-  }));
+  }), { ym: safeYm, extraYms: [safeYm] });
 
   await appendAuditLog(uid, "MANUAL_PAST_DUE_SAVED", `${borrower.name} (${safeYm}) ₹${amtRupees}`, userEmail);
   return amtRupees;
@@ -868,7 +963,7 @@ export async function deleteManualPastDue(uid, borrower, targetYm, userEmail = "
       [`customPastDues.${safeYm}`]: FieldValue.delete(),
       updatedAt: new Date().toISOString()
     }
-  }));
+  }), { ym: safeYm, extraYms: [safeYm] });
 
   await appendAuditLog(uid, "MANUAL_PAST_DUE_DELETED", `${borrower.name} (${safeYm}) बाकी काढली`, userEmail);
 }
@@ -986,7 +1081,7 @@ export async function saveHistoricalTerms(uid, borrower, newTerms, activeYm, use
       }
     }
     return { payload };
-  }, { ym: newTerms.effectiveYm || activeYm });
+  }, { ym: newTerms.effectiveYm || activeYm, extraYms: [newTerms.effectiveYm || activeYm] });
 
   await appendAuditLog(uid, "HISTORICAL_TERM_LOCKED", `${borrower.name} (${newTerms.effectiveYm})`, userEmail);
 }
@@ -1079,10 +1174,13 @@ export async function applyAdvanceWalletToMonth(uid, borrower, amount, activeYm,
     return { status: "duplicate", txId: safeTxId };
   }
 
-  const docRef = getUserPaths(uid).borrowerDoc(borrower.id);
+  const paths = getUserPaths(uid);
+  const docRef = paths.borrowerDoc(borrower.id);
+  const payRef = paths.borrowerPaymentDoc(borrower.id, safeTxId);
   const txResult = await db.runTransaction(async (tx) => {
-    const snap = await tx.get(docRef);
+    const [snap, paySnap] = await Promise.all([tx.get(docRef), tx.get(payRef)]);
     if (!snap.exists) throw new Error("हे ग्राहक खाते सापडले नाही.");
+    if (paySnap.exists) return { status: "duplicate", txId: safeTxId };
     const liveBorrower = { id: snap.id, ...snap.data() };
 
     if (hasServerDuplicateTx(liveBorrower, safeTxId)) {
@@ -1104,7 +1202,7 @@ export async function applyAdvanceWalletToMonth(uid, borrower, amount, activeYm,
     );
     if (walletRes.error) throw new Error(walletRes.error);
 
-    const { updatePayload, newTransfers, isNowFull, amtRupees } = buildPaymentAllocationPayload(liveBorrower, {
+    const { updatePayload, newTransfers, isNowFull, amtRupees, touchedYms, paymentRecord } = buildPaymentAllocationPayload(liveBorrower, {
       targetYm,
       amtPaise,
       safeMode: "Advance Wallet",
@@ -1115,8 +1213,9 @@ export async function applyAdvanceWalletToMonth(uid, borrower, amount, activeYm,
     });
 
     assertSafeFirestorePayload(updatePayload);
-    await guardMonths(tx, uid, [targetYm, ...affectedMonths(updatePayload)]);
+    await guardMonths(tx, uid, touchedYms);
     tx.update(docRef, updatePayload);
+    tx.set(payRef, paymentRecord);
     return { status: "committed", txId: safeTxId, transfers: newTransfers, isNowFull, amtRupees, liveName: liveBorrower.name };
   });
 

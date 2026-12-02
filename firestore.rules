@@ -1,97 +1,301 @@
-// Candidate only. Do not deploy before compatibility and security review.
+// Hardened Firestore Security Rules — Candidate for Review & Emulator Gate Verification Only.
+// Uses call-by-value helper parameters so Rules stay well below Firebase's 1000-expression limit.
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    function isOwner(uid) { return request.auth != null && request.auth.uid == uid; }
-    function nonnegative(v) { return v is number && v >= 0; }
-    function borrowerCreate(d) {
-      return d.name is string && d.name.size() > 0 && nonnegative(d.principal)
-        && (!('rate' in d) || nonnegative(d.rate));
+    function isOwner(uid) {
+      return request.auth != null && request.auth.uid == uid;
     }
-    function borrowerUpdate(n,o) {
-      let changed = n.diff(o).affectedKeys();
-      return (!changed.hasAny(['principal']) || nonnegative(n.principal))
-        && (!changed.hasAny(['rate']) || nonnegative(n.rate))
-        && (!changed.hasAny(['name']) || (n.name is string && n.name.size() > 0));
+
+    function nonnegative(v) {
+      return v is number && v >= 0;
     }
-    function balance(d) {
-      return nonnegative(d.get('amount',0)) && nonnegative(d.get('paidAmount',0))
-        && d.get('paidAmount',0) <= d.get('amount',0);
+
+    function validYm(ym) {
+      return ym is string && ym.matches('[0-9]{4}-(0[1-9]|1[0-2])');
     }
-    function udhaariUpdate(n,o) {
-      let changed = n.diff(o).affectedKeys();
-      return (!changed.hasAny(['amount']) || nonnegative(n.amount))
-        && (!changed.hasAny(['paidAmount']) || nonnegative(n.paidAmount))
-        && (!changed.hasAny(['amount','paidAmount']) || balance(n));
+
+    function isOpenMonth(uid, ym) {
+      return validYm(ym)
+        && (!exists(/databases/$(database)/documents/users/$(uid)/monthlyArchives/$(ym))
+            || get(/databases/$(database)/documents/users/$(uid)/monthlyArchives/$(ym)).data.get('closed', false) != true);
     }
-    // Keep historical ISO string ordering. New clients may also supply server time.
-    // String shape alone is not a trusted timestamp or full calendar validation.
+
+    function checkOpenMonthsList(uid, yms, count) {
+      return isOpenMonth(uid, yms[0])
+        && (count <= 1 || isOpenMonth(uid, yms[1]))
+        && (count <= 2 || isOpenMonth(uid, yms[2]))
+        && (count <= 3 || isOpenMonth(uid, yms[3]))
+        && (count <= 4 || isOpenMonth(uid, yms[4]));
+    }
+
+    function allOpenMonths(uid, yms) {
+      return yms is list && yms.size() > 0 && yms.size() <= 5 && checkOpenMonthsList(uid, yms, yms.size());
+    }
+
+    // Strict Gregorian calendar validation + optional trusted server timestamp.
+    function validCalendarDateCheck(y, m, day) {
+      return (!(m in ['04', '06', '09', '11']) || day <= 30)
+        && (m != '02' || day <= (((y % 4 == 0) && (y % 100 != 0 || y % 400 == 0)) ? 29 : 28));
+    }
+
+    function validCalendarDate(ts) {
+      return validCalendarDateCheck(int(ts[0:4]), ts[5:7], int(ts[8:10]));
+    }
+
     function auditCreate(d) {
-      return d.action is string && d.action.size() > 0
+      return d.action is string && d.action.size() > 0 && d.action.size() <= 120
         && d.ts is string
         && d.ts.matches('[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])(T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]([.][0-9]{3})?Z)?')
-        && (!('recordedAt' in d) || d.recordedAt == request.time);
+        && validCalendarDate(d.ts)
+        && (!('recordedAt' in d) || d.recordedAt == request.time)
+        && (!('details' in d) || d.details is string)
+        && (!('by' in d) || d.by is string);
     }
-    // Validate generation pointer shape and first immutable chunk.
-    // Full chunk existence and digest authentication still require trusted backend.
-    function validManifest(uid,d) {
-      return d.keys().hasAll(['isChunked','chunkPrefix','chunkCount','sha256'])
-        && d.keys().hasOnly(['isChunked','chunkPrefix','chunkCount','sha256'])
-        && d.isChunked == true && d.chunkPrefix is string
+
+    function chunkDataOk(chunk, expectedIdx, count) {
+      return chunk.data.get('index', -1) == expectedIdx
+        && chunk.data.get('total', -1) == count
+        && chunk.data.get('data', null) is string
+        && chunk.data.data.size() > 0;
+    }
+
+    function chunkMatches(uid, id, expectedIdx, count) {
+      return exists(/databases/$(database)/documents/users/$(uid)/cloudBackups/$(id))
+        && chunkDataOk(get(/databases/$(database)/documents/users/$(uid)/cloudBackups/$(id)), expectedIdx, count);
+    }
+
+    function validManifestChunks(uid, prefix, count) {
+      return chunkMatches(uid, prefix + '0', 0, count)
+        && (count == 1 || chunkMatches(uid, prefix + string(count - 1), count - 1, count))
+        && (count <= 2 || chunkMatches(uid, prefix + '1', 1, count))
+        && (count <= 3 || chunkMatches(uid, prefix + '2', 2, count));
+    }
+
+    function validManifest(uid, d) {
+      return d.keys().hasAll(['isChunked', 'chunkPrefix', 'chunkCount', 'sha256'])
+        && d.keys().hasOnly(['isChunked', 'chunkPrefix', 'chunkCount', 'sha256', 'recordedAt'])
+        && d.isChunked == true
+        && d.chunkPrefix is string
         && d.chunkPrefix.matches('copy_[0-9a-fA-F-]{36}_')
-        && d.chunkCount is int && d.chunkCount > 0
+        && d.chunkCount is int && d.chunkCount > 0 && d.chunkCount <= 500
         && d.sha256 is string && d.sha256.matches('[0-9a-f]{64}')
-        && firstChunkMatches(uid,d.chunkPrefix + '0',d.chunkCount);
+        && (!('recordedAt' in d) || d.recordedAt == request.time)
+        && validManifestChunks(uid, d.chunkPrefix, d.chunkCount);
     }
-    function firstChunkMatches(uid,id,count) {
-      let p = /databases/$(database)/documents/users/$(uid)/cloudBackups/$(id);
-      return exists(p) && get(p).data.index == 0
-        && get(p).data.total == count && get(p).data.data is string;
+
+    function paymentSubdocCreated(uid, borrowerId, txId) {
+      return !exists(/databases/$(database)/documents/users/$(uid)/borrowers/$(borrowerId)/payments/$(txId))
+        && existsAfter(/databases/$(database)/documents/users/$(uid)/borrowers/$(borrowerId)/payments/$(txId));
     }
+
+    function pidDiffAddedOnly(pidDiff, txId) {
+      return pidDiff.removedKeys().size() == 0
+        && pidDiff.changedKeys().size() == 0
+        && pidDiff.addedKeys().hasOnly([txId]);
+    }
+
+    function mapKeysInTouched(n, o, k, yms) {
+      return n[k] is map && n[k].diff(o.get(k, {})).affectedKeys().hasOnly(yms);
+    }
+
+    function validBorrowerMonthsUpdate(uid, n, o, changed, yms) {
+      return allOpenMonths(uid, yms)
+        && (!('paidMonths' in changed) || mapKeysInTouched(n, o, 'paidMonths', yms))
+        && (!('partialPayments' in changed) || mapKeysInTouched(n, o, 'partialPayments', yms))
+        && (!('customPastDues' in changed) || mapKeysInTouched(n, o, 'customPastDues', yms))
+        && (!('customCashPaid' in changed) || mapKeysInTouched(n, o, 'customCashPaid', yms))
+        && (!('extraOut' in changed) || mapKeysInTouched(n, o, 'extraOut', yms))
+        && (!('extraIn' in changed) || mapKeysInTouched(n, o, 'extraIn', yms))
+        && (!('v16InterestLocks' in changed) || mapKeysInTouched(n, o, 'v16InterestLocks', yms));
+    }
+
+    function validPaymentTail(uid, id, n, o, last, lastId) {
+      return validYm(last.get('ym', ''))
+        && last.ym in n.touchedYms
+        && (!('amount' in last) || nonnegative(last.amount))
+        && lastId is string && lastId.size() > 0 && lastId.size() <= 128
+        && !(lastId in o.get('paymentIds', {}))
+        && !o.get('processedTxIds', []).hasAny([lastId])
+        && (lastId in n.paymentIds)
+        && pidDiffAddedOnly(n.paymentIds.diff(o.get('paymentIds', {})), lastId)
+        && (o.get('paymentHistory', []).size() == 0
+            || n.paymentHistory.hasAll(o.get('paymentHistory', []))
+            || (last.get('type', '') == 'PAYMENT_REVERSAL' && last.get('amount', 0) == 0))
+        && paymentSubdocCreated(uid, id, lastId);
+    }
+
+    function validPaymentAppendCheck(uid, id, n, o, oHist, nHist) {
+      return nHist is list
+        && nHist.size() == oHist.size() + 1
+        && 'paymentIds' in n && n.paymentIds is map
+        && nHist[nHist.size() - 1] is map
+        && validPaymentTail(uid, id, n, o, nHist[nHist.size() - 1], nHist[nHist.size() - 1].get('id', ''));
+    }
+
+    function validPaymentAppend(uid, id, n, o) {
+      return validPaymentAppendCheck(uid, id, n, o, o.get('paymentHistory', []), n.paymentHistory);
+    }
+
+    function validSingleInitialPaymentCheck(uid, id, d, p, txId) {
+      return p is map
+        && txId is string && txId.size() > 0 && txId.size() <= 128
+        && p.get('ym', '') is string && isOpenMonth(uid, p.ym)
+        && (!('amount' in p) || nonnegative(p.amount))
+        && 'paymentIds' in d && d.paymentIds is map
+        && d.paymentIds.size() == 1 && (txId in d.paymentIds)
+        && paymentSubdocCreated(uid, id, txId);
+    }
+
+    function validSingleInitialPayment(uid, id, hist, d) {
+      return hist.size() == 1 && validSingleInitialPaymentCheck(uid, id, d, hist[0], hist[0].get('id', ''));
+    }
+
+    function borrowerCreate(uid, id, d) {
+      return d.name is string && d.name.size() > 0
+        && nonnegative(d.principal)
+        && (!('rate' in d) || (nonnegative(d.rate) && d.rate <= 200))
+        && (!('startYm' in d) || d.startYm == '' || isOpenMonth(uid, d.startYm))
+        && (!('paymentHistory' in d) || (d.paymentHistory is list && (d.paymentHistory.size() == 0 || validSingleInitialPayment(uid, id, d.paymentHistory, d))));
+    }
+
+    function borrowerScalarsOk(n, changed) {
+      return (!changed.hasAny(['principal']) || nonnegative(n.principal))
+        && (!changed.hasAny(['rate']) || (nonnegative(n.rate) && n.rate <= 200))
+        && (!changed.hasAny(['name']) || (n.name is string && n.name.size() > 0));
+    }
+
+    function borrowerBasicUpdate(n, changed) {
+      return !changed.hasAny(['paidMonths', 'partialPayments', 'customPastDues', 'customCashPaid', 'extraOut', 'extraIn', 'v16InterestLocks', 'paymentHistory', 'receiptCorrections', 'v16Terms'])
+        && borrowerScalarsOk(n, changed);
+    }
+
+    function borrowerLedgerUpdate(uid, id, n, o, changed) {
+      return borrowerScalarsOk(n, changed)
+        && 'touchedYms' in changed && n.touchedYms is list
+        && validBorrowerMonthsUpdate(uid, n, o, changed, n.touchedYms)
+        && (!('paymentHistory' in changed) || validPaymentAppend(uid, id, n, o));
+    }
+
+    function balance(d) {
+      return nonnegative(d.get('amount', 0)) && nonnegative(d.get('paidAmount', 0))
+        && d.get('paidAmount', 0) <= d.get('amount', 0);
+    }
+
+    function validUdhaariTail(uid, n, o, last, lastId) {
+      return last is map
+        && lastId is string && lastId.size() > 0 && lastId.size() <= 128
+        && last.get('ym', '') is string && isOpenMonth(uid, last.ym)
+        && !(lastId in o.get('paymentIds', {}))
+        && (lastId in n.paymentIds)
+        && pidDiffAddedOnly(n.paymentIds.diff(o.get('paymentIds', {})), lastId)
+        && (o.get('payments', []).size() == 0 || n.payments.hasAll(o.get('payments', [])));
+    }
+
+    function validUdhaariPaymentAppendCheck(uid, n, o, oPays, nPays) {
+      return nPays is list
+        && nPays.size() == oPays.size() + 1
+        && 'paymentIds' in n && n.paymentIds is map
+        && validUdhaariTail(uid, n, o, nPays[nPays.size() - 1], nPays[nPays.size() - 1].get('id', ''));
+    }
+
+    function validUdhaariPaymentAppend(uid, n, o) {
+      return validUdhaariPaymentAppendCheck(uid, n, o, o.get('payments', []), n.payments);
+    }
+
+    function udhaariUpdateChanged(uid, n, o, changed) {
+      return (!changed.hasAny(['amount']) || nonnegative(n.amount))
+        && (!changed.hasAny(['paidAmount']) || nonnegative(n.paidAmount))
+        && (!changed.hasAny(['amount', 'paidAmount']) || balance(n))
+        && (!('returnedYm' in changed) || n.returnedYm == '' || isOpenMonth(uid, n.returnedYm))
+        && (!('isDeleted' in changed) || !('givenYm' in o) || o.givenYm == '' || isOpenMonth(uid, o.givenYm))
+        && (!('payments' in changed) || validUdhaariPaymentAppend(uid, n, o));
+    }
+
+    function udhaariUpdate(uid, n, o) {
+      return udhaariUpdateChanged(uid, n, o, n.diff(o).affectedKeys());
+    }
+
     match /users/{uid} {
       allow read, write: if isOwner(uid);
+
       match /borrowers/{id} {
         allow read: if isOwner(uid);
-        allow create: if isOwner(uid) && borrowerCreate(request.resource.data);
-        allow update: if isOwner(uid) && borrowerUpdate(request.resource.data,resource.data);
-        allow delete: if isOwner(uid) && resource.data.get('isDeleted',false) == true;
-        match /documents/{docId} { allow read, write: if isOwner(uid); }
+        allow create: if isOwner(uid) && borrowerCreate(uid, id, request.resource.data);
+        allow update: if isOwner(uid) && borrowerBasicUpdate(request.resource.data, request.resource.data.diff(resource.data).affectedKeys());
+        allow update: if isOwner(uid) && borrowerLedgerUpdate(uid, id, request.resource.data, resource.data, request.resource.data.diff(resource.data).affectedKeys());
+        allow delete: if isOwner(uid) && resource.data.get('isDeleted', false) == true;
+
+        match /documents/{docId} {
+          allow read, write: if isOwner(uid);
+        }
+
+        match /payments/{txId} {
+          allow read: if isOwner(uid);
+          allow create: if isOwner(uid)
+            && request.resource.data.get('id', '') == txId
+            && request.resource.data.get('ym', '') is string
+            && isOpenMonth(uid, request.resource.data.ym);
+          allow update, delete: if false;
+        }
       }
+
       match /udhaari/{id} {
         allow read: if isOwner(uid);
-        allow create: if isOwner(uid) && balance(request.resource.data);
-        allow update: if isOwner(uid) && udhaariUpdate(request.resource.data,resource.data);
-        // Main app uses a soft-delete update, not a physical delete.
+        allow create: if isOwner(uid)
+          && balance(request.resource.data)
+          && (!('givenYm' in request.resource.data) || request.resource.data.givenYm == '' || isOpenMonth(uid, request.resource.data.givenYm))
+          && request.resource.data.get('payments', []).size() == 0;
+        allow update: if isOwner(uid) && udhaariUpdate(uid, request.resource.data, resource.data);
+        // Physical Udhaari deletion is denied; soft-delete is enforced via update.
         allow delete: if false;
       }
+
       match /auditLogs/{id} {
         allow read: if isOwner(uid);
         allow create: if isOwner(uid) && auditCreate(request.resource.data);
         allow update, delete: if false;
       }
+
       match /cloudBackups/{id} {
-        allow read, create: if isOwner(uid);
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid)
+          && (!id.matches('copy_[0-9a-fA-F-]{36}_[0-9]+')
+              || (request.resource.data.keys().hasAll(['index', 'total', 'data'])
+                  && request.resource.data.index is int && request.resource.data.index >= 0
+                  && request.resource.data.total is int && request.resource.data.total > 0
+                  && request.resource.data.index < request.resource.data.total
+                  && request.resource.data.data is string && request.resource.data.data.size() > 0));
         allow update, delete: if isOwner(uid) && !id.matches('copy_.*');
       }
+
       match /monthlyArchives/{id} {
         allow read, create: if isOwner(uid);
-        allow update: if isOwner(uid) && (resource.data.get('closed',false) != true
+        allow update: if isOwner(uid) && (resource.data.get('closed', false) != true
           || request.resource.data == resource.data);
-        allow delete: if isOwner(uid) && resource.data.get('closed',false) != true;
+        allow delete: if isOwner(uid) && resource.data.get('closed', false) != true;
       }
+
       match /proBackups/{id} {
         allow read: if isOwner(uid);
-        allow create, update: if isOwner(uid) && (id != 'latest' || validManifest(uid,request.resource.data));
+        allow create, update: if isOwner(uid) && (id != 'latest' || validManifest(uid, request.resource.data));
         allow delete: if isOwner(uid) && id != 'latest';
       }
-      match /meta/{id} { allow read, write: if isOwner(uid); }
+
+      match /meta/{id} {
+        allow read, write: if isOwner(uid);
+      }
+
       // Preserve unknown legacy collections pending inventory and migration.
       match /{otherCol}/{docPath=**} {
         allow read, write: if isOwner(uid) && !(otherCol in [
-          'borrowers','udhaari','auditLogs','cloudBackups','monthlyArchives','proBackups','meta'
+          'borrowers', 'udhaari', 'auditLogs', 'cloudBackups', 'monthlyArchives', 'proBackups', 'meta'
         ]);
       }
     }
-    match /{document=**} { allow read, write: if false; }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
   }
 }

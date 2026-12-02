@@ -1,7 +1,7 @@
 import { db, getUserPaths } from "../core/firebase.js";
 import { toPaise, paiseToRupees, getIstParts, getIstTodayIso, getIstCurrentYm, computeBorrowerLedger } from "../core/ledger-v16.js";
 import { guardMonths } from "./month-control.js";
-import { buildPaymentAllocationPayload } from "./borrowers-repo.js";
+import { buildPaymentAllocationPayload, computeTouchedMonths } from "./borrowers-repo.js";
 
 function entryDay(raw) {
   if (typeof raw === "string" && /^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
@@ -58,8 +58,10 @@ export async function correctReceipt(uid, receipt, revised, reason) {
   const paths = getUserPaths(uid);
   const isLoan = receipt.kind === "borrower";
   const ref = isLoan ? paths.borrowerDoc(receipt.accountId) : paths.udhaariDoc(receipt.accountId);
+  const payRef = isLoan ? paths.borrowerPaymentDoc(receipt.accountId, id) : null;
   return db.runTransaction(async tx => {
-    const snap = await tx.get(ref);
+    const [snap, paySnap] = await Promise.all([tx.get(ref), payRef ? tx.get(payRef) : Promise.resolve(null)]);
+    if (paySnap?.exists) throw new Error("पावती दुरुस्ती ID आधीच वापरला आहे.");
     const live = snap.data();
     if (!live || live.isDeleted || live.accountStatus === "closed") throw new Error("खाते उपलब्ध नाही.");
     const rows = (isLoan ? live.paymentHistory : live.payments) || [];
@@ -73,18 +75,24 @@ export async function correctReceipt(uid, receipt, revised, reason) {
     const correction = { id, originalId:receipt.id, previousAmount: previous, newAmount:paiseToRupees(toPaise(revised)),
       delta:paiseToRupees(delta), reason:reasonText, date, ym, mode:original.mode || "अज्ञात" };
     let patch = {};
+    let allocPayRecord = null;
     if (isLoan) {
       if (delta > 0n) {
         // An adjustment belongs to the open month. Settle past dues via this month's dated cash pool.
         const ledger = computeBorrowerLedger(live,ym);
         const past = ledger.pastDuePaise < delta ? ledger.pastDuePaise : delta;
         if (past) patch["customCashPaid." + ym] = paiseToRupees(toPaise(live.customCashPaid?.[ym]) + past);
-        if (delta > past) Object.assign(patch,buildPaymentAllocationPayload(live, { targetYm:ym, amtPaise:delta-past,
-          safeMode:correction.mode, sendExtraToWallet:true, safeTxId:id, nowIso:date }).updatePayload);
+        if (delta > past) {
+          const alloc = buildPaymentAllocationPayload(live, { targetYm:ym, amtPaise:delta-past,
+            safeMode:correction.mode, sendExtraToWallet:true, safeTxId:id, nowIso:date });
+          Object.assign(patch, alloc.updatePayload);
+          allocPayRecord = alloc.paymentRecord;
+        }
       } else {
         patch["customPastDues." + ym] = paiseToRupees(toPaise(live.customPastDues?.[ym]) - delta);
       }
       patch.docVersion = Number(live.docVersion || 0) + 1;
+      patch.touchedYms = computeTouchedMonths(live, { ...patch, receiptCorrections: [...changes, correction] }, [ym]);
       const projected = { ...live };
       for (const [k,v] of Object.entries(patch)) {
         const [field,month] = k.split(".");
@@ -100,10 +108,13 @@ export async function correctReceipt(uid, receipt, revised, reason) {
       correction.balanceAfter = paiseToRupees(total - paid);
       patch = { paidAmount:paiseToRupees(paid), status:paid === total ? "paid" : paid ? "partial" : "pending",
         returnedDate:paid === total ? getIstTodayIso() : "", returnedYm:paid === total ? ym : "",
+        [`paymentIds.${id}`]: true, touchedYms: [ym],
         payments:[...rows,{ id, amount:correction.delta, date, ym, mode:correction.mode, adjustmentOf:receipt.id }] };
     }
-    await guardMonths(tx,uid,[ym]);
+    const guardList = patch.touchedYms?.length ? patch.touchedYms : [ym];
+    await guardMonths(tx, uid, guardList);
     tx.update(ref,{ ...patch, receiptCorrections:[...changes,correction], updatedAt:date });
+    if (allocPayRecord && payRef) tx.set(payRef, allocPayRecord);
     return correction;
   });
 }

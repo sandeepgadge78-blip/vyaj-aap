@@ -10,7 +10,7 @@ import { saveUnifiedPromises } from "../data/borrowers-repo.js";
 import { computeCustomerRisk } from "./analytics-pro.js";
 import { getDashboardLayout, computeBusinessHealthScore } from "./smart-suite.js";
 import {
-  esc, fmtDateShort, cleanMobile, triggerCall, openWhatsApp, openModal, closeModal, buildRingSvg, showToast, printPureWhiteA4
+  esc, fmtDateShort, cleanMobile, triggerCall, openWhatsApp, openModal, closeModal, buildRingSvg, showToast, openPromptDialog, printPureWhiteA4
 } from "../ui/dom-utils.js";
 import { svgIcon } from "../ui/icons.js";
 
@@ -1029,13 +1029,20 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
     });
   });
 
-  containerEl.querySelector("#dashMonthPickerBtn")?.addEventListener("click", () => {
+  containerEl.querySelector("#dashMonthPickerBtn")?.addEventListener("click", async () => {
     if (typeof actions.onOpenMonthsPicker === "function") {
       actions.onOpenMonthsPicker();
       return;
     }
-    const nextM = prompt("महिना निवडा (YYYY-MM स्वरूपात, उदा. 2026-12):", report.ym);
-    if (nextM && /^\d{4}-\d{2}$/.test(nextM.trim())) setState({ activeYm: nextM.trim() });
+    const nextM = await openPromptDialog({
+      title: "महिना निवडा",
+      label: "YYYY-MM स्वरूपात महिना (उदा. 2026-12)",
+      defaultValue: report.ym,
+      confirmText: "दाखवा"
+    });
+    const mStr = nextM?.value?.trim() || "";
+    if (/^\d{4}-\d{2}$/.test(mStr)) setState({ activeYm: mStr });
+    else if (nextM) showToast("⚠️ YYYY-MM स्वरूपात योग्य महिना टाका.", "err");
   });
 
   containerEl.querySelector("#dashPdfBtn")?.addEventListener("click", () => actions.onOpenPdf?.());

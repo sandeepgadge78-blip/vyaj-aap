@@ -819,7 +819,7 @@ export function openSettingsModal() {
           renderInner();
         });
         card.querySelector("#stCacheBtn")?.addEventListener("click", async () => {
-          if (!confirm("तात्पुरता कॅश साफ करून अ‍ॅप रीलोड करायचे का? (तुमचा Firebase डेटा १००% सुरक्षित राहील.)")) return;
+          if (!await openConfirmDialog({ title: "तात्पुरता कॅश साफ करा", message: "तात्पुरता कॅश साफ करून अ‍ॅप रीलोड करायचे का? (तुमचा Firebase डेटा १००% सुरक्षित राहील.)", confirmText: "हो, रीलोड करा" })) return;
           if ("caches" in window) {
             const keys = await caches.keys();
             await Promise.all(keys.map((k) => caches.delete(k)));
@@ -842,9 +842,12 @@ export function openSettingsModal() {
 // ५. Encrypted Backup, Cloud Restore व Local 3-Snapshot Vault Modal
 // =========================================================================
 export function openBackupVaultModal() {
-  const confirmChanges = (labels, payload) => confirm(
-    (payload.partial ? "अपूर्ण स्थानिक प्रत. " : "") + "बदलणाऱ्या नोंदी (" + labels.length + ")\n" + labels.join("\n") + "\nपूर्ण सुरक्षित प्रत पडताळून रिस्टोर करायचा?"
-  );
+  const confirmChanges = (labels, payload) => openConfirmDialog({
+    title: "बॅकअप रिस्टोर खात्री",
+    message: (payload.partial ? "अपूर्ण स्थानिक प्रत.\n" : "") + `बदलणाऱ्या नोंदी (${labels.length}):\n${labels.slice(0, 12).join("\n")}${labels.length > 12 ? `\n...आणखी ${labels.length - 12}` : ""}\nपूर्ण सुरक्षित प्रत पडताळून रिस्टोर करायची का?`,
+    confirmText: "हो, रिस्टोर करा",
+    danger: true
+  });
   const formatRestoreToast = (res) => {
     const parts = [`${res.restoredBorrowers} खाती`, `${res.restoredUdhaari} उधारी`];
     if (res.restoredCashbook) parts.push(`${res.restoredCashbook} कॅशबुक`);
@@ -911,7 +914,7 @@ export function openBackupVaultModal() {
         });
         card.querySelector("#bvCloudResBtn")?.addEventListener("click", async () => {
           if (!st.user) return;
-          if (!confirm("ताजा Cloud Backup रिस्टोर करायचा का? आधी सध्याच्या डेटाचा Local Safety Snapshot जतन केला जाईल.")) return;
+          if (!await openConfirmDialog({ title: "Cloud Backup Restore", message: "ताजा Cloud Backup रिस्टोर करायचा का? आधी सध्याच्या डेटाचा Local Safety Snapshot जतन केला जाईल.", confirmText: "पुढे चला" })) return;
           try {
             showToast("⏳ Cloud Backup लोड होत आहे...", "info", 1600);
             const cloudPayload = await loadLatestCloudBackup(st.user.uid);
@@ -951,7 +954,7 @@ export function openBackupVaultModal() {
           const file = card.querySelector("#bvFileInp").files?.[0];
           const pass = card.querySelector("#bvPass").value;
           if (!file || !st.user) { showToast("कृपया फाईल व Passkey द्या.", "err"); return; }
-          if (!confirm("Encrypted Backup रिस्टोर करायचा का? आधी सेफ्टी Snapshot जतन केला जाईल.")) return;
+          if (!await openConfirmDialog({ title: "Encrypted Backup Restore", message: "Encrypted Backup रिस्टोर करायचा का? आधी सेफ्टी Snapshot जतन केला जाईल.", confirmText: "पुढे चला" })) return;
           try {
             const res = await restoreFromEncryptedText(st.user.uid, await file.text(), pass, st.user.email, confirmChanges);
             showToast(formatRestoreToast(res), "ok");
@@ -970,7 +973,7 @@ export function openBackupVaultModal() {
         card.querySelectorAll("[data-sn-res]").forEach((btn) => {
           btn.addEventListener("click", async () => {
             const snap = snaps[Number(btn.getAttribute("data-sn-res"))];
-            if (!snap || !st.user || !confirm(`हा Snapshot (${snap.count} खाती) Restore करायचा का?`)) return;
+            if (!snap || !st.user || !await openConfirmDialog({ title: "Snapshot Restore", message: `हा Snapshot (${snap.count} खाती) Restore करायचा का?`, confirmText: "हो, Restore करा" })) return;
             try {
               const r = await restoreFromPayload(st.user.uid, snap, st.user.email, confirmChanges);
               showToast(formatRestoreToast(r), "ok");
@@ -1006,7 +1009,14 @@ export function openRecycleAndAuditModal(initialTab = "recycle") {
             `).join("")
           : `<div class="muted" style="text-align:center; padding:18px;">Recycle Bin रिकामा आहे.</div>`)
       : (logs.length
-          ? logs.map((l) => `<div style="padding:5px 0; border-bottom:1px dashed var(--border); font-size:0.74rem;"><span class="muted">[${esc(fmtDateShort(l.ts))} ${esc(String(l.ts || "").slice(11, 16))}]</span> <strong>${esc(l.action)}</strong> — ${esc(l.details)}</div>`).join("")
+          ? logs.map((l) => {
+              const serverDt = l.recordedAt?.toDate ? l.recordedAt.toDate() : null;
+              const dispIso = serverDt ? serverDt.toISOString() : String(l.ts || "");
+              const trustTag = serverDt
+                ? `<span class="badge paid" style="font-size:0.6rem;">✓ सर्व्हर वेळ</span>`
+                : `<span class="badge warn" style="font-size:0.6rem;">⚠ स्थानिक वेळ</span>`;
+              return `<div style="padding:5px 0; border-bottom:1px dashed var(--border); font-size:0.74rem;"><span class="muted">[${esc(fmtDateShort(dispIso))} ${esc(dispIso.slice(11, 16))}]</span> ${trustTag} <strong>${esc(l.action)}</strong> — ${esc(l.details)}</div>`;
+            }).join("")
           : `<div class="muted" style="text-align:center; padding:18px;">कोणत्याही नोंदी नाहीत.</div>`);
 
     openModal("recycleAuditModal", `
@@ -1037,7 +1047,7 @@ export function openRecycleAndAuditModal(initialTab = "recycle") {
         card.querySelectorAll("[data-rb-del]").forEach((btn) => {
           btn.addEventListener("click", async () => {
             const b = deleted.find((x) => x.id === btn.getAttribute("data-rb-del"));
-            if (!b || !st.user || !confirm(`'${b.name}' कायमचे डिलीट करायचे का?`)) return;
+            if (!b || !st.user || !await openConfirmDialog({ title: "कायमचे डिलीट करा", message: `'${b.name}' कायमचे डिलीट करायचे का? (पूर्ववत करता येणार नाही.)`, confirmText: "हो, डिलीट करा", danger: true })) return;
             await permanentDeleteBorrower(st.user.uid, b, st.user.email);
             showToast("❌ खाते कायमचे डिलीट झाले.", "ok");
             setTimeout(renderInner, 220);

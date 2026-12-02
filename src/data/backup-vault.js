@@ -6,7 +6,7 @@ import { getState, getUnifiedMonthReport } from "../core/store.js";
 import { getIstTodayIso, getIstCurrentYm } from "../core/ledger-v16.js";
 import { assertSafeFirestorePayload } from "../core/financial-validator.js";
 import { buildBorrowerMigrationPatch, CURRENT_SCHEMA_VERSION } from "./migration-engine.js";
-import { appendAuditLog } from "./borrowers-repo.js";
+import { appendAuditLog, computeTouchedMonths, buildPaymentSubdoc } from "./borrowers-repo.js";
 import { readAccountImage, localAccountImage, requireAccount, stableJson, portable, unpack } from "./account-image.js";
 
 const SNAPSHOTS_KEY = "vyaj_aap_auto_snapshot_backups_v2";
@@ -185,10 +185,31 @@ export function verifyBackupPayload(parsedData) {
   }
 
   const cleanBorrowers = [];
+  const seenBorrowerIds = new Set();
   rawBorrowers.forEach((b, idx) => {
     if (!b || typeof b !== "object" || Array.isArray(b)) {
       errors.push(`ग्राहक नोंद #${idx + 1} खराब (अवैध ऑब्जेक्ट) आहे.`);
       return;
+    }
+    if (b.id) {
+      if (seenBorrowerIds.has(String(b.id))) {
+        errors.push(`ग्राहक '${b.name || b.id}' चा ID बॅकअपमध्ये दुबार आहे.`);
+        return;
+      }
+      seenBorrowerIds.add(String(b.id));
+    }
+    if (Array.isArray(b.paymentHistory)) {
+      const seenPayIds = new Set();
+      for (const p of b.paymentHistory) {
+        const pid = p && (p.id || p.txId);
+        if (pid) {
+          if (seenPayIds.has(pid)) {
+            errors.push(`ग्राहक '${b.name || "#" + (idx + 1)}' च्या पेमेंट इतिहासात दुबार Transaction ID (${pid}) आढळला.`);
+            return;
+          }
+          seenPayIds.add(pid);
+        }
+      }
     }
 
     const prin = Number(b.principal ?? 0);
@@ -218,10 +239,30 @@ export function verifyBackupPayload(parsedData) {
   });
 
   const cleanUdhaari = [];
+  const seenUdhaariIds = new Set();
   rawUdhaari.forEach((u, idx) => {
     if (!u || typeof u !== "object" || Array.isArray(u)) {
       errors.push(`उधारी नोंद #${idx + 1} खराब आहे.`);
       return;
+    }
+    if (u.id) {
+      if (seenUdhaariIds.has(String(u.id))) {
+        errors.push(`उधारी '${u.name || u.id}' चा ID बॅकअपमध्ये दुबार आहे.`);
+        return;
+      }
+      seenUdhaariIds.add(String(u.id));
+    }
+    if (Array.isArray(u.payments)) {
+      const seenUdPay = new Set();
+      for (const p of u.payments) {
+        if (p?.id) {
+          if (seenUdPay.has(p.id)) {
+            errors.push(`उधारी '${u.name || "#" + (idx + 1)}' मध्ये दुबार परतफेड ID (${p.id}) आढळला.`);
+            return;
+          }
+          seenUdPay.add(p.id);
+        }
+      }
     }
     const amt = Number(u.amount ?? 0);
     const paid = Number(u.paidAmount ?? 0);
@@ -342,7 +383,9 @@ async function readChunks(paths, manifest) {
   }
   const raw = parts.join("");
   if (manifest.sha256 && await computeSha256Hex(raw) !== manifest.sha256) throw new Error("बॅकअपची SHA-256 पडताळणी अयशस्वी.");
-  return JSON.parse(raw);
+  const parsed = JSON.parse(raw);
+  await checkImageDigest(parsed);
+  return parsed;
 }
 
 async function saveGeneration(uid, payload) {
@@ -546,17 +589,113 @@ export async function restoreFromPayload(uid, payload, email = "", confirmChange
   }
   await paths.cloudBackups.doc("last_pre_restore").set(job);
   const readBefore = snap => snap.exists ? portable(snap.data()) : null;
+  const stripVolatile = (obj) => {
+    if (!obj || typeof obj !== "object") return obj;
+    const copy = { ...obj };
+    delete copy.touchedYms;
+    return copy;
+  };
+  const txPaymentIdsFor = (rows) => {
+    const map = {};
+    (Array.isArray(rows) ? rows : []).forEach((p) => {
+      const pid = p && (p.id || p.txId);
+      if (pid) map[pid] = true;
+    });
+    return map;
+  };
   // Each commit includes only data checked against the preview. Repeating the same restore skips applied rows.
   for (const op of ops) {
+    const isBorrowerOp = op.label.startsWith("ग्राहक ");
+    const isUdhaariOp = op.label.startsWith("उधारी ");
+    const targetHist = isBorrowerOp && Array.isArray(op.after?.paymentHistory) ? op.after.paymentHistory : null;
+    const targetUdPays = isUdhaariOp && Array.isArray(op.after?.payments) ? op.after.payments : null;
+    const beforeHist = isBorrowerOp && Array.isArray(op.before?.paymentHistory) ? op.before.paymentHistory : [];
+    const beforeUdPays = isUdhaariOp && Array.isArray(op.before?.payments) ? op.before.payments : [];
+    const beforeHistIds = new Set(beforeHist.map((p) => p?.id || p?.txId).filter(Boolean));
+    const beforeUdIds = new Set(beforeUdPays.map((p) => p?.id).filter(Boolean));
+    const extraBorrowerPays = targetHist ? targetHist.filter((p) => p && (p.id || p.txId) && !beforeHistIds.has(p.id || p.txId)) : [];
+    const extraUdPays = targetUdPays ? targetUdPays.filter((p) => p?.id && !beforeUdIds.has(p.id)) : [];
+
+    const baseAfter = extraBorrowerPays.length
+      ? { ...op.after, paymentHistory: beforeHist, ...(op.before?.paymentIds ? { paymentIds: op.before.paymentIds } : {}) }
+      : extraUdPays.length
+        ? { ...op.after, payments: beforeUdPays, ...(op.before?.paymentIds ? { paymentIds: op.before.paymentIds } : {}) }
+        : { ...op.after };
+
+    if (!extraBorrowerPays.length && isBorrowerOp && targetHist?.length) {
+      baseAfter.paymentIds = { ...(op.before?.paymentIds || {}), ...txPaymentIdsFor(targetHist) };
+    }
+    if (!extraUdPays.length && isUdhaariOp && targetUdPays?.length) {
+      baseAfter.paymentIds = { ...(op.before?.paymentIds || {}), ...txPaymentIdsFor(targetUdPays) };
+    }
+
     await db.runTransaction(async tx => {
       requireAccount(uid);
       const existing = readBefore(await tx.get(op.ref));
       if (existing && ![paths.root.path, paths.cashbook.path, paths.appSettings.path].includes(op.ref.path)) delete existing.id;
-      if (stableJson(existing) === stableJson(op.after)) return;
-      if (stableJson(existing) !== stableJson(op.before)) throw new Error("दरम्यान नोंद बदलली: " + op.label + ". पूर्वावलोकन पुन्हा तपासा.");
-      await guardMonths(tx, uid, []);
-      tx.set(op.ref, unpack(op.after), { mergeFields: Object.keys(op.after) });
+      const existCmp = stripVolatile(existing);
+      if (stableJson(existCmp) === stableJson(stripVolatile(op.after)) || stableJson(existCmp) === stableJson(stripVolatile(baseAfter))) return;
+      if (stableJson(existCmp) !== stableJson(stripVolatile(op.before))) throw new Error("दरम्यान नोंद बदलली: " + op.label + ". पूर्वावलोकन पुन्हा तपासा.");
+      let writePayload = stripVolatile(baseAfter);
+      let guardList = [];
+      if (isBorrowerOp) {
+        const touched = computeTouchedMonths(op.before, writePayload);
+        if (touched.length || "v16Terms" in writePayload) {
+          guardList = touched;
+          if (touched.length) writePayload = { ...writePayload, touchedYms: touched };
+        }
+      } else if (isUdhaariOp && writePayload.isDeleted && writePayload.givenYm) {
+        guardList = [writePayload.givenYm];
+      }
+      await guardMonths(tx, uid, guardList);
+      tx.set(op.ref, unpack(writePayload), { mergeFields: Object.keys(writePayload) });
     });
+
+    for (const p of extraBorrowerPays) {
+      const pid = p.id || p.txId;
+      const pYm = String(p.ym || "").slice(0, 7);
+      const payRef = paths.borrowerPaymentDoc(op.ref.id, pid);
+      await db.runTransaction(async tx => {
+        requireAccount(uid);
+        const [snap, paySnap] = await Promise.all([tx.get(op.ref), tx.get(payRef)]);
+        const live = readBefore(snap) || {};
+        if ((live.paymentHistory || []).some((x) => (x?.id || x?.txId) === pid)) return;
+        const nextHist = [...(live.paymentHistory || []), p];
+        const upd = {
+          paymentHistory: nextHist,
+          [`paymentIds.${pid}`]: true,
+          ...(pYm ? { touchedYms: [pYm] } : {})
+        };
+        await guardMonths(tx, uid, pYm ? [pYm] : []);
+        tx.update(op.ref, unpack(upd));
+        if (!paySnap.exists) {
+          tx.set(payRef, buildPaymentSubdoc(pid, {
+            ym: pYm || getIstCurrentYm(),
+            amount: Number(p.amount || 0),
+            mode: p.mode || "Cash",
+            type: p.type || "PAYMENT",
+            nowIso: typeof p.date === "string" ? p.date : new Date().toISOString()
+          }));
+        }
+      });
+    }
+
+    for (const p of extraUdPays) {
+      const pYm = String(p.ym || "").slice(0, 7);
+      await db.runTransaction(async tx => {
+        requireAccount(uid);
+        const live = readBefore(await tx.get(op.ref)) || {};
+        if ((live.payments || []).some((x) => x?.id === p.id)) return;
+        const upd = {
+          payments: [...(live.payments || []), p],
+          [`paymentIds.${p.id}`]: true,
+          ...(pYm ? { touchedYms: [pYm] } : {})
+        };
+        await guardMonths(tx, uid, pYm ? [pYm] : []);
+        tx.update(op.ref, unpack(upd));
+      });
+    }
+
     if (op.label.startsWith("ग्राहक ")) result.restoredBorrowers++;
     if (op.label.startsWith("उधारी ")) result.restoredUdhaari++;
     if (op.label === "कॅशबुक") result.restoredCashbook = payload.cashbook.length;

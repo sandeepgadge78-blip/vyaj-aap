@@ -46,6 +46,7 @@ export function needsBorrowerMigration(b) {
   if (b.docVersion === undefined || b.docVersion === null) return true;
   if (!Array.isArray(b.processedTxIds)) return true;
   if (b.v17OpeningPrincipal === undefined || b.v17OpeningPrincipal === null || b.v17OpeningPrincipal === "") return true;
+  if (!b.paymentIds || typeof b.paymentIds !== "object" || Array.isArray(b.paymentIds)) return true;
   if (!Array.isArray(b.promiseList)) return true;
   return false;
 }
@@ -70,6 +71,15 @@ export function buildBorrowerMigrationPatch(b) {
       if (idVal && typeof idVal === "string" && !txIds.includes(idVal)) txIds.push(idVal);
     });
     patch.processedTxIds = txIds.slice(-80);
+  }
+
+  if (!b.paymentIds || typeof b.paymentIds !== "object" || Array.isArray(b.paymentIds)) {
+    const nextIds = {};
+    (Array.isArray(b.paymentHistory) ? b.paymentHistory : []).forEach((p) => {
+      const idVal = p?.id || p?.txId;
+      if (idVal && typeof idVal === "string") nextIds[idVal] = true;
+    });
+    patch.paymentIds = nextIds;
   }
 
   if (b.v17OpeningPrincipal === undefined || b.v17OpeningPrincipal === null || b.v17OpeningPrincipal === "") {
