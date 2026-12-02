@@ -1,5 +1,5 @@
 // व्याज Infinity X - Fast Stale-While-Revalidate Service Worker (v3.1 • Enterprise 360 + On-Demand OCR + Offline Icons + Financial Audit)
-const CACHE_NAME = "vyaj-infinity-cache-v4-2";
+const CACHE_NAME = "vyaj-infinity-cache-v4-3";
 const SDK_ASSETS = ["app", "auth", "firestore", "messaging"].map(name =>
   "https://www.gstatic.com/firebasejs/10.12.2/firebase-" + name + "-compat.js");
 const CORE_ASSETS = [

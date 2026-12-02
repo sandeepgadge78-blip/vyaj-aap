@@ -143,7 +143,26 @@ export function inspectPortfolioAtDate(targetIso) {
     const gDate = toIsoDateOnly(u.givenDate) || (extractYm(u.givenYm) ? `${extractYm(u.givenYm)}-01` : "");
     if (gDate && gDate > cutDate) return;
 
-    const amtP = toPaise(u.amount || 0);
+    const totalAmtP = toPaise(u.amount || 0);
+    const adds = Array.isArray(u.additions) ? u.additions : [];
+    let amtP = totalAmtP;
+    if (adds.length) {
+      let totalAddP = 0n;
+      let addTillDateP = 0n;
+      adds.forEach((a) => {
+        if (!a) return;
+        const aP = toPaise(a.amount || 0);
+        if (aP <= 0n) return;
+        totalAddP += aP;
+        const ad = toIsoDateOnly(a.date || a.ts);
+        if (!ad || ad <= cutDate) addTillDateP += aP;
+      });
+      const baseP = u.originalAmount !== undefined && u.originalAmount !== null && u.originalAmount !== ""
+        ? toPaise(u.originalAmount)
+        : (totalAmtP > totalAddP ? totalAmtP - totalAddP : 0n);
+      amtP = baseP + addTillDateP;
+    }
+
     let paidTillDateP = 0n;
     const pays = Array.isArray(u.payments) ? u.payments : [];
     if (pays.length) {
@@ -155,7 +174,9 @@ export function inspectPortfolioAtDate(targetIso) {
       paidTillDateP = toPaise(u.paidAmount || 0);
     }
 
-    const remP = amtP > paidTillDateP ? amtP - paidTillDateP : 0n;
+    const convDate = toIsoDateOnly(u.convertedAt);
+    const wasConverted = Boolean(u.convertedToBorrowerId && (!convDate || convDate <= cutDate));
+    const remP = wasConverted ? 0n : (amtP > paidTillDateP ? amtP - paidTillDateP : 0n);
     if (remP > 0n) udActiveCount += 1;
     udGivenP += amtP;
     udReturnedTillDateP += paidTillDateP;

@@ -92,7 +92,7 @@ export function openRecoveryQueueModal(callbacks = {}) {
       .sort((a, c) => a.pri.rank - c.pri.rank || c.amount - a.amount);
 
     const udQueue = (report.udhaari?.rows || [])
-      .filter((u) => !u.isFull && cleanMobile(u.mobile).length >= 10)
+      .filter((u) => !u.isFull && !u.isConverted && u.remP > 0n && cleanMobile(u.mobile).length >= 10)
       .map((u) => {
         const amt = Number(u.remP) / 100;
         const key = `u_${u.id}`;

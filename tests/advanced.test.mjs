@@ -460,3 +460,176 @@ test("security invariants: paymentIds + /payments subdoc + touchedYms + server a
   assert.equal(uDoc.isDeleted, true);
   assert.equal(Array.isArray(uDoc.touchedYms), true);
 });
+
+test("udhaari repeat lending, month-scoped report, edit, passbook ledger, and cashbook out", async () => {
+  const storeMod = await import("../src/core/store.js");
+  const cbRepo = await import("../src/data/cashbook-repo.js");
+  const uUiMod = await import("../src/features/udhaari.js");
+
+  const uid = "U1";
+  const uId = await uRepo.addUdhaari(uid, {
+    name: "गणेश",
+    mobile: "9876543210",
+    amount: 5000,
+    givenDate: "2026-03-10",
+    mode: "Cash",
+    note: "पहिली रक्कम"
+  }, "u1@example.com");
+
+  let uDoc = (await db.collection("users").doc(uid).collection("udhaari").doc(uId).get()).data();
+  assert.equal(uDoc.originalAmount, 5000);
+  assert.equal(uDoc.amount, 5000);
+  assert.equal(uDoc.givenYm, "2026-03");
+
+  // Repeat lending (Top-Up) + idempotent replay guard
+  const topRes = await uRepo.topUpUdhaari(uid, { id: uId, name: "गणेश" }, 2000, {
+    date: "2026-04-05",
+    mode: "UPI",
+    note: "दुसऱ्यांदा दिले",
+    txId: "top_1",
+    userEmail: "u1@example.com"
+  });
+  assert.equal(topRes.status, "committed");
+  assert.equal(topRes.amount, 7000);
+
+  const dupTop = await uRepo.topUpUdhaari(uid, { id: uId, name: "गणेश" }, 2000, {
+    date: "2026-04-05",
+    mode: "UPI",
+    txId: "top_1"
+  });
+  assert.equal(dupTop.status, "duplicate");
+
+  // Partial repayment in 2026-04
+  await uRepo.collectUdhaariReturn(uid, { id: uId, name: "गणेश" }, 3000, "2026-04", {
+    txId: "pay_rep_1",
+    recordedAt: "2026-04-12T10:00:00.000Z"
+  });
+  uDoc = (await db.collection("users").doc(uid).collection("udhaari").doc(uId).get()).data();
+  assert.equal(uDoc.amount, 7000);
+  assert.equal(uDoc.paidAmount, 3000);
+  assert.equal(uDoc.additions.length, 1);
+
+  // Month report preserves 2026-03 original 5000 and shows 7000 / 3000 / 4000 in 2026-04
+  const marRep = storeMod.buildMonthReport({ borrowers: [], udhaari: [{ id: uId, ...uDoc }] }, "2026-03");
+  assert.equal(marRep.udhaari.rows[0].amtP, 500000n);
+  assert.equal(marRep.udhaari.rows[0].remP, 500000n);
+
+  const aprRep = storeMod.buildMonthReport({ borrowers: [], udhaari: [{ id: uId, ...uDoc }] }, "2026-04");
+  assert.equal(aprRep.udhaari.rows[0].amtP, 700000n);
+  assert.equal(aprRep.udhaari.rows[0].paidP, 300000n);
+  assert.equal(aprRep.udhaari.rows[0].remP, 400000n);
+
+  // Time Machine respects addition & payment cutoff dates
+  storeMod.setState({ borrowers: [], udhaari: [{ id: uId, ...uDoc }] });
+  const marTm = tmMod.inspectPortfolioAtDate("2026-03-31");
+  assert.equal(marTm.udhaari.totalRemaining, 5000);
+  const aprMidTm = tmMod.inspectPortfolioAtDate("2026-04-10");
+  assert.equal(aprMidTm.udhaari.totalRemaining, 7000);
+  const aprPayTm = tmMod.inspectPortfolioAtDate("2026-04-12");
+  assert.equal(aprPayTm.udhaari.totalRemaining, 4000);
+
+  // Passbook chronological running balance
+  const entries = uUiMod.buildUdhaariPassbookEntries({ id: uId, ...uDoc });
+  assert.equal(entries.length, 3);
+  assert.equal(entries[0].balanceAfterP, 500000n);
+  assert.equal(entries[1].balanceAfterP, 700000n);
+  assert.equal(entries[2].balanceAfterP, 400000n);
+
+  // Metadata edit preserves amounts and enforces activity month order
+  await uRepo.updateUdhaari(uid, { id: uId }, { name: "गणेशराव", promiseDate: "2026-05-15", note: "सुधारित" }, "u1@example.com");
+  uDoc = (await db.collection("users").doc(uid).collection("udhaari").doc(uId).get()).data();
+  assert.equal(uDoc.name, "गणेशराव");
+  assert.equal(uDoc.amount, 7000);
+  await assert.rejects(() => uRepo.updateUdhaari(uid, { id: uId }, { givenDate: "2026-05-01" }));
+
+  // Re-opening a previously fully paid Udhaari via topUpUdhaari
+  const paidId = await uRepo.addUdhaari(uid, { name: "रमेश", amount: 1000, givenDate: "2026-03-01" });
+  await uRepo.collectUdhaariReturn(uid, { id: paidId, name: "रमेश" }, 1000, "2026-03", {
+    txId: "pay_full_1",
+    recordedAt: "2026-03-20T10:00:00.000Z"
+  });
+  await uRepo.topUpUdhaari(uid, { id: paidId, name: "रमेश" }, 1500, { date: "2026-04-08", txId: "top_reopen_1" });
+  const reopened = (await db.collection("users").doc(uid).collection("udhaari").doc(paidId).get()).data();
+  assert.equal(reopened.status, "partial");
+  assert.equal(reopened.amount, 2500);
+  assert.equal(reopened.paidAmount, 1000);
+  assert.equal(reopened.returnedYm, "");
+
+  // Auto cashbook OUT entry works cleanly
+  const cbEntry = await cbRepo.maybeAutoPostCashbook({
+    uid,
+    txId: "top_1",
+    kind: "DEBIT",
+    type: "out",
+    accountId: uId,
+    name: "गणेशराव",
+    amount: 2000,
+    mode: "UPI",
+    date: "2026-04-05",
+    force: true,
+    label: "उधारी वाढवली"
+  });
+  assert.equal(cbEntry.type, "out");
+  assert.equal(cbEntry.amount, 2000);
+});
+
+test("convertUdhaariToBorrower atomically creates borrower, prevents double-counting and blocks subsequent udhaari mutations", async () => {
+  const storeMod = await import("../src/core/store.js");
+  const uid = "U1";
+
+  const convUdId = await uRepo.addUdhaari(uid, {
+    name: "सुरेश",
+    mobile: "9988776655",
+    amount: 6000,
+    givenDate: "2026-03-05",
+    note: "व्यावसायिक गरज"
+  }, "u1@example.com");
+  await uRepo.collectUdhaariReturn(uid, { id: convUdId, name: "सुरेश" }, 1500, "2026-04", {
+    txId: "conv_pay_1",
+    recordedAt: "2026-04-02T10:00:00.000Z"
+  });
+
+  // Simulate closed 2026-03 month: converting remaining ₹4500 in open 2026-04 must still succeed
+  await db.collection("users").doc(uid).collection("monthlyArchives").doc("2026-03").set({ closed: true });
+  const convRes = await uRepo.convertUdhaariToBorrower(uid, { id: convUdId, name: "सुरेश" }, {
+    rate: 2,
+    ratePeriod: "monthly",
+    interestType: "reducing",
+    loanDate: "2026-04-10"
+  }, "u1@example.com");
+
+  assert.equal(convRes.status, "committed");
+  assert.equal(convRes.principal, 4500);
+  assert.equal(convRes.startYm, "2026-04");
+
+  const bDoc = (await db.collection("users").doc(uid).collection("borrowers").doc(convRes.borrowerId).get()).data();
+  const uDoc = (await db.collection("users").doc(uid).collection("udhaari").doc(convUdId).get()).data();
+  assert.equal(bDoc.principal, 4500);
+  assert.equal(bDoc.originalPrincipal, 4500);
+  assert.equal(bDoc.convertedFromUdhaariId, convUdId);
+  assert.equal(uDoc.status, "converted");
+  assert.equal(uDoc.convertedToBorrowerId, convRes.borrowerId);
+  assert.equal(uDoc.convertedAmount, 4500);
+
+  // In 2026-04 report: borrower counts 4500 principal and udhaari remaining is 0 (no double-count)
+  const aprRep = storeMod.buildMonthReport({
+    borrowers: [{ id: convRes.borrowerId, ...bDoc }],
+    udhaari: [{ id: convUdId, ...uDoc }]
+  }, "2026-04");
+  assert.equal(aprRep.rows.length, 1);
+  assert.equal(aprRep.rows[0].b.principal, 4500);
+  assert.equal(aprRep.udhaari.totalRemaining, 0);
+
+  // In 2026-03 report (before conversion): historical Udhaari 6000 remains intact
+  const marRep = storeMod.buildMonthReport({
+    borrowers: [{ id: convRes.borrowerId, ...bDoc }],
+    udhaari: [{ id: convUdId, ...uDoc }]
+  }, "2026-03");
+  assert.equal(marRep.udhaari.totalRemaining, 6000);
+
+  // Subsequent mutations on converted Udhaari are blocked
+  await assert.rejects(() => uRepo.collectUdhaariReturn(uid, { id: convUdId }, 100, "2026-04"));
+  await assert.rejects(() => uRepo.topUpUdhaari(uid, { id: convUdId }, 500, { date: "2026-04-12" }));
+  await assert.rejects(() => uRepo.convertUdhaariToBorrower(uid, { id: convUdId }, { rate: 2, loanDate: "2026-04-12" }));
+  await assert.rejects(() => uRepo.deleteUdhaari(uid, { id: convUdId, name: "सुरेश" }));
+});

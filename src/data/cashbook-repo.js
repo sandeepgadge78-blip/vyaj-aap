@@ -138,18 +138,19 @@ export async function addCashbookEntry(uid, { date, type, amount, mode, note, re
 }
 
 // वसुली किंवा सेटलमेंट झाल्यावर सेटिंग चालू असल्यास कॅशबुकमध्ये आपोआप नोंदवा (Duplicate Safe)
-export async function maybeAutoPostCashbook({ uid, txId, kind = "borrower", accountId = "", name = "", amount = 0, mode = "Cash", date = getIstTodayIso(), force = false, label = "व्याज जमा" }) {
+export async function maybeAutoPostCashbook({ uid, txId, kind = "borrower", type = "", accountId = "", name = "", amount = 0, mode = "Cash", date = getIstTodayIso(), force = false, label = "व्याज जमा" }) {
   const st = getState();
   if (!uid || (!force && !st.settings?.autoCashbookLink)) return null;
   const m = String(mode || "Cash").trim();
   if (m.toLowerCase() === "advance wallet" || m.toLowerCase() === "reversal") return null;
   const amt = Number(amount || 0);
   if (!Number.isFinite(amt) || amt <= 0) return null;
+  const cbType = type === "out" || kind === "DEBIT" ? "out" : "in";
   const receiptKey = txId && accountId ? `${kind}/${accountId}/${txId}` : "";
   try {
     return await addCashbookEntry(uid, {
       date,
-      type: "in",
+      type: cbType,
       amount: amt,
       mode: m,
       note: `${name || "ग्राहक"} • ${label}`,

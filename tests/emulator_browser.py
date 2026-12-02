@@ -64,11 +64,18 @@ with sync_playwright() as p:
       const backup=await v.performLiveBackup(uid);check(backup.cloudOk && backup.chunkCount>=2,'verified chunks '+JSON.stringify(backup));
       const image=await v.loadLatestCloudBackup(uid);check(image.documents.length===1,'attachments');
       const trial=ui.inspectTrial(image,ym);check(trial.accounts.length===1,'trial count');
+      const u2Id=await ud.addUdhaari(uid,{name:'उधारी चाचणी',amount:100,givenDate:date,mode:'UPI'});
+      await ud.topUpUdhaari(uid,{id:u2Id,name:'उधारी चाचणी'},50,{date,mode:'Cash',txId:'br_top_1'});
+      await ud.updateUdhaari(uid,{id:u2Id},{note:'एडिट'});
+      const u2Live=(await paths.udhaariDoc(u2Id).get()).data();
+      check(u2Live.amount===150 && u2Live.additions.length===1 && u2Live.note==='एडिट','udhaari topup & edit');
+      const conv=await ud.convertUdhaariToBorrower(uid,{id:u2Id,name:'उधारी चाचणी'},{rate:2,loanDate:date});
+      check(conv.status==='committed' && conv.principal===150,'udhaari convert');
       const close=await ctl.closeMonth(uid,ym);check(close.closed,'close');
       try{await ud.collectUdhaariReturn(uid,u,1,ym,{txId:'blocked'});throw Error('lock missing');}catch(e){check(e.message.includes('बंद'),'lock');}
       const res=await v.restoreFromPayload(uid,{borrowers:[{id:'test2',name:'test',rate:2,principal:1}]},"",()=>true);
       check(res.restoredBorrowers===1,'restore into emulator');
-      stat.setState({user:{uid},borrowers:[await snap()],udhaari:[{...(await paths.udhaariDoc('u').get()).data(),id:'u'}]});
+      stat.setState({user:{uid},borrowers:[await snap()],udhaari:[{...(await paths.udhaariDoc('u').get()).data(),id:'u'},{...(await paths.udhaariDoc(u2Id).get()).data(),id:u2Id}]});
       return {uid,ym,date,checks:'passed'};
     }""",uid)
     print(result,flush=True)
@@ -85,7 +92,17 @@ with sync_playwright() as p:
             page.locator('#trialRun').dispatch_event('click')
             page.get_by_text('सराव वहीतील ग्राहक').wait_for()
         page.evaluate("async()=>{(await import('./src/ui/dom-utils.js')).closeAllModals()}")
-    print("Menu, receipt, archived statement and restore trial passed",flush=True)
+    page.evaluate("async()=>{(await import('./src/features/udhaari.js')).openUdhaariModal('pending')}")
+    assert page.locator('#udhaariModal').is_visible()
+    page.locator('#udToggleFormBtn').click()
+    page.locator('#udInName').fill('sample')
+    page.locator('[data-ud-dup-topup="u"]').wait_for()
+    page.locator('[data-ud-passbook="u"]').click()
+    assert page.locator('#udhaariPassbookModal').is_visible()
+    page.locator('#udPbTopUpBtn').click()
+    assert page.locator('#udhaariTopUpModal').is_visible()
+    page.evaluate("async()=>{(await import('./src/ui/dom-utils.js')).closeAllModals()}")
+    print("Menu, receipt, archived statement, restore trial and udhaari modals passed",flush=True)
     assert not errors, errors
     browser.close()
 srv.shutdown()

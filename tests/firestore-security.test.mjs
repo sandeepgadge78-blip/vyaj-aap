@@ -154,3 +154,86 @@ test('udhaari atomic repayment allows unique ID and denies duplicate ID or close
   });
   await assertFails(updateDoc(doc(own,root+'udhaari/u_closed'),{isDeleted:true}));
 });
+
+test('udhaari repeat top-up, metadata edit and closed-month loan conversion work under live Firestore Rules',async()=>{
+  // Top-up on previously closed/paid udhaari resets returnedYm='' and keeps balance valid
+  await env.withSecurityRulesDisabled(async ctx=>{
+    const db = ctx.firestore();
+    await setDoc(doc(db,root+'udhaari/u_closed_paid'),{
+      name:'जुना उधारदार',
+      amount:500,
+      originalAmount:500,
+      paidAmount:500,
+      givenYm:'2026-01',
+      status:'paid',
+      returnedYm:'2026-01',
+      additions:[],
+      additionIds:{},
+      payments:[{id:'old_p1',amount:500,ym:'2026-01'}],
+      paymentIds:{old_p1:true},
+      isDeleted:false
+    });
+    await setDoc(doc(db,root+'udhaari/u_closed_conv'),{
+      name:'उधारी वर्ग ग्राहक',
+      amount:600,
+      paidAmount:200,
+      givenYm:'2026-01',
+      payments:[],
+      isDeleted:false
+    });
+  });
+
+  await assertSucceeds(updateDoc(doc(own,root+'udhaari/u_closed_paid'),{
+    amount:1500,
+    status:'partial',
+    returnedDate:'',
+    returnedYm:'',
+    additions:[{id:'top_1',amount:1000,date:'2026-02-05',ym:'2026-02',mode:'Cash'}],
+    'additionIds.top_1':true,
+    touchedYms:['2026-02']
+  }));
+
+  // Reject invalid total below paidAmount
+  await assertFails(updateDoc(doc(own,root+'udhaari/u_closed_paid'),{
+    amount:400
+  }));
+
+  // Metadata edit allowed cleanly
+  await assertSucceeds(updateDoc(doc(own,root+'udhaari/u_closed_paid'),{
+    name:'जुना उधारदार पाटील',
+    note:'सुधारित',
+    promiseDate:'2026-03-01'
+  }));
+
+  // Atomic conversion from closed-month Udhaari into open-month Borrower passes live Rules
+  const convBatch=writeBatch(own);
+  convBatch.set(doc(own,root+'borrowers/b_from_ud_1'),{
+    name:'उधारी वर्ग ग्राहक',
+    principal:400,
+    originalPrincipal:400,
+    rate:2,
+    startYm:'2026-02',
+    paymentHistory:[],
+    convertedFromUdhaariId:'u_closed_conv'
+  });
+  convBatch.update(doc(own,root+'udhaari/u_closed_conv'),{
+    status:'converted',
+    convertedToBorrowerId:'b_from_ud_1',
+    convertedYm:'2026-02',
+    convertedAt:'2026-02-10',
+    convertedAmount:400,
+    touchedYms:['2026-02']
+  });
+  await assertSucceeds(convBatch.commit());
+
+  // Conversion into closed month 2026-01 must fail
+  const closedConv=writeBatch(own);
+  closedConv.set(doc(own,root+'borrowers/b_from_ud_bad'),{
+    name:'उधारी वर्ग ग्राहक',
+    principal:400,
+    rate:2,
+    startYm:'2026-01',
+    paymentHistory:[]
+  });
+  await assertFails(closedConv.commit());
+});

@@ -140,9 +140,28 @@ export function buildMonthReport(data, ym) {
     if (!u || u.isDeleted) return;
     const gYm = extractYm(u.givenYm || u.givenDate) || ym;
     if (gYm > ym) return;
-    const amtP = toPaise(u.amount || 0);
+    const totalAmtP = toPaise(u.amount || 0);
+    const additions = Array.isArray(u.additions) ? u.additions : [];
+    let amtP = totalAmtP;
+    if (additions.length) {
+      let totalAddP = 0n;
+      let addAsOfP = 0n;
+      for (const a of additions) {
+        if (!a) continue;
+        const aP = toPaise(a.amount || 0);
+        if (aP <= 0n) continue;
+        totalAddP += aP;
+        const aYm = extractYm(a.ym || a.date || a.ts) || gYm;
+        if (aYm <= ym) addAsOfP += aP;
+      }
+      const hasOrig = u.originalAmount !== undefined && u.originalAmount !== null && u.originalAmount !== "";
+      const baseAmtP = hasOrig ? toPaise(u.originalAmount) : (totalAmtP > totalAddP ? totalAmtP - totalAddP : 0n);
+      amtP = baseAmtP + addAsOfP;
+    }
     const recorded = toPaise(u.paidAmount || 0);
     const retYm = extractYm(u.returnedYm || u.returnedDate);
+    const convYm = extractYm(u.convertedYm || u.convertedAt);
+    const isConverted = Boolean(u.convertedToBorrowerId && (!convYm || convYm <= ym));
     let dated = 0n, asOf = 0n;
     for (const p of u.payments || []) {
       const month = extractYm(p.ym || p.date || p.ts);
@@ -156,14 +175,15 @@ export function buildMonthReport(data, ym) {
     if ((retYm && retYm <= ym) || (!retYm && !uncertain)) asOf += undated;
     // A later refund changes today's total, but not the earlier month's receipts.
     const paidP = asOf > amtP ? amtP : (asOf > 0n ? asOf : 0n);
-    const remP = amtP > paidP ? amtP - paidP : 0n;
-    const isFull = remP === 0n;
+    const remP = isConverted ? 0n : (amtP > paidP ? amtP - paidP : 0n);
+    const isFull = !isConverted && remP === 0n;
     if (isFull && retYm && retYm < ym) return;
+    if (isConverted && convYm && convYm < ym) return;
 
     udGivenP += amtP;
     udPaidP += paidP;
     udRemP += remP;
-    udRows.push({ ...u, givenYm: gYm, retYm, amtP, paidP, remP, isFull, uncertain });
+    udRows.push({ ...u, givenYm: gYm, retYm, convYm, isConverted, amtP, paidP, remP, isFull, uncertain });
   });
 
   const collectionPct = expectedIntP > 0n

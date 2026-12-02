@@ -150,11 +150,25 @@ export function analyzeMonthlyActivity(forceYm) {
   (getState().udhaari || []).forEach((u) => {
     if (!u || u.isDeleted) return;
     const gYm = extractYm(u.givenYm || u.givenDate);
-    if (gYm === ym) {
-      const amtP = toPaise(u.amount || 0);
-      udGivenInMonthP += amtP;
-      udMoves.push({ kind: "given", name: u.name || "व्यक्ती", amount: paiseToRupees(amtP), date: u.givenDate || ym, note: u.promiseDate ? `वायदा: ${fmtDateShort(u.promiseDate)}` : (u.note || "") });
+    const adds = Array.isArray(u.additions) ? u.additions : [];
+    const totalAmtP = toPaise(u.amount || 0);
+    const sumAddP = adds.reduce((s, a) => s + (a ? toPaise(a.amount || 0) : 0n), 0n);
+    const baseAmtP = adds.length
+      ? (u.originalAmount !== undefined && u.originalAmount !== null && u.originalAmount !== "" ? toPaise(u.originalAmount) : (totalAmtP > sumAddP ? totalAmtP - sumAddP : 0n))
+      : totalAmtP;
+
+    if (gYm === ym && baseAmtP > 0n) {
+      udGivenInMonthP += baseAmtP;
+      udMoves.push({ kind: "given", name: u.name || "व्यक्ती", amount: paiseToRupees(baseAmtP), date: u.givenDate || ym, note: u.promiseDate ? `वायदा: ${fmtDateShort(u.promiseDate)}` : (u.note || "") });
     }
+    adds.forEach((a) => {
+      if (!a) return;
+      const aP = toPaise(a.amount || 0);
+      if (extractYm(a.ym || a.date || a.ts) === ym && aP > 0n) {
+        udGivenInMonthP += aP;
+        udMoves.push({ kind: "given", name: u.name || "व्यक्ती", amount: paiseToRupees(aP), date: a.date || ym, note: a.note ? `वाढीव: ${a.note}` : "पुन्हा/वाढीव उधारी" });
+      }
+    });
     const pays = Array.isArray(u.payments) ? u.payments : [];
     if (pays.length) {
       pays.forEach((p) => {
