@@ -1,3 +1,4 @@
+import { getOpeningPrincipalPaise } from "../core/ledger-v16.js";
 // व्याज Infinity X - 4-Tab Fintech ग्राहक कार्ड, Smart Diff + Typing Protection, BigInt पेमेंट, V16 बँकिंग कंट्रोल्स, Customer Risk बॅज, 1-Click Rate Sync, Offline UPI QR, Passbook व स्मार्ट वायदा Modal (src/features/borrowers.js)
 
 import { getState, updateFilters, getUnifiedMonthReport } from "../core/store.js";
@@ -14,7 +15,6 @@ import {
   addExtraPrincipal, reducePrincipal, saveHistoricalTerms, toggleOptInCompound, runOptInCompound,
   creditAdvanceWallet, applyAdvanceWalletToMonth, saveUnifiedPromises
 } from "../data/borrowers-repo.js";
-import { maybeAutoPostCashbook } from "../data/cashbook-repo.js";
 import { computeCustomerRisk } from "./analytics-pro.js";
 import { openForeclosureModal } from "./foreclosure.js";
 import { buildSafeUpiUri, generateQrSvgDataUrl } from "../ui/qr-offline.js";
@@ -51,10 +51,10 @@ function jobLabelMr(jobType) {
 function calcExpectedRateInterestPaise(b, ledger, activeYm) {
   const [yStr, mStr] = String(activeYm || getIstCurrentYm()).split("-");
   const mDays = daysInMonth(parseInt(yStr, 10) || getIstParts().year, parseInt(mStr, 10) || getIstParts().month);
-  const baseP = ledger.interestType === "flat" ? ledger.openingPrincipalPaise : ledger.principalPaise;
+  const baseP = ledger.effectivePrincipalPaise;
   return calcInterestPaise({
     principalPaise: baseP,
-    rate: Number(b.rate || 0),
+    rate: ledger.effectiveRate,
     ratePeriod: ledger.ratePeriod || b.ratePeriod || "monthly",
     days: mDays,
     months: 1
@@ -743,7 +743,6 @@ function bindListEvents(listEl, rows, activeYm) {
             if (res.status === "queued_offline") showToast("📴 ऑफलाइन: Encrypted रांगेत सुरक्षित जतन झाले!", "ok");
             else if (res.status === "duplicate") showToast("⚠️ दुहेरी पेमेंट रोखले गेले.", "err");
             else {
-              await maybeAutoPostCashbook({ uid, txId: res.txId, kind: "borrower", accountId: b.id, name: b.name, amount: amt, mode, date: getIstTodayIso(), label: `${fmtYmMr(activeYm)} व्याज जमा` });
               showToast(`✅ ₹${amt.toLocaleString("en-IN")} यशस्वीरित्या जमा झाले!`, "ok");
             }
           } finally {
@@ -814,7 +813,6 @@ function bindListEvents(listEl, rows, activeYm) {
             const res = await payPastDueAmount(uid, b, { ym: activeYm, amount: amt, mode, userEmail: email });
             if (res.status === "duplicate") showToast("⚠️ दुहेरी पेमेंट रोखले गेले.", "err");
             else {
-              await maybeAutoPostCashbook({ uid, txId: res.txId, kind: "borrower", accountId: b.id, name: b.name, amount: res.amtRupees, mode, date: getIstTodayIso(), label: `${fmtYmMr(activeYm)} मागील बाकी जमा` });
               showToast(`✅ मागील बाकीतून ₹${res.amtRupees.toLocaleString("en-IN")} सुरक्षित वजा झाले.`, "ok");
             }
           } finally {
@@ -1578,7 +1576,7 @@ export function openEditBorrowerModal(b) {
       <div class="field"><label>नाव *</label><input type="text" id="ebName" value="${esc(b.name || "")}" /></div>
       <div class="field"><label>मोबाईल</label><input type="tel" id="ebMob" value="${esc(b.mobile || "")}" /></div>
       <div class="field"><label>सध्याचे मुद्दल (₹)</label><input type="number" id="ebPrin" value="${esc(b.principal || 0)}" /></div>
-      <div class="field"><label>मूळ मुद्दल (₹)</label><input type="number" id="ebOrig" value="${esc(b.originalPrincipal || b.principal || 0)}" /></div>
+      <div class="field"><label>मूळ मुद्दल (₹)</label><input type="number" readonly id="ebOrig" value="${esc(b.originalPrincipal || b.principal || 0)}" /></div>
       <div class="field"><label>व्याज दर (%)</label><input type="number" step="0.01" id="ebRate" value="${esc(b.rate || 0)}" /></div>
       <div class="field"><label>निश्चित व्याज (₹ • 0 = % दर)</label><input type="number" min="0" id="ebFix" value="${esc(curFixedInt)}" /></div>
       <div class="field"><label>मुद्दल तारीख</label><input type="date" id="ebDate" value="${esc(b.loanDate || "")}" /></div>
@@ -1605,7 +1603,7 @@ export function openEditBorrowerModal(b) {
             name: card.querySelector("#ebName").value.trim(),
             mobile: cleanMobile(card.querySelector("#ebMob").value),
             principal: Number(card.querySelector("#ebPrin").value || 0),
-            originalPrincipal: Number(card.querySelector("#ebOrig").value || 0),
+
             rate: Number(card.querySelector("#ebRate").value || 0),
             fixedMonthlyInterest: Math.max(0, Number(card.querySelector("#ebFix").value || 0)),
             loanDate: card.querySelector("#ebDate").value || "",
@@ -1651,7 +1649,7 @@ function pbToIstIso(val) {
 }
 
 // Passbook साठी सर्व नोंदी, Auto-Fix सुरुवातीचे मुद्दल आणि BigInt बेरीज तयार करा (Read-Only + Reversal सपोर्ट)
-function buildPassbookData(b, activeYm) {
+export function buildPassbookData(b, activeYm) {
   const ledger = computeBorrowerLedger(b, activeYm);
   const events = [];
 
@@ -1750,28 +1748,11 @@ function buildPassbookData(b, activeYm) {
     });
   });
 
-  const curPrinP = toPaise(b.principal || 0);
-  const totalExtraP = extraCashP + compoundP;
-  const v17P = (b.v17OpeningPrincipal !== undefined && b.v17OpeningPrincipal !== null && b.v17OpeningPrincipal !== "")
-    ? toPaise(b.v17OpeningPrincipal)
-    : null;
-  const origP = (b.originalPrincipal !== undefined && b.originalPrincipal !== null && b.originalPrincipal !== "")
-    ? toPaise(b.originalPrincipal)
-    : null;
-
-  let openingP = curPrinP;
-  let autoFixed = false;
-
-  if (v17P !== null && v17P >= 0n && (v17P + totalExtraP - totalRedP === curPrinP)) {
-    openingP = v17P;
-    if (origP !== null && origP !== v17P) autoFixed = true;
-  } else if (origP !== null && origP >= 0n && (origP + totalExtraP - totalRedP === curPrinP)) {
-    openingP = origP;
-  } else if (!ledger.isClosed && (curPrinP - totalExtraP + totalRedP > 0n)) {
-    openingP = curPrinP - totalExtraP + totalRedP;
-    if (origP !== null && openingP !== origP) autoFixed = true;
-  } else {
-    openingP = v17P ?? origP ?? curPrinP;
+  const openingP = getOpeningPrincipalPaise(b);
+  const autoFixed = false;
+  for (const adj of b.principalAdjustments || []) {
+    events.push({category:"principal",orderRank:2,date:adj.date,sortTs:adj.date,title:"मुद्दल दुरुस्ती",
+      tag:"खाते बदल",subNote:"",isNonCash:true,pDeltaP:toPaise(adj.amount),iColP:0n});
   }
 
   if (openingP > 0n || b.loanDate || b.createdAt) {

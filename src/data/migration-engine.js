@@ -1,3 +1,4 @@
+import { protectedOperation } from "./trusted.js";
 import { stableJson } from "./account-image.js";
 // व्याज Infinity X - सुरक्षित Database Migration Engine (Pre-Migration Local Snapshot + जुना डेटा न बदलता नवीन Schema अपग्रेड) (src/data/migration-engine.js)
 
@@ -54,6 +55,13 @@ export function needsBorrowerMigration(b) {
 // जुन्या खात्यातून फक्त कमी असलेली सुरक्षित फील्ड्स तयार करा (मुद्दल/व्याज/इतिहास कधीही बदलू नका)
 export function buildBorrowerMigrationPatch(b) {
   const patch = {};
+  // Preserve malformed legacy history for manual reconciliation instead of replacing it.
+  for (const k of ["processedTxIds","promiseList","paymentHistory","extraPrincipals","principalReductions"]) {
+    if (b[k] != null && !Array.isArray(b[k])) throw new Error("जुन्या नोंदीची रचना तपासा: " + k);
+  }
+  for (const k of ["paidMonths","partialPayments","customPastDues","customCashPaid"]) {
+    if (b[k] != null && (typeof b[k] !== "object" || Array.isArray(b[k]))) throw new Error("जुन्या नोंदीची रचना तपासा: " + k);
+  }
 
   if (Number(b.schemaVersion || 0) < CURRENT_SCHEMA_VERSION) {
     patch.schemaVersion = CURRENT_SCHEMA_VERSION;
@@ -125,7 +133,10 @@ export function buildBorrowerMigrationPatch(b) {
   if (!b.customPastDues || typeof b.customPastDues !== "object" || Array.isArray(b.customPastDues)) patch.customPastDues = {};
   if (!b.customCashPaid || typeof b.customCashPaid !== "object" || Array.isArray(b.customCashPaid)) patch.customCashPaid = {};
   if (!b.accountStatus) patch.accountStatus = "active";
-  if (typeof b.isDeleted !== "boolean") patch.isDeleted = Boolean(b.isDeleted);
+  if (typeof b.isDeleted !== "boolean") {
+    if (![undefined,null,0,1,"true","false"].includes(b.isDeleted)) throw new Error("Recycle Bin स्थिती तपासा.");
+    patch.isDeleted = [1,"true"].includes(b.isDeleted);
+  }
 
   return patch;
 }
@@ -152,23 +163,11 @@ export async function runAutoMigrationIfNeeded(uid, borrowers, userEmail = "") {
     // पायरी १: कोणताही बदल करण्यापूर्वी जुन्या डेटाचा Pre-Migration Safety Snapshot सेव्ह करा
     if (!savePreMigrationSnapshot(uid, borrowers)) throw new Error("Migration पूर्वी सुरक्षित प्रत सेव्ह करता आली नाही.");
 
-    const paths = getUserPaths(uid);
-    const nowIso = new Date().toISOString();
+
 
     // पायरी २: २५–२५ खात्यांच्या सुरक्षित बॅचमध्ये फक्त नवीन फील्ड्स जोडा
     for (const target of targets) {
-      const ref = paths.borrowerDoc(target.id);
-      const changed = await db.runTransaction(async tx => {
-        const snap = await tx.get(ref);
-        if (!snap.exists) return false;
-        const live = { ...snap.data(), id: snap.id };
-        if (!needsBorrowerMigration(live)) return false;
-        if (stableJson(live) !== stableJson(target)) return false;
-        const patch = buildBorrowerMigrationPatch(live);
-        assertSafeFirestorePayload(patch);
-        tx.update(ref, { ...patch, migratedAt: nowIso });
-        return true;
-      });
+      const changed = await migrateBorrower(uid,target);
       if (changed) migratedCount++;
     }
 
@@ -194,3 +193,17 @@ export function resetMigrationSession() {
   migratedSessionUids.clear();
   migrationInProgress = false;
 }
+
+export const migrateBorrower = protectedOperation("migrateBorrower", async (uid,target) => {
+  const ref = getUserPaths(uid).borrowerDoc(target.id);
+  return db.runTransaction(async tx => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) return false;
+    const live = {...snap.data(), id:snap.id};
+    if (!needsBorrowerMigration(live) || stableJson(live) !== stableJson(target)) return false;
+    const patch = buildBorrowerMigrationPatch(live);
+    assertSafeFirestorePayload(patch);
+    tx.update(ref,{...patch,migratedAt:new Date().toISOString()});
+    return true;
+  });
+});

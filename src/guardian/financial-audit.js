@@ -82,7 +82,8 @@ export function runFinancialReconciliationAudit(targetYm) {
     (Array.isArray(b.principalReductions) ? b.principalReductions : []).forEach((ev) => {
       if (ev) reducedP += toPaise(ev.amount || 0);
     });
-    const expectedPrincipalP = openingP + extraP - reducedP;
+    const adjustments = (b.principalAdjustments || []).filter(a=>a.ym <= ledger.ym).reduce((sum,a)=>sum+toPaise(a.amount),0n);
+    const expectedPrincipalP = openingP + extraP - reducedP + adjustments;
     if (expectedPrincipalP !== ledger.principalPaise) {
       principalDiscrepancies.push({
         id: b.id,

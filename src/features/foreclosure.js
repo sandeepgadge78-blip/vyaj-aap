@@ -5,7 +5,6 @@ import {
   computeProRataForeclosurePaise, formatPaiseInr, paiseToRupees, getIstTodayIso, parseStrictDate
 } from "../core/ledger-v16.js";
 import { closeAccount } from "../data/borrowers-repo.js";
-import { maybeAutoPostCashbook } from "../data/cashbook-repo.js";
 import { esc, fmtDateShort, openModal, closeModal, openConfirmDialog, openWhatsApp, showToast } from "../ui/dom-utils.js";
 import { svgIcon } from "../ui/icons.js";
 
@@ -167,21 +166,7 @@ export function openForeclosureModal(b) {
           const btn = ev.currentTarget;
           btn.disabled = true;
           try {
-            await closeAccount(uid, b, settleAmt, note, curSt.user.email);
-            if (postCb && settleAmt > 0) {
-              await maybeAutoPostCashbook({
-                uid,
-                txId: `close_${b.id}_${fc.iso}`,
-                kind: "borrower",
-                accountId: b.id,
-                name: b.name,
-                amount: settleAmt,
-                mode,
-                date: fc.iso,
-                force: true,
-                label: "खाते बंद सेटलमेंट"
-              });
-            }
+            await closeAccount(uid, b, settleAmt, note, curSt.user.email, {postCashbook:postCb,mode,date:fc.iso});
             closeModal("foreclosureModal");
             showToast("✅ खाते सुरक्षित बंद झाले!", "ok");
           } catch (err) {

@@ -3,7 +3,6 @@
 // IST (Asia/Kolkata) घड्याळ, Strict Date Validator, Smart Historical Locks & Fixed-Interest Clean Sync,
 // Opt-in Compound, Advance Wallet, BigInt EMI आणि जुन्या app.js डेटाशी १००% सुसंगतता.
 
-const RATE_SCALE = 10000n;
 const PCT_DENOM = 1000000n;
 const YEAR_DENOM = 365000000n;
 const FP_SCALE = 1000000000000000000n; // 10^18 Fixed-Point
@@ -29,43 +28,36 @@ export function divRoundHalfUp(num, den) {
   return neg ? -q : q;
 }
 
-export function toPaise(val) {
-  if (typeof val === "bigint") return val;
-  if (val === null || val === undefined || val === "") return 0n;
-  const raw = String(val).replace(/[,₹\s]/g, "").trim();
-  if (!raw || raw === "-" || raw === "+") return 0n;
-  if (!/^[+-]?\d*(\.\d*)?$/.test(raw)) {
-    const parsed = Number(raw);
-    return Number.isFinite(parsed) ? toPaise(parsed.toFixed(4)) : 0n;
-  }
-  const neg = raw.startsWith("-");
-  const clean = raw.replace(/^[+-]/, "");
-  const [intStr = "0", fracStr = ""] = clean.split(".");
-  let paise = (intStr ? BigInt(intStr) : 0n) * 100n;
-  if (fracStr.length > 0) {
-    paise += BigInt((fracStr + "00").slice(0, 2));
-    if (fracStr.length >= 3 && parseInt(fracStr[2], 10) >= 5) paise += 1n;
-  }
-  return neg ? -paise : paise;
+function scaledDecimal(raw, places) {
+  const match = /^([+-]?)([0-9]*)(?:\.([0-9]*))?(?:e([+-]?[0-9]+))?$/i.exec(raw);
+  if (!match || !(match[2] || match[3])) return 0n;
+  const fraction = match[3] || "";
+  const digits = (match[2] + fraction).replace(/^0+/, "");
+  if (!digits) return 0n;
+  const shift = Number(match[4] || 0) + places - fraction.length;
+  if (shift < -digits.length) return 0n;
+  if (digits.length + shift > 512) throw new RangeError("Financial value outside supported range");
+  // Round once in decimal, including values written in scientific notation.
+  const cut = digits.length + shift;
+  const value = shift >= 0 ? BigInt(digits) * 10n ** BigInt(shift)
+    : BigInt(digits.slice(0, cut) || "0") + (digits[cut] >= "5" ? 1n : 0n);
+  return match[1] === "-" ? -value : value;
 }
 
-export function rateToScaled(rateVal) {
-  if (typeof rateVal === "bigint") return rateVal;
-  if (rateVal === null || rateVal === undefined || rateVal === "") return 0n;
-  const raw = String(rateVal).replace(/[%\s,]/g, "").trim();
-  if (!/^[+-]?\d*(\.\d*)?$/.test(raw)) {
-    const n = Number(raw);
-    return Number.isFinite(n) && n > 0 ? rateToScaled(n.toFixed(4)) : 0n;
-  }
-  const clean = raw.replace(/^[+-]/, "");
-  const [intStr = "0", fracStr = ""] = clean.split(".");
-  let scaled = (intStr ? BigInt(intStr) : 0n) * RATE_SCALE + BigInt((fracStr + "0000").slice(0, 4));
-  if (fracStr.length >= 5 && parseInt(fracStr[4], 10) >= 5) scaled += 1n;
-  return raw.startsWith("-") ? -scaled : scaled;
+export function toPaise(val) {
+  return typeof val === "bigint" ? val : scaledDecimal(String(val ?? "").replace(/[,₹\s]/g, ""), 2);
+}
+
+export function rateToScaled(val) {
+  return typeof val === "bigint" ? val : scaledDecimal(String(val ?? "").replace(/[%\s,]/g, ""), 4);
 }
 
 export function paiseToRupees(paise) {
-  return Number(toPaise(paise)) / 100;
+  const minor = toPaise(paise);
+  const rupees = Number(minor) / 100;
+  if (!Number.isSafeInteger(Number(minor)) || toPaise(rupees) !== minor)
+    throw new RangeError("रक्कम सुरक्षित पैसे मर्यादेबाहेर आहे.");
+  return rupees;
 }
 
 // Privacy Mode (hideAmounts) सपोर्टसह INR फॉरमॅटिंग
@@ -76,7 +68,7 @@ export function formatPaiseInr(paise, forceDecimals = false, hideAmounts = false
   const absP = neg ? -p : p;
   const rup = absP / 100n;
   const rem = absP % 100n;
-  const rupStr = Number(rup).toLocaleString("en-IN");
+  const rupStr = rup.toLocaleString("en-IN");
   const sign = neg ? "-" : "";
   if (!forceDecimals && rem === 0n) return `${sign}₹${rupStr}`;
   return `${sign}₹${rupStr}.${String(rem).padStart(2, "0")}`;
@@ -230,7 +222,7 @@ export function calcInterestPaise({ principalPaise, rate, ratePeriod = "monthly"
   if (period === "yearly") {
     return divRoundHalfUp(P * R * BigInt(Math.max(0, Math.round(Number(days || 0)))), YEAR_DENOM);
   }
-  return divRoundHalfUp(P * R * BigInt(Math.max(0, Math.round(Number(months || 1)))), PCT_DENOM);
+  return divRoundHalfUp(P * R * BigInt(Math.max(0, Math.round(Number(months ?? 1)))), PCT_DENOM);
 }
 
 export function getOpeningPrincipalPaise(b) {
@@ -255,13 +247,14 @@ function getBaseFixedInterestPaise(b) {
 
 export function resolveTermsForMonth(b, ym) {
   const targetYm = String(ym || "").trim().slice(0, 7);
+  const defaults = b?.v16TermDefaults || b;
   const base = {
     effectiveYm: String(b?.startYm || "").trim().slice(0, 7) || "2000-01",
-    principalPaise: toPaise(b?.principal || 0),
-    rate: Number(b?.rate || 0),
-    ratePeriod: String(b?.ratePeriod || "monthly").toLowerCase(),
-    interestType: String(b?.interestType || "reducing").toLowerCase(),
-    fixedInterestPaise: getBaseFixedInterestPaise(b)
+    principalPaise: toPaise(defaults?.principal || 0),
+    rate: Number(defaults?.rate || 0),
+    ratePeriod: String(defaults?.ratePeriod || "monthly").toLowerCase(),
+    interestType: String(defaults?.interestType || "reducing").toLowerCase(),
+    fixedInterestPaise: getBaseFixedInterestPaise(defaults)
   };
   const terms = Array.isArray(b?.v16Terms) ? b.v16Terms : [];
   if (!terms.length || !targetYm) return base;
@@ -279,6 +272,7 @@ export function resolveTermsForMonth(b, ym) {
   if (!matched) return { ...base, principalPaise: getOpeningPrincipalPaise(b) };
   return {
     effectiveYm: matched.effectiveYm,
+    flatPrincipalPaise: matched.flatPrincipal == null ? getOpeningPrincipalPaise(b) : toPaise(matched.flatPrincipal),
     principalPaise: matched.principal !== undefined ? toPaise(matched.principal) : base.principalPaise,
     rate: matched.rate !== undefined ? Number(matched.rate) : base.rate,
     ratePeriod: String(matched.ratePeriod || base.ratePeriod).toLowerCase(),
@@ -294,7 +288,7 @@ export function computeMonthInterestDetails(b, ym) {
   const terms = resolveTermsForMonth(b, targetYm);
   const openingPaise = getOpeningPrincipalPaise(b);
   const locks = b && b.v16InterestLocks && typeof b.v16InterestLocks === "object" ? b.v16InterestLocks : null;
-  const basePrincipalPaise = terms.interestType === "flat" ? openingPaise : terms.principalPaise;
+  const basePrincipalPaise = terms.interestType === "flat" ? (terms.flatPrincipalPaise ?? openingPaise) : terms.principalPaise;
   const isFixedInterest = terms.fixedInterestPaise > 0n;
 
   if (locks && locks[targetYm] !== undefined && locks[targetYm] !== null) {
@@ -454,7 +448,7 @@ export function computeBorrowerLedger(borrower, targetYm) {
   const extraInMap = borrower.extraIn || {};
 
   const curDet = computeMonthInterestDetails(borrower, ym);
-  const principalPaise = ym < getIstCurrentYm() ? curDet.terms.principalPaise : toPaise(borrower.principal || 0);
+  const principalPaise = curDet.terms.principalPaise;
   const monthlyIntPaise = curDet.interestPaise;
 
   // १. targetYm पर्यंतची सर्व customCashPaid रक्कम
@@ -650,74 +644,41 @@ export function syncTermsAfterPrincipalOrEdit(b, {
   nextInterestType,
   nextRatePeriod
 } = {}) {
-  const hasTerms = Array.isArray(b?.v16Terms) && b.v16Terms.length > 0;
-  const hasLocks = Boolean(
-    b?.v16InterestLocks && typeof b.v16InterestLocks === "object" && Object.keys(b.v16InterestLocks).length > 0
-  );
-  if (!hasTerms && !hasLocks) return {};
-
-  const effYm = String(effectiveYm || getIstCurrentYm()).trim().slice(0, 7);
+  const ym = String(effectiveYm || getIstCurrentYm());
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(ym) || (b.startYm && ym < b.startYm))
+    throw new Error("बदलाचा महिना कर्जाच्या कालावधीत निवडा.");
+  const existing = b.v16Terms ?? [];
+  if (!Array.isArray(existing) || existing.some(t => !t || !/^\d{4}-(0[1-9]|1[0-2])$/.test(t.effectiveYm)))
+    throw new Error("जुन्या व्याज अटी तपासा.");
+  const snapshot = month => {
+    const term = resolveTermsForMonth(b,month);
+    return {effectiveYm:month,principal:paiseToRupees(term.principalPaise),rate:term.rate,
+      interestType:term.interestType,ratePeriod:term.ratePeriod,fixedInterest:paiseToRupees(term.fixedInterestPaise),
+      flatPrincipal:paiseToRupees(term.flatPrincipalPaise ?? getOpeningPrincipalPaise(b))};
+  };
   const out = {};
-
-  // १. चालू (effYm) व पुढील महिन्यांचे जुने व्याज लॉक काढा — मागील महिन्यांचा लॉक तसाच सुरक्षित ठेवा
-  if (hasLocks) {
-    const nextLocks = {};
-    let lockChanged = false;
-    Object.entries(b.v16InterestLocks).forEach(([k, v]) => {
-      const cleanK = String(k || "").trim().slice(0, 7);
-      if (cleanK && compareYm(cleanK, effYm) < 0) nextLocks[cleanK] = v;
-      else lockChanged = true;
-    });
-    if (lockChanged) out.v16InterestLocks = nextLocks;
+  const terms = [...existing];
+  if (!b.v16TermDefaults) out.v16TermDefaults = {principal:b.principal ?? 0,rate:b.rate ?? 0,
+    interestType:b.interestType || "reducing",ratePeriod:b.ratePeriod || "monthly",
+    fixedMonthlyInterest:paiseToRupees(getBaseFixedInterestPaise(b))};
+  const start = b.startYm || "0001-01";
+  if (start < ym && !terms.some(t=>t.effectiveYm <= start)) terms.push(snapshot(start));
+  const exact = {...snapshot(ym),...terms.find(t=>t.effectiveYm === ym)};
+  if (nextPrincipal !== undefined) {
+    exact.principal = paiseToRupees(toPaise(nextPrincipal));
+    if (principalDelta === 0) exact.flatPrincipal = exact.principal;
   }
-
-  // २. v16Terms मधील चालू (effYm) व पुढील महिन्यांचे मुद्दल/दर/निश्चित व्याज अपडेट करा — मागील महिने सुरक्षित राहतील
-  if (hasTerms) {
-    const sorted = b.v16Terms
-      .filter((t) => t && t.effectiveYm)
-      .map((t) => ({ ...t, effectiveYm: String(t.effectiveYm).trim().slice(0, 7) }))
-      .sort((a, c) => compareYm(a.effectiveYm, c.effectiveYm));
-
-    const pastTerms = sorted.filter((t) => compareYm(t.effectiveYm, effYm) < 0);
-    const exactEntry = sorted.find((t) => t.effectiveYm === effYm);
-    const futureTerms = sorted.filter((t) => compareYm(t.effectiveYm, effYm) > 0);
-
-    const resolvedBefore = resolveTermsForMonth(b, effYm);
-    const curEntry = exactEntry ? { ...exactEntry } : {
-      effectiveYm: effYm,
-      principal: paiseToRupees(resolvedBefore.principalPaise),
-      rate: resolvedBefore.rate,
-      ratePeriod: resolvedBefore.ratePeriod,
-      interestType: resolvedBefore.interestType,
-      fixedInterest: paiseToRupees(resolvedBefore.fixedInterestPaise)
-    };
-
-    if (nextPrincipal !== undefined) curEntry.principal = Number(nextPrincipal);
-    if (nextRate !== undefined) curEntry.rate = Number(nextRate);
-    if (nextFixedInterest !== undefined) curEntry.fixedInterest = Math.max(0, Number(nextFixedInterest));
-    if (nextInterestType !== undefined) curEntry.interestType = String(nextInterestType).toLowerCase();
-    if (nextRatePeriod !== undefined) curEntry.ratePeriod = String(nextRatePeriod).toLowerCase();
-    curEntry.updatedAt = new Date().toISOString();
-
-    const updatedFuture = futureTerms.map((ft) => {
-      const copy = { ...ft };
-      if (principalDelta !== 0) {
-        const curFtP = toPaise(copy.principal ?? nextPrincipal ?? b.principal ?? 0);
-        const nextFtP = curFtP + toPaise(principalDelta);
-        copy.principal = paiseToRupees(nextFtP > 0n ? nextFtP : 0n);
-      } else if (nextPrincipal !== undefined) {
-        copy.principal = Number(nextPrincipal);
-      }
-      if (nextRate !== undefined) copy.rate = Number(nextRate);
-      if (nextFixedInterest !== undefined) copy.fixedInterest = Math.max(0, Number(nextFixedInterest));
-      if (nextInterestType !== undefined) copy.interestType = String(nextInterestType).toLowerCase();
-      if (nextRatePeriod !== undefined) copy.ratePeriod = String(nextRatePeriod).toLowerCase();
-      copy.updatedAt = new Date().toISOString();
-      return copy;
-    });
-
-    out.v16Terms = [...pastTerms, curEntry, ...updatedFuture].sort((a, c) => compareYm(a.effectiveYm, c.effectiveYm));
+  if (nextRate !== undefined) exact.rate = Number(nextRate);
+  if (nextFixedInterest !== undefined) exact.fixedInterest = Number(nextFixedInterest);
+  if (nextInterestType !== undefined) exact.interestType = nextInterestType;
+  if (nextRatePeriod !== undefined) exact.ratePeriod = nextRatePeriod;
+  out.v16Terms = [...terms.filter(t=>t.effectiveYm !== ym),exact].sort((a,c)=>compareYm(a.effectiveYm,c.effectiveYm));
+  // Future explicit terms and locks are contractual instructions. Replace the lock only in the edited month.
+  if (Object.hasOwn(b.v16InterestLocks || {},ym)) {
+    out.v16InterestLocks = {...b.v16InterestLocks};
+    delete out.v16InterestLocks[ym];
   }
+  if (b.v17OpeningPrincipal == null) out.v17OpeningPrincipal = paiseToRupees(getOpeningPrincipalPaise(b));
 
   return out;
 }
@@ -756,9 +717,9 @@ export function buildWalletTransaction(b, type, amountRupees, ym, note) {
   if (amtP <= 0n) return { error: "रक्कम शून्यापेक्षा जास्त असावी." };
   if (type === "apply" && amtP > curBal) return { error: "अ‍ॅडव्हान्स वॉलेटमध्ये पुरेशी शिल्लक नाही." };
   const nextBal = type === "credit" ? curBal + amtP : curBal - amtP;
-  const prevTx = Array.isArray(b?.v16AdvanceWallet?.transactions) ? b.v16AdvanceWallet.transactions.slice(-49) : [];
+  const prevTx = Array.isArray(b?.v16AdvanceWallet?.transactions) ? b.v16AdvanceWallet.transactions.slice() : [];
   const tx = {
-    id: `wtx_${Date.now()}`, type,
+    id: `wtx_${crypto.randomUUID()}`, type,
     amountPaise: amtP.toString(), amount: paiseToRupees(amtP),
     ym: String(ym || getIstCurrentYm()).slice(0, 7),
     date: getIstTodayIso(), note: String(note || ""), ts: new Date().toISOString()
@@ -781,33 +742,28 @@ function powFp(base, exp) {
 
 export function calculateEmiBigInt({ principal, monthlyRate, months, type = "reducing" }) {
   const P = toPaise(principal);
-  const n = Math.max(1, Math.round(Number(months || 1)));
-  const nBig = BigInt(n);
+  const n = Number(months);
   const rScaled = rateToScaled(monthlyRate);
-  if (P <= 0n) return { valid: false, error: "कृपया वैध मुद्दल टाका." };
-
-  if (rScaled <= 0n) {
-    const baseEmi = divRoundHalfUp(P, nBig);
-    return { valid: true, type, principalPaise: P, months: n, emiPaise: baseEmi, lastEmiPaise: P - baseEmi * (nBig - 1n), totalInterestPaise: 0n, totalPayablePaise: P, schedule: [] };
-  }
-
-  if (String(type).toLowerCase() === "flat") {
+  if (P <= 0n || rScaled < 0n || !Number.isInteger(n) || n < 1 || n > 360)
+    return { valid: false, error: "मुद्दल, व्याजदर आणि १ ते ३६० महिने तपासा." };
+  const nBig = BigInt(n);
+  if (rScaled === 0n || String(type).toLowerCase() === "flat") {
     const totalInterestPaise = divRoundHalfUp(P * rScaled * nBig, PCT_DENOM);
     const totalPayablePaise = P + totalInterestPaise;
     const emiPaise = divRoundHalfUp(totalPayablePaise, nBig);
-    const lastEmiPaise = totalPayablePaise - emiPaise * (nBig - 1n);
-    const monthlyIntPaise = divRoundHalfUp(totalInterestPaise, nBig);
     const schedule = [];
-    let bal = P;
-    for (let i = 1; i <= n; i++) {
-      const isLast = i === n;
-      const pay = isLast ? lastEmiPaise : emiPaise;
-      const intPart = isLast ? totalInterestPaise - monthlyIntPaise * (nBig - 1n) : monthlyIntPaise;
-      const prinPart = isLast ? bal : pay - intPart;
-      bal = bal > prinPart ? bal - prinPart : 0n;
-      schedule.push({ month: i, emiPaise: pay, interestPaise: intPart, principalPaise: prinPart, balancePaise: bal });
+    let paid = 0n, principalPaid = 0n;
+    for (let month = 1; month <= n; month++) {
+      const cumulative = divRoundHalfUp(totalPayablePaise * BigInt(month), nBig);
+      const principalToDate = divRoundHalfUp(cumulative * P, totalPayablePaise);
+      const payment = cumulative - paid, principalPart = principalToDate - principalPaid;
+      schedule.push({ month, emiPaise: payment, interestPaise: payment - principalPart,
+        principalPaise: principalPart, balancePaise: P - principalToDate });
+      paid = cumulative;
+      principalPaid = principalToDate;
     }
-    return { valid: true, type: "flat", principalPaise: P, months: n, emiPaise, lastEmiPaise, totalInterestPaise, totalPayablePaise, schedule };
+    return { valid: true, type, principalPaise: P, months: n, emiPaise,
+      lastEmiPaise: schedule.at(-1).emiPaise, totalInterestPaise, totalPayablePaise, schedule };
   }
 
   const rFp = rScaled * 1000000000000n;

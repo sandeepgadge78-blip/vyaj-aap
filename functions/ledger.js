@@ -1,0 +1,269 @@
+"use strict";
+const {AsyncLocalStorage} = require("node:async_hooks");
+const {isDeepStrictEqual: equal} = require("node:util");
+const {createHash} = require("node:crypto");
+const {getFirestore,FieldValue,Timestamp} = require("firebase-admin/firestore");
+const {HttpsError} = require("firebase-functions/v2/https");
+const context = new AsyncLocalStorage();
+const transforms = new WeakMap();
+const mark = (sentinel, value) => { transforms.set(sentinel,value); return sentinel; };
+const fields = {arrayUnion:(...items) => mark(FieldValue.arrayUnion(...items),{items}),
+  delete:() => mark(FieldValue.delete(),{remove:true}), serverTimestamp:FieldValue.serverTimestamp};
+class Replay extends Error { constructor(result) { super("Already committed"); this.result = result; } }
+const month = /^\d{4}-(0[1-9]|1[0-2])$/;
+const editFields = new Set(("name mobile principal originalPrincipal rate fixedMonthlyInterest interestType ratePeriod loanDate startYm interestDay guarantor jobType companyDept retirementDate lateFeePerDay note").split(" "));
+
+function fail(message) { throw new HttpsError("failed-precondition",message); }
+function segment(s) {
+  if (typeof s !== "string" || !s || s.includes("/") || s === "." || s === ".." ||
+      /^__.*__$/.test(s) || Buffer.byteLength(s) > 1500) fail("Invalid document ID");
+  return s;
+}
+
+function projected(before, write) {
+  if (write.kind === "delete") return null;
+  const out = {...before};
+  for (const [key,value] of Object.entries(write.data)) {
+    const path = write.kind === "update" ? key.split(".") : [key];
+    if (path.some(k => ["__proto__","constructor","prototype"].includes(k))) fail("Invalid field name");
+    let obj = out;
+    for (const part of path.slice(0,-1)) obj = obj[part] = {...obj[part]};
+    const k = path.at(-1), transform = transforms.get(value);
+    if (transform?.remove) delete obj[k];
+    else if (transform?.items) {
+      const list = [...(obj[k] || [])];
+      for (const item of transform.items) if (!list.some(x => equal(x,item))) list.push(item);
+      obj[k] = list;
+    } else obj[k] = value;
+  }
+  return out;
+}
+
+function datesInMonth(rows, ym) {
+  return (rows || []).filter(r => [r?.ym,r?.effectiveYm,r?.date,r?.ts].some(s=>typeof s === "string" && s.slice(0,7) === ym));
+}
+function validateClosed(kind, before, after, ym, modules) {
+  const project = row => {
+    if (!row) return null;
+    if (kind === "cashbook") return datesInMonth(row.entries,ym);
+    if (kind === "udhaari") {
+      if ((row.givenYm || row.givenDate || "").slice(0,7) > ym) return null;
+      const report = modules.store.buildMonthReport({borrowers:[],udhaari:[row]},ym).udhaari;
+      return [report.totalGiven,report.totalReturned,report.totalRemaining,datesInMonth(row.payments,ym),
+        datesInMonth(row.receiptCorrections,ym)];
+    }
+    if (row.isDeleted || row.startYm > ym) return null;
+    const l = modules.finance.computeBorrowerLedger(row,ym);
+    const maps = ["paidMonths","partialPayments","customCashPaid","customPastDues","manualDueCollected","extraIn","extraOut"];
+    const histories = ["paymentHistory","receiptCorrections","extraPrincipals","principalReductions","principalAdjustments"];
+    return [l.principalPaise,l.effectiveRate,l.monthlyInterestPaise,l.totalPayablePaise,l.collectedInMonthPaise,
+      ...maps.map(k=>row[k]?.[ym]), ...histories.map(k=>datesInMonth(row[k],ym)),
+      datesInMonth(row.v16AdvanceWallet?.transactions,ym)];
+  };
+  if (!equal(project(before),project(after))) fail(ym + " बंद आहे. दुरुस्ती खुल्या महिन्यात नोंदवा.");
+}
+
+function additions(before, after, kind, operation) {
+  const field = kind === "borrowers" ? "paymentHistory" : "payments";
+  const old = before?.[field] || [], next = after?.[field] || [];
+  if (equal(old,next)) return [];
+  const original = new Map(), added = [];
+  for (const row of old) {
+    const id = row?.txId || row?.id;
+    if (id && original.has(id)) fail("Existing duplicate payment ID needs reconciliation");
+    if (id) original.set(id,row);
+  }
+  const seen = new Set();
+  for (const row of next) {
+    const id = row?.txId || row?.id;
+    if (!id) {
+      if (!old.some(x=>equal(x,row))) fail("Missing payment ID");
+      continue;
+    }
+    if (typeof id !== "string" || seen.has(id) || (row.id && row.txId && row.id !== row.txId))
+      fail("Conflicting payment identity");
+    seen.add(id);
+    const prior = original.get(id);
+    if (!prior) added.push(id);
+    else if (!equal(prior,row) && operation !== "resetMonthPayment") fail("Original payment must be retained");
+  }
+  if (old.some(row => (row?.txId || row?.id) ? !seen.has(row.txId || row.id) : !next.some(x=>equal(x,row))))
+    fail("Existing payment history would be lost");
+  return added;
+}
+
+// Generate a cash movement from the committed domain record. The owner setting and
+// cashbook are read in the same transaction as the payment, including offline replay.
+async function linkedCash(native,root,name,args,kind,id,before,after,modules) {
+  let row, opt, type = "in";
+  if (["collectMonthlyPayment","payPastDueAmount"].includes(name) && kind === "borrowers") row=after.paymentHistory.at(-1);
+  else if (name === "collectUdhaariReturn" && kind === "udhaari") row=after.payments.at(-1);
+  else if (name === "topUpUdhaari" && kind === "udhaari") {
+    row=after.additions.at(-1); opt=args[2]?.postCashbook; type="out";
+  } else if (name === "addUdhaari" && kind === "udhaari") {
+    row={id:"add_"+id,amount:after.amount,date:after.givenDate,mode:after.givenMode}; opt=args[0]?.postCashbook; type="out";
+  } else if (name === "closeAccount" && kind === "borrowers") {
+    const options=args[4] || {};
+    if (!options.postCashbook) return;
+    opt=true; row={id:"close_"+context.getStore().requestId,amount:after.settlement?.amount,date:options.date,mode:options.mode};
+  } else return;
+  if (!row || row.mode === "Advance Wallet" || modules.finance.toPaise(row.amount)<=0n) return;
+  if (!(opt ?? (await native.get(root.collection("meta").doc("appSettings"))).get("autoCashbookLink"))) return;
+  const ref=root.collection("meta").doc("cashbook");
+  const prior=(await native.get(ref)).data() || {};
+  const day=row.date?.includes("T") ? modules.finance.getIstParts(new Date(row.date)).isoDate : row.date;
+  if (!modules.finance.parseStrictDate(day).valid) fail("Invalid cash movement date");
+  const receiptKey=[kind === "borrowers"?"borrower":"udhaari",id,row.id].join("/");
+  const entries=prior.entries || [];
+  if (entries.some(e=>e.receiptKey===receiptKey)) return;
+  const entry={id:createHash("sha256").update(receiptKey).digest("hex"),receiptKey,date:day,ym:day.slice(0,7),
+    amount:row.amount,type,mode:row.mode || "Cash",note:after.name || name,createdAt:Date.now()};
+  return {kind:"set",ref,data:{entries:[entry,...entries],updatedAt:Date.now()},options:{merge:true}};
+}
+
+async function checkedTransaction(fn) {
+  const {uid,name,modules,requestId,fingerprint} = context.getStore(), db = getFirestore(), root = db.collection("users").doc(uid);
+  return db.runTransaction(async native => {
+    const command = root.collection("commandReceipts").doc(requestId);
+    const previous = (await native.get(command)).data();
+    if (previous) {
+      if (previous.fingerprint !== fingerprint) fail("Command ID is bound to another request");
+      throw new Replay(previous.result);
+    }
+    const writes = [], originals = new Map();
+    const get = async ref => {
+      const snap = await native.get(ref);
+      originals.set(ref.path,snap.data());
+      return snap;
+    };
+    const tx = {get,update:(ref,data)=>writes.push({kind:"update",ref,data}),
+      set:(ref,data,options)=>writes.push({kind:"set",ref,data,options}),
+      delete:ref=>writes.push({kind:"delete",ref})};
+    const result = await fn(tx);
+    if (!writes.length) return result;
+    const archives = await native.get(root.collection("monthlyArchives").where("closed","==",true));
+    const reservations = new Map();
+    for (const w of writes) {
+      if (!w.ref.path.startsWith(root.path + "/")) fail("Invalid account");
+      const key = w.ref.path.slice(root.path.length + 1), [col,id] = key.split("/");
+      if (key.split("/").length !== 2) continue; // Only the named recycle operation deletes attachments.
+      if (!originals.has(w.ref.path)) await get(w.ref);
+      const before = originals.get(w.ref.path) || null;
+      if (col === "monthlyArchives" && before?.closed) fail("Statement is closed");
+      const kind = col === "meta" && id === "cashbook" ? "cashbook" : col;
+      if (!["borrowers","udhaari","cashbook"].includes(kind)) continue;
+      const after = projected(before,w);
+      if (name === "restoreFinancialRow" && after && before) {
+        for (const field of ["versionHistory","followUps","receiptCorrections","extraPrincipals","principalReductions"]) {
+          if (Array.isArray(before[field]) && !before[field].every(prior => after[field]?.some(row=>equal(row,prior))))
+            fail("Restore would remove existing " + field);
+        }
+      }
+      for (const snap of archives.docs) {
+        if (!after && (snap.get("records") || []).some(r => r.id === id)) fail("Archived borrower must be retained");
+        validateClosed(kind,before,after,snap.id,modules);
+      }
+      if (kind === "cashbook") continue;
+      if (!after) {
+        if (kind !== "borrowers" || name !== "permanentDeleteBorrower" || !before?.isDeleted) fail("Deletion denied");
+        continue;
+      }
+      if (kind === "udhaari") {
+        const total = modules.finance.toPaise(after.amount);
+        const paid = modules.finance.toPaise(after.paidAmount ?? (after.status === "paid" ? after.amount : 0));
+        if (paid < 0n || total < paid) fail("Invalid outstanding balance");
+        if (before) {
+          const priorPaid=modules.finance.toPaise(before.paidAmount ?? (before.status==="paid" ? before.amount : 0));
+          const sum = rows=>(rows || []).reduce((n,r)=>n+modules.finance.toPaise(r?.amount),0n);
+          if (paid-priorPaid !== sum(after.payments)-sum(before.payments)) fail("Repayment history and balance disagree");
+        }
+      }
+      const cashWrite=await linkedCash(native,root,name,context.getStore().args,kind,id,before,after,modules);
+      if (cashWrite) writes.push(cashWrite);
+      for (const paymentId of additions(before,after,kind,name)) {
+        const hash = createHash("sha256").update(paymentId).digest("hex");
+        const ref = root.collection("transactionIds").doc(hash);
+        if (reservations.has(hash) || (await native.get(ref)).exists) fail("Payment ID already used");
+        reservations.set(hash,{ref,record:{paymentId,account:key,recordedAt:FieldValue.serverTimestamp()}});
+      }
+    }
+    const revision = root.collection("meta").doc("ledgerRevision");
+    if (!writes.some(w=>w.ref.path === revision.path))
+      writes.push({kind:"set",ref:revision,data:{version:require("node:crypto").randomUUID()}});
+    const managed = root.collection("meta").doc("managedLedger");
+    if (!(await native.get(managed)).exists) native.create(managed,{since:FieldValue.serverTimestamp()});
+    for (const {ref,record} of reservations.values()) native.create(ref,record);
+    for (const w of writes) {
+      if (w.kind === "delete") native.delete(w.ref);
+      else if (w.kind === "update") native.update(w.ref,w.data);
+      else if (w.options) native.set(w.ref,w.data,w.options);
+      else native.set(w.ref,w.data);
+    }
+    const created = ["addBorrower","addUdhaari"].includes(name) ? writes.find(w=>["borrowers","udhaari"].includes(w.ref.parent.id)) : null;
+    const response = created ? created.ref.id : result ?? (name === "writeCashbook" ? {status:"committed"} : null);
+    native.create(command,{fingerprint,result:JSON.parse(JSON.stringify(response,(_,v)=>typeof v === "bigint"?v.toString():v)),
+      recordedAt:FieldValue.serverTimestamp()});
+    native.create(root.collection("auditLogs").doc(),{action:name,by:uid,details:writes.filter(w=>w.ref.parent.id !== "meta").map(w=>w.ref.id).join(", "),ts:new Date().toISOString(),
+      recordedAt:FieldValue.serverTimestamp()});
+    return result;
+  });
+}
+
+let loaded;
+async function loadModules() {
+  const auth = {get currentUser(){return context.getStore()?.user;}};
+  const firestore = Object.assign(()=>({collection:k=>getFirestore().collection(k),runTransaction:checkedTransaction}),
+    {FieldValue:fields,Timestamp});
+  globalThis.__vyajServer = {sdk:{apps:[1],app:()=>({}),auth:()=>auth,firestore},state:()=>context.getStore()};
+  const [borrowers,udhaari,receipts,cash,months,finance,store,vault,migration] = await Promise.all([
+    import("../src/data/borrowers-repo.js"),import("../src/data/udhaari-repo.js"),import("../src/data/receipt-book.js"),
+    import("../src/data/cashbook-repo.js"),import("../src/data/month-control.js"),import("../src/core/ledger-v16.js"),
+    import("../src/core/store.js"),import("../src/data/backup-vault.js"),import("../src/data/migration-engine.js")
+  ]);
+  return {borrowers,udhaari,receipts,cash,months,finance,store,vault,migration};
+}
+
+const names = {
+  borrowers:"addBorrower updateBorrower syncInterestToCurrentRate softDeleteBorrower restoreBorrower permanentDeleteBorrower closeAccount reopenAccount collectMonthlyPayment resetMonthPayment payPastDueAmount saveManualPastDue deleteManualPastDue addExtraPrincipal reducePrincipal saveHistoricalTerms toggleOptInCompound runOptInCompound creditAdvanceWallet applyAdvanceWalletToMonth",
+  udhaari:"addUdhaari collectUdhaariReturn deleteUdhaari topUpUdhaari updateUdhaari convertUdhaariToBorrower", receipts:"correctReceipt", cash:"writeCashbook",
+  months:"closeMonth", vault:"restoreFinancialRow saveMonthlyArchive", migration:"migrateBorrower"
+};
+const commands = new Map(Object.entries(names).flatMap(([group,methods])=>methods.split(" ").map(name=>[name,group])));
+
+async function execute(request) {
+  if (!request.auth?.uid) throw new HttpsError("unauthenticated","Sign in to use the ledger");
+  const uid = segment(request.auth.uid), {name,args,ym,requestId} = request.data || {};
+  const group = commands.get(name);
+  if (!group || !Array.isArray(args) || !month.test(ym) || !/^[0-9a-f-]{36}$/.test(requestId)) fail("Invalid ledger operation");
+  const fingerprint = createHash("sha256").update(JSON.stringify([name,args,ym])).digest("hex");
+  const modules = await (loaded ||= loadModules());
+  if (["addBorrower","addUdhaari"].includes(name) && args[0]?._offlineDocId) segment(args[0]._offlineDocId);
+  if (name === "updateBorrower" && (!args[1] || !Object.keys(args[1]).every(k => editFields.has(k))))
+    fail("Unsupported borrower edit");
+  if (name === "writeCashbook" && args[0]?.entry) {
+    const e = args[0].entry;
+    segment(e.id);
+    if (!modules.finance.parseStrictDate(e.date).valid || e.ym !== e.date.slice(0,7) ||
+        !["in","out"].includes(e.type) || typeof e.amount !== "number" || !Number.isFinite(e.amount) ||
+        modules.finance.toPaise(e.amount) <= 0n) fail("Invalid cashbook entry");
+  }
+  if (name === "correctReceipt") segment(args[0]?.accountId);
+  if (["borrowers","udhaari"].includes(group) && !["addBorrower","addUdhaari"].includes(name)) {
+    const client = args[0], ref = getFirestore().collection("users").doc(uid).collection(group).doc(segment(client?.id));
+    const snap = await ref.get();
+    if (!snap.exists) fail("Account record is missing");
+    args[0] = {...snap.data(),id:snap.id,docVersion:client.docVersion,updatedAt:client.updatedAt};
+  }
+  if (name === "closeMonth" && !month.test(args[0])) fail("Invalid month");
+  return context.run({uid,user:{uid},name,activeYm:ym,modules,requestId,fingerprint,args},async()=>{
+    try {
+      const result = await modules[group][name](uid,...args);
+      return result === undefined ? null : JSON.parse(JSON.stringify(result,(_,v)=>typeof v==="bigint"?v.toString():v));
+    } catch (err) {
+      if (err instanceof Replay) return err.result;
+      if (err instanceof HttpsError) throw err;
+      throw new HttpsError("failed-precondition",err.code === "VYAJ_CONFLICT" ? err.message : "Ledger operation declined: " + err.message);
+    }
+  });
+}
+module.exports = {execute};

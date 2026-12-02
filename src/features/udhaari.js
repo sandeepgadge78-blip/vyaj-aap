@@ -8,7 +8,6 @@ import {
   addUdhaari, topUpUdhaari, updateUdhaari, collectUdhaariReturn,
   convertUdhaariToBorrower, deleteUdhaari
 } from "../data/udhaari-repo.js";
-import { maybeAutoPostCashbook } from "../data/cashbook-repo.js";
 import { buildSafeUpiUri, generateQrSvgDataUrl } from "../ui/qr-offline.js";
 import {
   esc, cleanMobile, fmtDateShort, triggerCall, openWhatsApp,
@@ -230,26 +229,12 @@ export function openUdhaariTopUpModal(u, {
         try {
           const res = await topUpUdhaari(curSt.user.uid, liveU, addAmt, {
             date: addDate,
+            postCashbook: postCb,
             mode,
             note,
             promiseDate,
             userEmail: curSt.user.email
           });
-          if (res?.status === "committed" && postCb) {
-            await maybeAutoPostCashbook({
-              uid: curSt.user.uid,
-              txId: res.txId,
-              kind: "DEBIT",
-              type: "out",
-              accountId: liveU.id,
-              name: liveU.name,
-              amount: addAmt,
-              mode,
-              date: addDate,
-              force: true,
-              label: "उधारी वाढवली"
-            }).catch(() => {});
-          }
           closeModal("udhaariTopUpModal");
           showToast(
             res?.status === "queued_offline"
@@ -779,26 +764,12 @@ export function openUdhaariModal(initialTab = "pending") {
               name: nameVal,
               mobile: card.querySelector("#udInMob").value,
               amount: amt,
+              postCashbook:postCb,
               givenDate,
               promiseDate: card.querySelector("#udInProm").value,
               note: card.querySelector("#udInNote").value,
               mode
             }, curSt.user.email);
-            if (typeof res === "string" && postCb) {
-              await maybeAutoPostCashbook({
-                uid: curSt.user.uid,
-                txId: `add_${res}`,
-                kind: "DEBIT",
-                type: "out",
-                accountId: res,
-                name: nameVal,
-                amount: amt,
-                mode,
-                date: givenDate || todayIso,
-                force: true,
-                label: "उधारी दिली"
-              }).catch(() => {});
-            }
             showAddForm = false;
             showToast(res?.status === "queued_offline" ? "📴 ऑफलाइन: उधारी नोंद रांगेत जतन!" : "✅ उधारी नोंद सेव्ह झाली!", "ok");
             setTimeout(renderInner, 220);
@@ -870,19 +841,6 @@ export function openUdhaariModal(initialTab = "pending") {
             b.disabled = true;
             try {
               const res = await collectUdhaariReturn(curSt.user.uid, u, amt, report.ym, { mode, userEmail: curSt.user.email });
-              if (res?.status === "committed") {
-                await maybeAutoPostCashbook({
-                  uid: curSt.user.uid,
-                  txId: res.txId,
-                  kind: "CREDIT",
-                  accountId: u.id,
-                  name: u.name,
-                  amount: amt,
-                  mode,
-                  date: getIstTodayIso(),
-                  label: "उधारी परतफेड"
-                }).catch(() => {});
-              }
               showToast(res.status === "queued_offline" ? "📴 ऑफलाइन रांगेत जतन!" : `✅ ₹${amt} उधारी परतफेड जमा!`, "ok");
               setTimeout(renderInner, 220);
             } catch (err) {

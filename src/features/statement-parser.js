@@ -3,7 +3,6 @@
 import { getState, getUnifiedMonthReport } from "../core/store.js";
 import { formatRupeesInr, fmtYmMr, toPaise, getIstTodayIso } from "../core/ledger-v16.js";
 import { collectMonthlyPayment } from "../data/borrowers-repo.js";
-import { maybeAutoPostCashbook } from "../data/cashbook-repo.js";
 import { esc, cleanMobile, matchesSmartSearch, openModal, closeModal, showToast } from "../ui/dom-utils.js";
 import { svgIcon } from "../ui/icons.js";
 
@@ -187,19 +186,6 @@ export function openStatementParserModal(actions = {}) {
                 mode: item.mode,
                 userEmail: curSt.user.email
               });
-              if (res.status === "committed") {
-                await maybeAutoPostCashbook({
-                  uid,
-                  txId: res.txId,
-                  kind: "borrower",
-                  accountId: found.b.id,
-                  name: found.b.name,
-                  amount: item.amount,
-                  mode: item.mode,
-                  date: getIstTodayIso(),
-                  label: `${fmtYmMr(report.ym)} व्याज जमा`
-                });
-              }
               showToast(res.status === "queued_offline" ? "📴 ऑफलाइन रांगेत सेव्ह!" : `✅ ${found.b.name}: ₹${item.amount.toLocaleString("en-IN")} जमा!`, "ok");
               parsedItems.splice(idx, 1);
               if (!parsedItems.length) {

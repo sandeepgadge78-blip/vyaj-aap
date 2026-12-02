@@ -1,3 +1,4 @@
+import { protectedOperation } from "./trusted.js";
 import { guardMonths } from "./month-control.js";
 // व्याज Infinity X - १००% स्वतंत्र उधारी Repository (Repeat Top-Up, Edit, Passbook, Conversion) (src/data/udhaari-repo.js)
 
@@ -26,14 +27,15 @@ export function startUdhaariSync(uid) {
   unsubUdhaari = paths.udhaari.onSnapshot(
     (snap) => {
       if (getState().user?.uid !== uid) return;
-      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      const list = snap.docs.map((d) => ({ ...d.data(), id: d.id }));
       setState({ udhaari: list });
     },
     (err) => console.warn("Udhaari Sync Warning:", err)
   );
 }
 
-export async function addUdhaari(uid, data, userEmail = "") {
+export const addUdhaari = protectedOperation("addUdhaari", addUdhaariLocal);
+async function addUdhaariLocal(uid, data, userEmail = "") {
   const name = String(data.name || "").trim();
   const amtP = toPaise(data.amount || 0);
   if (!name || amtP <= 0n) throw new Error("कृपया व्यक्तीचे नाव आणि वैध उधारी रक्कम (₹) टाका.");
@@ -112,11 +114,13 @@ export async function addUdhaari(uid, data, userEmail = "") {
   return ref.id;
 }
 
-export async function topUpUdhaari(uid, u, addAmount, {
+export const topUpUdhaari = protectedOperation("topUpUdhaari", topUpUdhaariLocal);
+async function topUpUdhaariLocal(uid, u, addAmount, {
   date = getIstTodayIso(),
   mode = "Cash",
   note = "",
   promiseDate = undefined,
+  postCashbook,
   txId,
   userEmail = "",
   _fromOfflineQueue = false
@@ -154,6 +158,7 @@ export async function topUpUdhaari(uid, u, addAmount, {
       payload: {
         udhaariId: u.id,
         addAmount: paiseToRupees(addP),
+        postCashbook:postCashbook ?? null,
         date: addDate,
         mode: cleanMode,
         note: cleanNote,
@@ -196,7 +201,7 @@ export async function topUpUdhaari(uid, u, addAmount, {
         ? toPaise(live.originalAmount)
         : (prevTotalP > prevAdditionsP ? prevTotalP - prevAdditionsP : prevTotalP);
       const nextTotalP = prevTotalP + addP;
-      const paidP = toPaise(live.paidAmount || 0);
+      const paidP = toPaise(live.paidAmount ?? (live.status === "paid" ? live.amount : 0));
       const nextStatus = paidP >= nextTotalP ? "paid" : (paidP > 0n ? "partial" : "pending");
       const ts = new Date().toISOString();
       const entry = {
@@ -249,7 +254,8 @@ export async function topUpUdhaari(uid, u, addAmount, {
   return { status: "committed", txId: safeTxId, amount: result.nextTotal };
 }
 
-export async function updateUdhaari(uid, u, patchData = {}, userEmail = "") {
+export const updateUdhaari = protectedOperation("updateUdhaari", updateUdhaariLocal);
+async function updateUdhaariLocal(uid, u, patchData = {}, userEmail = "") {
   if (!u?.id) throw new Error("उधारी नोंद सापडली नाही.");
 
   const cleanPatch = {};
@@ -322,7 +328,8 @@ export async function updateUdhaari(uid, u, patchData = {}, userEmail = "") {
   return { status: "committed" };
 }
 
-export async function collectUdhaariReturn(uid, u, payAmount, activeYm, { txId, userEmail = "", _fromOfflineQueue = false, mode = "Cash", recordedAt = new Date().toISOString() } = {}) {
+export const collectUdhaariReturn = protectedOperation("collectUdhaariReturn", collectUdhaariReturnLocal);
+async function collectUdhaariReturnLocal(uid, u, payAmount, activeYm, { txId, userEmail = "", _fromOfflineQueue = false, mode = "Cash", recordedAt = new Date().toISOString() } = {}) {
   const payP = toPaise(payAmount);
   if (payP <= 0n) throw new Error("कृपया शून्यापेक्षा जास्त रक्कम टाका.");
   if (!u?.id) throw new Error("उधारी नोंद सापडली नाही.");
@@ -350,10 +357,15 @@ export async function collectUdhaariReturn(uid, u, payAmount, activeYm, { txId, 
       throw new Error("ही उधारी आधीच व्याज खात्यात वर्ग केली आहे. कृपया व्याज खात्यातून वसुली नोंदवा.");
     }
     const payments = live.payments || [];
-    if (Object.hasOwn(live.paymentIds || {}, safeTxId) || payments.some(p => p.id === safeTxId)) return "duplicate";
+    if (Object.hasOwn(live.paymentIds || {},safeTxId) || payments.some(p=>p?.id === safeTxId)) {
+      const prior = payments.find(p=>p?.id === safeTxId);
+      if (!prior || toPaise(prior.amount)!==payP || prior.ym!==ym || (prior.mode || "Cash") !== mode)
+        throw new Error("हा ID वेगळ्या परतफेडीसाठी वापरला आहे.");
+      return "duplicate";
+    }
     if (!VALID_YM_RE.test(ym) || ym < (live.givenYm || "")) throw new Error("परतफेडीचा महिना तपासा.");
     const total = toPaise(live.amount);
-    const next = toPaise(live.paidAmount || 0) + payP;
+    const next = toPaise(live.paidAmount ?? (live.status === "paid" ? live.amount : 0)) + payP;
     if (next > total) throw new Error("परतफेड सध्याच्या बाकीपेक्षा जास्त आहे.");
     const full = next === total;
     const ts = recordedAt;
@@ -375,7 +387,8 @@ export async function collectUdhaariReturn(uid, u, payAmount, activeYm, { txId, 
   return { status: "committed", txId: safeTxId };
 }
 
-export async function convertUdhaariToBorrower(uid, u, loanInput = {}, userEmail = "") {
+export const convertUdhaariToBorrower = protectedOperation("convertUdhaariToBorrower", convertUdhaariToBorrowerLocal);
+async function convertUdhaariToBorrowerLocal(uid, u, loanInput = {}, userEmail = "") {
   if (!u?.id) throw new Error("उधारी नोंद सापडली नाही.");
   if (isOfflineEnv()) {
     throw new Error("उधारी व्याज खात्यात वर्ग करण्यासाठी इंटरनेट (Online) आवश्यक आहे.");
@@ -412,7 +425,7 @@ export async function convertUdhaariToBorrower(uid, u, loanInput = {}, userEmail
     }
 
     const totalP = toPaise(live.amount || 0);
-    const paidP = toPaise(live.paidAmount || 0);
+    const paidP = toPaise(live.paidAmount ?? (live.status === "paid" ? live.amount : 0));
     const remP = totalP - paidP;
     if (remP <= 0n) {
       throw new Error("उधारीची बाकी शून्य आहे. व्याज खात्यात वर्ग करता येणार नाही.");
@@ -521,7 +534,8 @@ export async function convertUdhaariToBorrower(uid, u, loanInput = {}, userEmail
   return { status: "committed", borrowerId: res.borrowerId, principal: res.principal, startYm: res.startYm };
 }
 
-export async function deleteUdhaari(uid, u, userEmail = "") {
+export const deleteUdhaari = protectedOperation("deleteUdhaari", deleteUdhaariLocal);
+async function deleteUdhaariLocal(uid, u, userEmail = "") {
   if (!u?.id) return;
   const ref = getUserPaths(uid).udhaariDoc(u.id);
   await db.runTransaction(async tx => {
@@ -550,6 +564,7 @@ registerOfflineHandler("UDHAARI_RETURN", async (payload) => {
 
 registerOfflineHandler("UDHAARI_TOPUP", async (payload) => {
   return topUpUdhaari(payload.uid, { id: payload.udhaariId }, payload.addAmount, {
+    postCashbook:payload.postCashbook,
     date: payload.date,
     mode: payload.mode || "Cash",
     note: payload.note || "",

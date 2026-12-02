@@ -1,9 +1,10 @@
+import { protectedOperation } from "./trusted.js";
 import { guardMonths } from "./month-control.js";
 // व्याज Infinity X - कॅशबुक, बिझनेस प्रोफाईल व सेटिंग्ज क्लाउड सिंक व रिस्टोर Repository (src/data/cashbook-repo.js)
 
 import { db, getUserPaths } from "../core/firebase.js";
 import { getState, setState } from "../core/store.js";
-import { getIstTodayIso } from "../core/ledger-v16.js";
+import { getIstTodayIso, toPaise, paiseToRupees } from "../core/ledger-v16.js";
 
 import { enqueueOfflineTx, registerOfflineHandler, createTxId } from "./offline-queue.js";
 
@@ -88,7 +89,8 @@ export async function pullUserMetaAndCashbook(uid) {
 
 }
 
-async function mutateCashbook({ uid, entry, removeId }) {
+const mutateCashbook = ({ uid, entry, removeId }) => writeCashbook(uid, {entry, removeId});
+export const writeCashbook = protectedOperation("writeCashbook", async (uid, {entry, removeId}) => {
   const ref = getUserPaths(uid).cashbook;
   await db.runTransaction(async tx => {
     const snap = await tx.get(ref);
@@ -101,7 +103,7 @@ async function mutateCashbook({ uid, entry, removeId }) {
     tx.set(ref, { entries, updatedAt: Date.now() }, { merge: true });
   });
   return { status: "committed" };
-}
+});
 
 registerOfflineHandler("CASHBOOK_CHANGE", mutateCashbook);
 
@@ -117,7 +119,7 @@ async function submitChange(uid, payload) {
 export async function addCashbookEntry(uid, { date, type, amount, mode, note, receiptKey }) {
   const amt = Number(amount || 0);
   const cleanNote = String(note || "").trim();
-  if (!Number.isFinite(amt) || amt <= 0) throw new Error("कृपया योग्य रक्कम (₹) टाका.");
+  if (!Number.isFinite(amt) || toPaise(amount) <= 0n) throw new Error("कृपया योग्य रक्कम (₹) टाका.");
   if (!cleanNote) throw new Error("कृपया तपशील किंवा कारण लिहा.");
 
   const now = Date.now();
@@ -128,7 +130,7 @@ export async function addCashbookEntry(uid, { date, type, amount, mode, note, re
     date: dt,
     ym: dt.slice(0, 7),
     type: type === "out" ? "out" : "in",
-    amount: amt,
+    amount: paiseToRupees(toPaise(amount)),
     mode: mode || "Cash",
     note: cleanNote,
     createdAt: now

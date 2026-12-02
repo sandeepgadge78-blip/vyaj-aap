@@ -14,18 +14,20 @@ export const FIREBASE_CONFIG = {
 export const FIREBASE_VAPID_KEY =
   "BD38I1uOSqyA6lfr11cE3WQkwJGXONEKQi4DiALA0ObadWcmwWGgA1pvm2ZgGwllZ4FvhzD7Dfe9g3pS42npV_M";
 
-if (typeof window.firebase === "undefined") {
+const sdk = globalThis.__vyajServer?.sdk || globalThis.window?.firebase;
+if (!sdk) {
   throw new Error("Firebase SDK लोड झालेले नाही. index.html मधील स्क्रिप्ट्स तपासा.");
 }
 
-if (!window.firebase.apps.length) {
-  window.firebase.initializeApp(FIREBASE_CONFIG);
+if (!sdk.apps.length) {
+  sdk.initializeApp(FIREBASE_CONFIG);
 }
 
-export const firebaseApp = window.firebase.app();
-export const auth = window.firebase.auth();
-export const db = window.firebase.firestore();
-export const FieldValue = window.firebase.firestore.FieldValue;
+export const firebaseApp = sdk.app();
+export const auth = sdk.auth();
+export const db = sdk.firestore();
+export const Timestamp = sdk.firestore.Timestamp;
+export const FieldValue = sdk.firestore.FieldValue;
 
 let persistenceEnabled = false;
 
@@ -50,16 +52,20 @@ export function isPersistenceReady() {
 // सर्व विद्यमान Firestore Collections चे अचूक पत्ते (जुना डेटा जसाच्या तसा वाचण्यासाठी)
 export function getUserPaths(uid) {
   if (!uid) throw new Error("लॉगिन आवश्यक आहे (UID उपलब्ध नाही).");
-  const root = db.collection("users").doc(uid);
+  const segment = id => {
+    if (typeof id !== "string" || !id || id.includes("/") || id === "." || id === "..") throw new Error("अवैध नोंद ID.");
+    return id;
+  };
+  const root = db.collection("users").doc(segment(uid));
   return {
     root,
     borrowers: root.collection("borrowers"),
-    borrowerDoc: (id) => root.collection("borrowers").doc(id),
-    borrowerDocs: (id) => root.collection("borrowers").doc(id).collection("documents"),
-    borrowerPayments: (id) => root.collection("borrowers").doc(id).collection("payments"),
-    borrowerPaymentDoc: (id, txId) => root.collection("borrowers").doc(id).collection("payments").doc(txId),
+    borrowerDoc: (id) => root.collection("borrowers").doc(segment(id)),
+    borrowerDocs: (id) => root.collection("borrowers").doc(segment(id)).collection("documents"),
+    borrowerPayments: (id) => root.collection("borrowers").doc(segment(id)).collection("payments"),
+    borrowerPaymentDoc: (id, txId) => root.collection("borrowers").doc(segment(id)).collection("payments").doc(segment(txId)),
     udhaari: root.collection("udhaari"),
-    udhaariDoc: (id) => root.collection("udhaari").doc(id),
+    udhaariDoc: (id) => root.collection("udhaari").doc(segment(id)),
     auditLogs: root.collection("auditLogs"),
     cloudBackups: root.collection("cloudBackups"),
     monthlyArchives: root.collection("monthlyArchives"),

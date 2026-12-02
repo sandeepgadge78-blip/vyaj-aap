@@ -7,7 +7,7 @@ import { subscribeFeatureFlags, isFeatureEnabled } from "./core/feature-flags.js
 import { fmtYmMr, formatRupeesInr, prevYm, getIstCurrentYm } from "./core/ledger-v16.js";
 import { startBorrowersSync, stopBorrowersSync, collectMonthlyPayment } from "./data/borrowers-repo.js";
 import { startUdhaariSync, stopUdhaariSync } from "./data/udhaari-repo.js";
-import { stopCashbookSync, accountDefaults, pullUserMetaAndCashbook, maybeAutoPostCashbook } from "./data/cashbook-repo.js";
+import { stopCashbookSync, accountDefaults, pullUserMetaAndCashbook } from "./data/cashbook-repo.js";
 import { initOfflineQueueWatcher, refreshPendingCount, syncPendingQueue } from "./data/offline-queue.js";
 import { performLiveBackup, maybeRunDailyAutoBackup } from "./data/backup-vault.js";
 import { runAutoMigrationIfNeeded, resetMigrationSession } from "./data/migration-engine.js";
@@ -406,17 +406,6 @@ function openQuickCollectModal() {
               const res = await collectMonthlyPayment(curSt.user.uid, found.b, {
                 ym: report.ym, amount: amt, mode: quickCollectMode, userEmail: curSt.user.email
               });
-              if (res?.status === "committed") {
-                await maybeAutoPostCashbook({
-                  uid: curSt.user.uid,
-                  txId: res.txId,
-                  kind: "CREDIT",
-                  name: found.b.name,
-                  amount: amt,
-                  mode: quickCollectMode,
-                  label: "फास्ट वसुली"
-                }).catch(() => {});
-              }
               showToast(res.status === "queued_offline" ? "ऑफलाइन रांगेत सेव्ह!" : `${found.b.name}: ₹${amt} जमा!`, "ok");
               setTimeout(renderInner, 220);
             } catch (err) {

@@ -5,13 +5,12 @@ import {
   formatRupeesInr, fmtYmMr, toPaise, paiseToRupees, getIstTodayIso
 } from "../core/ledger-v16.js";
 import { collectMonthlyPayment } from "../data/borrowers-repo.js";
-import { maybeAutoPostCashbook } from "../data/cashbook-repo.js";
 import {
   esc, cleanMobile, matchesSmartSearch, showToast, openModal, closeModal
 } from "../ui/dom-utils.js";
 import { svgIcon } from "../ui/icons.js";
 
-const TESSERACT_CDN_URL = "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js";
+const TESSERACT_CDN_URL = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
 let tesseractLoadPromise = null;
 
 // =========================================================================
@@ -280,18 +279,6 @@ export function openOcrScannerModal(actions = {}) {
                 mode: selectedMode,
                 userEmail: curSt.user.email
               });
-              if (res?.status === "committed") {
-                await maybeAutoPostCashbook({
-                  uid,
-                  txId: res.txId,
-                  kind: "CREDIT",
-                  name: chosen.b.name,
-                  amount: amtNum,
-                  mode: selectedMode,
-                  date: getIstTodayIso(),
-                  label: "OCR पावती वसुली"
-                }).catch(() => {});
-              }
               closeModal("ocrScannerModal");
               if (res.status === "queued_offline") showToast("ऑफलाइन: Encrypted रांगेत सेव्ह झाले!", "ok");
               else if (res.status === "duplicate") showToast("दुहेरी पेमेंट रोखले गेले.", "err");

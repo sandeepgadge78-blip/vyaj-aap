@@ -1,5 +1,5 @@
 // A logical copy of ledger data. A missing section in an older file means “not backed up”.
-import { auth, getUserPaths } from "../core/firebase.js";
+import { auth, Timestamp, getUserPaths } from "../core/firebase.js";
 import { getState } from "../core/store.js";
 
 export function requireAccount(uid) {
@@ -16,7 +16,7 @@ export function stableJson(value) {
 export function portable(value) {
   if (Array.isArray(value)) return value.map(portable);
   if (!value || typeof value !== "object") return value;
-  if (value instanceof window.firebase.firestore.Timestamp)
+  if (value instanceof Timestamp)
     return { __vyajTimestamp: [value.seconds, value.nanoseconds] };
   if (Object.getPrototypeOf(value) !== Object.prototype || "__vyajTimestamp" in value)
     throw new Error("नोंदीत असमर्थित डेटा प्रकार आहे. बॅकअप थांबवला.");
@@ -27,8 +27,13 @@ export function unpack(value) {
   if (Array.isArray(value)) return value.map(unpack);
   if (!value || typeof value !== "object") return value;
   if (Object.hasOwn(value, "__vyajTimestamp")) {
-    const [s, n] = value.__vyajTimestamp;
-    return new window.firebase.firestore.Timestamp(s, n);
+    const t = value.__vyajTimestamp;
+    if (Object.keys(value).length !== 1 || !Array.isArray(t) || t.length !== 2 ||
+        !Number.isInteger(t[0]) || !Number.isInteger(t[1]) || t[0] < -62135596800 ||
+        t[0] > 253402300799 || t[1] < 0 || t[1] >= 1000000000)
+      throw new Error("बॅकअपमधील टाइमस्टॅम्प अवैध आहे.");
+    const [s, n] = t;
+    return new Timestamp(s, n);
   }
   return Object.fromEntries(Object.entries(value).map(([k,v]) => [k, unpack(v)]));
 }

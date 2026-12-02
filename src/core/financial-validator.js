@@ -107,7 +107,7 @@ export function validateBorrowerCreateInput(input) {
     throw new Error("व्याज तारीख 1 ते 31 दरम्यान असावी.");
   }
 
-  if (input?.startYm && !VALID_YM_RE.test(String(input.startYm).slice(0, 7))) {
+  if (input?.startYm && !VALID_YM_RE.test(String(input.startYm))) {
     throw new Error("हिशोब सुरू महिना (YYYY-MM) अवैध आहे.");
   }
 
@@ -124,6 +124,8 @@ export function validateBorrowerPatch(borrower, patch) {
     throw new Error("ग्राहकाचे नाव रिकामे ठेवता येणार नाही.");
   }
 
+  if ("startYm" in patch && !VALID_YM_RE.test(patch.startYm)) throw new Error("हिशोब महिना तपासा.");
+  if (patch.loanDate && !parseStrictDate(patch.loanDate).valid) throw new Error("कर्जाची तारीख तपासा.");
   if ("principal" in patch) {
     const p = Number(patch.principal);
     if (!Number.isFinite(p) || p < 0) throw new Error("मुद्दल शून्यापेक्षा कमी असू शकत नाही.");
@@ -167,7 +169,7 @@ export function validatePaymentInput(borrower, { ym, amount, mode }) {
 
   const numAmt = Number(amount);
   if (!Number.isFinite(numAmt)) throw new Error("कृपया वैध रक्कम (₹) टाका.");
-  const amtPaise = toPaise(numAmt);
+  const amtPaise = toPaise(amount);
   if (amtPaise <= 0n) throw new Error("कृपया शून्यापेक्षा जास्त रक्कम (₹) टाका.");
 
   const targetYm = String(ym || "").slice(0, 7);
@@ -190,7 +192,7 @@ export function validatePrincipalChange(borrower, amount, direction = "add") {
 
   const numAmt = Number(amount);
   if (!Number.isFinite(numAmt)) throw new Error("कृपया वैध रक्कम (₹) टाका.");
-  const amtP = toPaise(numAmt);
+  const amtP = toPaise(amount);
   if (amtP <= 0n) throw new Error("कृपया शून्यापेक्षा जास्त रक्कम (₹) टाका.");
 
   const curP = toPaise(borrower.principal || 0);

@@ -19,7 +19,7 @@ const initialState = {
   },
   ui: {
     hideAmounts: false,
-    theme: localStorage.getItem("vyaj_theme") || "dark",
+    theme: globalThis.localStorage?.getItem("vyaj_theme") || "dark",
     isOnline: navigator.onLine,
     syncStatus: "Locked",
     pendingOfflineCount: 0
@@ -36,7 +36,7 @@ let cachedUdhaariRef = null;
 let cacheDate = "";
 
 export function getState() {
-  return state;
+  return globalThis.__vyajServer?.state() || state;
 }
 
 export function setState(patch) {
@@ -158,13 +158,13 @@ export function buildMonthReport(data, ym) {
       const baseAmtP = hasOrig ? toPaise(u.originalAmount) : (totalAmtP > totalAddP ? totalAmtP - totalAddP : 0n);
       amtP = baseAmtP + addAsOfP;
     }
-    const recorded = toPaise(u.paidAmount || 0);
+    const recorded = toPaise(u.paidAmount ?? (u.status === "paid" ? u.amount : 0));
     const retYm = extractYm(u.returnedYm || u.returnedDate);
     const convYm = extractYm(u.convertedYm || u.convertedAt);
     const isConverted = Boolean(u.convertedToBorrowerId && (!convYm || convYm <= ym));
     let dated = 0n, asOf = 0n;
-    for (const p of u.payments || []) {
-      const month = extractYm(p.ym || p.date || p.ts);
+    for (const p of Array.isArray(u.payments) ? u.payments : []) {
+      const month = extractYm(p?.ym || p?.date || p?.ts);
       if (!month) continue;
       const amount = toPaise(p.amount);
       dated += amount;

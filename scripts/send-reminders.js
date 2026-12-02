@@ -1,5 +1,7 @@
 // GitHub Actions साठी अपग्रेडेड ऑटोमॅटिक वायदा रिमाइंडर स्क्रिप्ट (व्याज promiseList + स्वतंत्र उधारी • 10 AM / 4 PM / 6 PM IST) (scripts/send-reminders.js)
-const admin = require("firebase-admin");
+const {initializeApp,cert} = require("firebase-admin/app");
+const {getFirestore,FieldValue} = require("firebase-admin/firestore");
+const {getMessaging} = require("firebase-admin/messaging");
 
 const serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT || "{}");
 if (!serviceAccount.project_id) {
@@ -7,8 +9,8 @@ if (!serviceAccount.project_id) {
   process.exit(1);
 }
 
-admin.initializeApp({ credential: admin.credential.cert(serviceAccount) });
-const db = admin.firestore();
+initializeApp({ credential: cert(serviceAccount) });
+const db = getFirestore();
 
 // भारतीय प्रमाणवेळेनुसार (IST) तारीख काढा
 function getIstDate(offsetDays = 0) {
@@ -21,7 +23,7 @@ function getIstDate(offsetDays = 0) {
 
 async function sendToTokensAndCleanup(userRef, tokens, { title, body, tag }) {
   if (!tokens.length) return [];
-  const res = await admin.messaging().sendEachForMulticast({
+  const res = await getMessaging().sendEachForMulticast({
     tokens,
     data: { title, body, tag },
     webpush: {
@@ -39,7 +41,7 @@ async function sendToTokensAndCleanup(userRef, tokens, { title, body, tag }) {
     }
   });
   if (deadTokens.length > 0) {
-    await userRef.update({ fcmTokens: admin.firestore.FieldValue.arrayRemove(...deadTokens) }).catch(() => {});
+    await userRef.update({ fcmTokens: FieldValue.arrayRemove(...deadTokens) }).catch(() => {});
   }
   return tokens.filter((t) => !deadTokens.includes(t));
 }

@@ -45,6 +45,7 @@ export function inspectBorrowerAtDate(b, targetIso) {
 
   // त्या तारखेपर्यंतचे मुद्दल = मूळ मुद्दल + अतिरिक्त मुद्दल (<= cutDate) - मुद्दल कपात (<= cutDate)
   let prinP = getOpeningPrincipalPaise(b);
+  for (const adj of b.principalAdjustments || []) if (adj.date <= cutDate) prinP += toPaise(adj.amount);
   (Array.isArray(b.extraPrincipals) ? b.extraPrincipals : []).forEach((ep) => {
     const dt = toIsoDateOnly(ep?.date);
     if (!dt || dt <= cutDate) prinP += toPaise(ep?.amount || 0);

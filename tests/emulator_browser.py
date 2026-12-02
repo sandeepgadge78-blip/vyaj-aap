@@ -103,6 +103,19 @@ with sync_playwright() as p:
     assert page.locator('#udhaariTopUpModal').is_visible()
     page.evaluate("async()=>{(await import('./src/ui/dom-utils.js')).closeAllModals()}")
     print("Menu, receipt, archived statement, restore trial and udhaari modals passed",flush=True)
+    routes = {"new":"addBorrowerModal","preview":"interestPreviewModal","emi":"emiModal","cashbook":"cashbookModal",
+              "health":"businessHealthModal","notifs":"smartNotifModal","customdash":"customDashboardModal",
+              "analytics":"analyticsProModal","risk":"analyticsProModal","recovery":"recoveryQueueModal",
+              "smsparse":"statementParserModal","guardian":"systemGuardianModal","backup":"backupVaultModal",
+              "settings":"settingsModal","recycle":"recycleAuditModal","reminders":"remindersModal"}
+    for width in [390,1280]:
+        page.set_viewport_size({"width":width,"height":844})
+        for action,target in routes.items():
+            page.evaluate("document.querySelector('#menuOpenBtn').click()")
+            page.locator(f'[data-dr="{action}"]').dispatch_event('click')
+            page.locator('#'+target).wait_for(state="visible",timeout=6000)
+            page.evaluate("async()=>{(await import('./src/ui/dom-utils.js')).closeAllModals()}")
+        print(f"{len(routes)} drawer destinations opened at {width}px",flush=True)
     assert not errors, errors
     browser.close()
 srv.shutdown()

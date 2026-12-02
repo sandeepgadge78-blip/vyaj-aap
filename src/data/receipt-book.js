@@ -1,3 +1,4 @@
+import { protectedOperation } from "./trusted.js";
 import { db, getUserPaths } from "../core/firebase.js";
 import { toPaise, paiseToRupees, getIstParts, getIstTodayIso, getIstCurrentYm, computeBorrowerLedger } from "../core/ledger-v16.js";
 import { guardMonths } from "./month-control.js";
@@ -50,7 +51,8 @@ export function reconcileDay(data, date) {
   return { totals, receipts, entries };
 }
 
-export async function correctReceipt(uid, receipt, revised, reason) {
+export const correctReceipt = protectedOperation("correctReceipt", correctReceiptLocal);
+async function correctReceiptLocal(uid, receipt, revised, reason) {
   const reasonText = String(reason || "").trim();
   if (!reasonText || revised === "" || revised === null || !Number.isFinite(Number(revised)) || Number(revised) < 0)
     throw new Error("योग्य रक्कम आणि दुरुस्तीचे कारण लिहा.");
@@ -103,7 +105,7 @@ export async function correctReceipt(uid, receipt, revised, reason) {
       const after = computeBorrowerLedger(projected,ym);
       correction.balanceAfter = paiseToRupees(after.totalPayablePaise - after.walletBalancePaise);
     } else {
-      const paid = toPaise(live.paidAmount) + delta, total = toPaise(live.amount);
+      const paid = toPaise(live.paidAmount ?? (live.status === "paid" ? live.amount : 0)) + delta, total = toPaise(live.amount);
       if (paid < 0n || paid > total) throw new Error("दुरुस्तीमुळे शिल्लक मर्यादेबाहेर जाते.");
       correction.balanceAfter = paiseToRupees(total - paid);
       patch = { paidAmount:paiseToRupees(paid), status:paid === total ? "paid" : paid ? "partial" : "pending",

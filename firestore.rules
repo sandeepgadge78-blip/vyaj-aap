@@ -21,6 +21,30 @@ service cloud.firestore {
             || get(/databases/$(database)/documents/users/$(uid)/monthlyArchives/$(ym)).data.get('closed', false) != true);
     }
 
+    function legacy(uid) {
+      return !exists(/databases/$(database)/documents/integrity/strictLedger)
+        && !exists(/databases/$(database)/documents/users/$(uid)/meta/managedLedger);
+    }
+    function manifest(d) {
+      return d.keys().hasOnly(['isChunked','chunkPrefix','chunkCount','sha256'])
+        && d.isChunked == true && d.chunkPrefix.matches('copy_[0-9a-fA-F-]{36}_')
+        && d.chunkCount is int && d.chunkCount > 0 && d.sha256.matches('[0-9a-f]{64}');
+    }
+    function sealed(uid,d,recovery) {
+      let seal = get(/databases/$(database)/documents/users/$(uid)/backupSeals/$(d.chunkPrefix)).data;
+      return manifest(d) && seal.manifest == d && (!recovery || seal.recovery == true);
+    }
+    function advances(uid,old,newSeal) {
+      let previous = old.get('chunkPrefix','legacy');
+      let prior = /databases/$(database)/documents/users/$(uid)/backupSeals/$(previous);
+      let next = get(/databases/$(database)/documents/users/$(uid)/backupSeals/$(newSeal.chunkPrefix));
+      return !exists(prior) || next.data.createdAt >= get(prior).data.createdAt;
+    }
+    function recoveryJob(uid,d) {
+      let copy = get(/databases/$(database)/documents/users/$(uid)/cloudBackups/$(d.recoveryId)).data;
+      return d.recoveryId.matches('pre_restore_[0-9a-f-]{36}') && d.completed is bool
+        && d.diff(copy).affectedKeys().hasOnly(['completed','recoveryId']) && sealed(uid,copy,true);
+    }
     function checkOpenMonthsList(uid, yms, count) {
       return isOpenMonth(uid, yms[0])
         && (count <= 1 || isOpenMonth(uid, yms[1]))
@@ -120,8 +144,7 @@ service cloud.firestore {
         && (lastId in n.paymentIds)
         && pidDiffAddedOnly(n.paymentIds.diff(o.get('paymentIds', {})), lastId)
         && (o.get('paymentHistory', []).size() == 0
-            || n.paymentHistory.hasAll(o.get('paymentHistory', []))
-            || (last.get('type', '') == 'PAYMENT_REVERSAL' && last.get('amount', 0) == 0))
+            || n.paymentHistory == o.paymentHistory.concat([last]))
         && paymentSubdocCreated(uid, id, lastId);
     }
 
@@ -166,13 +189,20 @@ service cloud.firestore {
     }
 
     function borrowerBasicUpdate(n, changed) {
-      return !changed.hasAny(['paidMonths', 'partialPayments', 'customPastDues', 'customCashPaid', 'extraOut', 'extraIn', 'v16InterestLocks', 'paymentHistory', 'receiptCorrections', 'v16Terms'])
+      return changed.hasOnly(['name','mobile','note','guarantor','isDeleted','deletedAt','updatedAt','docVersion','promiseList','promiseDate1','promiseDate2','promiseDate3','followUps'])
+        && !changed.hasAny(['paidMonths', 'partialPayments', 'customPastDues', 'customCashPaid', 'extraOut', 'extraIn', 'v16InterestLocks', 'paymentHistory', 'receiptCorrections', 'v16Terms'])
         && borrowerScalarsOk(n, changed);
     }
 
+    function revisionChanged(uid) {
+      let path = /databases/$(database)/documents/users/$(uid)/meta/ledgerRevision;
+      return existsAfter(path) && (!exists(path) || getAfter(path).data != get(path).data);
+    }
     function borrowerLedgerUpdate(uid, id, n, o, changed) {
       return borrowerScalarsOk(n, changed)
-        && 'touchedYms' in changed && n.touchedYms is list
+        && 'touchedYms' in n && n.touchedYms is list
+        && !changed.hasAny(['principal','rate','startYm','loanDate','fixedInterest','fixedMonthlyInterest','interestType','ratePeriod','v16TermDefaults','v16Terms','principalAdjustments','originalPrincipal','v17OpeningPrincipal'])
+        && (changed.hasAny(['paymentHistory','touchedYms']) || revisionChanged(uid))
         && validBorrowerMonthsUpdate(uid, n, o, changed, n.touchedYms)
         && (!('paymentHistory' in changed) || validPaymentAppend(uid, id, n, o));
     }
@@ -189,7 +219,7 @@ service cloud.firestore {
         && !(lastId in o.get('paymentIds', {}))
         && (lastId in n.paymentIds)
         && pidDiffAddedOnly(n.paymentIds.diff(o.get('paymentIds', {})), lastId)
-        && (o.get('payments', []).size() == 0 || n.payments.hasAll(o.get('payments', [])));
+        && (n.payments == o.get('payments', []).concat([last]));
     }
 
     function validUdhaariPaymentAppendCheck(uid, n, o, oPays, nPays) {
@@ -209,7 +239,9 @@ service cloud.firestore {
         && (!changed.hasAny(['amount', 'paidAmount']) || balance(n))
         && (!('returnedYm' in changed) || n.returnedYm == '' || isOpenMonth(uid, n.returnedYm))
         && (!('isDeleted' in changed) || !('givenYm' in o) || o.givenYm == '' || isOpenMonth(uid, o.givenYm))
-        && (!('payments' in changed) || validUdhaariPaymentAppend(uid, n, o));
+        && (!('paidAmount' in changed) || 'payments' in changed || !('payments' in o))
+        && (!('payments' in changed) || (validUdhaariPaymentAppend(uid, n, o)
+          && n.paidAmount == o.get('paidAmount',0) + n.payments[n.payments.size()-1].amount));
     }
 
     function udhaariUpdate(uid, n, o) {
@@ -221,11 +253,14 @@ service cloud.firestore {
 
       match /borrowers/{id} {
         allow read: if isOwner(uid);
-        allow create: if isOwner(uid) && borrowerCreate(uid, id, request.resource.data);
-        allow update: if isOwner(uid) && borrowerBasicUpdate(request.resource.data, request.resource.data.diff(resource.data).affectedKeys());
-        allow update: if isOwner(uid) && borrowerLedgerUpdate(uid, id, request.resource.data, resource.data, request.resource.data.diff(resource.data).affectedKeys());
-        allow delete: if isOwner(uid) && resource.data.get('isDeleted', false) == true;
+        allow create: if isOwner(uid) && legacy(uid) && borrowerCreate(uid, id, request.resource.data);
+        allow update: if isOwner(uid) && legacy(uid) && borrowerBasicUpdate(request.resource.data, request.resource.data.diff(resource.data).affectedKeys());
+        allow update: if isOwner(uid) && legacy(uid) && borrowerLedgerUpdate(uid, id, request.resource.data, resource.data, request.resource.data.diff(resource.data).affectedKeys());
+        allow delete: if isOwner(uid) && legacy(uid) && resource.data.get('isDeleted', false) == true;
 
+        allow update: if isOwner(uid) && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'promiseList','promiseDate1','promiseDate2','promiseDate3','followUps','updatedAt','docVersion'
+        ]) && request.resource.data.get('docVersion',0) in [resource.data.get('docVersion',0),resource.data.get('docVersion',0)+1];
         match /documents/{docId} {
           allow read, write: if isOwner(uid);
         }
@@ -233,7 +268,7 @@ service cloud.firestore {
         match /payments/{txId} {
           allow read: if isOwner(uid);
           allow create: if isOwner(uid)
-            && request.resource.data.get('id', '') == txId
+            && legacy(uid) && request.resource.data.get('id', '') == txId
             && request.resource.data.get('ym', '') is string
             && isOpenMonth(uid, request.resource.data.ym);
           allow update, delete: if false;
@@ -243,10 +278,10 @@ service cloud.firestore {
       match /udhaari/{id} {
         allow read: if isOwner(uid);
         allow create: if isOwner(uid)
-          && balance(request.resource.data)
+          && legacy(uid) && balance(request.resource.data)
           && (!('givenYm' in request.resource.data) || request.resource.data.givenYm == '' || isOpenMonth(uid, request.resource.data.givenYm))
           && request.resource.data.get('payments', []).size() == 0;
-        allow update: if isOwner(uid) && udhaariUpdate(uid, request.resource.data, resource.data);
+        allow update: if isOwner(uid) && legacy(uid) && udhaariUpdate(uid, request.resource.data, resource.data);
         // Physical Udhaari deletion is denied; soft-delete is enforced via update.
         allow delete: if false;
       }
@@ -257,38 +292,41 @@ service cloud.firestore {
         allow update, delete: if false;
       }
 
+      match /backupSeals/{id} { allow read: if isOwner(uid); }
       match /cloudBackups/{id} {
         allow read: if isOwner(uid);
-        allow create: if isOwner(uid)
-          && (!id.matches('copy_[0-9a-fA-F-]{36}_[0-9]+')
-              || (request.resource.data.keys().hasAll(['index', 'total', 'data'])
-                  && request.resource.data.index is int && request.resource.data.index >= 0
-                  && request.resource.data.total is int && request.resource.data.total > 0
-                  && request.resource.data.index < request.resource.data.total
-                  && request.resource.data.data is string && request.resource.data.data.size() > 0));
-        allow update, delete: if isOwner(uid) && !id.matches('copy_.*');
+        allow create: if isOwner(uid) && (id.matches('copy_.*') ||
+          (id.matches('pre_restore_[0-9a-f-]{36}') && sealed(uid,request.resource.data,true)) ||
+          ((id.matches('restore_[0-9a-f]{64}') || id == 'last_pre_restore') &&
+            request.resource.data.completed == false && recoveryJob(uid,request.resource.data)));
+        allow update: if isOwner(uid) && (
+          (id == 'last_pre_restore' && recoveryJob(uid,request.resource.data) && advances(uid,resource.data,request.resource.data)) ||
+          (id.matches('restore_[0-9a-f]{64}') && recoveryJob(uid,request.resource.data) &&
+            ((resource.data.completed == false && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['completed']))
+            || (resource.data.completed == true && request.resource.data.completed == false))));
       }
-
       match /monthlyArchives/{id} {
-        allow read, create: if isOwner(uid);
-        allow update: if isOwner(uid) && (resource.data.get('closed', false) != true
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && legacy(uid);
+        allow update: if isOwner(uid) && legacy(uid) && (resource.data.get('closed', false) != true
           || request.resource.data == resource.data);
         allow delete: if isOwner(uid) && resource.data.get('closed', false) != true;
       }
 
       match /proBackups/{id} {
         allow read: if isOwner(uid);
-        allow create, update: if isOwner(uid) && (id != 'latest' || validManifest(uid, request.resource.data));
+        allow create, update: if isOwner(uid) && id == 'latest' && ((legacy(uid) && validManifest(uid, request.resource.data) && (resource == null || request.resource.data == resource.data || request.resource.data.chunkPrefix != resource.data.get('chunkPrefix','legacy'))) || (sealed(uid,request.resource.data,false) && (resource == null || advances(uid,resource.data,request.resource.data))));
         allow delete: if isOwner(uid) && id != 'latest';
       }
 
       match /meta/{id} {
-        allow read, write: if isOwner(uid);
+        allow read: if isOwner(uid);
+        allow create, update: if isOwner(uid) && (id == 'appSettings' || (legacy(uid) && id in ['cashbook','ledgerRevision']));
       }
 
       // Preserve unknown legacy collections pending inventory and migration.
       match /{otherCol}/{docPath=**} {
-        allow read, write: if isOwner(uid) && !(otherCol in [
+        allow read: if isOwner(uid) && !(otherCol in [
           'borrowers', 'udhaari', 'auditLogs', 'cloudBackups', 'monthlyArchives', 'proBackups', 'meta'
         ]);
       }
