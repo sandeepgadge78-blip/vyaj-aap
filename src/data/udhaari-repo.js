@@ -2,7 +2,7 @@ import { guardMonths } from "./month-control.js";
 // व्याज Infinity X - १००% स्वतंत्र उधारी Repository (व्याजाच्या हिशोबापेक्षा वेगळे) (src/data/udhaari-repo.js)
 
 import { db, getUserPaths } from "../core/firebase.js";
-import { setState } from "../core/store.js";
+import { getState, setState } from "../core/store.js";
 import { toPaise, paiseToRupees, getIstTodayIso, getIstParts, getIstCurrentYm } from "../core/ledger-v16.js";
 import { createTxId, markTxProcessed, enqueueOfflineTx, registerOfflineHandler } from "./offline-queue.js";
 import { appendAuditLog, normalizeMobile } from "./borrowers-repo.js";
@@ -18,6 +18,7 @@ export function startUdhaariSync(uid) {
   const paths = getUserPaths(uid);
   unsubUdhaari = paths.udhaari.onSnapshot(
     (snap) => {
+      if (getState().user?.uid !== uid) return;
       const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       setState({ udhaari: list });
     },

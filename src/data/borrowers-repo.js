@@ -37,6 +37,7 @@ export function startBorrowersSync(uid) {
 
   unsubBorrowers = paths.borrowers.onSnapshot(
     (snap) => {
+      if (getState().user?.uid !== uid) return;
       const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       setState({ borrowers: list });
       updateUi({ syncStatus: navigator.onLine ? "Synced" : "Offline Mode" });
@@ -49,10 +50,12 @@ export function startBorrowersSync(uid) {
 
   unsubAudit = paths.auditLogs.orderBy("ts", "desc").limit(60).onSnapshot(
     (snap) => {
+      if (getState().user?.uid !== uid) return;
       setState({ auditLogs: snap.docs.map((d) => ({ id: d.id, ...d.data() })) });
     },
     () => {
       paths.auditLogs.limit(60).get().then((snap) => {
+        if (getState().user?.uid !== uid) return;
         setState({ auditLogs: snap.docs.map((d) => ({ id: d.id, ...d.data() })) });
       }).catch(() => {});
     }
@@ -565,7 +568,8 @@ export async function collectMonthlyPayment(uid, borrower, { ym, amount, mode = 
 // =========================================================================
 // ५. Reset Payment (Atomic Transaction + Passbook Reversal + Wallet balancePaise Auto-Sync)
 // =========================================================================
-export async function resetMonthPayment(uid, borrower, ym, userEmail = "") {
+export async function resetMonthPayment(uid, borrower, ym, userEmail = "", reason = "जमा रद्द") {
+  if (!reason.trim()) throw new Error("रद्द करण्याचे कारण आवश्यक आहे.");
   const targetYm = String(ym || getIstCurrentYm()).slice(0, 7);
 
   const resetInfo = await runAtomicBorrowerMutation(uid, borrower, (liveDoc) => {
@@ -657,6 +661,7 @@ export async function resetMonthPayment(uid, borrower, ym, userEmail = "") {
         ...p,
         isReversed: true,
         reversedAt: nowIso,
+        reversalReason: reason.trim(),
         originalAmount: paiseToRupees(amtP),
         amount: 0,
         note: `${p.note || targetYm} [↺ Reset रद्द]`

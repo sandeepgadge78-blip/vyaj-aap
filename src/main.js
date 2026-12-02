@@ -65,7 +65,7 @@ function hideSplashScreen() {
 function scheduleBackgroundMaintenance() {
   const st = getState();
   if (!st.user || maintenanceDoneUid === st.user.uid) return;
-  if (!st.borrowers.length && !st.udhaari.length) return;
+  if (!st.borrowers.length && !st.udhaari.length && !st.cashbook.length) return;
   if (maintenanceTimer) return;
 
   maintenanceTimer = setTimeout(async () => {
@@ -540,6 +540,10 @@ function bootstrap() {
   bindAuthAndShellEvents();
   initSecurityWatcher();
   initOfflineQueueWatcher(() => getState().user?.uid);
+  window.addEventListener("online", () => {
+    maintenanceDoneUid = "";
+    scheduleBackgroundMaintenance();
+  });
   registerServiceWorkerSilent();
 
   subscribeStore(() => {
