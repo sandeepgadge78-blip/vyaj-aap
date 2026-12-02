@@ -1,9 +1,14 @@
 // व्याज Infinity X - Smart Version Comparison (अपडेटपूर्वी आणि नंतरच्या हिशोबाची पैशा-पैशाची तुलना) (src/guardian/version-compare.js)
 
-import { getUnifiedMonthReport } from "../core/store.js";
+import { getState, getUnifiedMonthReport } from "../core/store.js";
 import { toPaise, paiseToRupees } from "../core/ledger-v16.js";
 
 const BASELINE_KEY = "vyaj_infinity_version_baseline_v1";
+
+function getBaselineKey() {
+  const uid = getState().user?.uid;
+  return uid ? `${BASELINE_KEY}:${uid}` : BASELINE_KEY;
+}
 
 export function captureVersionBaseline(label = "अपडेटपूर्वीचा Snapshot", forceYm) {
   const r = getUnifiedMonthReport(forceYm);
@@ -33,14 +38,15 @@ export function captureVersionBaseline(label = "अपडेटपूर्व�
   };
 
   try {
-    localStorage.setItem(BASELINE_KEY, JSON.stringify(baseline));
+    localStorage.setItem(getBaselineKey(), JSON.stringify(baseline));
   } catch (_) {}
   return baseline;
 }
 
 export function getSavedBaseline() {
   try {
-    return JSON.parse(localStorage.getItem(BASELINE_KEY) || "null");
+    const raw = localStorage.getItem(getBaselineKey()) ?? localStorage.getItem(BASELINE_KEY) ?? "null";
+    return JSON.parse(raw);
   } catch (_) {
     return null;
   }

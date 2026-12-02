@@ -5,9 +5,11 @@ import {
   formatPaiseInr, formatRupeesInr, fmtYmMr, getIstTodayIso, paiseToRupees
 } from "../core/ledger-v16.js";
 import { addUdhaari, collectUdhaariReturn, deleteUdhaari } from "../data/udhaari-repo.js";
+import { maybeAutoPostCashbook } from "../data/cashbook-repo.js";
 import {
   esc, cleanMobile, fmtDateShort, triggerCall, openWhatsApp,
-  openModal, closeModal, printPureWhiteA4, showToast
+  openModal, closeModal, printPureWhiteA4, showToast,
+  openConfirmDialog, openPromptDialog
 } from "../ui/dom-utils.js";
 
 let activeTab = "pending"; // pending | due | paid
@@ -127,11 +129,13 @@ export function openUdhaariModal(initialTab = "pending") {
           if (next) { next.focus(); next.setSelectionRange(pos, pos); }
         });
 
-        card.querySelector("#udSaveBtn")?.addEventListener("click", async () => {
+        card.querySelector("#udSaveBtn")?.addEventListener("click", async (ev) => {
           const curSt = getState();
           if (!curSt.user) return;
+          const btn = ev.currentTarget;
+          btn.disabled = true;
           try {
-            await addUdhaari(curSt.user.uid, {
+            const res = await addUdhaari(curSt.user.uid, {
               name: card.querySelector("#udInName").value,
               mobile: card.querySelector("#udInMob").value,
               amount: card.querySelector("#udInAmt").value,
@@ -140,9 +144,10 @@ export function openUdhaariModal(initialTab = "pending") {
               note: card.querySelector("#udInNote").value
             }, curSt.user.email);
             showAddForm = false;
-            showToast("✅ उधारी नोंद सेव्ह झाली!", "ok");
+            showToast(res?.status === "queued_offline" ? "📴 ऑफलाइन: उधारी नोंद रांगेत जतन!" : "✅ उधारी नोंद सेव्ह झाली!", "ok");
             setTimeout(renderInner, 220);
           } catch (err) {
+            btn.disabled = false;
             showToast("❌ " + err.message, "err");
           }
         });
@@ -166,13 +171,39 @@ export function openUdhaariModal(initialTab = "pending") {
             const curSt = getState();
             if (!u || !curSt.user) return;
             const remRup = paiseToRupees(u.remP);
-            const amt = Number(prompt(`'${u.name}' यांच्या बाकी उधारी (₹${remRup}) मधून किती परत मिळाले?`, String(remRup)) || 0);
-            if (amt <= 0) return;
+            const rawAmt = await openPromptDialog({
+              title: "उधारी परतफेड नोंद",
+              message: `'${u.name}' यांच्या बाकी उधारी (₹${remRup.toLocaleString("en-IN")}) मधून किती रुपये परत मिळाले?`,
+              defaultValue: String(remRup),
+              inputType: "number",
+              confirmText: "जमा करा"
+            });
+            if (rawAmt === null) return;
+            const amt = Number(rawAmt || 0);
+            if (!Number.isFinite(amt) || amt <= 0) {
+              showToast("⚠️ कृपया योग्य रक्कम टाका.", "err");
+              return;
+            }
+            const mode = b.parentElement.querySelector("[data-ud-mode]")?.value || "CASH";
+            b.disabled = true;
             try {
-              const res = await collectUdhaariReturn(curSt.user.uid, u, amt, report.ym, { mode: b.parentElement.querySelector("[data-ud-mode]").value, userEmail: curSt.user.email });
+              const res = await collectUdhaariReturn(curSt.user.uid, u, amt, report.ym, { mode, userEmail: curSt.user.email });
+              if (res?.status === "committed") {
+                await maybeAutoPostCashbook({
+                  uid: curSt.user.uid,
+                  txId: res.txId,
+                  kind: "CREDIT",
+                  name: u.name,
+                  amount: amt,
+                  mode,
+                  date: getIstTodayIso(),
+                  label: "उधारी परतफेड"
+                }).catch(() => {});
+              }
               showToast(res.status === "queued_offline" ? "📴 ऑफलाइन रांगेत जतन!" : `✅ ₹${amt} उधारी परतफेड जमा!`, "ok");
               setTimeout(renderInner, 220);
             } catch (err) {
+              b.disabled = false;
               showToast("❌ " + err.message, "err");
             }
           });
@@ -182,7 +213,14 @@ export function openUdhaariModal(initialTab = "pending") {
           b.addEventListener("click", async () => {
             const u = list.find((x) => x.id === b.getAttribute("data-ud-del"));
             const curSt = getState();
-            if (!u || !curSt.user || !confirm(`'${u.name}' यांची उधारी कायमची डिलीट करायची का?`)) return;
+            if (!u || !curSt.user) return;
+            const ok = await openConfirmDialog({
+              title: "उधारी डिलीट करा",
+              message: `'${u.name}' यांची उधारी कायमची डिलीट करायची का?`,
+              confirmText: "हो, डिलीट करा",
+              danger: true
+            });
+            if (!ok) return;
             await deleteUdhaari(curSt.user.uid, u, curSt.user.email);
             showToast("🗑️ उधारी डिलीट झाली.", "ok");
             setTimeout(renderInner, 220);

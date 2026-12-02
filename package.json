@@ -1,0 +1,9 @@
+{
+  "name": "vyaj-aap",
+  "version": "3.1.0",
+  "private": true,
+  "description": "Vyaj Hishob Vahi Enterprise 360 PWA",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  }
+}

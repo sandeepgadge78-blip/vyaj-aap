@@ -51,11 +51,35 @@ export async function addUdhaari(uid, data, userEmail = "") {
     updatedAt: nowIso
   };
 
-  const ref = getUserPaths(uid).udhaari.doc();
-  await db.runTransaction(async tx => {
-    await guardMonths(tx, uid, [docData.givenYm]);
-    tx.set(ref, docData);
-  });
+  const safeTxId = data?._txId || createTxId("addud");
+  const enqueueAdd = async () => {
+    const res = await enqueueOfflineTx({
+      uid,
+      action: "ADD_UDHAARI",
+      txId: safeTxId,
+      payload: { data: { ...data, _txId: safeTxId }, userEmail }
+    });
+    return { status: "queued_offline", txId: res.txId };
+  };
+
+  if (!navigator.onLine && !data?._fromOfflineQueue) {
+    return enqueueAdd();
+  }
+
+  const ref = data?._offlineDocId ? getUserPaths(uid).udhaari.doc(data._offlineDocId) : getUserPaths(uid).udhaari.doc();
+  try {
+    await db.runTransaction(async tx => {
+      const existing = await tx.get(ref);
+      if (existing.exists) return;
+      await guardMonths(tx, uid, [docData.givenYm]);
+      tx.set(ref, docData);
+    });
+  } catch (err) {
+    if (!data?._fromOfflineQueue && (err?.code === "unavailable" || err?.code === "failed-precondition")) {
+      return enqueueAdd();
+    }
+    throw err;
+  }
   await appendAuditLog(uid, "UDHAARI_ADDED", `${name} (₹${docData.amount})`, userEmail);
   return ref.id;
 }
@@ -124,4 +148,9 @@ registerOfflineHandler("UDHAARI_RETURN", async (payload) => {
   return collectUdhaariReturn(payload.uid, { id: payload.udhaariId }, payload.payAmount, payload.activeYm, {
     txId: payload.txId, recordedAt: payload.recordedAt, mode: payload.mode || "Cash", userEmail: payload.userEmail, _fromOfflineQueue: true
   });
+});
+
+registerOfflineHandler("ADD_UDHAARI", async (payload) => {
+  const id = await addUdhaari(payload.uid, { ...(payload.data || {}), _txId: payload.txId, _offlineDocId: payload.txId, _fromOfflineQueue: true }, payload.userEmail);
+  return { status: "committed", id };
 });

@@ -19,6 +19,31 @@ function getIstDate(offsetDays = 0) {
   return `${y}-${m}-${d}`;
 }
 
+async function sendToTokensAndCleanup(userRef, tokens, { title, body, tag }) {
+  if (!tokens.length) return [];
+  const res = await admin.messaging().sendEachForMulticast({
+    tokens,
+    data: { title, body, tag },
+    webpush: {
+      headers: { Urgency: "high" },
+      fcmOptions: { link: "./index.html" }
+    },
+    android: { priority: "high", notification: { title, body, sound: "default" } }
+  });
+
+  const deadTokens = [];
+  res.responses.forEach((r, idx) => {
+    const code = r.error?.code || "";
+    if (!r.success && (code === "messaging/registration-token-not-registered" || code === "messaging/invalid-registration-token")) {
+      deadTokens.push(tokens[idx]);
+    }
+  });
+  if (deadTokens.length > 0) {
+    await userRef.update({ fcmTokens: admin.firestore.FieldValue.arrayRemove(...deadTokens) }).catch(() => {});
+  }
+  return tokens.filter((t) => !deadTokens.includes(t));
+}
+
 async function run() {
   const todayStr = getIstDate(0);
   const tomorrowStr = getIstDate(1);
@@ -28,7 +53,7 @@ async function run() {
 
   for (const userDoc of usersSnap.docs) {
     const userData = userDoc.data() || {};
-    const tokens = Array.isArray(userData.fcmTokens) ? Array.from(new Set(userData.fcmTokens.filter(Boolean))) : [];
+    let tokens = Array.isArray(userData.fcmTokens) ? Array.from(new Set(userData.fcmTokens.filter(Boolean))) : [];
     if (!tokens.length) continue;
 
     // १. व्याज खात्यांचे आजचे व उद्याचे वायदे (promiseDate1-3 + नवीन promiseList)
@@ -49,14 +74,11 @@ async function run() {
       if (dates.includes(tomorrowStr)) tomorrowNames.push(b.name || "ग्राहक");
     });
 
-    if (todayNames.length > 0) {
-      await admin.messaging().sendEachForMulticast({
-        tokens,
-        notification: {
-          title: `🔔 आजचे व्याज वायदे (${todayNames.length}) — व्याज हिशोब वही`,
-          body: `आज वायदा: ${todayNames.slice(0, 4).join(", ")}${todayNames.length > 4 ? " व इतर" : ""}`
-        },
-        android: { priority: "high", notification: { sound: "default" } }
+    if (todayNames.length > 0 && tokens.length > 0) {
+      tokens = await sendToTokensAndCleanup(userDoc.ref, tokens, {
+        title: `🔔 आजचे व्याज वायदे (${todayNames.length}) — व्याज हिशोब वही`,
+        body: `आज वायदा: ${todayNames.slice(0, 4).join(", ")}${todayNames.length > 4 ? " व इतर" : ""}`,
+        tag: `vyaj-due-${todayStr}`
       });
     }
 
@@ -75,26 +97,20 @@ async function run() {
       }
     });
 
-    if (udTodayNames.length > 0) {
-      await admin.messaging().sendEachForMulticast({
-        tokens,
-        notification: {
-          title: `🤝 उधारी वायदा अलर्ट (${udTodayNames.length})`,
-          body: `येणे बाकी: ${udTodayNames.slice(0, 3).join(", ")}${udTodayNames.length > 3 ? " व इतर" : ""}`
-        },
-        android: { priority: "high", notification: { sound: "default" } }
+    if (udTodayNames.length > 0 && tokens.length > 0) {
+      tokens = await sendToTokensAndCleanup(userDoc.ref, tokens, {
+        title: `🤝 उधारी वायदा अलर्ट (${udTodayNames.length})`,
+        body: `येणे बाकी: ${udTodayNames.slice(0, 3).join(", ")}${udTodayNames.length > 3 ? " व इतर" : ""}`,
+        tag: `udhaari-due-${todayStr}`
       });
     }
 
     // संध्याकाळी ६ वाजता उद्याच्या वायद्यांची झलक पाठवा
-    if (istHour >= 17 && tomorrowNames.length > 0) {
-      await admin.messaging().sendEachForMulticast({
-        tokens,
-        notification: {
-          title: `📅 उद्याचे व्याज वायदे (${tomorrowNames.length})`,
-          body: `उद्या वायदा: ${tomorrowNames.slice(0, 4).join(", ")}`
-        },
-        android: { priority: "high", notification: { sound: "default" } }
+    if (istHour >= 17 && tomorrowNames.length > 0 && tokens.length > 0) {
+      await sendToTokensAndCleanup(userDoc.ref, tokens, {
+        title: `📅 उद्याचे व्याज वायदे (${tomorrowNames.length})`,
+        body: `उद्या वायदा: ${tomorrowNames.slice(0, 4).join(", ")}`,
+        tag: `vyaj-tomorrow-${tomorrowStr}`
       });
     }
   }

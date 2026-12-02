@@ -13,6 +13,11 @@ export function esc(str) {
   }[m]));
 }
 
+export function isSafeImageDataUrl(url) {
+  const s = String(url || "").trim();
+  return /^data:image\/(png|jpe?g|webp|gif);base64,[a-zA-Z0-9+/=\s]+$/i.test(s);
+}
+
 export function cleanMobile(raw) {
   const d = String(raw || "").replace(/\D/g, "");
   if (d.length === 12 && d.startsWith("91")) return d.slice(2);
@@ -130,13 +135,171 @@ export function openModal(modalId, htmlContent, { maxWidth = "660px", onAfterRen
   modal.classList.remove("hidden");
   document.body.style.overflow = "hidden";
 
+  const alreadyOpen = overlayStack.includes(modalId);
   const idx = overlayStack.indexOf(modalId);
   if (idx !== -1) overlayStack.splice(idx, 1);
   overlayStack.push(modalId);
 
-  try { history.pushState({ vyajModal: modalId, ts: Date.now() }, ""); } catch (_) {}
+  if (!alreadyOpen) {
+    try { history.pushState({ vyajModal: modalId, ts: Date.now() }, ""); } catch (_) {}
+  }
   if (typeof onAfterRender === "function") onAfterRender(card, modal);
   return modal;
+}
+
+export function openConfirmDialog({
+  title = "खात्री करा",
+  message = "",
+  confirmText = "हो, पुढे जा",
+  cancelText = "रद्द करा",
+  danger = false
+} = {}) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      closeModal("vyajConfirmDialog");
+      resolve(val);
+    };
+
+    openModal("vyajConfirmDialog", `
+      <div class="modal-head">
+        <h3>${esc(title)}</h3>
+        <button type="button" class="sm" id="vcdCloseBtn">✕</button>
+      </div>
+      <div class="meta-box" style="margin-bottom:11px; white-space:pre-line; line-height:1.5; font-size:0.84rem;">${esc(message)}</div>
+      <div class="row" style="gap:8px;">
+        <button type="button" class="sm" style="flex:1;" id="vcdCancelBtn">${esc(cancelText)}</button>
+        <button type="button" class="${danger ? "danger" : "success"} sm" style="flex:1.2;" id="vcdOkBtn">${esc(confirmText)}</button>
+      </div>
+    `, {
+      maxWidth: "430px",
+      onAfterRender: (card, modalEl) => {
+        card.querySelector("#vcdCloseBtn")?.addEventListener("click", () => finish(false));
+        card.querySelector("#vcdCancelBtn")?.addEventListener("click", () => finish(false));
+        card.querySelector("#vcdOkBtn")?.addEventListener("click", () => finish(true));
+        modalEl.addEventListener("click", (ev) => {
+          if (ev.target === modalEl) finish(false);
+        }, { once: true });
+        setTimeout(() => card.querySelector("#vcdOkBtn")?.focus(), 40);
+      }
+    });
+  });
+}
+
+export function openPromptDialog({
+  title = "माहिती टाका",
+  message = "",
+  label = "",
+  defaultValue = "",
+  placeholder = "",
+  inputType = "text",
+  inputMode = "",
+  min = "",
+  step = "",
+  presets = [],
+  confirmText = "सेव्ह करा",
+  cancelText = "रद्द करा",
+  required = true,
+  checkboxLabel = "",
+  checkboxDefault = false,
+  selectLabel = "",
+  selectOptions = []
+} = {}) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      closeModal("vyajPromptDialog");
+      resolve(val);
+    };
+
+    const presetHtml = Array.isArray(presets) && presets.length
+      ? `<div class="row" style="gap:5px; margin-top:6px;">${presets.map((p) => `<button type="button" class="xs" data-vpd-preset="${esc(p.value)}">${esc(p.label)}</button>`).join("")}</div>`
+      : "";
+
+    const selectHtml = Array.isArray(selectOptions) && selectOptions.length
+      ? `
+        <div class="field" style="margin-top:8px;">
+          <label>${esc(selectLabel || "पर्याय")}</label>
+          <select id="vpdSel">${selectOptions.map((o) => `<option value="${esc(o.value)}" ${o.selected ? "selected" : ""}>${esc(o.label)}</option>`).join("")}</select>
+        </div>
+      `
+      : "";
+
+    const checkHtml = checkboxLabel
+      ? `
+        <label class="row" style="gap:8px; margin-top:9px; font-size:0.78rem; cursor:pointer;">
+          <input type="checkbox" id="vpdChk" ${checkboxDefault ? "checked" : ""} />
+          <span>${esc(checkboxLabel)}</span>
+        </label>
+      `
+      : "";
+
+    openModal("vyajPromptDialog", `
+      <div class="modal-head">
+        <h3>${esc(title)}</h3>
+        <button type="button" class="sm" id="vpdCloseBtn">✕</button>
+      </div>
+      ${message ? `<div class="muted" style="margin-bottom:8px; white-space:pre-line; font-size:0.78rem;">${esc(message)}</div>` : ""}
+      <div class="meta-box" style="margin-bottom:10px;">
+        <div class="field">
+          ${label ? `<label>${esc(label)}</label>` : ""}
+          <input
+            type="${esc(inputType)}"
+            ${inputMode ? `inputmode="${esc(inputMode)}"` : ""}
+            ${min !== "" ? `min="${esc(min)}"` : ""}
+            ${step !== "" ? `step="${esc(step)}"` : ""}
+            id="vpdInp"
+            value="${esc(defaultValue)}"
+            placeholder="${esc(placeholder)}"
+          />
+        </div>
+        ${presetHtml}
+        ${selectHtml}
+        ${checkHtml}
+      </div>
+      <div class="row" style="gap:8px;">
+        <button type="button" class="sm" style="flex:1;" id="vpdCancelBtn">${esc(cancelText)}</button>
+        <button type="button" class="success sm" style="flex:1.2;" id="vpdOkBtn">${esc(confirmText)}</button>
+      </div>
+    `, {
+      maxWidth: "440px",
+      onAfterRender: (card, modalEl) => {
+        const inp = card.querySelector("#vpdInp");
+        const submit = () => {
+          const val = String(inp?.value ?? "");
+          if (required && !val.trim()) {
+            showToast("कृपया वैध माहिती भरा.", "err");
+            inp?.focus();
+            return;
+          }
+          const extra = {};
+          if (selectOptions.length) extra.selected = card.querySelector("#vpdSel")?.value || "";
+          if (checkboxLabel) extra.checked = Boolean(card.querySelector("#vpdChk")?.checked);
+          finish({ value: val, ...extra });
+        };
+
+        card.querySelector("#vpdCloseBtn")?.addEventListener("click", () => finish(null));
+        card.querySelector("#vpdCancelBtn")?.addEventListener("click", () => finish(null));
+        card.querySelector("#vpdOkBtn")?.addEventListener("click", submit);
+        card.querySelectorAll("[data-vpd-preset]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            if (inp) { inp.value = btn.getAttribute("data-vpd-preset") || ""; inp.focus(); }
+          });
+        });
+        inp?.addEventListener("keydown", (ev) => {
+          if (ev.key === "Enter") { ev.preventDefault(); submit(); }
+        });
+        modalEl.addEventListener("click", (ev) => {
+          if (ev.target === modalEl) finish(null);
+        }, { once: true });
+        setTimeout(() => { inp?.focus(); try { inp?.select(); } catch (_) {} }, 40);
+      }
+    });
+  });
 }
 
 export function closeModal(modalId) {
