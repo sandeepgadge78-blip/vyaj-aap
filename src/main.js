@@ -1,3 +1,4 @@
+import { openDailyLedger, openMonthStatement, openRestoreTrial } from "./features/ledger-controls.js";
 // व्याज Infinity X - मुख्य Application Shell व Controller (Enterprise 360 + On-Demand OCR Scanner + Strict 2-Step Confirmation Voice + Zero-Load Header + Financial Audit) (src/main.js)
 
 import { auth, initOfflinePersistence } from "./core/firebase.js";
@@ -6,7 +7,7 @@ import { subscribeFeatureFlags, isFeatureEnabled } from "./core/feature-flags.js
 import { fmtYmMr, formatRupeesInr, prevYm, getIstCurrentYm } from "./core/ledger-v16.js";
 import { startBorrowersSync, stopBorrowersSync, collectMonthlyPayment } from "./data/borrowers-repo.js";
 import { startUdhaariSync, stopUdhaariSync } from "./data/udhaari-repo.js";
-import { pullUserMetaAndCashbook } from "./data/cashbook-repo.js";
+import { stopCashbookSync, accountDefaults, pullUserMetaAndCashbook } from "./data/cashbook-repo.js";
 import { initOfflineQueueWatcher, refreshPendingCount, syncPendingQueue } from "./data/offline-queue.js";
 import { performLiveBackup, maybeRunDailyAutoBackup } from "./data/backup-vault.js";
 import { runAutoMigrationIfNeeded, resetMigrationSession } from "./data/migration-engine.js";
@@ -64,7 +65,7 @@ function hideSplashScreen() {
 function scheduleBackgroundMaintenance() {
   const st = getState();
   if (!st.user || maintenanceDoneUid === st.user.uid) return;
-  if (!st.borrowers.length && !st.udhaari.length) return;
+  if (!st.borrowers.length && !st.udhaari.length && !st.cashbook.length) return;
   if (maintenanceTimer) return;
 
   maintenanceTimer = setTimeout(async () => {
@@ -83,7 +84,7 @@ function scheduleBackgroundMaintenance() {
 
       const bk = await maybeRunDailyAutoBackup(cur.user.uid, cur.user.email);
       if (bk.ran && bk.ok) {
-        showToast(bk.cloudOk ? "आजचा ऑटो-बॅकअप (Cloud + Local) पूर्ण!" : "आजचा Local ऑटो-बॅकअप सेव्ह!", "ok", 2600);
+        showToast(bk.message, "ok", 2600);
         renderAll(true);
       }
     } catch (err) {
@@ -130,7 +131,7 @@ const appActions = {
     if (!st.user) return;
     showToast("बॅकअप घेत आहे...", "info", 1500);
     const res = await performLiveBackup(st.user.uid, { reason: "manual", userEmail: st.user.email });
-    showToast(res.ok ? (res.cloudOk ? "Cloud + Local बॅकअप पूर्ण!" : "Local Snapshot सेव्ह!") : res.message, res.ok ? "ok" : "err");
+    showToast(res.message, res.ok ? "ok" : "err");
     renderAll(true);
   }
 };
@@ -151,7 +152,7 @@ function updateHeaderStatus() {
     netEl.textContent = st.ui.isOnline ? "● Online" : "● Offline";
     netEl.className = `badge ${st.ui.isOnline ? "paid" : "pending"}`;
   }
-  if (syncEl) syncEl.textContent = st.ui.syncStatus || "Synced";
+  if (syncEl) syncEl.textContent = st.ui.syncError || st.ui.syncStatus || "Synced";
 
   // १-क्लिक Privacy Mode SVG आयकॉन अपडेट करा
   if (privEl) {
@@ -230,6 +231,9 @@ function openSideDrawer() {
     <div style="display:flex; flex-direction:column; gap:5px;">
       <button type="button" class="warn sm btn-ic-left" data-dr="guardian">${svgIcon("shield", 14)} System Guardian व Crash Monitor</button>
       <button type="button" class="sm btn-ic-left" data-dr="sysinfo">${svgIcon("info", 14)} System Information (तांत्रिक माहिती)</button>
+      <button type="button" class="sm" data-dr="dailyLedger">रोजचा ताळमेळ व पावत्या</button>
+      <button type="button" class="sm" data-dr="statement">महिना बंद व स्टेटमेंट</button>
+      <button type="button" class="sm" data-dr="trial">बॅकअपची सराव पुनर्प्राप्ती</button>
       <button type="button" class="sm btn-ic-left" data-dr="backup">${svgIcon("cloud", 14)} Backup & Recovery Center (Vault)</button>
       <button type="button" class="sm btn-ic-left" data-dr="settings">${svgIcon("settings", 14)} सेटिंग्ज, PIN / फिंगरप्रिंट व मोड</button>
       <button type="button" class="sm btn-ic-left" data-dr="recycle">${svgIcon("trash", 14)} Recycle Bin (${delCnt}) व Audit Log</button>
@@ -263,6 +267,9 @@ function openSideDrawer() {
       else if (k === "reminders") openRemindersModal();
       else if (k === "guardian") appActions.onOpenGuardian();
       else if (k === "sysinfo") appActions.onOpenSystemInfo();
+      else if (k === "dailyLedger") openDailyLedger();
+      else if (k === "statement") openMonthStatement();
+      else if (k === "trial") openRestoreTrial();
       else if (k === "backup") openBackupVaultModal();
       else if (k === "settings") openSettingsModal();
       else if (k === "recycle") openRecycleAndAuditModal("recycle");
@@ -533,6 +540,10 @@ function bootstrap() {
   bindAuthAndShellEvents();
   initSecurityWatcher();
   initOfflineQueueWatcher(() => getState().user?.uid);
+  window.addEventListener("online", () => {
+    maintenanceDoneUid = "";
+    scheduleBackgroundMaintenance();
+  });
   registerServiceWorkerSilent();
 
   subscribeStore(() => {
@@ -550,11 +561,12 @@ function bootstrap() {
       maintenanceDoneUid = "";
       if (maintenanceTimer) { clearTimeout(maintenanceTimer); maintenanceTimer = null; }
       resetMigrationSession();
+      stopCashbookSync();
       stopBorrowersSync();
       stopUdhaariSync();
       closeAllModals();
-      setState({ user: null, borrowers: [], udhaari: [], auditLogs: [] });
-      updateUi({ syncStatus: "Locked" });
+      setState({ ...accountDefaults(null), user: null });
+      updateUi({ syncStatus: "Locked", pendingOfflineCount: 0, syncError: "" });
       authScreen?.classList.remove("hidden");
       appShell?.classList.add("hidden");
       hideSplashScreen();
@@ -562,6 +574,7 @@ function bootstrap() {
     }
 
     await initOfflinePersistence();
+    if (auth.currentUser?.uid !== user.uid) return;
     if (wasLoggedOut) {
       wasLoggedOut = false;
       markSessionUnlocked();
@@ -569,7 +582,7 @@ function bootstrap() {
       showPinOverlay({ mode: "unlock" });
     }
 
-    setState({ user: { uid: user.uid, email: user.email || "" } });
+    setState({ ...accountDefaults(user.uid), user: { uid: user.uid, email: user.email || "" } });
     updateUi({ syncStatus: navigator.onLine ? "Synced" : "Offline Mode" });
     authScreen?.classList.add("hidden");
     appShell?.classList.remove("hidden");

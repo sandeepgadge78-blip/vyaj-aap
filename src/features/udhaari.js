@@ -46,7 +46,7 @@ export function openUdhaariModal(initialTab = "pending") {
               <div class="row-between">
                 <div style="min-width:0;">
                   <div style="font-weight:800; font-size:0.87rem;">${esc(u.name)} ${u.givenYm < report.ym && !u.isFull ? `<span class="badge partial">मागील महिना</span>` : ""}</div>
-                  <div class="muted" style="font-size:0.71rem; margin-top:2px;">${timeline}</div>
+                  <div class="muted" style="font-size:0.71rem; margin-top:2px;">${timeline}</div>${u.uncertain ? "<small>जुन्या परतफेडीची तारीख उपलब्ध नाही. या महिन्याची शिल्लक अंदाजित आहे.</small>" : ""}
                   ${u.paidP > 0n && !u.isFull ? `<div class="ok" style="font-size:0.71rem;">अर्धवट जमा: ${formatPaiseInr(u.paidP)} / ${formatPaiseInr(u.amtP)}</div>` : ""}
                   ${u.note ? `<div class="muted" style="font-size:0.71rem;">📝 ${esc(u.note)}</div>` : ""}
                 </div>
@@ -56,6 +56,7 @@ export function openUdhaariModal(initialTab = "pending") {
                 </div>
               </div>
               <div class="row" style="margin-top:7px; gap:5px;">
+                ${!u.isFull ? `<select aria-label="परतफेड माध्यम" data-ud-mode><option>Cash</option><option>UPI</option><option>Bank</option></select>` : ""}
                 ${!u.isFull ? `<button type="button" class="success xs" data-ud-pay="${esc(u.id)}">💰 जमा करा</button>` : ""}
                 ${mob.length >= 10 ? `<button type="button" class="teal xs" data-ud-call="${esc(mob)}">📞 Call</button>` : ""}
                 ${mob.length >= 10 ? `<button type="button" class="primary xs" data-ud-wa="${esc(u.id)}">💬 WA</button>` : ""}
@@ -168,7 +169,7 @@ export function openUdhaariModal(initialTab = "pending") {
             const amt = Number(prompt(`'${u.name}' यांच्या बाकी उधारी (₹${remRup}) मधून किती परत मिळाले?`, String(remRup)) || 0);
             if (amt <= 0) return;
             try {
-              const res = await collectUdhaariReturn(curSt.user.uid, u, amt, report.ym, { userEmail: curSt.user.email });
+              const res = await collectUdhaariReturn(curSt.user.uid, u, amt, report.ym, { mode: b.parentElement.querySelector("[data-ud-mode]").value, userEmail: curSt.user.email });
               showToast(res.status === "queued_offline" ? "📴 ऑफलाइन रांगेत जतन!" : `✅ ₹${amt} उधारी परतफेड जमा!`, "ok");
               setTimeout(renderInner, 220);
             } catch (err) {

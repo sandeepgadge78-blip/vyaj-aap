@@ -319,14 +319,14 @@ export function openCashbookModal() {
         card.querySelector("#cbAddBtn")?.addEventListener("click", async () => {
           const cur = getState();
           try {
-            await addCashbookEntry(cur.user?.uid, {
+            const result = await addCashbookEntry(cur.user?.uid, {
               date: card.querySelector("#cbDate").value,
               type: card.querySelector("#cbType").value,
               amount: card.querySelector("#cbAmt").value,
               mode: card.querySelector("#cbMode").value,
               note: card.querySelector("#cbNote").value
             });
-            showToast("कॅशबुक नोंद सेव्ह झाली!", "ok");
+            showToast(result.status === "queued_offline" ? "ऑफलाइन रांगेत सेव्ह झाली." : "कॅशबुक नोंद सेव्ह झाली!", "ok");
             renderInner();
           } catch (err) {
             showToast(err.message, "err");
@@ -335,7 +335,10 @@ export function openCashbookModal() {
         card.querySelectorAll("[data-cb-del]").forEach((btn) => {
           btn.addEventListener("click", async () => {
             if (!confirm("ही नोंद डिलीट करायची का?")) return;
-            await deleteCashbookEntry(getState().user?.uid, btn.getAttribute("data-cb-del"));
+            try {
+              const r = await deleteCashbookEntry(getState().user?.uid, btn.getAttribute("data-cb-del"));
+              if (r.status === "queued_offline") showToast("बदल ऑफलाइन रांगेत सेव्ह झाला.", "ok");
+            } catch (err) { showToast(err.message, "err"); }
             renderInner();
           });
         });
@@ -598,7 +601,7 @@ export function openSystemGuardianModal(onJumpBorrower, initialTab = null) {
             <button type="button" class="success xs" id="gdSyncQueueBtn" ${pendingTx.length ? "" : "disabled style='opacity:0.5;'"}>आत्ता Sync करा</button>
           </div>
           <div class="muted" style="font-size:0.7rem; margin-top:4px;">
-            ${pendingTx.length ? pendingTx.map((t) => `• ${esc(t.action)} (${esc(t.txId)})`).join("<br/>") : "कोणताही ऑफलाइन व्यवहार प्रलंबित नाही."}
+            ${pendingTx.length ? pendingTx.map((t) => `• ${esc(t.action)} (${esc(t.txId)}) ${esc(t.lastError || "")}`).join("<br/>") : "कोणताही ऑफलाइन व्यवहार प्रलंबित नाही."}
           </div>
         </div>
       `;

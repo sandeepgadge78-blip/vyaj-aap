@@ -745,7 +745,9 @@ function bindListEvents(listEl, rows, activeYm) {
         }
         if (act === "reset-pay") {
           if (!confirm(`${fmtYmMr(activeYm)} ची जमा नोंद Reset, Passbook Reversal व Wallet Sync करायची का?`)) return;
-          const info = await resetMonthPayment(uid, b, activeYm, email);
+          const reason = prompt("जमा रद्द करण्याचे कारण");
+          if (!reason?.trim()) return;
+          const info = await resetMonthPayment(uid, b, activeYm, email, reason);
           showToast(
             info?.walletAdjusted
               ? "↺ जमा नोंद Reset झाली (Passbook व वॉलेट दोन्ही अपडेट झाले)."

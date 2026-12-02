@@ -1,9 +1,10 @@
+import { guardMonths } from "./month-control.js";
 // व्याज Infinity X - १००% स्वतंत्र उधारी Repository (व्याजाच्या हिशोबापेक्षा वेगळे) (src/data/udhaari-repo.js)
 
-import { getUserPaths } from "../core/firebase.js";
-import { setState } from "../core/store.js";
-import { toPaise, paiseToRupees, getIstTodayIso, getIstCurrentYm } from "../core/ledger-v16.js";
-import { createTxId, isDuplicateTx, markTxProcessed, enqueueOfflineTx, registerOfflineHandler } from "./offline-queue.js";
+import { db, getUserPaths } from "../core/firebase.js";
+import { getState, setState } from "../core/store.js";
+import { toPaise, paiseToRupees, getIstTodayIso, getIstParts, getIstCurrentYm } from "../core/ledger-v16.js";
+import { createTxId, markTxProcessed, enqueueOfflineTx, registerOfflineHandler } from "./offline-queue.js";
 import { appendAuditLog, normalizeMobile } from "./borrowers-repo.js";
 
 let unsubUdhaari = null;
@@ -17,6 +18,7 @@ export function startUdhaariSync(uid) {
   const paths = getUserPaths(uid);
   unsubUdhaari = paths.udhaari.onSnapshot(
     (snap) => {
+      if (getState().user?.uid !== uid) return;
       const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       setState({ udhaari: list });
     },
@@ -49,48 +51,58 @@ export async function addUdhaari(uid, data, userEmail = "") {
     updatedAt: nowIso
   };
 
-  const ref = await getUserPaths(uid).udhaari.add(docData);
+  const ref = getUserPaths(uid).udhaari.doc();
+  await db.runTransaction(async tx => {
+    await guardMonths(tx, uid, [docData.givenYm]);
+    tx.set(ref, docData);
+  });
   await appendAuditLog(uid, "UDHAARI_ADDED", `${name} (₹${docData.amount})`, userEmail);
   return ref.id;
 }
 
-export async function collectUdhaariReturn(uid, u, payAmount, activeYm, { txId, userEmail = "", _fromOfflineQueue = false } = {}) {
+export async function collectUdhaariReturn(uid, u, payAmount, activeYm, { txId, userEmail = "", _fromOfflineQueue = false, mode = "Cash", recordedAt = new Date().toISOString() } = {}) {
   const payP = toPaise(payAmount);
   if (payP <= 0n) throw new Error("कृपया शून्यापेक्षा जास्त रक्कम टाका.");
   if (!u?.id) throw new Error("उधारी नोंद सापडली नाही.");
 
   const safeTxId = txId || createTxId("udpay");
-  if (isDuplicateTx(safeTxId)) return { status: "duplicate", txId: safeTxId };
+
 
   if (!navigator.onLine && !_fromOfflineQueue) {
     const res = await enqueueOfflineTx({
       uid,
       action: "UDHAARI_RETURN",
       txId: safeTxId,
-      payload: { udhaariId: u.id, payAmount: paiseToRupees(payP), activeYm: activeYm || getIstCurrentYm(), userEmail }
+      payload: { udhaariId: u.id, payAmount: paiseToRupees(payP), activeYm: activeYm || getIstCurrentYm(), mode, recordedAt, userEmail }
     });
     return { status: "queued_offline", txId: res.txId };
   }
 
-  const totP = toPaise(u.amount || 0);
-  const prevPaidP = toPaise(u.paidAmount || 0);
-  const nextPaidP = prevPaidP + payP > totP ? totP : prevPaidP + payP;
-  const isNowFull = nextPaidP >= totP;
-
-  const todayIso = getIstTodayIso();
-  const ym = String(activeYm || getIstCurrentYm()).slice(0, 7);
-  const nowIso = new Date().toISOString();
-  const prevPayments = Array.isArray(u.payments) ? u.payments : [];
-
-  await getUserPaths(uid).udhaariDoc(u.id).update({
-    paidAmount: paiseToRupees(nextPaidP),
-    status: isNowFull ? "paid" : "partial",
-    returnedDate: isNowFull ? todayIso : (u.returnedDate || ""),
-    returnedYm: isNowFull ? ym : (u.returnedYm || ""),
-    payments: [...prevPayments, { id: safeTxId, amount: paiseToRupees(payP), date: todayIso, ym, ts: nowIso }],
-    updatedAt: nowIso
+  const ref = getUserPaths(uid).udhaariDoc(u.id);
+  const ym = activeYm || getIstCurrentYm();
+  const result = await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists || snap.data().isDeleted) throw new Error("उधारी सापडली नाही. नोंद तपासा.");
+    const live = snap.data();
+    const payments = live.payments || [];
+    if (payments.some(p => p.id === safeTxId)) return "duplicate";
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(ym) || ym < (live.givenYm || "")) throw new Error("परतफेडीचा महिना तपासा.");
+    const total = toPaise(live.amount);
+    const next = toPaise(live.paidAmount || 0) + payP;
+    if (next > total) throw new Error("परतफेड सध्याच्या बाकीपेक्षा जास्त आहे.");
+    const full = next === total;
+    const ts = recordedAt;
+    const date = getIstParts(new Date(ts)).isoDate;
+    await guardMonths(tx, uid, [ym]);
+    tx.update(ref, {
+      paidAmount: paiseToRupees(next), status: full ? "paid" : "partial",
+      returnedDate: full ? date : "", returnedYm: full ? ym : "",
+      payments: [...payments, { id: safeTxId, amount: paiseToRupees(payP), date, ym, ts, mode, balanceAfter: paiseToRupees(total - next) }],
+      updatedAt: ts
+    });
+    return "committed";
   });
-
+  if (result === "duplicate") return { status: result, txId: safeTxId };
   markTxProcessed(safeTxId);
   await appendAuditLog(uid, "UDHAARI_RETURNED", `${u.name} परत ₹${paiseToRupees(payP)}`, userEmail);
   return { status: "committed", txId: safeTxId };
@@ -98,16 +110,18 @@ export async function collectUdhaariReturn(uid, u, payAmount, activeYm, { txId, 
 
 export async function deleteUdhaari(uid, u, userEmail = "") {
   if (!u?.id) return;
-  await getUserPaths(uid).udhaariDoc(u.id).delete();
+  const ref = getUserPaths(uid).udhaariDoc(u.id);
+  await db.runTransaction(async tx => {
+    const row = (await tx.get(ref)).data();
+    if (!row) return;
+    await guardMonths(tx, uid, [row.givenYm, ...(row.payments || []).map(p => p.ym)]);
+    tx.update(ref, { isDeleted: true, deletedAt: new Date().toISOString() });
+  });
   await appendAuditLog(uid, "UDHAARI_DELETED", `${u.name} (₹${u.amount}) डिलीट`, userEmail);
 }
 
 registerOfflineHandler("UDHAARI_RETURN", async (payload) => {
-  const uid = window.firebase?.auth?.()?.currentUser?.uid;
-  if (!uid || !payload.udhaariId) return;
-  const snap = await getUserPaths(uid).udhaariDoc(payload.udhaariId).get();
-  if (!snap.exists) return;
-  await collectUdhaariReturn(uid, { id: snap.id, ...snap.data() }, payload.payAmount, payload.activeYm, {
-    txId: payload.txId, userEmail: payload.userEmail, _fromOfflineQueue: true
+  return collectUdhaariReturn(payload.uid, { id: payload.udhaariId }, payload.payAmount, payload.activeYm, {
+    txId: payload.txId, recordedAt: payload.recordedAt, mode: payload.mode || "Cash", userEmail: payload.userEmail, _fromOfflineQueue: true
   });
 });

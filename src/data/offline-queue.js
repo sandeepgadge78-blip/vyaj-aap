@@ -1,6 +1,6 @@
 // व्याज Infinity X - AES-256-GCM Encrypted IndexedDB Offline Queue + Duplicate Payment Guard (src/data/offline-queue.js)
 
-import { updateUi } from "../core/store.js";
+import { getState, updateUi } from "../core/store.js";
 
 const DB_NAME = "vyaj_infinity_offline_v1";
 const DB_VERSION = 1;
@@ -16,13 +16,12 @@ const handlers = new Map(); // actionType -> async (payload) => void
 // १. Duplicate Transaction Protection (दुहेरी पेमेंट रोखण्यासाठी युनिक ID)
 // =========================================================================
 export function createTxId(prefix = "tx") {
-  const rand = Math.random().toString(36).slice(2, 8);
-  return `${prefix}_${Date.now()}_${rand}`;
+  return `${prefix}_${crypto.randomUUID()}`;
 }
 
 function loadRecentTxMap() {
   try {
-    const obj = JSON.parse(localStorage.getItem(RECENT_TX_KEY) || "{}");
+    const obj = JSON.parse(localStorage.getItem(RECENT_TX_KEY + ":" + (getState().user?.uid || "local")) || "{}");
     const now = Date.now();
     const clean = {};
     // २४ तासांपूर्वीचे जुने IDs आपोआप साफ करा
@@ -46,7 +45,7 @@ export function markTxProcessed(txId) {
   try {
     const map = loadRecentTxMap();
     map[txId] = Date.now();
-    localStorage.setItem(RECENT_TX_KEY, JSON.stringify(map));
+    localStorage.setItem(RECENT_TX_KEY + ":" + (getState().user?.uid || "local"), JSON.stringify(map));
   } catch (_) {}
 }
 
@@ -134,10 +133,11 @@ function openQueueDb() {
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
   });
+  dbPromise = dbPromise.catch(err => { dbPromise = null; throw err; });
   return dbPromise;
 }
 
-export async function getPendingTxList(uid) {
+export async function getPendingTxList(uid, { strict = false } = {}) {
   try {
     const db = await openQueueDb();
     const rawItems = await new Promise((resolve, reject) => {
@@ -148,36 +148,37 @@ export async function getPendingTxList(uid) {
     });
     const out = [];
     for (const row of rawItems) {
-      if (uid && row.uid !== uid) continue;
+      if (!uid || row.uid !== uid) continue;
       try {
         const payload = await decryptObj(row.uid, row.encrypted);
-        out.push({ txId: row.txId, uid: row.uid, action: row.action, createdAt: row.createdAt, retries: row.retries || 0, payload });
+        out.push({ txId: row.txId, uid: row.uid, action: row.action, createdAt: row.createdAt, retries: row.retries || 0, lastError: row.lastError || "", payload });
       } catch (err) {
-        console.warn("Offline Queue Decrypt Warning:", row.txId, err);
+        out.push({ txId: row.txId, action: row.action, createdAt: row.createdAt, unreadable: true });
       }
     }
     out.sort((a, b) => Number(a.createdAt || 0) - Number(b.createdAt || 0));
     return out;
-  } catch (_) {
+  } catch (err) {
+    if (strict) throw err;
     return [];
   }
 }
 
 export async function refreshPendingCount(uid) {
   const list = await getPendingTxList(uid);
-  updateUi({ pendingOfflineCount: list.length });
+  if (getState().user?.uid === uid) updateUi({ pendingOfflineCount: list.length });
   return list.length;
 }
 
 export async function enqueueOfflineTx({ uid, action, payload, txId }) {
   const id = txId || createTxId(action || "tx");
-  if (isDuplicateTx(id)) return { queued: false, duplicate: true, txId: id };
+  if (!uid) throw new Error("लॉगिन आवश्यक आहे.");
 
   const encrypted = await encryptObj(uid, payload);
   const db = await openQueueDb();
   await new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, "readwrite");
-    tx.objectStore(STORE_NAME).put({
+    tx.objectStore(STORE_NAME).add({
       txId: id,
       uid,
       action,
@@ -211,6 +212,20 @@ export function registerOfflineHandler(actionName, fn) {
   if (actionName && typeof fn === "function") handlers.set(actionName, fn);
 }
 
+async function rememberFailure(item, message) {
+  const db = await openQueueDb();
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, "readwrite");
+    const store = tx.objectStore(STORE_NAME);
+    const read = store.get(item.txId);
+    read.onsuccess = () => {
+      if (read.result) store.put({ ...read.result, retries: (read.result.retries || 0) + 1, lastError: message });
+    };
+    tx.oncomplete = resolve;
+    tx.onabort = () => reject(tx.error);
+  });
+}
+
 export async function syncPendingQueue(uid) {
   if (!uid || !navigator.onLine || syncRunning) return { synced: 0, failed: 0 };
   syncRunning = true;
@@ -223,24 +238,23 @@ export async function syncPendingQueue(uid) {
 
     updateUi({ syncStatus: "Syncing..." });
     for (const item of items) {
-      if (isDuplicateTx(item.txId)) {
-        await removePendingTx(item.txId, uid);
-        continue;
-      }
+      if (getState().user?.uid !== uid) break;
       const handler = handlers.get(item.action);
-      if (!handler) continue;
-
       try {
-        await handler({ ...item.payload, txId: item.txId, _fromOfflineQueue: true });
+        if (!handler || item.unreadable) throw new Error("ऑफलाइन नोंद वाचता आली नाही.");
+        const result = await handler({ ...item.payload, uid, txId: item.txId, _fromOfflineQueue: true });
+        if (!["committed", "duplicate"].includes(result?.status)) throw new Error("जमा झाल्याची खात्री मिळाली नाही.");
         markTxProcessed(item.txId);
         await removePendingTx(item.txId, uid);
         synced += 1;
       } catch (err) {
+        await rememberFailure(item, err.message);
+        if (getState().user?.uid === uid) updateUi({ syncError: err.message });
         console.warn("Offline Sync Failed for:", item.txId, err);
         failed += 1;
       }
     }
-    updateUi({ syncStatus: failed > 0 ? "Sync Partial" : "Synced" });
+    if (getState().user?.uid === uid) updateUi({ syncStatus: failed ? "Sync अपूर्ण" : "Synced", ...(failed ? {} : { syncError: "" }) });
   } finally {
     syncRunning = false;
     await refreshPendingCount(uid);

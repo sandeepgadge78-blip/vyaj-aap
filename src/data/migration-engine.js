@@ -1,6 +1,7 @@
+import { stableJson } from "./account-image.js";
 // व्याज Infinity X - सुरक्षित Database Migration Engine (Pre-Migration Local Snapshot + जुना डेटा न बदलता नवीन Schema अपग्रेड) (src/data/migration-engine.js)
 
-import { db, getUserPaths } from "../core/firebase.js";
+import { auth, db, getUserPaths } from "../core/firebase.js";
 import { toPaise, paiseToRupees } from "../core/ledger-v16.js";
 import { assertSafeFirestorePayload } from "../core/financial-validator.js";
 import { appendAuditLog } from "./borrowers-repo.js";
@@ -19,20 +20,12 @@ function savePreMigrationSnapshot(uid, borrowers) {
       savedAt: new Date().toISOString(),
       targetSchema: CURRENT_SCHEMA_VERSION,
       count: Array.isArray(borrowers) ? borrowers.length : 0,
-      borrowers: (Array.isArray(borrowers) ? borrowers : []).map((b) => ({
-        id: b.id,
-        name: b.name || "",
-        principal: b.principal ?? 0,
-        originalPrincipal: b.originalPrincipal ?? null,
-        v17OpeningPrincipal: b.v17OpeningPrincipal ?? null,
-        rate: b.rate ?? 0,
-        schemaVersion: b.schemaVersion ?? 0,
-        docVersion: b.docVersion ?? 0,
-        accountStatus: b.accountStatus || "active"
-      }))
+      borrowers
     };
-    localStorage.setItem(PRE_MIGRATION_SNAP_KEY, JSON.stringify(snap));
-    return true;
+    const raw = JSON.stringify(snap);
+    const key = PRE_MIGRATION_SNAP_KEY + ":" + uid;
+    localStorage.setItem(key, raw);
+    return localStorage.getItem(key) === raw;
   } catch (_) {
     return false;
   }
@@ -40,7 +33,7 @@ function savePreMigrationSnapshot(uid, borrowers) {
 
 export function getPreMigrationSnapshot() {
   try {
-    return JSON.parse(localStorage.getItem(PRE_MIGRATION_SNAP_KEY) || "null");
+    return JSON.parse(localStorage.getItem(PRE_MIGRATION_SNAP_KEY + ":" + auth.currentUser?.uid) || "null");
   } catch (_) {
     return null;
   }
@@ -147,31 +140,26 @@ export async function runAutoMigrationIfNeeded(uid, borrowers, userEmail = "") {
 
   try {
     // पायरी १: कोणताही बदल करण्यापूर्वी जुन्या डेटाचा Pre-Migration Safety Snapshot सेव्ह करा
-    savePreMigrationSnapshot(uid, borrowers);
+    if (!savePreMigrationSnapshot(uid, borrowers)) throw new Error("Migration पूर्वी सुरक्षित प्रत सेव्ह करता आली नाही.");
 
     const paths = getUserPaths(uid);
     const nowIso = new Date().toISOString();
 
     // पायरी २: २५–२५ खात्यांच्या सुरक्षित बॅचमध्ये फक्त नवीन फील्ड्स जोडा
-    for (let i = 0; i < targets.length; i += 25) {
-      const chunk = targets.slice(i, i + 25);
-      const batch = db.batch();
-      let chunkWrites = 0;
-
-      chunk.forEach((b) => {
-        const patch = buildBorrowerMigrationPatch(b);
-        if (Object.keys(patch).length > 0) {
-          patch.migratedAt = nowIso;
-          assertSafeFirestorePayload(patch);
-          batch.update(paths.borrowerDoc(b.id), patch);
-          chunkWrites += 1;
-        }
+    for (const target of targets) {
+      const ref = paths.borrowerDoc(target.id);
+      const changed = await db.runTransaction(async tx => {
+        const snap = await tx.get(ref);
+        if (!snap.exists) return false;
+        const live = { ...snap.data(), id: snap.id };
+        if (!needsBorrowerMigration(live)) return false;
+        if (stableJson(live) !== stableJson(target)) return false;
+        const patch = buildBorrowerMigrationPatch(live);
+        assertSafeFirestorePayload(patch);
+        tx.update(ref, { ...patch, migratedAt: nowIso });
+        return true;
       });
-
-      if (chunkWrites > 0) {
-        await batch.commit();
-        migratedCount += chunkWrites;
-      }
+      if (changed) migratedCount++;
     }
 
     migratedSessionUids.add(uid);

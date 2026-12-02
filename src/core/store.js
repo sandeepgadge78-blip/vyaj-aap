@@ -1,6 +1,6 @@
 // व्याज Infinity X - Zero-Load सिंगल रिअ‍ॅक्टिव्ह State Store (Reference-Memoized Cache + Account Reconciliation Counts) (src/core/store.js)
 
-import { computeBorrowerLedger, getIstCurrentYm, toPaise, paiseToRupees, extractYm } from "./ledger-v16.js";
+import { computeBorrowerLedger, getIstCurrentYm, getIstTodayIso, toPaise, paiseToRupees, extractYm } from "./ledger-v16.js";
 
 const initialState = {
   user: null,
@@ -9,8 +9,8 @@ const initialState = {
   udhaari: [],
   cashbook: [],
   auditLogs: [],
-  profile: loadJson("hishob_biz_profile", {}),
-  settings: loadJson("vyaj_aap_settings_v1", { autoLockMs: 300000, defaultRate: 2 }),
+  profile: {},
+  settings: { autoLockMs: 300000, defaultRate: 2 },
   filters: {
     search: "",
     account: "active", // active | closed
@@ -33,15 +33,7 @@ const listeners = new Set();
 const reportCacheByYm = new Map();
 let cachedBorrowersRef = null;
 let cachedUdhaariRef = null;
-
-function loadJson(key, fallback) {
-  try {
-    const raw = localStorage.getItem(key);
-    return raw ? JSON.parse(raw) : fallback;
-  } catch (_) {
-    return fallback;
-  }
-}
+let cacheDate = "";
 
 export function getState() {
   return state;
@@ -81,7 +73,9 @@ export function subscribeStore(fn) {
 export function getUnifiedMonthReport(forceYm) {
   const ym = forceYm || state.activeYm || getIstCurrentYm();
 
-  if (cachedBorrowersRef !== state.borrowers || cachedUdhaariRef !== state.udhaari) {
+  const today = getIstTodayIso();
+  if (cacheDate !== today || cachedBorrowersRef !== state.borrowers || cachedUdhaariRef !== state.udhaari) {
+    cacheDate = today;
     reportCacheByYm.clear();
     cachedBorrowersRef = state.borrowers;
     cachedUdhaariRef = state.udhaari;
@@ -91,7 +85,13 @@ export function getUnifiedMonthReport(forceYm) {
     return reportCacheByYm.get(ym);
   }
 
-  const validBorrowers = state.borrowers.filter((b) => b && !b.isDeleted);
+  const report = buildMonthReport(state, ym);
+  reportCacheByYm.set(ym, report);
+  return report;
+}
+
+export function buildMonthReport(data, ym) {
+  const validBorrowers = data.borrowers.filter((b) => b && !b.isDeleted && (!b.startYm || b.startYm <= ym));
   const rows = [];
 
   let totalPrincipalP = 0n, expectedIntP = 0n, collectedIntP = 0n;
@@ -136,21 +136,34 @@ export function getUnifiedMonthReport(forceYm) {
   // स्वतंत्र उधारी गोळा करा (व्याजापेक्षा १००% वेगळे)
   const udRows = [];
   let udGivenP = 0n, udPaidP = 0n, udRemP = 0n;
-  state.udhaari.forEach((u) => {
+  data.udhaari.forEach((u) => {
     if (!u || u.isDeleted) return;
     const gYm = extractYm(u.givenYm || u.givenDate) || ym;
     if (gYm > ym) return;
     const amtP = toPaise(u.amount || 0);
-    const paidP = toPaise(u.paidAmount || 0);
-    const remP = amtP > paidP ? amtP - paidP : 0n;
-    const isFull = remP === 0n || u.status === "paid";
+    const recorded = toPaise(u.paidAmount || 0);
     const retYm = extractYm(u.returnedYm || u.returnedDate);
+    let dated = 0n, asOf = 0n;
+    for (const p of u.payments || []) {
+      const month = extractYm(p.ym || p.date || p.ts);
+      if (!month) continue;
+      const amount = toPaise(p.amount);
+      dated += amount;
+      if (month <= ym) asOf += amount;
+    }
+    const undated = recorded > dated ? recorded - dated : 0n;
+    const uncertain = undated > 0n && !retYm && ym < getIstCurrentYm();
+    if ((retYm && retYm <= ym) || (!retYm && !uncertain)) asOf += undated;
+    // A later refund changes today's total, but not the earlier month's receipts.
+    const paidP = asOf > amtP ? amtP : (asOf > 0n ? asOf : 0n);
+    const remP = amtP > paidP ? amtP - paidP : 0n;
+    const isFull = remP === 0n;
     if (isFull && retYm && retYm < ym) return;
 
     udGivenP += amtP;
     udPaidP += paidP;
     udRemP += remP;
-    udRows.push({ ...u, givenYm: gYm, retYm, amtP, paidP, remP, isFull });
+    udRows.push({ ...u, givenYm: gYm, retYm, amtP, paidP, remP, isFull, uncertain });
   });
 
   const collectionPct = expectedIntP > 0n
@@ -190,6 +203,6 @@ export function getUnifiedMonthReport(forceYm) {
     }
   };
 
-  reportCacheByYm.set(ym, report);
+
   return report;
 }

@@ -5,7 +5,7 @@ import { getState, updateUi } from "../core/store.js";
 import { getFeatureState, setFeatureOverride } from "../core/feature-flags.js";
 import { saveBusinessProfile, saveAppSettings } from "../data/cashbook-repo.js";
 import {
-  performLiveBackup, loadLatestCloudBackup, getLocalSnapshots, exportEncryptedBackupFile,
+  loadRecovery, performLiveBackup, loadLatestCloudBackup, getLocalSnapshots, exportEncryptedBackupFile,
   restoreFromEncryptedText, restoreFromPayload, saveEmergencyLocalVault, saveMonthlyArchive
 } from "../data/backup-vault.js";
 import { restoreBorrower, permanentDeleteBorrower } from "../data/borrowers-repo.js";
@@ -764,6 +764,9 @@ export function openSettingsModal() {
 // ५. Encrypted Backup, Cloud Restore व Local 3-Snapshot Vault Modal
 // =========================================================================
 export function openBackupVaultModal() {
+  const confirmChanges = (labels, payload) => confirm(
+    (payload.partial ? "अपूर्ण स्थानिक प्रत. " : "") + "बदलणाऱ्या नोंदी (" + labels.length + ")\n" + labels.join("\n") + "\nपूर्ण सुरक्षित प्रत पडताळून रिस्टोर करायचा?"
+  );
   const formatRestoreToast = (res) => {
     const parts = [`${res.restoredBorrowers} खाती`, `${res.restoredUdhaari} उधारी`];
     if (res.restoredCashbook) parts.push(`${res.restoredCashbook} कॅशबुक`);
@@ -800,6 +803,7 @@ export function openBackupVaultModal() {
         <button type="button" class="warn sm" style="flex:1;" id="bvCloudResBtn">☁️ Cloud Restore</button>
       </div>
       <div style="margin-bottom:10px;">
+        <button type="button" class="sm" id="bvRecovery">रिस्टोरपूर्वीची प्रत उघडा</button>
         <button type="button" class="primary sm" style="width:100%;" id="bvArchBtn">📦 महिना Archive सेव्ह करा</button>
       </div>
 
@@ -824,12 +828,7 @@ export function openBackupVaultModal() {
         card.querySelector("#bvCloseBtn")?.addEventListener("click", () => closeModal("backupVaultModal"));
         card.querySelector("#bvLiveBtn")?.addEventListener("click", async () => {
           const res = await performLiveBackup(st.user?.uid, { reason: "manual", userEmail: st.user?.email });
-          showToast(
-            res.ok
-              ? (res.cloudOk ? (res.chunked ? `✅ Cloud (${res.chunkCount} Chunks) + Local बॅकअप पूर्ण!` : "✅ Cloud + Local बॅकअप पूर्ण!") : "✅ Local Snapshot सेव्ह!")
-              : res.message,
-            res.ok ? "ok" : "err"
-          );
+          showToast(res.message, res.ok ? "ok" : "err");
           renderInner();
         });
         card.querySelector("#bvCloudResBtn")?.addEventListener("click", async () => {
@@ -838,16 +837,23 @@ export function openBackupVaultModal() {
           try {
             showToast("⏳ Cloud Backup लोड होत आहे...", "info", 1600);
             const cloudPayload = await loadLatestCloudBackup(st.user.uid);
-            const res = await restoreFromPayload(st.user.uid, cloudPayload, st.user.email);
+            const res = await restoreFromPayload(st.user.uid, cloudPayload, st.user.email, confirmChanges);
             showToast(formatRestoreToast(res), "ok");
             renderInner();
           } catch (err) {
             showToast("❌ " + err.message, "err");
           }
         });
+        card.querySelector("#bvRecovery").onclick = async () => {
+          try {
+            const r = await restoreFromPayload(st.user.uid, await loadRecovery(st.user.uid), st.user.email, confirmChanges);
+            showToast(formatRestoreToast(r), "ok");
+          } catch (err) { showToast(err.message, "err"); }
+        };
         card.querySelector("#bvArchBtn")?.addEventListener("click", async () => {
           if (!st.user) return;
-          await saveMonthlyArchive(st.user.uid, st.activeYm, st.user.email);
+          try { await saveMonthlyArchive(st.user.uid, st.activeYm, st.user.email); }
+          catch (err) { showToast(err.message, "err"); return; }
           showToast(`📦 ${st.activeYm} Archive सेव्ह झाले!`, "ok");
         });
         card.querySelector("#bvExpEncBtn")?.addEventListener("click", async () => {
@@ -869,7 +875,7 @@ export function openBackupVaultModal() {
           if (!file || !st.user) { showToast("कृपया फाईल व Passkey द्या.", "err"); return; }
           if (!confirm("Encrypted Backup रिस्टोर करायचा का? आधी सेफ्टी Snapshot जतन केला जाईल.")) return;
           try {
-            const res = await restoreFromEncryptedText(st.user.uid, await file.text(), pass, st.user.email);
+            const res = await restoreFromEncryptedText(st.user.uid, await file.text(), pass, st.user.email, confirmChanges);
             showToast(formatRestoreToast(res), "ok");
           } catch (err) { showToast("❌ " + err.message, "err"); }
         });
@@ -888,7 +894,7 @@ export function openBackupVaultModal() {
             const snap = snaps[Number(btn.getAttribute("data-sn-res"))];
             if (!snap || !st.user || !confirm(`हा Snapshot (${snap.count} खाती) Restore करायचा का?`)) return;
             try {
-              const r = await restoreFromPayload(st.user.uid, snap, st.user.email);
+              const r = await restoreFromPayload(st.user.uid, snap, st.user.email, confirmChanges);
               showToast(formatRestoreToast(r), "ok");
             } catch (err) { showToast("❌ " + err.message, "err"); }
           });

@@ -422,7 +422,8 @@ export function computeBorrowerLedger(borrower, targetYm) {
   const openingPaise = getOpeningPrincipalPaise(borrower);
   const walletPaise = getAdvanceWalletBalancePaise(borrower);
 
-  if (!borrower || borrower.accountStatus === "closed") {
+  const closedYm = extractYm(borrower?.settlement?.date || borrower?.settlement?.closedAt);
+  if (!borrower || (borrower.accountStatus === "closed" && (!closedYm || closedYm <= ym))) {
     return {
       ym, isClosed: true, status: "closed", statusLabel: "बंद",
       principalPaise: 0n, principal: 0, openingPrincipalPaise: openingPaise,
@@ -453,7 +454,7 @@ export function computeBorrowerLedger(borrower, targetYm) {
   const extraInMap = borrower.extraIn || {};
 
   const curDet = computeMonthInterestDetails(borrower, ym);
-  const principalPaise = toPaise(borrower.principal || 0);
+  const principalPaise = ym < getIstCurrentYm() ? curDet.terms.principalPaise : toPaise(borrower.principal || 0);
   const monthlyIntPaise = curDet.interestPaise;
 
   // १. targetYm पर्यंतची सर्व customCashPaid रक्कम
