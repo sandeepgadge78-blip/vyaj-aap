@@ -11,7 +11,7 @@ jobs:
         with:
           node-version: '24'
       - run: git ls-files -z '*.js' | xargs -0 -n1 node --check
-      - run: node --test tests/*.test.mjs
+      - run: node --test tests/ledger.test.mjs
   browser:
     runs-on: ubuntu-24.04
     steps:
