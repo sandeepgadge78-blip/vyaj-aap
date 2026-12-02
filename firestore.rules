@@ -1,0 +1,97 @@
+// Candidate only. Do not deploy before compatibility and security review.
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isOwner(uid) { return request.auth != null && request.auth.uid == uid; }
+    function nonnegative(v) { return v is number && v >= 0; }
+    function borrowerCreate(d) {
+      return d.name is string && d.name.size() > 0 && nonnegative(d.principal)
+        && (!('rate' in d) || nonnegative(d.rate));
+    }
+    function borrowerUpdate(n,o) {
+      let changed = n.diff(o).affectedKeys();
+      return (!changed.hasAny(['principal']) || nonnegative(n.principal))
+        && (!changed.hasAny(['rate']) || nonnegative(n.rate))
+        && (!changed.hasAny(['name']) || (n.name is string && n.name.size() > 0));
+    }
+    function balance(d) {
+      return nonnegative(d.get('amount',0)) && nonnegative(d.get('paidAmount',0))
+        && d.get('paidAmount',0) <= d.get('amount',0);
+    }
+    function udhaariUpdate(n,o) {
+      let changed = n.diff(o).affectedKeys();
+      return (!changed.hasAny(['amount']) || nonnegative(n.amount))
+        && (!changed.hasAny(['paidAmount']) || nonnegative(n.paidAmount))
+        && (!changed.hasAny(['amount','paidAmount']) || balance(n));
+    }
+    // Keep historical ISO string ordering. New clients may also supply server time.
+    // String shape alone is not a trusted timestamp or full calendar validation.
+    function auditCreate(d) {
+      return d.action is string && d.action.size() > 0
+        && d.ts is string
+        && d.ts.matches('[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])(T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]([.][0-9]{3})?Z)?')
+        && (!('recordedAt' in d) || d.recordedAt == request.time);
+    }
+    // Validate generation pointer shape and first immutable chunk.
+    // Full chunk existence and digest authentication still require trusted backend.
+    function validManifest(uid,d) {
+      return d.keys().hasAll(['isChunked','chunkPrefix','chunkCount','sha256'])
+        && d.keys().hasOnly(['isChunked','chunkPrefix','chunkCount','sha256'])
+        && d.isChunked == true && d.chunkPrefix is string
+        && d.chunkPrefix.matches('copy_[0-9a-fA-F-]{36}_')
+        && d.chunkCount is int && d.chunkCount > 0
+        && d.sha256 is string && d.sha256.matches('[0-9a-f]{64}')
+        && firstChunkMatches(uid,d.chunkPrefix + '0',d.chunkCount);
+    }
+    function firstChunkMatches(uid,id,count) {
+      let p = /databases/$(database)/documents/users/$(uid)/cloudBackups/$(id);
+      return exists(p) && get(p).data.index == 0
+        && get(p).data.total == count && get(p).data.data is string;
+    }
+    match /users/{uid} {
+      allow read, write: if isOwner(uid);
+      match /borrowers/{id} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && borrowerCreate(request.resource.data);
+        allow update: if isOwner(uid) && borrowerUpdate(request.resource.data,resource.data);
+        allow delete: if isOwner(uid) && resource.data.get('isDeleted',false) == true;
+        match /documents/{docId} { allow read, write: if isOwner(uid); }
+      }
+      match /udhaari/{id} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && balance(request.resource.data);
+        allow update: if isOwner(uid) && udhaariUpdate(request.resource.data,resource.data);
+        // Main app uses a soft-delete update, not a physical delete.
+        allow delete: if false;
+      }
+      match /auditLogs/{id} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && auditCreate(request.resource.data);
+        allow update, delete: if false;
+      }
+      match /cloudBackups/{id} {
+        allow read, create: if isOwner(uid);
+        allow update, delete: if isOwner(uid) && !id.matches('copy_.*');
+      }
+      match /monthlyArchives/{id} {
+        allow read, create: if isOwner(uid);
+        allow update: if isOwner(uid) && (resource.data.get('closed',false) != true
+          || request.resource.data == resource.data);
+        allow delete: if isOwner(uid) && resource.data.get('closed',false) != true;
+      }
+      match /proBackups/{id} {
+        allow read: if isOwner(uid);
+        allow create, update: if isOwner(uid) && (id != 'latest' || validManifest(uid,request.resource.data));
+        allow delete: if isOwner(uid) && id != 'latest';
+      }
+      match /meta/{id} { allow read, write: if isOwner(uid); }
+      // Preserve unknown legacy collections pending inventory and migration.
+      match /{otherCol}/{docPath=**} {
+        allow read, write: if isOwner(uid) && !(otherCol in [
+          'borrowers','udhaari','auditLogs','cloudBackups','monthlyArchives','proBackups','meta'
+        ]);
+      }
+    }
+    match /{document=**} { allow read, write: if false; }
+  }
+}
