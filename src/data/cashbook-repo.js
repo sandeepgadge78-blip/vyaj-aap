@@ -1,3 +1,4 @@
+import { guardMonths } from "./month-control.js";
 // व्याज Infinity X - कॅशबुक, बिझनेस प्रोफाईल व सेटिंग्ज क्लाउड सिंक व रिस्टोर Repository (src/data/cashbook-repo.js)
 
 import { db, getUserPaths } from "../core/firebase.js";
@@ -89,7 +90,10 @@ async function mutateCashbook({ uid, entry, removeId }) {
   await db.runTransaction(async tx => {
     const snap = await tx.get(ref);
     const rows = snap.data()?.entries || [];
-    if (entry && rows.some(r => r.id === entry.id)) return;
+    if (entry && rows.some(r => r.id === entry.id || (entry.receiptKey && r.receiptKey === entry.receiptKey))) return;
+    const target = entry || rows.find(r => r.id === removeId);
+    if (!target) return;
+    await guardMonths(tx, uid, [target.ym || target.date.slice(0,7)]);
     const entries = entry ? [entry, ...rows] : rows.filter(r => r.id !== removeId);
     tx.set(ref, { entries, updatedAt: Date.now() }, { merge: true });
   });
@@ -107,7 +111,7 @@ async function submitChange(uid, payload) {
   return { status: "queued_offline" };
 }
 
-export async function addCashbookEntry(uid, { date, type, amount, mode, note }) {
+export async function addCashbookEntry(uid, { date, type, amount, mode, note, receiptKey }) {
   const amt = Number(amount || 0);
   const cleanNote = String(note || "").trim();
   if (!Number.isFinite(amt) || amt <= 0) throw new Error("कृपया योग्य रक्कम (₹) टाका.");
@@ -117,6 +121,7 @@ export async function addCashbookEntry(uid, { date, type, amount, mode, note }) 
   const dt = date || getIstTodayIso();
   const entry = {
     id: createTxId("cb"),
+    ...(receiptKey ? { receiptKey } : {}),
     date: dt,
     ym: dt.slice(0, 7),
     type: type === "out" ? "out" : "in",

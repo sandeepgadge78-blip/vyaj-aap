@@ -37,6 +37,8 @@ export async function readAccountImage(uid) {
   requireAccount(uid);
   const paths = getUserPaths(uid);
   const source = { source: "server" };
+  const revision = paths.root.collection("meta").doc("ledgerRevision");
+  const version = (await revision.get(source)).data()?.version;
   const readList = async ref => (await ref.get(source)).docs.map(d => ({ ...portable(d.data()), id: d.id }));
   const [borrowers, udhaari, cb, root, settings, statements] = await Promise.all([
     readList(paths.borrowers), readList(paths.udhaari), paths.cashbook.get(source),
@@ -47,6 +49,7 @@ export async function readAccountImage(uid) {
     for (const doc of await readList(paths.borrowerDocs(b.id))) documents.push({ borrowerId: b.id, doc });
   }
   requireAccount(uid);
+  if ((await revision.get(source)).data()?.version !== version) throw new Error("बॅकअप घेताना नोंदी बदलल्या. पुन्हा प्रयत्न करा.");
   const d = root.data() || {};
   return { ownerUid: uid, format: 3, borrowers, udhaari, documents, statements,
     cashbook: portable(cb.data()?.entries || []),

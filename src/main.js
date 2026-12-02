@@ -1,3 +1,4 @@
+import { openDailyLedger, openMonthStatement, openRestoreTrial } from "./features/ledger-controls.js";
 // व्याज Infinity X - मुख्य Application Shell व Controller (Enterprise 360 + On-Demand OCR Scanner + Strict 2-Step Confirmation Voice + Zero-Load Header + Financial Audit) (src/main.js)
 
 import { auth, initOfflinePersistence } from "./core/firebase.js";
@@ -230,6 +231,9 @@ function openSideDrawer() {
     <div style="display:flex; flex-direction:column; gap:5px;">
       <button type="button" class="warn sm btn-ic-left" data-dr="guardian">${svgIcon("shield", 14)} System Guardian व Crash Monitor</button>
       <button type="button" class="sm btn-ic-left" data-dr="sysinfo">${svgIcon("info", 14)} System Information (तांत्रिक माहिती)</button>
+      <button type="button" class="sm" data-dr="dailyLedger">रोजचा ताळमेळ व पावत्या</button>
+      <button type="button" class="sm" data-dr="statement">महिना बंद व स्टेटमेंट</button>
+      <button type="button" class="sm" data-dr="trial">बॅकअपची सराव पुनर्प्राप्ती</button>
       <button type="button" class="sm btn-ic-left" data-dr="backup">${svgIcon("cloud", 14)} Backup & Recovery Center (Vault)</button>
       <button type="button" class="sm btn-ic-left" data-dr="settings">${svgIcon("settings", 14)} सेटिंग्ज, PIN / फिंगरप्रिंट व मोड</button>
       <button type="button" class="sm btn-ic-left" data-dr="recycle">${svgIcon("trash", 14)} Recycle Bin (${delCnt}) व Audit Log</button>
@@ -263,6 +267,9 @@ function openSideDrawer() {
       else if (k === "reminders") openRemindersModal();
       else if (k === "guardian") appActions.onOpenGuardian();
       else if (k === "sysinfo") appActions.onOpenSystemInfo();
+      else if (k === "dailyLedger") openDailyLedger();
+      else if (k === "statement") openMonthStatement();
+      else if (k === "trial") openRestoreTrial();
       else if (k === "backup") openBackupVaultModal();
       else if (k === "settings") openSettingsModal();
       else if (k === "recycle") openRecycleAndAuditModal("recycle");

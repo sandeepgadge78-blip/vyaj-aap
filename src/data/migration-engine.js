@@ -1,3 +1,4 @@
+import { stableJson } from "./account-image.js";
 // व्याज Infinity X - सुरक्षित Database Migration Engine (Pre-Migration Local Snapshot + जुना डेटा न बदलता नवीन Schema अपग्रेड) (src/data/migration-engine.js)
 
 import { auth, db, getUserPaths } from "../core/firebase.js";
@@ -152,8 +153,7 @@ export async function runAutoMigrationIfNeeded(uid, borrowers, userEmail = "") {
         if (!snap.exists) return false;
         const live = { ...snap.data(), id: snap.id };
         if (!needsBorrowerMigration(live)) return false;
-        if (JSON.stringify(live, Object.keys(live).sort()) !== JSON.stringify({ ...target }, Object.keys(target).sort())
-            || Number(target.docVersion || 0) !== Number(live.docVersion || 0)) return false;
+        if (stableJson(live) !== stableJson(target)) return false;
         const patch = buildBorrowerMigrationPatch(live);
         assertSafeFirestorePayload(patch);
         tx.update(ref, { ...patch, migratedAt: nowIso });

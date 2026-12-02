@@ -1,0 +1,109 @@
+import { db, getUserPaths } from "../core/firebase.js";
+import { toPaise, paiseToRupees, getIstParts, getIstTodayIso, getIstCurrentYm, computeBorrowerLedger } from "../core/ledger-v16.js";
+import { guardMonths } from "./month-control.js";
+import { buildPaymentAllocationPayload } from "./borrowers-repo.js";
+
+function entryDay(raw) {
+  if (typeof raw === "string" && /^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+  const d = raw?.toDate?.() || new Date(raw);
+  return raw && Number.isFinite(d.getTime()) ? getIstParts(d).isoDate : "";
+}
+
+export function listReceipts(data) {
+  const receipts = [];
+  for (const [kind, accounts] of [["borrower", data.borrowers], ["udhaari", data.udhaari]]) {
+    for (const account of accounts) {
+      const changes = account.receiptCorrections || [];
+      const payments = (kind === "borrower" ? account.paymentHistory : account.payments) || [];
+      for (const [index, p] of payments.entries()) {
+        if (!p || p.type === "PAYMENT_REVERSAL" || p.adjustmentOf || changes.some(c => c.id === p.id)) continue;
+        const amount = p.originalAmount ?? p.amount;
+        if (toPaise(amount) <= 0n) continue;
+        const id = p.txId || p.id || "";
+        const key = [kind, account.id, id || "legacy-" + index].join("/");
+        const mode = p.mode || "अज्ञात";
+        const corrections = changes.filter(c => c.originalId === id);
+        receipts.push({ key, kind, accountId: account.id, name: account.name, id, date: entryDay(p.ts || p.date),
+          ym: p.ym, mode, amount, balanceAfter: p.balanceAfter, corrections,
+          currentAmount: corrections.at(-1)?.newAmount ?? amount,
+          canCorrect: !!id && !p.isReversed && !account.isDeleted && account.accountStatus !== "closed" && mode !== "Advance Wallet" });
+        if (p.isReversed && p.reversedAt) receipts.push({ key: key + "/reset", id, name: account.name, date: entryDay(p.reversedAt), mode,
+          amount: -Number(amount), reason: p.reversalReason || "महिन्याची जमा रद्द" });
+      }
+      for (const c of changes) receipts.push({ ...c, key: [kind, account.id, c.id].join("/"), date: entryDay(c.date),
+        name: account.name, amount: c.delta, reason: c.reason });
+    }
+  }
+  return receipts.sort((a,b) => b.date.localeCompare(a.date) || a.key.localeCompare(b.key));
+}
+
+export function reconcileDay(data, date) {
+  const receipts = listReceipts(data).filter(r => r.date === date && r.mode !== "Advance Wallet");
+  const entries = data.cashbook.filter(e => e.date === date);
+  const modes = [...new Set(["Cash","UPI","Bank", ...receipts.map(r => r.mode), ...entries.map(e => e.mode || "अज्ञात")])];
+  const totals = modes.map(mode => {
+    const collected = receipts.filter(r => r.mode === mode).reduce((s,r) => s + toPaise(r.amount),0n);
+    const booked = entries.filter(e => (e.mode || "अज्ञात") === mode && (e.type !== "out" || e.receiptKey))
+      .reduce((s,e) => s + (e.type === "out" ? -1n : 1n) * toPaise(e.amount),0n);
+    return { mode, collected: paiseToRupees(collected), booked: paiseToRupees(booked), difference: paiseToRupees(collected - booked) };
+  });
+  return { totals, receipts, entries };
+}
+
+export async function correctReceipt(uid, receipt, revised, reason) {
+  const reasonText = String(reason || "").trim();
+  if (!reasonText || revised === "" || revised === null || !Number.isFinite(Number(revised)) || Number(revised) < 0)
+    throw new Error("योग्य रक्कम आणि दुरुस्तीचे कारण लिहा.");
+  const ym = getIstCurrentYm(), date = new Date().toISOString(), id = "adj_" + crypto.randomUUID();
+  const paths = getUserPaths(uid);
+  const isLoan = receipt.kind === "borrower";
+  const ref = isLoan ? paths.borrowerDoc(receipt.accountId) : paths.udhaariDoc(receipt.accountId);
+  return db.runTransaction(async tx => {
+    const snap = await tx.get(ref);
+    const live = snap.data();
+    if (!live || live.isDeleted || live.accountStatus === "closed") throw new Error("खाते उपलब्ध नाही.");
+    const rows = (isLoan ? live.paymentHistory : live.payments) || [];
+    const original = rows.find(p => (p.txId || p.id) === receipt.id);
+    if (!receipt.id || !original || original.isReversed || original.mode === "Advance Wallet") throw new Error("मूळ पावती तपासा.");
+    const changes = live.receiptCorrections || [];
+    const previous = changes.filter(c => c.originalId === receipt.id).at(-1)?.newAmount ?? original.amount;
+    if (toPaise(previous) !== toPaise(receipt.currentAmount)) throw new Error("पावती बदलली आहे. पुन्हा उघडा.");
+    const delta = toPaise(revised) - toPaise(previous);
+    if (!delta) throw new Error("रक्कम आधीच समान आहे.");
+    const correction = { id, originalId:receipt.id, previousAmount: previous, newAmount:paiseToRupees(toPaise(revised)),
+      delta:paiseToRupees(delta), reason:reasonText, date, ym, mode:original.mode || "अज्ञात" };
+    let patch = {};
+    if (isLoan) {
+      if (delta > 0n) {
+        // An adjustment belongs to the open month. Settle past dues via this month's dated cash pool.
+        const ledger = computeBorrowerLedger(live,ym);
+        const past = ledger.pastDuePaise < delta ? ledger.pastDuePaise : delta;
+        if (past) patch["customCashPaid." + ym] = paiseToRupees(toPaise(live.customCashPaid?.[ym]) + past);
+        if (delta > past) Object.assign(patch,buildPaymentAllocationPayload(live, { targetYm:ym, amtPaise:delta-past,
+          safeMode:correction.mode, sendExtraToWallet:true, safeTxId:id, nowIso:date }).updatePayload);
+      } else {
+        patch["customPastDues." + ym] = paiseToRupees(toPaise(live.customPastDues?.[ym]) - delta);
+      }
+      patch.docVersion = Number(live.docVersion || 0) + 1;
+      const projected = { ...live };
+      for (const [k,v] of Object.entries(patch)) {
+        const [field,month] = k.split(".");
+        if (field === "paymentHistory") continue;
+        if (month) projected[field] = { ...projected[field], [month]: field === "partialPayments" && typeof v === "object" ? 0 : v };
+        else projected[field] = v;
+      }
+      const after = computeBorrowerLedger(projected,ym);
+      correction.balanceAfter = paiseToRupees(after.totalPayablePaise - after.walletBalancePaise);
+    } else {
+      const paid = toPaise(live.paidAmount) + delta, total = toPaise(live.amount);
+      if (paid < 0n || paid > total) throw new Error("दुरुस्तीमुळे शिल्लक मर्यादेबाहेर जाते.");
+      correction.balanceAfter = paiseToRupees(total - paid);
+      patch = { paidAmount:paiseToRupees(paid), status:paid === total ? "paid" : paid ? "partial" : "pending",
+        returnedDate:paid === total ? getIstTodayIso() : "", returnedYm:paid === total ? ym : "",
+        payments:[...rows,{ id, amount:correction.delta, date, ym, mode:correction.mode, adjustmentOf:receipt.id }] };
+    }
+    await guardMonths(tx,uid,[ym]);
+    tx.update(ref,{ ...patch, receiptCorrections:[...changes,correction], updatedAt:date });
+    return correction;
+  });
+}

@@ -1,3 +1,4 @@
+import { guardMonths } from "./month-control.js";
 // व्याज Infinity X - PBKDF2 + AES-256-GCM + SHA-256 Encrypted Backup Vault, Chunked Cloud Backup, Full Cashbook/Profile Restore व True Rollback (src/data/backup-vault.js)
 
 import { auth, db, getUserPaths } from "../core/firebase.js";
@@ -10,14 +11,11 @@ import { readAccountImage, localAccountImage, requireAccount, stableJson, portab
 
 const SNAPSHOTS_KEY = "vyaj_aap_auto_snapshot_backups_v2";
 const LAST_META_KEY = "vyaj_aap_settings_live_backup_meta_v2";
-const LAST_AUTO_DATE_KEY = "vyaj_last_daily_auto_backup_date_v1";
 const LOCAL_VAULT_KEY = "hishob_emergency_vault";
 
 // Firestore 1 MiB मर्यादेसाठी सुरक्षित UTF-8 बाइट सीमा (मराठी मजकूर ३ बाइट्स/अक्षर घेतो)
-const SINGLE_DOC_MAX_BYTES = 700000;
 const CHUNK_CHAR_LIMIT = 140000; // कमाल ~420 KB प्रति तुकडा (१००% सुरक्षित)
 
-let dailyAutoBackupTriedDate = "";
 
 // =========================================================================
 // १. Base64, UTF-8 Byte Size, SHA-256, Checksum व PBKDF2 + AES-256-GCM Helpers
@@ -35,10 +33,6 @@ function base64ToUint8(str) {
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return out;
-}
-
-function getUtf8ByteLength(str) {
-  return new TextEncoder().encode(String(str || "")).length;
 }
 
 // Local Snapshot साठी जलद सिंक्रोनस Integrity Checksum (FNV-1a)
@@ -320,6 +314,12 @@ function readLocal(key, fallback) {
 export function getLocalSnapshots() { return readLocal(scopedKey(SNAPSHOTS_KEY), []); }
 export function getLastBackupMeta() { return readLocal(scopedKey(LAST_META_KEY), null); }
 
+export async function checkImageDigest(payload) {
+  if (!payload?.imageDigest) return;
+  const { imageDigest, ...fields } = payload;
+  if (await computeSha256Hex(stableJson(fields)) !== imageDigest) throw new Error("प्रत बदलली आहे. SHA-256 जुळत नाही.");
+}
+
 function persistSnapshot(uid, payload) {
   const key = scopedKey(SNAPSHOTS_KEY, uid);
   const copies = [payload, ...readLocal(key, []).slice(0, 2)];
@@ -373,6 +373,7 @@ export async function performLiveBackup(uid, { reason = "manual" } = {}) {
     const image = online ? await readAccountImage(uid) : localAccountImage(uid);
     const ts = Date.now();
     payload = { ...image, reason, ts, count: image.borrowers.length, udhaariCount: image.udhaari.length, cashbookCount: image.cashbook.length };
+    payload.imageDigest = await computeSha256Hex(stableJson(payload));
     try { persistSnapshot(uid, payload); localOk = true; } catch {}
     if (online) {
       manifest = await saveGeneration(uid, payload);
@@ -503,7 +504,8 @@ async function prepareRestore(uid, payload, current) {
   if (payload.settings) await addMeta(paths.appSettings, payload.settings, "सेटिंग्ज");
   if (payload.profile) {
     const p = { ...current.profile, ...payload.profile };
-    await addMeta(paths.root, { bizProfile: { bizName: p.bizName || "", ownerName: p.ownerName || "", mobile: p.mobile || "", upiId: p.upiId || "" },
+    const { selfWaNumber, webhookUrl, ...bizProfile } = p;
+    await addMeta(paths.root, { bizProfile,
       selfUpiId: p.upiId || "", selfWaNumber: p.selfWaNumber || "", webhookUrl: p.webhookUrl || "" }, "प्रोफाईल");
   }
   return ops;
@@ -514,6 +516,11 @@ export async function restoreFromPayload(uid, payload, email = "", confirmChange
   if (!navigator.onLine) throw new Error("रिस्टोरसाठी इंटरनेट आवश्यक आहे.");
   if (!payload || typeof payload !== "object") throw new Error("अवैध बॅकअप.");
   payload = { ...payload };
+  await checkImageDigest(payload);
+  const preliminary = verifyBackupPayload(payload);
+  if (!preliminary.valid) throw new Error(preliminary.errors[0]);
+  // The old checksum covers the original arrays, before legacy IDs are assigned.
+  delete payload.checksum;
   for (const key of ["borrowers", "udhaari", "cashbook"]) {
     if (!Array.isArray(payload[key])) continue;
     payload[key] = await Promise.all(payload[key].map(async (row, i) => row && !row.id
@@ -525,7 +532,7 @@ export async function restoreFromPayload(uid, payload, email = "", confirmChange
   if (!ops.length) return result;
   if (!await confirmChanges(ops.map(x => x.label), payload)) throw new Error("रिस्टोर रद्द केला.");
   requireAccount(uid);
-  // Include the exact before-images for changed metadata, along with the complete ledger.
+  // Keep the initial recovery generation across retries of this input.
   const paths = getUserPaths(uid);
   const jobId = await computeSha256Hex(stableJson(payload));
   const recovery = paths.cloudBackups.doc("restore_" + jobId);
@@ -547,6 +554,7 @@ export async function restoreFromPayload(uid, payload, email = "", confirmChange
       if (existing && ![paths.root.path, paths.cashbook.path, paths.appSettings.path].includes(op.ref.path)) delete existing.id;
       if (stableJson(existing) === stableJson(op.after)) return;
       if (stableJson(existing) !== stableJson(op.before)) throw new Error("दरम्यान नोंद बदलली: " + op.label + ". पूर्वावलोकन पुन्हा तपासा.");
+      await guardMonths(tx, uid, []);
       tx.set(op.ref, unpack(op.after), { mergeFields: Object.keys(op.after) });
     });
     if (op.label.startsWith("ग्राहक ")) result.restoredBorrowers++;
@@ -575,7 +583,7 @@ export async function saveMonthlyArchive(uid, ym, userEmail = "") {
   const targetYm = ym || getIstCurrentYm();
   const report = getUnifiedMonthReport(targetYm);
   const paths = getUserPaths(uid);
-  await paths.monthlyArchives.doc(targetYm).set({
+  const snapshot = {
     ym: targetYm,
     archivedAt: new Date().toISOString(),
     summary: report.summary,
@@ -595,6 +603,10 @@ export async function saveMonthlyArchive(uid, ym, userEmail = "") {
       totalPayable: ledger.totalPayable,
       status: ledger.status
     }))
+  };
+  await db.runTransaction(async tx => {
+    await guardMonths(tx, uid, [targetYm]);
+    tx.set(paths.monthlyArchives.doc(targetYm), snapshot);
   });
   await appendAuditLog(uid, "MONTHLY_ARCHIVE", `${targetYm} Archive सेव्ह`, userEmail);
 }

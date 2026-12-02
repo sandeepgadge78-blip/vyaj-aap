@@ -1,6 +1,9 @@
 // व्याज Infinity X - Fast Stale-While-Revalidate Service Worker (v3.1 • Enterprise 360 + On-Demand OCR + Offline Icons + Financial Audit)
 const CACHE_NAME = "vyaj-infinity-cache-v4-0";
+const SDK_ASSETS = ["app", "auth", "firestore", "messaging"].map(name =>
+  "https://www.gstatic.com/firebasejs/10.12.2/firebase-" + name + "-compat.js");
 const CORE_ASSETS = [
+  ...SDK_ASSETS,
   "./",
   "./index.html",
   "./manifest.json",
@@ -19,6 +22,9 @@ const CORE_ASSETS = [
   "./src/data/cashbook-repo.js",
   "./src/data/backup-vault.js",
   "./src/data/account-image.js",
+  "./src/data/month-control.js",
+  "./src/data/receipt-book.js",
+  "./src/features/ledger-controls.js",
   "./src/data/migration-engine.js",
   "./src/guardian/error-detector.js",
   "./src/guardian/financial-audit.js",
@@ -70,6 +76,11 @@ self.addEventListener("message", (event) => {
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
   const url = new URL(event.request.url);
+  if (SDK_ASSETS.includes(url.href)) {
+    event.respondWith(caches.open(CACHE_NAME).then(async cache =>
+      (await cache.match(event.request)) || fetch(event.request)));
+    return;
+  }
   if (url.origin !== self.location.origin) return;
 
   const isHtmlNav = event.request.mode === "navigate" || url.pathname.endsWith("/") || url.pathname.endsWith(".html");

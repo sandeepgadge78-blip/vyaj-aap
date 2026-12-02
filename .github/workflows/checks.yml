@@ -12,3 +12,36 @@ jobs:
           node-version: '24'
       - run: git ls-files -z '*.js' | xargs -0 -n1 node --check
       - run: node --test tests/*.test.mjs
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: |
+          python -m pip install playwright==1.55.0
+          python -m playwright install --with-deps chromium
+      - name: Run Chromium against the local Firestore emulator
+        run: |
+          export VYAJ_TEST_SDK="$RUNNER_TEMP/vyaj-sdk"
+          mkdir -p "$VYAJ_TEST_SDK"
+          cd "$VYAJ_TEST_SDK"
+          for sdk in app firestore; do
+            curl -fsSLO --retry 3 "https://www.gstatic.com/firebasejs/10.12.2/firebase-${sdk}-compat.js"
+          done
+          curl -fsSL --retry 3 https://storage.googleapis.com/firebase-preview-drop/emulator/cloud-firestore-emulator-v1.19.8.jar -o firestore.jar
+          sha256sum -c <<'HASHES'
+          9d43599ed6151199e8d604dc87fac51218e49e5f3a48519b1ae560bbe5e3382d  firestore.jar
+          24a1fd90a9424647636669f59013201ba385eff82a58f88c76a7d400d4d71139  firebase-app-compat.js
+          25133ac64bef210c19384ed72eafdec440c27c02a6b48e9d2b6b48bf7b00ad04  firebase-firestore-compat.js
+          HASHES
+          java -jar firestore.jar --host 127.0.0.1 --port 8787 --project_id demo-vyaj > emulator.log 2>&1 &
+          emulator_pid=$!
+          trap 'kill "$emulator_pid" || true' EXIT
+          curl -fsS --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:8787/
+          python "$GITHUB_WORKSPACE/tests/emulator_browser.py"

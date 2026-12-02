@@ -41,7 +41,16 @@ const db = {
 };
 const user = { uid: "A" };
 const firestore = Object.assign(() => db, { Timestamp: class {}, FieldValue: {} });
-globalThis.window = { firebase: { apps: [1], app: () => ({}), auth: () => ({ currentUser: user }), firestore } };
+globalThis.window = { addEventListener() {}, firebase: { apps: [1], app: () => ({}), auth: () => ({ currentUser: user }), firestore } };
+// This suite uses an empty device queue. The Chromium suite exercises real IndexedDB.
+function request(result) {
+  const req = { result };
+  queueMicrotask(() => req.onsuccess?.());
+  return req;
+}
+window.indexedDB = globalThis.indexedDB = {
+  open: () => request({ transaction: () => ({ objectStore: () => ({ getAll: () => request([]) }) }) })
+};
 globalThis.localStorage = { getItem: k => cache.get(k) ?? null, setItem: (k,v) => cache.set(k,v) };
 Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
 const { setState, getUnifiedMonthReport, getState } = await import("../src/core/store.js");
@@ -117,4 +126,59 @@ test("backup retains attachments and versions, requires confirmation, and retrie
   assert.equal((await ref.get()).data().name,"changed");
   assert.deepEqual((await ref.get()).data().versionHistory,[{rate:1}]);
   assert.equal((await paths.borrowerDoc("b2").get()).exists,true);
+});
+
+const { listReceipts, reconcileDay, correctReceipt } = await import("../src/data/receipt-book.js");
+const { closeMonth } = await import("../src/data/month-control.js");
+const { inspectTrial } = await import("../src/features/ledger-controls.js");
+const { getIstCurrentYm, getIstTodayIso } = await import("../src/core/ledger-v16.js");
+
+test("daily reconciliation separates payment methods, unrelated expenses and wallet applications",()=>{
+  const date="2026-06-01", data={borrowers:[{id:"b",paymentHistory:[
+    {id:"pay",amount:50,mode:"UPI",date},{id:"wallet",amount:100,mode:"Advance Wallet",date}]}],
+    udhaari:[],cashbook:[{id:"c",date,amount:40,mode:"UPI",type:"in"},{id:"e",date,amount:15,mode:"Cash",type:"out"}]};
+  const day=reconcileDay(data,date);
+  assert.equal(day.receipts.length,1);
+  assert.equal(day.totals.find(t=>t.mode==="UPI").difference,10);
+  assert.equal(day.totals.find(t=>t.mode==="Cash").booked,0);
+});
+
+test("receipt correction preserves original, reason, signed change, remaining balance and rejects stale edits",async()=>{
+  const ref=paths.udhaariDoc("receipt");
+  const data={id:"receipt",name:"नमुना",givenYm:"2026-06",amount:100,paidAmount:60,
+    payments:[{id:"r",date:getIstTodayIso(),ym:getIstCurrentYm(),amount:60,mode:"Bank"}]};
+  await ref.set(data);
+  const [r]=listReceipts({borrowers:[],udhaari:[data]});
+  await assert.rejects(correctReceipt("A",r,45,""));
+  const c=await correctReceipt("A",r,45,"नोंदीतील चूक");
+  assert.equal(c.delta,-15);
+  assert.equal(c.balanceAfter,55);
+  const live=(await ref.get()).data();
+  assert.equal(live.payments[0].amount,60);
+  assert.equal(live.receiptCorrections[0].reason,"नोंदीतील चूक");
+  assert.equal(live.paidAmount,45);
+  await assert.rejects(correctReceipt("A",r,35,"जुनी प्रत"));
+  const day=reconcileDay({borrowers:[],udhaari:[live],cashbook:[]},getIstTodayIso());
+  assert.equal(day.totals.find(t=>t.mode==="Bank").collected,45);
+});
+
+test("closed statement is stable, stops posting and can be read again",async()=>{
+  const saved=await closeMonth("A","2026-06");
+  assert.equal(saved.closed,true);
+  await assert.rejects(collectUdhaariReturn("A",{id:"u"},1,"2026-06",{txId:"closed"}),/बंद/);
+  await assert.rejects(addCashbookEntry("A",{date:"2026-06-01",type:"in",amount:10,note:"late"}),/बंद/);
+  assert.deepEqual(await closeMonth("A","2026-06"),saved);
+});
+
+test("trial reconstructs an encrypted ledger without writes to Firestore, storage or live store",async()=>{
+  const payload={borrowers:[borrower],udhaari:[],cashbook:[],documents:[]};
+  const before=structuredClone([...docs]), localBefore=[...cache], state=getState();
+  const encrypted=await vault.encryptBackupPayload(payload,"demo-pass");
+  const parsed=await vault.decryptBackupPayload(encrypted.jsonString,"demo-pass");
+  const trial=inspectTrial(parsed,"2026-06");
+  assert.equal(trial.accounts.length,1);
+  assert.equal(trial.stats[0],1);
+  assert.deepEqual([...docs],before);
+  assert.deepEqual([...cache],localBefore);
+  assert.equal(getState(),state);
 });

@@ -1,9 +1,10 @@
+import { guardMonths } from "./month-control.js";
 // व्याज Infinity X - १००% स्वतंत्र उधारी Repository (व्याजाच्या हिशोबापेक्षा वेगळे) (src/data/udhaari-repo.js)
 
 import { db, getUserPaths } from "../core/firebase.js";
 import { setState } from "../core/store.js";
-import { toPaise, paiseToRupees, getIstTodayIso, getIstCurrentYm } from "../core/ledger-v16.js";
-import { createTxId, isDuplicateTx, markTxProcessed, enqueueOfflineTx, registerOfflineHandler } from "./offline-queue.js";
+import { toPaise, paiseToRupees, getIstTodayIso, getIstParts, getIstCurrentYm } from "../core/ledger-v16.js";
+import { createTxId, markTxProcessed, enqueueOfflineTx, registerOfflineHandler } from "./offline-queue.js";
 import { appendAuditLog, normalizeMobile } from "./borrowers-repo.js";
 
 let unsubUdhaari = null;
@@ -49,12 +50,16 @@ export async function addUdhaari(uid, data, userEmail = "") {
     updatedAt: nowIso
   };
 
-  const ref = await getUserPaths(uid).udhaari.add(docData);
+  const ref = getUserPaths(uid).udhaari.doc();
+  await db.runTransaction(async tx => {
+    await guardMonths(tx, uid, [docData.givenYm]);
+    tx.set(ref, docData);
+  });
   await appendAuditLog(uid, "UDHAARI_ADDED", `${name} (₹${docData.amount})`, userEmail);
   return ref.id;
 }
 
-export async function collectUdhaariReturn(uid, u, payAmount, activeYm, { txId, userEmail = "", _fromOfflineQueue = false } = {}) {
+export async function collectUdhaariReturn(uid, u, payAmount, activeYm, { txId, userEmail = "", _fromOfflineQueue = false, mode = "Cash", recordedAt = new Date().toISOString() } = {}) {
   const payP = toPaise(payAmount);
   if (payP <= 0n) throw new Error("कृपया शून्यापेक्षा जास्त रक्कम टाका.");
   if (!u?.id) throw new Error("उधारी नोंद सापडली नाही.");
@@ -67,7 +72,7 @@ export async function collectUdhaariReturn(uid, u, payAmount, activeYm, { txId, 
       uid,
       action: "UDHAARI_RETURN",
       txId: safeTxId,
-      payload: { udhaariId: u.id, payAmount: paiseToRupees(payP), activeYm: activeYm || getIstCurrentYm(), userEmail }
+      payload: { udhaariId: u.id, payAmount: paiseToRupees(payP), activeYm: activeYm || getIstCurrentYm(), mode, recordedAt, userEmail }
     });
     return { status: "queued_offline", txId: res.txId };
   }
@@ -85,12 +90,13 @@ export async function collectUdhaariReturn(uid, u, payAmount, activeYm, { txId, 
     const next = toPaise(live.paidAmount || 0) + payP;
     if (next > total) throw new Error("परतफेड सध्याच्या बाकीपेक्षा जास्त आहे.");
     const full = next === total;
-    const date = getIstTodayIso();
-    const ts = new Date().toISOString();
+    const ts = recordedAt;
+    const date = getIstParts(new Date(ts)).isoDate;
+    await guardMonths(tx, uid, [ym]);
     tx.update(ref, {
       paidAmount: paiseToRupees(next), status: full ? "paid" : "partial",
       returnedDate: full ? date : "", returnedYm: full ? ym : "",
-      payments: [...payments, { id: safeTxId, amount: paiseToRupees(payP), date, ym, ts, mode: "Cash" }],
+      payments: [...payments, { id: safeTxId, amount: paiseToRupees(payP), date, ym, ts, mode, balanceAfter: paiseToRupees(total - next) }],
       updatedAt: ts
     });
     return "committed";
@@ -103,12 +109,18 @@ export async function collectUdhaariReturn(uid, u, payAmount, activeYm, { txId, 
 
 export async function deleteUdhaari(uid, u, userEmail = "") {
   if (!u?.id) return;
-  await getUserPaths(uid).udhaariDoc(u.id).delete();
+  const ref = getUserPaths(uid).udhaariDoc(u.id);
+  await db.runTransaction(async tx => {
+    const row = (await tx.get(ref)).data();
+    if (!row) return;
+    await guardMonths(tx, uid, [row.givenYm, ...(row.payments || []).map(p => p.ym)]);
+    tx.update(ref, { isDeleted: true, deletedAt: new Date().toISOString() });
+  });
   await appendAuditLog(uid, "UDHAARI_DELETED", `${u.name} (₹${u.amount}) डिलीट`, userEmail);
 }
 
 registerOfflineHandler("UDHAARI_RETURN", async (payload) => {
   return collectUdhaariReturn(payload.uid, { id: payload.udhaariId }, payload.payAmount, payload.activeYm, {
-    txId: payload.txId, userEmail: payload.userEmail, _fromOfflineQueue: true
+    txId: payload.txId, recordedAt: payload.recordedAt, mode: payload.mode || "Cash", userEmail: payload.userEmail, _fromOfflineQueue: true
   });
 });

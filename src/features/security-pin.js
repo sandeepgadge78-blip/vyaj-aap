@@ -852,7 +852,8 @@ export function openBackupVaultModal() {
         };
         card.querySelector("#bvArchBtn")?.addEventListener("click", async () => {
           if (!st.user) return;
-          await saveMonthlyArchive(st.user.uid, st.activeYm, st.user.email);
+          try { await saveMonthlyArchive(st.user.uid, st.activeYm, st.user.email); }
+          catch (err) { showToast(err.message, "err"); return; }
           showToast(`📦 ${st.activeYm} Archive सेव्ह झाले!`, "ok");
         });
         card.querySelector("#bvExpEncBtn")?.addEventListener("click", async () => {

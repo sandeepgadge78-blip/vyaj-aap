@@ -1,3 +1,4 @@
+import { guardMonths } from "./month-control.js";
 // व्याज Infinity X - Borrowers Repository (BigInt वसुली + Atomic Wallet Apply + Reset Reversal + Fixed-Interest & Rate Sync + Safe Past-Due Ops) (src/data/borrowers-repo.js)
 
 import { db, getUserPaths, FieldValue } from "../core/firebase.js";
@@ -72,51 +73,27 @@ export async function appendAuditLog(uid, action, details, userEmail = "") {
 }
 
 // सर्व ग्राहक बदलांसाठी सुरक्षित Atomic Transaction + Conflict Check + Offline Fallback हँडलर
-async function runAtomicBorrowerMutation(uid, borrower, buildMutationFn, { checkConflict = true, allowOfflineFallback = true } = {}) {
+async function runAtomicBorrowerMutation(uid, borrower, buildMutationFn, { checkConflict = true, ym = getState().activeYm } = {}) {
   if (!uid || !borrower?.id) throw new Error("अवैध ग्राहक ID.");
-  const docRef = getUserPaths(uid).borrowerDoc(borrower.id);
-
-  if (!navigator.onLine && allowOfflineFallback) {
-    const curVer = Number(borrower.docVersion || 0);
-    const out = buildMutationFn(borrower, { isOffline: true, serverVersion: curVer });
+  const ref = getUserPaths(uid).borrowerDoc(borrower.id);
+  return db.runTransaction(async tx => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) throw new Error("ग्राहक खाते सापडले नाही.");
+    const live = { ...snap.data(), id: snap.id };
+    if (checkConflict) assertNoVersionConflict(borrower, live);
+    const version = Number(live.docVersion || 0);
+    const out = buildMutationFn(live, { isOffline: false, serverVersion: version });
     if (!out || out.skip) return out?.result;
-    const payload = { ...out.payload, docVersion: curVer + 1, updatedAt: out.payload.updatedAt || new Date().toISOString() };
+    const payload = { ...out.payload, docVersion: version + 1, updatedAt: out.payload.updatedAt || new Date().toISOString() };
     assertSafeFirestorePayload(payload);
-    await docRef.update(payload);
+    await guardMonths(tx, uid, [ym, ...affectedMonths(payload)]);
+    tx.update(ref, payload);
     return out.result;
-  }
+  });
+}
 
-  try {
-    return await db.runTransaction(async (tx) => {
-      const snap = await tx.get(docRef);
-      if (!snap.exists) throw new Error("हे ग्राहक खाते डेटाबेसमध्ये सापडले नाही.");
-      const serverData = { id: snap.id, ...snap.data() };
-      const serverVer = Number(serverData.docVersion || 0);
-
-      if (checkConflict) {
-        assertNoVersionConflict(borrower, serverData);
-      }
-
-      const out = buildMutationFn(serverData, { isOffline: false, serverVersion: serverVer });
-      if (!out || out.skip) return out?.result;
-
-      const payload = { ...out.payload, docVersion: serverVer + 1, updatedAt: out.payload.updatedAt || new Date().toISOString() };
-      assertSafeFirestorePayload(payload);
-      tx.update(docRef, payload);
-      return out.result;
-    });
-  } catch (err) {
-    if (allowOfflineFallback && !isConflictError(err) && (err?.code === "unavailable" || err?.code === "failed-precondition")) {
-      const curVer = Number(borrower.docVersion || 0);
-      const out = buildMutationFn(borrower, { isOffline: true, serverVersion: curVer });
-      if (!out || out.skip) return out?.result;
-      const payload = { ...out.payload, docVersion: curVer + 1, updatedAt: out.payload.updatedAt || new Date().toISOString() };
-      assertSafeFirestorePayload(payload);
-      await docRef.update(payload);
-      return out.result;
-    }
-    throw err;
-  }
+function affectedMonths(patch) {
+  return Object.keys(patch).map(k => k.match(/\.(\d{4}-\d{2})$/)?.[1]).filter(Boolean);
 }
 
 // =========================================================================
@@ -202,7 +179,11 @@ export async function addBorrower(uid, input, userEmail = "") {
 
   assertSafeFirestorePayload(docData);
   const paths = getUserPaths(uid);
-  const docRef = await paths.borrowers.add(docData);
+  const docRef = paths.borrowers.doc();
+  await db.runTransaction(async tx => {
+    await guardMonths(tx, uid, [startYm]);
+    tx.set(docRef, docData);
+  });
   await appendAuditLog(uid, "BORROWER_ADDED", `${name} (₹${principal})`, userEmail);
   return docRef.id;
 }
@@ -304,16 +285,16 @@ export async function restoreBorrower(uid, borrower, userEmail = "") {
 
 export async function permanentDeleteBorrower(uid, borrower, userEmail = "") {
   const paths = getUserPaths(uid);
-  try {
-    const docsSnap = await paths.borrowerDocs(borrower.id).get();
-    if (!docsSnap.empty) {
-      const batch = db.batch();
-      docsSnap.docs.forEach((d) => batch.delete(d.ref));
-      await batch.commit();
-    }
-  } catch (_) {}
-
-  await paths.borrowerDoc(borrower.id).delete();
+  const ref = paths.borrowerDoc(borrower.id);
+  const attachments = await paths.borrowerDocs(borrower.id).get({ source: "server" });
+  await db.runTransaction(async tx => {
+    const live = (await tx.get(ref)).data();
+    if (!live) return;
+    if (!live.isDeleted) throw new Error("आधी खाते Recycle Bin मध्ये हलवा.");
+    await guardMonths(tx, uid, [live.startYm, ...(live.paymentHistory || []).map(p => p.ym)]);
+    attachments.docs.forEach(d => tx.delete(d.ref));
+    tx.delete(ref);
+  });
   await appendAuditLog(uid, "BORROWER_PERM_DELETE", `${borrower.name} कायमचे डिलीट`, userEmail);
 }
 
@@ -341,7 +322,7 @@ export async function reopenAccount(uid, borrower, userEmail = "") {
 // =========================================================================
 // ३. समान BigInt पेमेंट वाटप इंजिन (नियमित वसुली व Atomic Wallet Apply दोन्हींसाठी)
 // =========================================================================
-function buildPaymentAllocationPayload(liveBorrower, {
+export function buildPaymentAllocationPayload(liveBorrower, {
   targetYm,
   amtPaise,
   safeMode,
@@ -368,7 +349,7 @@ function buildPaymentAllocationPayload(liveBorrower, {
     : (toPaise(partialPayments[targetYm] || 0) > mIntP ? mIntP : toPaise(partialPayments[targetYm] || 0));
   const remCurP = mIntP > curPaidP ? mIntP - curPaidP : 0n;
 
-  const applyCurP = mIntP > 0n ? (amtPaise < remCurP ? amtPaise : remCurP) : amtPaise;
+  const applyCurP = amtPaise < remCurP ? amtPaise : remCurP;
   let extraLeftP = amtPaise > applyCurP ? amtPaise - applyCurP : 0n;
 
   const serverVer = Number(liveBorrower.docVersion || 0);
@@ -492,7 +473,7 @@ function buildPaymentAllocationPayload(liveBorrower, {
 // =========================================================================
 // ४. BigInt अचूक पेमेंट वसुली (Server Transaction + Duplicate Guard + Conflict Check + Offline Queue)
 // =========================================================================
-export async function collectMonthlyPayment(uid, borrower, { ym, amount, mode = "Cash", sendExtraToWallet = false, txId, userEmail = "", _fromOfflineQueue = false }) {
+export async function collectMonthlyPayment(uid, borrower, { ym, amount, mode = "Cash", sendExtraToWallet = false, txId, userEmail = "", _fromOfflineQueue = false, recordedAt = new Date().toISOString() }) {
   const { amtPaise, targetYm, safeMode } = validatePaymentInput(borrower, {
     ym: ym || getIstCurrentYm(),
     amount,
@@ -506,6 +487,7 @@ export async function collectMonthlyPayment(uid, borrower, { ym, amount, mode = 
       action: "COLLECT_PAYMENT",
       txId: safeTxId,
       payload: {
+        recordedAt,
         borrowerId: borrower.id,
         ym: targetYm,
         amount: paiseToRupees(amtPaise),
@@ -542,7 +524,8 @@ export async function collectMonthlyPayment(uid, borrower, { ym, amount, mode = 
         assertNoVersionConflict(borrower, liveBorrower);
       }
 
-      const nowIso = new Date().toISOString();
+      if (liveBorrower.startYm && targetYm < liveBorrower.startYm) throw new Error("कर्ज सुरू होण्यापूर्वी जमा नोंदवता येत नाही.");
+      const nowIso = recordedAt;
       const { updatePayload, newTransfers, isNowFull, amtRupees } = buildPaymentAllocationPayload(liveBorrower, {
         targetYm,
         amtPaise,
@@ -553,6 +536,7 @@ export async function collectMonthlyPayment(uid, borrower, { ym, amount, mode = 
       });
 
       assertSafeFirestorePayload(updatePayload);
+      await guardMonths(tx, uid, [targetYm, ...affectedMonths(updatePayload)]);
       tx.update(docRef, updatePayload);
       return { status: "committed", txId: safeTxId, transfers: newTransfers, isNowFull, amtRupees, liveName: liveBorrower.name };
     });
@@ -586,6 +570,8 @@ export async function resetMonthPayment(uid, borrower, ym, userEmail = "") {
 
   const resetInfo = await runAtomicBorrowerMutation(uid, borrower, (liveDoc) => {
     const nowIso = new Date().toISOString();
+    if (liveDoc.receiptCorrections?.some(c => c.ym === targetYm || liveDoc.paymentHistory?.some(p => p.ym === targetYm && (p.id || p.txId) === c.originalId)))
+      throw new Error("या महिन्यात पावतीची दुरुस्ती आहे. पुढील बदल पावतीमधून करा.");
     const outList = liveDoc.extraOut && Array.isArray(liveDoc.extraOut[targetYm]) ? liveDoc.extraOut[targetYm] : [];
     const paidMonths = { ...(liveDoc.paidMonths || {}) };
     const partialPayments = { ...(liveDoc.partialPayments || {}) };
@@ -740,7 +726,7 @@ export async function resetMonthPayment(uid, borrower, ym, userEmail = "") {
         walletAdjusted: walletCreditRevertP > 0n || walletApplyRefundP > 0n
       }
     };
-  });
+  }, { ym: targetYm });
 
   await appendAuditLog(
     uid,
@@ -807,7 +793,7 @@ export async function payPastDueAmount(uid, borrower, { ym, amount, mode = "Cash
       },
       result: { status: "committed", txId: safeTxId, amtRupees, liveName: liveDoc.name }
     };
-  });
+  }, { ym: targetYm });
 
   markTxProcessed(safeTxId);
   if (res?.status === "committed") {
@@ -972,7 +958,7 @@ export async function saveHistoricalTerms(uid, borrower, newTerms, activeYm, use
       }
     }
     return { payload };
-  });
+  }, { ym: newTerms.effectiveYm || activeYm });
 
   await appendAuditLog(uid, "HISTORICAL_TERM_LOCKED", `${borrower.name} (${newTerms.effectiveYm})`, userEmail);
 }
@@ -1027,7 +1013,7 @@ export async function runOptInCompound(uid, borrower, activeYm, userEmail = "") 
       },
       result: ev
     };
-  }, { allowOfflineFallback: false });
+  }, { ym: activeYm });
 
   await appendAuditLog(uid, "COMPOUND_APPLIED", `${borrower.name} ₹${evRes.addedInterestRupees} मुद्दलात जोडले`, userEmail);
   return evRes;
@@ -1101,6 +1087,7 @@ export async function applyAdvanceWalletToMonth(uid, borrower, amount, activeYm,
     });
 
     assertSafeFirestorePayload(updatePayload);
+    await guardMonths(tx, uid, [targetYm, ...affectedMonths(updatePayload)]);
     tx.update(docRef, updatePayload);
     return { status: "committed", txId: safeTxId, transfers: newTransfers, isNowFull, amtRupees, liveName: liveBorrower.name };
   });
@@ -1169,6 +1156,6 @@ registerOfflineHandler("COLLECT_PAYMENT", async (payload) => {
   const uid = payload.uid;
   if (!borrowerId) throw new Error("ग्राहक ID उपलब्ध नाही.");
   return collectMonthlyPayment(uid, { id: borrowerId }, {
-    ym, amount, mode, sendExtraToWallet, txId, userEmail, _fromOfflineQueue: true
+    ym, amount, mode, sendExtraToWallet, txId, userEmail, recordedAt: payload.recordedAt, _fromOfflineQueue: true
   });
 });

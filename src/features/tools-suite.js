@@ -601,7 +601,7 @@ export function openSystemGuardianModal(onJumpBorrower, initialTab = null) {
             <button type="button" class="success xs" id="gdSyncQueueBtn" ${pendingTx.length ? "" : "disabled style='opacity:0.5;'"}>आत्ता Sync करा</button>
           </div>
           <div class="muted" style="font-size:0.7rem; margin-top:4px;">
-            ${pendingTx.length ? pendingTx.map((t) => `• ${esc(t.action)} (${esc(t.txId)})`).join("<br/>") : "कोणताही ऑफलाइन व्यवहार प्रलंबित नाही."}
+            ${pendingTx.length ? pendingTx.map((t) => `• ${esc(t.action)} (${esc(t.txId)}) ${esc(t.lastError || "")}`).join("<br/>") : "कोणताही ऑफलाइन व्यवहार प्रलंबित नाही."}
           </div>
         </div>
       `;
