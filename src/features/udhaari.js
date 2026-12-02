@@ -178,8 +178,8 @@ export function openUdhaariModal(initialTab = "pending") {
               inputType: "number",
               confirmText: "जमा करा"
             });
-            if (rawAmt === null) return;
-            const amt = Number(rawAmt || 0);
+            if (!rawAmt) return;
+            const amt = Number(rawAmt.value || 0);
             if (!Number.isFinite(amt) || amt <= 0) {
               showToast("⚠️ कृपया योग्य रक्कम टाका.", "err");
               return;

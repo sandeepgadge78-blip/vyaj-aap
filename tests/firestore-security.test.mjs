@@ -1,0 +1,156 @@
+import { test, before, after, beforeEach } from 'node:test';
+import { readFileSync } from 'node:fs';
+import { initializeTestEnvironment, assertSucceeds, assertFails } from '@firebase/rules-unit-testing';
+import { doc, getDoc, setDoc, updateDoc, deleteDoc, serverTimestamp, writeBatch, arrayUnion } from 'firebase/firestore';
+
+const projectId = 'demo-vyaj-security';
+if (!['127.0.0.1:8080','localhost:8080'].includes(process.env.FIRESTORE_EMULATOR_HOST))
+  throw new Error('Refusing to run without local Firestore emulator');
+let env, own, other, guest;
+const root = 'users/owner/';
+const b = root+'borrowers/b', u = root+'udhaari/u', a = root+'auditLogs/a';
+const m = root+'monthlyArchives/2026-01', c = root+'cloudBackups/copy_test';
+const latest = root+'proBackups/latest';
+const prefix = 'copy_12345678-1234-4234-8234-123456789abc_';
+const manifest = {isChunked:true,chunkPrefix:prefix,chunkCount:1,sha256:'a'.repeat(64)};
+before(async()=>{
+  env = await initializeTestEnvironment({projectId,firestore:{host:'127.0.0.1',port:8080,rules:readFileSync(new URL('../firestore.rules',import.meta.url),'utf8')}});
+  own=env.authenticatedContext('owner').firestore();
+  other=env.authenticatedContext('other').firestore();
+  guest=env.unauthenticatedContext().firestore();
+});
+after(async()=>{if(env) await env.cleanup();});
+beforeEach(async()=>{
+  await env.clearFirestore();
+  await env.withSecurityRulesDisabled(async ctx=>{
+    const db=ctx.firestore();
+    for(const [p,data] of [[b,{name:'sample',principal:10000,rate:2,partialPayments:{'2026-01':100},paymentHistory:[]}],[u,{amount:1000,paidAmount:200}],[a,{action:'TEST',ts:'2026-01-01'}],[m,{closed:true}],[c,{data:'sample'}],[root+'cloudBackups/'+prefix+'0',{index:0,total:1,data:'sample'}],[latest,manifest]])
+      await setDoc(doc(db,p),data);
+  });
+});
+const denied = (name,fn)=>test(name,async()=>{await assertFails(fn());});
+const allowed = (name,fn)=>test(name,async()=>{await assertSucceeds(fn());});
+denied('guest read',()=>getDoc(doc(guest,b)));
+denied('guest write',()=>setDoc(doc(guest,b),{principal:1}));
+allowed('owner read',()=>getDoc(doc(own,b)));
+denied('cross-account read',()=>getDoc(doc(other,b)));
+denied('cross-account write',()=>updateDoc(doc(other,b),{principal:1}));
+allowed('valid borrower',()=>setDoc(doc(own,root+'borrowers/new'),{name:'sample',principal:1,rate:2}));
+denied('negative borrower create',()=>setDoc(doc(own,root+'borrowers/new'),{name:'sample',principal:-1}));
+denied('negative principal',()=>updateDoc(doc(own,b),{principal:-1}));
+denied('negative rate',()=>updateDoc(doc(own,b),{rate:-1}));
+allowed('valid repayment',()=>updateDoc(doc(own,u),{paidAmount:500}));
+denied('overpayment',()=>updateDoc(doc(own,u),{paidAmount:1500}));
+denied('negative repayment',()=>updateDoc(doc(own,u),{paidAmount:-1}));
+allowed('legacy audit creation',()=>setDoc(doc(own,root+'auditLogs/new'),{action:'TEST',ts:'2026-12-02'}));
+allowed('ISO audit creation',()=>setDoc(doc(own,root+'auditLogs/new'),{action:'TEST',ts:'2026-12-02T10:00:00.000Z',recordedAt:serverTimestamp()}));
+denied('audit update',()=>updateDoc(doc(own,a),{action:'change'}));
+denied('audit delete',()=>deleteDoc(doc(own,a)));
+denied('closed archive update',()=>updateDoc(doc(own,m),{closed:false}));
+denied('closed archive delete',()=>deleteDoc(doc(own,m)));
+denied('backup chunk update',()=>updateDoc(doc(own,c),{data:'change'}));
+denied('backup chunk delete',()=>deleteDoc(doc(own,c)));
+allowed('backup chunk create',()=>setDoc(doc(own,root+'cloudBackups/copy_new'),{data:'new'}));
+denied('direct borrower delete',()=>deleteDoc(doc(own,b)));
+test('recycle bin delete',async()=>{await assertSucceeds(updateDoc(doc(own,b),{isDeleted:true}));await assertSucceeds(deleteDoc(doc(own,b)));});
+denied('direct udhaari deletion',()=>deleteDoc(doc(own,u)));
+allowed('udhaari soft delete',()=>updateDoc(doc(own,u),{isDeleted:true}));
+denied('backup manifest count tampering',()=>updateDoc(doc(own,latest),{chunkCount:999}));
+allowed('valid backup manifest pointer',()=>setDoc(doc(own,latest),manifest));
+denied('backup manifest deletion',()=>deleteDoc(doc(own,latest)));
+denied('invalid audit timestamp',()=>setDoc(doc(own,root+'auditLogs/invalid'),{action:'TEST',ts:'invalid-date'}));
+// These remain mandatory security gates, expected to expose unresolved architecture gaps.
+// Do not skip or invert expectations to obtain a passing CI.
+denied('closed month ledger tampering',()=>updateDoc(doc(own,b),{'partialPayments.2026-01':999}));
+denied('duplicate payment IDs',()=>updateDoc(doc(own,b),{paymentHistory:[{id:'dup',amount:100,ym:'2026-02'},{id:'dup',amount:100,ym:'2026-02'}]}));
+
+// Extended regression & adversarial security checks (preserving all 31 original tests above)
+denied('closed month paidMonths tampering even with touchedYms',()=>updateDoc(doc(own,b),{'paidMonths.2026-01':{amount:100},touchedYms:['2026-01']}));
+denied('closed month ledger tampering with spoofed touchedYms',()=>updateDoc(doc(own,b),{'partialPayments.2026-01':999,touchedYms:['2026-02']}));
+denied('closed month v16InterestLocks tampering',()=>updateDoc(doc(own,b),{'v16InterestLocks.2026-01':{interest:50},touchedYms:['2026-01']}));
+denied('invalid calendar audit timestamp (Feb 30)',()=>setDoc(doc(own,root+'auditLogs/badcal1'),{action:'TEST',ts:'2026-02-30'}));
+denied('invalid non-leap audit timestamp (2025-02-29)',()=>setDoc(doc(own,root+'auditLogs/badcal2'),{action:'TEST',ts:'2025-02-29'}));
+allowed('valid leap audit timestamp (2024-02-29)',()=>setDoc(doc(own,root+'auditLogs/goodcal'),{action:'TEST',ts:'2024-02-29'}));
+denied('spoofed server audit timestamp',()=>setDoc(doc(own,root+'auditLogs/spoof'),{action:'TEST',ts:'2026-12-02',recordedAt:new Date('2020-01-01T00:00:00.000Z')}));
+denied('backup manifest pointing to missing multi-chunk',()=>setDoc(doc(own,latest),{...manifest,chunkCount:2}));
+denied('backup manifest invalid sha256 digest format',()=>setDoc(doc(own,latest),{...manifest,sha256:'not-hex'}));
+
+test('valid 2-chunk manifest succeeds when all chunks match',async()=>{
+  const p2='copy_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa_';
+  await setDoc(doc(own,root+'cloudBackups/'+p2+'0'),{index:0,total:2,data:'part0'});
+  await setDoc(doc(own,root+'cloudBackups/'+p2+'1'),{index:1,total:2,data:'part1'});
+  await assertSucceeds(setDoc(doc(own,latest),{isChunked:true,chunkPrefix:p2,chunkCount:2,sha256:'b'.repeat(64)}));
+});
+
+test('atomic borrower payment batch succeeds once and blocks sequential replay',async()=>{
+  const batch1=writeBatch(own);
+  batch1.update(doc(own,b),{
+    'partialPayments.2026-02':100,
+    paymentHistory:arrayUnion({id:'tx_1',txId:'tx_1',ym:'2026-02',amount:100}),
+    'paymentIds.tx_1':true,
+    touchedYms:['2026-02']
+  });
+  batch1.set(doc(own,b+'/payments/tx_1'),{id:'tx_1',ym:'2026-02',amount:100});
+  await assertSucceeds(batch1.commit());
+
+  const batchReplay=writeBatch(own);
+  batchReplay.update(doc(own,b),{
+    'partialPayments.2026-02':200,
+    paymentHistory:arrayUnion({id:'tx_1',txId:'tx_1',ym:'2026-02',amount:100}),
+    'paymentIds.tx_1':true,
+    touchedYms:['2026-02']
+  });
+  await assertFails(batchReplay.commit());
+});
+
+test('multi-month extra-payment allocation across 4 open months stays under Rules limits and allows legacy paymentHistory backfill',async()=>{
+  await env.withSecurityRulesDisabled(async ctx=>{
+    await setDoc(doc(ctx.firestore(),root+'borrowers/b_legacy'),{
+      name:'legacy',principal:5000,rate:2,paymentHistory:[{id:'old_1',amount:100,ym:'2026-02'}]
+    });
+  });
+  const batch4=writeBatch(own);
+  batch4.update(doc(own,b),{
+    'paidMonths.2026-02':{amount:200},
+    'paidMonths.2026-03':{amount:200},
+    'paidMonths.2026-04':{amount:200},
+    'partialPayments.2026-05':100,
+    'extraOut.2026-05':[{toYm:'2026-02',amount:200}],
+    'extraIn.2026-02':[{fromYm:'2026-05',amount:200}],
+    'customCashPaid.2026-06':50,
+    paymentHistory:arrayUnion({id:'tx_multi',txId:'tx_multi',ym:'2026-06',amount:750}),
+    'paymentIds.tx_multi':true,
+    touchedYms:['2026-02','2026-03','2026-04','2026-05','2026-06']
+  });
+  batch4.set(doc(own,b+'/payments/tx_multi'),{id:'tx_multi',ym:'2026-06',amount:750});
+  await assertSucceeds(batch4.commit());
+
+  const batchLeg=writeBatch(own);
+  batchLeg.update(doc(own,root+'borrowers/b_legacy'),{
+    'paidMonths.2026-03':{amount:100},
+    paymentHistory:arrayUnion({id:'leg_new',txId:'leg_new',ym:'2026-03',amount:100}),
+    'paymentIds.leg_new':true,
+    touchedYms:['2026-03']
+  });
+  batchLeg.set(doc(own,root+'borrowers/b_legacy/payments/leg_new'),{id:'leg_new',ym:'2026-03',amount:100});
+  await assertSucceeds(batchLeg.commit());
+});
+
+test('udhaari atomic repayment allows unique ID and denies duplicate ID or closed-month soft-delete',async()=>{
+  await setDoc(doc(own,root+'udhaari/u_open'),{amount:500,paidAmount:0,givenYm:'2026-02',payments:[]});
+  await assertSucceeds(updateDoc(doc(own,root+'udhaari/u_open'),{
+    paidAmount:100,
+    'paymentIds.u_p1':true,
+    payments:[{id:'u_p1',amount:100,ym:'2026-02'}]
+  }));
+  await assertFails(updateDoc(doc(own,root+'udhaari/u_open'),{
+    paidAmount:200,
+    'paymentIds.u_p1':true,
+    payments:[{id:'u_p1',amount:100,ym:'2026-02'},{id:'u_p1',amount:100,ym:'2026-02'}]
+  }));
+  await setDoc(doc(own,root+'udhaari/u_closed_seed'),{amount:500,paidAmount:0,payments:[]});
+  await env.withSecurityRulesDisabled(async ctx=>{
+    await setDoc(doc(ctx.firestore(),root+'udhaari/u_closed'),{amount:500,paidAmount:0,givenYm:'2026-01',payments:[]});
+  });
+  await assertFails(updateDoc(doc(own,root+'udhaari/u_closed'),{isDeleted:true}));
+});

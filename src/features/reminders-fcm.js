@@ -80,7 +80,7 @@ export async function enableFcmAndAutoPush(uid) {
     return false;
   }
   if (Notification.permission === "denied") {
-    alert("⚠️ Notification ब्लॉक आहे. कृपया Chrome Settings → Site Settings → Notifications → Allow करा.");
+    showToast("⚠️ Notification ब्लॉक आहे. कृपया Chrome Settings → Site Settings → Notifications → Allow करा.", "err", 4200);
     return false;
   }
 

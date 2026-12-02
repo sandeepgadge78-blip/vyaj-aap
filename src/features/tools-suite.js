@@ -19,7 +19,7 @@ import { runAllFinancialSelfTests } from "../guardian/self-tests.js";
 import {
   getErrorLogs, clearErrorLogs, buildErrorReportText, triggerSafeRecovery
 } from "../guardian/error-monitor.js";
-import { esc, fmtDateShort, openModal, closeModal, openWhatsApp, showToast } from "../ui/dom-utils.js";
+import { esc, fmtDateShort, openModal, closeModal, openConfirmDialog, openWhatsApp, showToast } from "../ui/dom-utils.js";
 import { svgIcon } from "../ui/icons.js";
 
 // =========================================================================
@@ -334,7 +334,7 @@ export function openCashbookModal() {
         });
         card.querySelectorAll("[data-cb-del]").forEach((btn) => {
           btn.addEventListener("click", async () => {
-            if (!confirm("ही नोंद डिलीट करायची का?")) return;
+            if (!await openConfirmDialog({ title: "कॅशबुक नोंद डिलीट करा", message: "ही नोंद डिलीट करायची का?", confirmText: "हो, डिलीट करा", danger: true })) return;
             try {
               const r = await deleteCashbookEntry(getState().user?.uid, btn.getAttribute("data-cb-del"));
               if (r.status === "queued_offline") showToast("बदल ऑफलाइन रांगेत सेव्ह झाला.", "ok");
@@ -659,14 +659,14 @@ export function openSystemGuardianModal(onJumpBorrower, initialTab = null) {
           const ok = await copyTextSafe(buildErrorReportText());
           showToast(ok ? "Error Report कॉपी झाला!" : "कॉपी करता आले नाही.", ok ? "ok" : "err");
         });
-        card.querySelector("#gdClearErrBtn")?.addEventListener("click", () => {
-          if (!confirm("सर्व नोंदवलेले Error Logs साफ करायचे का?")) return;
+        card.querySelector("#gdClearErrBtn")?.addEventListener("click", async () => {
+          if (!await openConfirmDialog({ title: "Error Logs साफ करा", message: "सर्व नोंदवलेले Error Logs साफ करायचे का?", confirmText: "हो, साफ करा", danger: true })) return;
           clearErrorLogs();
           showToast("Error Logs साफ झाले.", "ok");
           renderInner();
         });
         card.querySelector("#gdSafeRecBtn")?.addEventListener("click", async () => {
-          if (!confirm("Safe Recovery (तात्पुरता Cache Clean + Reload) चालवायचे का? तुमचा सर्व Firebase डेटा सुरक्षित राहील.")) return;
+          if (!await openConfirmDialog({ title: "Safe Recovery", message: "Safe Recovery (तात्पुरता Cache Clean + Reload) चालवायचे का? तुमचा सर्व Firebase डेटा सुरक्षित राहील.", confirmText: "हो, चालवा" })) return;
           await triggerSafeRecovery({ clearCache: true });
         });
       }

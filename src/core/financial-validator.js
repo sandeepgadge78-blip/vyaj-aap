@@ -54,6 +54,10 @@ export function assertNoVersionConflict(clientDoc, serverDoc) {
 export function hasServerDuplicateTx(serverDoc, txId) {
   if (!serverDoc || !txId) return false;
 
+  if (serverDoc.paymentIds && typeof serverDoc.paymentIds === "object" && Object.hasOwn(serverDoc.paymentIds, txId)) {
+    return true;
+  }
+
   const processed = Array.isArray(serverDoc.processedTxIds) ? serverDoc.processedTxIds : [];
   if (processed.includes(txId)) return true;
 

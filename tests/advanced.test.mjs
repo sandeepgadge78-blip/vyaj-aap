@@ -130,12 +130,16 @@ globalThis.window = {
 Object.defineProperty(globalThis, "navigator", { value: { onLine: true }, configurable: true });
 
 const ledgerMod = await import("../src/core/ledger-v16.js");
+const fvMod = await import("../src/core/financial-validator.js");
 const domMod = await import("../src/ui/dom-utils.js");
 const parserMod = await import("../src/features/statement-parser.js");
 const tmMod = await import("../src/guardian/time-machine.js");
 const bRepo = await import("../src/data/borrowers-repo.js");
 const uRepo = await import("../src/data/udhaari-repo.js");
 const oqMod = await import("../src/data/offline-queue.js");
+const vaultMod = await import("../src/data/backup-vault.js");
+const migMod = await import("../src/data/migration-engine.js");
+const receiptMod = await import("../src/data/receipt-book.js");
 
 test("computeProRataForeclosurePaise computes mid-month settlement accurately", () => {
   const b = {
@@ -318,4 +322,141 @@ test("resetMonthPayment preserves extraIn[targetYm] and ADD_BORROWER / ADD_UDHAA
   // Also test registered offline queue replay handlers for ADD_BORROWER and ADD_UDHAARI
   assert.equal(typeof oqMod.enqueueOfflineTx, "function");
   assert.ok(docs.has(borrowerPath));
+});
+
+test("security invariants: paymentIds + /payments subdoc + touchedYms + server audit recordedAt + multi-payment backup restore", async () => {
+  docs.clear();
+  const uid = "U1";
+  await db.collection("users").doc(uid).collection("borrowers").doc("b_sec_1").set({
+    id: "b_sec_1",
+    name: "सिक्युरिटी ग्राहक",
+    principal: 10000,
+    rate: 2,
+    startYm: "2026-04",
+    docVersion: 1,
+    paidMonths: {},
+    partialPayments: {},
+    paymentHistory: [],
+    paymentIds: {}
+  });
+
+  const payRes = await bRepo.collectMonthlyPayment(uid, { id: "b_sec_1", name: "सिक्युरिटी ग्राहक", docVersion: 1 }, {
+    ym: "2026-04",
+    amount: 200,
+    mode: "UPI",
+    txId: "tx_unique_1",
+    userEmail: "u1@example.com"
+  });
+  assert.equal(payRes.status, "committed");
+
+  const bSnap = await db.collection("users").doc(uid).collection("borrowers").doc("b_sec_1").get();
+  const bData = bSnap.data();
+  assert.equal(bData.paymentIds.tx_unique_1, true);
+  assert.deepEqual(bData.touchedYms, ["2026-04"]);
+  assert.equal(fvMod.hasServerDuplicateTx(bData, "tx_unique_1"), true);
+
+  const subPaySnap = await db.collection("users").doc(uid).collection("borrowers").doc("b_sec_1").collection("payments").doc("tx_unique_1").get();
+  assert.equal(subPaySnap.exists, true);
+  assert.equal(subPaySnap.data().ym, "2026-04");
+
+  // Duplicate txId is rejected
+  const dupRes = await bRepo.collectMonthlyPayment(uid, { id: "b_sec_1", name: "सिक्युरिटी ग्राहक", docVersion: bData.docVersion }, {
+    ym: "2026-04",
+    amount: 200,
+    mode: "UPI",
+    txId: "tx_unique_1"
+  });
+  assert.equal(dupRes.status, "duplicate");
+
+  // computeTouchedMonths detects whole-map edits like v16InterestLocks
+  const touched = bRepo.computeTouchedMonths(
+    { v16InterestLocks: { "2026-01": { interest: 200 }, "2026-04": { interest: 200 } } },
+    { v16InterestLocks: { "2026-01": { interest: 200 }, "2026-04": { interest: 300 }, "2026-05": { interest: 300 } } }
+  );
+  assert.deepEqual(touched, ["2026-04", "2026-05"]);
+
+  // appendAuditLog attaches server timestamp token
+  await bRepo.appendAuditLog(uid, "TEST_SEC_AUDIT", "details", "u1@example.com");
+  const audits = [...docs.entries()].filter(([k]) => k.startsWith(`users/${uid}/auditLogs/`));
+  assert.equal(audits.length >= 1, true);
+  assert.equal(audits.at(-1)[1].recordedAt, "TS");
+
+  // verifyBackupPayload rejects duplicate paymentHistory IDs
+  const badBackup = vaultMod.verifyBackupPayload({
+    borrowers: [{
+      id: "b_bad",
+      name: "बॅड",
+      principal: 1000,
+      rate: 2,
+      paymentHistory: [
+        { id: "dup_p", ym: "2026-04", amount: 50 },
+        { id: "dup_p", ym: "2026-04", amount: 50 }
+      ]
+    }],
+    udhaari: []
+  });
+  assert.equal(badBackup.valid, false);
+
+  // migration-engine backfills paymentIds for legacy docs cleanly
+  const migPatch = migMod.buildBorrowerMigrationPatch({
+    id: "legacy_b",
+    principal: 5000,
+    paymentHistory: [{ id: "old_1", ym: "2026-01", amount: 100 }, { txId: "old_2", ym: "2026-02", amount: 100 }]
+  });
+  assert.deepEqual(migPatch.paymentIds, { old_1: true, old_2: true });
+
+  // restoreFromPayload restores a multi-payment borrower step-by-step preserving all payments
+  const restoreOk = await vaultMod.restoreFromPayload(uid, {
+    borrowers: [{
+      id: "b_restored_multi",
+      name: "मल्टी पेमेंट ग्राहक",
+      principal: 5000,
+      rate: 2,
+      startYm: "2026-04",
+      paymentHistory: [
+        { id: "mp_1", ym: "2026-04", amount: 100, date: "2026-04-05" },
+        { id: "mp_2", ym: "2026-05", amount: 100, date: "2026-05-05" }
+      ]
+    }],
+    udhaari: []
+  }, "u1@example.com", async () => true);
+  assert.equal(restoreOk.restoredBorrowers, 1);
+  const restoredDoc = (await db.collection("users").doc(uid).collection("borrowers").doc("b_restored_multi").get()).data();
+  assert.equal(restoredDoc.paymentHistory.length, 2);
+  assert.equal(restoredDoc.paymentIds.mp_1, true);
+  assert.equal(restoredDoc.paymentIds.mp_2, true);
+  assert.equal((await db.collection("users").doc(uid).collection("borrowers").doc("b_restored_multi").collection("payments").doc("mp_2").get()).exists, true);
+
+  // resetMonthPayment sets reversal paymentIds + /payments subdoc + touchedYms
+  await bRepo.resetMonthPayment(uid, { id: "b_sec_1", name: "सिक्युरिटी ग्राहक", docVersion: bData.docVersion }, "2026-04", "u1@example.com", "टेस्ट रीसेट");
+  const afterReset = (await db.collection("users").doc(uid).collection("borrowers").doc("b_sec_1").get()).data();
+  const revEntry = afterReset.paymentHistory.find((p) => p.type === "PAYMENT_REVERSAL");
+  assert.ok(revEntry?.id);
+  assert.equal(afterReset.paymentIds[revEntry.id], true);
+  assert.deepEqual(afterReset.touchedYms, ["2026-04"]);
+  assert.equal((await db.collection("users").doc(uid).collection("borrowers").doc("b_sec_1").collection("payments").doc(revEntry.id).get()).exists, true);
+
+  // collectUdhaariReturn + deleteUdhaari + correctReceipt set paymentIds and touchedYms
+  await db.collection("users").doc(uid).collection("udhaari").doc("u_sec_1").set({
+    id: "u_sec_1",
+    name: "उधारी सिक्युरिटी",
+    amount: 500,
+    paidAmount: 0,
+    givenYm: "2026-04",
+    payments: []
+  });
+  await uRepo.collectUdhaariReturn(uid, { id: "u_sec_1", name: "उधारी सिक्युरिटी" }, 100, "2026-04", { txId: "upay_1" });
+  let uDoc = (await db.collection("users").doc(uid).collection("udhaari").doc("u_sec_1").get()).data();
+  assert.equal(uDoc.paymentIds.upay_1, true);
+  assert.deepEqual(uDoc.touchedYms, ["2026-04"]);
+
+  const [rc] = receiptMod.listReceipts({ borrowers: [], udhaari: [{ ...uDoc, id: "u_sec_1" }] });
+  const corr = await receiptMod.correctReceipt(uid, rc, 150, "दुरुस्ती तपासणी");
+  uDoc = (await db.collection("users").doc(uid).collection("udhaari").doc("u_sec_1").get()).data();
+  assert.equal(uDoc.paymentIds[corr.id], true);
+
+  await uRepo.deleteUdhaari(uid, { id: "u_sec_1", name: "उधारी सिक्युरिटी", amount: 500 }, "u1@example.com");
+  uDoc = (await db.collection("users").doc(uid).collection("udhaari").doc("u_sec_1").get()).data();
+  assert.equal(uDoc.isDeleted, true);
+  assert.equal(Array.isArray(uDoc.touchedYms), true);
 });

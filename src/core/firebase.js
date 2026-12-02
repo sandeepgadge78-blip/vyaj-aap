@@ -56,6 +56,8 @@ export function getUserPaths(uid) {
     borrowers: root.collection("borrowers"),
     borrowerDoc: (id) => root.collection("borrowers").doc(id),
     borrowerDocs: (id) => root.collection("borrowers").doc(id).collection("documents"),
+    borrowerPayments: (id) => root.collection("borrowers").doc(id).collection("payments"),
+    borrowerPaymentDoc: (id, txId) => root.collection("borrowers").doc(id).collection("payments").doc(txId),
     udhaari: root.collection("udhaari"),
     udhaariDoc: (id) => root.collection("udhaari").doc(id),
     auditLogs: root.collection("auditLogs"),

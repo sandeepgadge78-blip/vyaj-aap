@@ -109,7 +109,7 @@ export async function collectUdhaariReturn(uid, u, payAmount, activeYm, { txId, 
     if (!snap.exists || snap.data().isDeleted) throw new Error("उधारी सापडली नाही. नोंद तपासा.");
     const live = snap.data();
     const payments = live.payments || [];
-    if (payments.some(p => p.id === safeTxId)) return "duplicate";
+    if (Object.hasOwn(live.paymentIds || {}, safeTxId) || payments.some(p => p.id === safeTxId)) return "duplicate";
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(ym) || ym < (live.givenYm || "")) throw new Error("परतफेडीचा महिना तपासा.");
     const total = toPaise(live.amount);
     const next = toPaise(live.paidAmount || 0) + payP;
@@ -121,6 +121,8 @@ export async function collectUdhaariReturn(uid, u, payAmount, activeYm, { txId, 
     tx.update(ref, {
       paidAmount: paiseToRupees(next), status: full ? "paid" : "partial",
       returnedDate: full ? date : "", returnedYm: full ? ym : "",
+      [`paymentIds.${safeTxId}`]: true,
+      touchedYms: [ym],
       payments: [...payments, { id: safeTxId, amount: paiseToRupees(payP), date, ym, ts, mode, balanceAfter: paiseToRupees(total - next) }],
       updatedAt: ts
     });
@@ -138,8 +140,9 @@ export async function deleteUdhaari(uid, u, userEmail = "") {
   await db.runTransaction(async tx => {
     const row = (await tx.get(ref)).data();
     if (!row) return;
-    await guardMonths(tx, uid, [row.givenYm, ...(row.payments || []).map(p => p.ym)]);
-    tx.update(ref, { isDeleted: true, deletedAt: new Date().toISOString() });
+    const touched = Array.from(new Set([row.givenYm, row.returnedYm, ...(row.payments || []).map(p => p.ym)].filter((m) => /^\d{4}-(0[1-9]|1[0-2])$/.test(String(m || "")))));
+    await guardMonths(tx, uid, touched);
+    tx.update(ref, { isDeleted: true, ...(touched.length ? { touchedYms: touched } : {}), deletedAt: new Date().toISOString() });
   });
   await appendAuditLog(uid, "UDHAARI_DELETED", `${u.name} (₹${u.amount}) डिलीट`, userEmail);
 }

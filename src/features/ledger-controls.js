@@ -6,7 +6,7 @@ import { correctReceipt, reconcileDay } from "../data/receipt-book.js";
 import { addCashbookEntry } from "../data/cashbook-repo.js";
 import { checkImageDigest, getLocalSnapshots, loadLatestCloudBackup, decryptBackupPayload, verifyBackupPayload } from "../data/backup-vault.js";
 import { readAccountImage, localAccountImage, unpack } from "../data/account-image.js";
-import { esc, openModal, closeModal, showToast, printPureWhiteA4 } from "../ui/dom-utils.js";
+import { esc, openModal, closeModal, openConfirmDialog, openPromptDialog, showToast, printPureWhiteA4 } from "../ui/dom-utils.js";
 
 const money = n => formatRupeesInr(n);
 const button = (id, text) => `<button type="button" class="sm" id="${id}">${text}</button>`;
@@ -58,7 +58,7 @@ export function openDailyLedger(date = getIstTodayIso()) {
       });
       card.querySelectorAll("[data-book]").forEach(b=>b.onclick=async()=>{
         const r=day.receipts[Number(b.dataset.book)];
-        if (!confirm("या पावतीसाठी कॅशबुकमध्ये नवीन नोंद करायची?")) return;
+        if (!await openConfirmDialog({ title: "कॅशबुक नोंद", message: "या पावतीसाठी कॅशबुकमध्ये नवीन नोंद करायची?", confirmText: "हो, नोंद करा" })) return;
         b.disabled=true;
         try {
           const result=await addCashbookEntry(uid,{date,mode:r.mode,note:r.name+" • "+(r.id || r.key),
@@ -69,13 +69,13 @@ export function openDailyLedger(date = getIstTodayIso()) {
       });
       card.querySelectorAll("[data-correct]").forEach(b=>b.onclick=async()=>{
         const r=day.receipts[Number(b.dataset.correct)];
-        const revised=prompt("योग्य एकूण जमा रक्कम (₹)",String(r.currentAmount));
-        if(revised===null) return;
-        const reason=prompt("दुरुस्तीचे कारण (फरक चालू महिन्यात नोंदवला जाईल)");
-        if(!reason) return;
+        const revPr=await openPromptDialog({ title: "रक्कम दुरुस्ती", label: "योग्य एकूण जमा रक्कम (₹)", defaultValue: String(r.currentAmount), inputType: "number", min: "0", step: "0.01", confirmText: "पुढे चला" });
+        if(!revPr) return;
+        const reasonPr=await openPromptDialog({ title: "दुरुस्तीचे कारण", label: "दुरुस्तीचे कारण (फरक चालू महिन्यात नोंदवला जाईल)", placeholder: "उदा. टायपिंग चूक दुरुस्ती", confirmText: "दुरुस्त करा" });
+        if(!reasonPr?.value?.trim()) return;
         b.disabled=true;
         try {
-          const c=await correctReceipt(uid,r,revised,reason);
+          const c=await correctReceipt(uid,r,revPr.value,reasonPr.value);
           showToast("दुरुस्ती "+c.id+" · नवीन बाकी "+money(c.balanceAfter),"ok");
           openDailyLedger(date);
         } catch(e){b.disabled=false;showToast(e.message,"err");}
@@ -105,7 +105,7 @@ export function openMonthStatement(ym = getState().activeYm) {
         } else {
           out.innerHTML="<p>या महिन्याचे स्टेटमेंट जतन होईल. पुढील दुरुस्ती खुल्या महिन्यात स्वतंत्र नोंद म्हणून करा.</p>"+button("msLock","महिना बंद करा");
           out.querySelector("#msLock").onclick=async e=>{
-            if(!confirm(ym+" चे स्टेटमेंट तपासून महिना कायमचा बंद करायचा?"))return;
+            if(!await openConfirmDialog({ title: "महिना कायमचा बंद करा", message: ym+" चे स्टेटमेंट तपासून महिना कायमचा बंद करायचा? (बंद केल्यानंतर बदल करता येणार नाही.)", confirmText: "हो, बंद करा", danger: true }))return;
             e.target.disabled=true;
             try{await closeMonth(uid,ym);openMonthStatement(ym);}catch(err){e.target.disabled=false;showToast(err.message,"err");}
           };
