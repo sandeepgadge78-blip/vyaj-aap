@@ -182,11 +182,36 @@ export async function addBorrower(uid, input, userEmail = "") {
 
   assertSafeFirestorePayload(docData);
   const paths = getUserPaths(uid);
-  const docRef = paths.borrowers.doc();
-  await db.runTransaction(async tx => {
-    await guardMonths(tx, uid, [startYm]);
-    tx.set(docRef, docData);
-  });
+  const safeTxId = input?._txId || createTxId("addb");
+
+  const enqueueAdd = async () => {
+    const res = await enqueueOfflineTx({
+      uid,
+      action: "ADD_BORROWER",
+      txId: safeTxId,
+      payload: { input: { ...input, _txId: safeTxId }, userEmail }
+    });
+    return { status: "queued_offline", txId: res.txId };
+  };
+
+  if (!navigator.onLine && !input?._fromOfflineQueue) {
+    return enqueueAdd();
+  }
+
+  const docRef = input?._offlineDocId ? paths.borrowers.doc(input._offlineDocId) : paths.borrowers.doc();
+  try {
+    await db.runTransaction(async tx => {
+      const existing = await tx.get(docRef);
+      if (existing.exists) return;
+      await guardMonths(tx, uid, [startYm]);
+      tx.set(docRef, docData);
+    });
+  } catch (err) {
+    if (!input?._fromOfflineQueue && !isConflictError(err) && (err?.code === "unavailable" || err?.code === "failed-precondition")) {
+      return enqueueAdd();
+    }
+    throw err;
+  }
   await appendAuditLog(uid, "BORROWER_ADDED", `${name} (₹${principal})`, userEmail);
   return docRef.id;
 }
@@ -629,9 +654,7 @@ export async function resetMonthPayment(uid, borrower, ym, userEmail = "", reaso
       updatePayload[`extraOut.${targetYm}`] = FieldValue.delete();
     }
 
-    if (liveDoc.extraIn && liveDoc.extraIn[targetYm]) {
-      updatePayload[`extraIn.${targetYm}`] = FieldValue.delete();
-    }
+    // टीप: extraIn[targetYm] मध्ये इतर महिन्यांतून आलेले एक्स्ट्रा हस्तांतरण असते, ते येथे पुसू नका.
 
     const rawHistory = Array.isArray(liveDoc.paymentHistory) ? liveDoc.paymentHistory : [];
     let reversedTotalP = 0n;
@@ -1163,4 +1186,10 @@ registerOfflineHandler("COLLECT_PAYMENT", async (payload) => {
   return collectMonthlyPayment(uid, { id: borrowerId }, {
     ym, amount, mode, sendExtraToWallet, txId, userEmail, recordedAt: payload.recordedAt, _fromOfflineQueue: true
   });
+});
+
+registerOfflineHandler("ADD_BORROWER", async (payload) => {
+  const { uid, input, userEmail, txId } = payload;
+  const id = await addBorrower(uid, { ...(input || {}), _txId: txId, _offlineDocId: txId, _fromOfflineQueue: true }, userEmail);
+  return { status: "committed", id };
 });

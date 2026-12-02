@@ -7,7 +7,7 @@ import { subscribeFeatureFlags, isFeatureEnabled } from "./core/feature-flags.js
 import { fmtYmMr, formatRupeesInr, prevYm, getIstCurrentYm } from "./core/ledger-v16.js";
 import { startBorrowersSync, stopBorrowersSync, collectMonthlyPayment } from "./data/borrowers-repo.js";
 import { startUdhaariSync, stopUdhaariSync } from "./data/udhaari-repo.js";
-import { stopCashbookSync, accountDefaults, pullUserMetaAndCashbook } from "./data/cashbook-repo.js";
+import { stopCashbookSync, accountDefaults, pullUserMetaAndCashbook, maybeAutoPostCashbook } from "./data/cashbook-repo.js";
 import { initOfflineQueueWatcher, refreshPendingCount, syncPendingQueue } from "./data/offline-queue.js";
 import { performLiveBackup, maybeRunDailyAutoBackup } from "./data/backup-vault.js";
 import { runAutoMigrationIfNeeded, resetMigrationSession } from "./data/migration-engine.js";
@@ -33,6 +33,8 @@ import {
   openProfileModal, openSettingsModal, openBackupVaultModal, openRecycleAndAuditModal
 } from "./features/security-pin.js";
 import { initAutoPushScheduler, openRemindersModal } from "./features/reminders-fcm.js";
+import { openRecoveryQueueModal } from "./features/recovery-queue.js";
+import { openStatementParserModal } from "./features/statement-parser.js";
 
 let wasLoggedOut = false;
 let quickCollectMode = "Cash";
@@ -112,6 +114,8 @@ const appActions = {
   onOpenAudit: () => openFinancialAuditModal(analyticsCallbacks),
   onOpenSystemInfo: () => openSystemGuardianModal((bId) => jumpToBorrowerCard(document.getElementById("borrowersRoot"), bId), "sysinfo"),
   onOpenPushReminders: () => openRemindersModal(),
+  onOpenRecoveryQueue: () => openRecoveryQueueModal(appActions),
+  onOpenStatementParser: () => openStatementParserModal(appActions),
   onOpenRecycle: () => openRecycleAndAuditModal("recycle"),
   onOpenPdf: () => generateMasterMonthlyPdf(),
   onExportExcel: () => exportMonthlyExcelCsv(),
@@ -225,6 +229,8 @@ function openSideDrawer() {
       <button type="button" class="sm btn-ic-left" data-dr="cashbook">${svgIcon("book", 14)} रोजचा कॅशबुक</button>
       <button type="button" class="sm btn-ic-left" data-dr="emi">${svgIcon("calculator", 14)} EMI कॅल्क्युलेटर</button>
       <button type="button" class="sm btn-ic-left" data-dr="reminders">${svgIcon("bell", 14)} 10/4/6 Push व WhatsApp रिमाइंडर</button>
+      <button type="button" class="sm btn-ic-left" data-dr="recovery">${svgIcon("whatsapp", 14)} आजची WhatsApp वसुली रांग</button>
+      <button type="button" class="sm btn-ic-left" data-dr="smsparse">${svgIcon("scan", 14)} बँक SMS / UPI ऑटो-पार्सर</button>
     </div>
 
     <div class="muted" style="font-size:0.68rem; font-weight:800; margin:8px 2px 5px;">सुरक्षा, बॅकअप व सिस्टम</div>
@@ -265,6 +271,8 @@ function openSideDrawer() {
       else if (k === "cashbook") openCashbookModal();
       else if (k === "emi") openEmiModal();
       else if (k === "reminders") openRemindersModal();
+      else if (k === "recovery") openRecoveryQueueModal(appActions);
+      else if (k === "smsparse") openStatementParserModal(appActions);
       else if (k === "guardian") appActions.onOpenGuardian();
       else if (k === "sysinfo") appActions.onOpenSystemInfo();
       else if (k === "dailyLedger") openDailyLedger();
@@ -398,6 +406,17 @@ function openQuickCollectModal() {
               const res = await collectMonthlyPayment(curSt.user.uid, found.b, {
                 ym: report.ym, amount: amt, mode: quickCollectMode, userEmail: curSt.user.email
               });
+              if (res?.status === "committed") {
+                await maybeAutoPostCashbook({
+                  uid: curSt.user.uid,
+                  txId: res.txId,
+                  kind: "CREDIT",
+                  name: found.b.name,
+                  amount: amt,
+                  mode: quickCollectMode,
+                  label: "फास्ट वसुली"
+                }).catch(() => {});
+              }
               showToast(res.status === "queued_offline" ? "ऑफलाइन रांगेत सेव्ह!" : `${found.b.name}: ₹${amt} जमा!`, "ok");
               setTimeout(renderInner, 220);
             } catch (err) {

@@ -6,6 +6,7 @@ import { getIstParts, getIstTodayIso, fmtYmMr } from "../core/ledger-v16.js";
 import { openWhatsApp, openModal, closeModal, showToast, esc } from "../ui/dom-utils.js";
 
 const SENT_SLOTS_KEY = "vyaj_auto_push_sent_slots_v2";
+const DEVICE_FCM_TOKEN_KEY = "vyaj_device_fcm_token_v1";
 const SCHEDULE_HOURS = [10, 16, 18]; // सकाळी १०, दुपारी ४, संध्याकाळी ६ (IST)
 let intervalId = null;
 
@@ -50,6 +51,7 @@ export async function syncFcmTokenToFirestore(uid) {
     const messaging = window.firebase.messaging();
     const token = await messaging.getToken({ vapidKey: FIREBASE_VAPID_KEY, serviceWorkerRegistration: swReg });
     if (token) {
+      try { localStorage.setItem(`${DEVICE_FCM_TOKEN_KEY}:${uid}`, token); } catch (_) {}
       await getUserPaths(uid).root.set(
         { fcmTokens: FieldValue.arrayUnion(token), fcmUpdatedAt: new Date().toISOString() },
         { merge: true }
@@ -60,6 +62,16 @@ export async function syncFcmTokenToFirestore(uid) {
     console.warn("FCM Token Sync Warning:", err?.message);
   }
   return null;
+}
+
+export async function removeFcmTokenOnSignOut(uid) {
+  if (!uid || !navigator.onLine) return;
+  try {
+    const token = localStorage.getItem(`${DEVICE_FCM_TOKEN_KEY}:${uid}`);
+    if (!token) return;
+    await getUserPaths(uid).root.update({ fcmTokens: FieldValue.arrayRemove(token) });
+    localStorage.removeItem(`${DEVICE_FCM_TOKEN_KEY}:${uid}`);
+  } catch (_) {}
 }
 
 export async function enableFcmAndAutoPush(uid) {

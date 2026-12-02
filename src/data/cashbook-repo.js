@@ -27,7 +27,7 @@ export function accountDefaults(uid) {
     borrowers: [], udhaari: [], auditLogs: [],
     cashbook: readCache(uid, CASHBOOK_KEY, []),
     profile: readCache(uid, PROFILE_KEY, {}),
-    settings: readCache(uid, SETTINGS_KEY, { autoLockMs: 300000, defaultRate: 2 })
+    settings: readCache(uid, SETTINGS_KEY, { autoLockMs: 300000, defaultRate: 2, autoCashbookLink: false })
   };
 }
 
@@ -73,10 +73,13 @@ export async function pullUserMetaAndCashbook(uid) {
         const merged = {
           autoLockMs: Number(cloud.autoLockMs) || 300000,
           defaultRate: cloud.defaultRate !== undefined ? Number(cloud.defaultRate) : 2,
+          autoCashbookLink: Boolean(cloud.autoCashbookLink),
           updatedAt: Number(cloud.updatedAt) || Date.now()
         };
         localStorage.setItem(SETTINGS_KEY + ":" + uid, JSON.stringify(merged));
         setState({ settings: merged });
+      } else if (Number(local.updatedAt || 0) > Number(cloud.updatedAt || 0) && navigator.onLine) {
+        await paths.appSettings.set(local, { merge: true }).catch(() => {});
       }
     }
   } catch (err) {
@@ -134,6 +137,30 @@ export async function addCashbookEntry(uid, { date, type, amount, mode, note, re
   return { ...entry, ...await submitChange(uid, { entry }) };
 }
 
+// वसुली किंवा सेटलमेंट झाल्यावर सेटिंग चालू असल्यास कॅशबुकमध्ये आपोआप नोंदवा (Duplicate Safe)
+export async function maybeAutoPostCashbook({ uid, txId, kind = "borrower", accountId = "", name = "", amount = 0, mode = "Cash", date = getIstTodayIso(), force = false, label = "व्याज जमा" }) {
+  const st = getState();
+  if (!uid || (!force && !st.settings?.autoCashbookLink)) return null;
+  const m = String(mode || "Cash").trim();
+  if (m.toLowerCase() === "advance wallet" || m.toLowerCase() === "reversal") return null;
+  const amt = Number(amount || 0);
+  if (!Number.isFinite(amt) || amt <= 0) return null;
+  const receiptKey = txId && accountId ? `${kind}/${accountId}/${txId}` : "";
+  try {
+    return await addCashbookEntry(uid, {
+      date,
+      type: "in",
+      amount: amt,
+      mode: m,
+      note: `${name || "ग्राहक"} • ${label}`,
+      receiptKey
+    });
+  } catch (err) {
+    console.warn("Auto-Cashbook Sync Warning:", err?.message || err);
+    return null;
+  }
+}
+
 export async function deleteCashbookEntry(uid, entryId) {
   return submitChange(uid, { removeId: entryId });
 }
@@ -161,10 +188,12 @@ export async function saveBusinessProfile(uid, profilePatch) {
   }
 }
 
-export async function saveAppSettings(uid, { autoLockMs, defaultRate }) {
+export async function saveAppSettings(uid, { autoLockMs, defaultRate, autoCashbookLink }) {
+  const cur = getState().settings || {};
   const next = {
     autoLockMs: Number(autoLockMs) || 300000,
     defaultRate: Number.isFinite(Number(defaultRate)) ? Number(defaultRate) : 2,
+    autoCashbookLink: autoCashbookLink !== undefined ? Boolean(autoCashbookLink) : Boolean(cur.autoCashbookLink),
     updatedAt: Date.now()
   };
   localStorage.setItem(SETTINGS_KEY + ":" + uid, JSON.stringify(next));

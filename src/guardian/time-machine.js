@@ -3,17 +3,26 @@
 import { getState } from "../core/store.js";
 import {
   toPaise, paiseToRupees, parseStrictDate, getOpeningPrincipalPaise,
-  computeBorrowerLedger, extractYm
+  computeBorrowerLedger, extractYm, getIstParts, compareYm
 } from "../core/ledger-v16.js";
 
 function toIsoDateOnly(val) {
   if (!val) return "";
-  if (typeof val === "object" && typeof val.toDate === "function") {
-    return val.toDate().toISOString().slice(0, 10);
+  if (typeof val === "object") {
+    if (typeof val.toDate === "function") return getIstParts(val.toDate()).isoDate;
+    if (typeof val.seconds === "number") return getIstParts(new Date(val.seconds * 1000)).isoDate;
   }
+  if (typeof val === "number" && val > 100000000000) return getIstParts(new Date(val)).isoDate;
   const s = String(val).trim();
   const m = s.match(/^(\d{4}-\d{2}-\d{2})/);
-  return m ? m[1] : "";
+  if (m) {
+    if (s.includes("T") || s.endsWith("Z")) {
+      const d = new Date(s);
+      if (!Number.isNaN(d.getTime())) return getIstParts(d).isoDate;
+    }
+    return m[1];
+  }
+  return "";
 }
 
 // विशिष्ट ग्राहकाची दिलेल्या जुन्या तारखेची (targetIso) नेमकी आर्थिक स्थिती काढा
@@ -48,18 +57,27 @@ export function inspectBorrowerAtDate(b, targetIso) {
     }
   });
 
-  // त्या तारखेपर्यंत जमा झालेले एकूण व्याज (paymentHistory वरून)
+  // त्या तारखेपर्यंत जमा झालेले एकूण व्याज (paymentHistory वरून, रद्द नोंदी वगळून)
   let interestPaidTillDateP = 0n;
   (Array.isArray(b.paymentHistory) ? b.paymentHistory : []).forEach((ph) => {
+    if (!ph || ph.isReversed || ph.type === "PAYMENT_REVERSAL") return;
     const dt = toIsoDateOnly(ph?.date);
     if (dt && dt <= cutDate) interestPaidTillDateP += toPaise(ph?.amount || 0);
   });
 
-  // आभासी (Virtual) ग्राहक तयार करून त्या महिन्याचा हिशोब काढा (मूळ डेटा न बदलता)
+  // आभासी (Virtual) ग्राहक तयार करून त्या महिन्याचा हिशोब काढा (मूळ डेटा न बदलता व भविष्यातील नियम वगळून)
+  const pastTerms = Array.isArray(b.v16Terms)
+    ? b.v16Terms.filter((t) => t && t.effectiveYm && compareYm(t.effectiveYm, cutYm) <= 0)
+    : undefined;
+  const pastLocks = b.v16InterestLocks && typeof b.v16InterestLocks === "object"
+    ? Object.fromEntries(Object.entries(b.v16InterestLocks).filter(([k]) => compareYm(k, cutYm) <= 0))
+    : undefined;
   const virtualBorrower = {
     ...b,
     principal: paiseToRupees(prinP),
-    accountStatus: wasClosed ? "closed" : "active"
+    accountStatus: wasClosed ? "closed" : "active",
+    ...(pastTerms !== undefined ? { v16Terms: pastTerms } : {}),
+    ...(pastLocks !== undefined ? { v16InterestLocks: pastLocks } : {})
   };
   const ledger = computeBorrowerLedger(virtualBorrower, cutYm);
 

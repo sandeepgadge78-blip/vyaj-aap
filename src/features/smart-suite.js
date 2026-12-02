@@ -6,6 +6,7 @@ import {
 } from "../core/ledger-v16.js";
 import { getLastBackupMeta } from "../data/backup-vault.js";
 import { collectMonthlyPayment } from "../data/borrowers-repo.js";
+import { maybeAutoPostCashbook } from "../data/cashbook-repo.js";
 import { computeCustomerRisk } from "./analytics-pro.js";
 import {
   esc, cleanMobile, fmtDateShort, matchesSmartSearch, showToast,
@@ -14,6 +15,11 @@ import {
 import { svgIcon } from "../ui/icons.js";
 
 const CUSTOM_DASH_KEY = "vyaj_custom_dash_layout_v1";
+
+function getDashStorageKey() {
+  const uid = getState().user?.uid;
+  return uid ? `${CUSTOM_DASH_KEY}:${uid}` : CUSTOM_DASH_KEY;
+}
 
 // =========================================================================
 // १. Custom Dashboard Layout (आवडीनुसार कार्ड्स हलवणे व लपवणे)
@@ -32,7 +38,8 @@ export const DEFAULT_DASH_SECTIONS = [
 
 export function getDashboardLayout() {
   try {
-    const saved = JSON.parse(localStorage.getItem(CUSTOM_DASH_KEY) || "null");
+    const raw = localStorage.getItem(getDashStorageKey()) ?? localStorage.getItem(CUSTOM_DASH_KEY) ?? "null";
+    const saved = JSON.parse(raw);
     if (!Array.isArray(saved) || !saved.length) {
       return DEFAULT_DASH_SECTIONS.map((s) => ({ ...s }));
     }
@@ -65,7 +72,7 @@ export function saveDashboardLayout(layout) {
     visible: x.visible !== false
   }));
   try {
-    localStorage.setItem(CUSTOM_DASH_KEY, JSON.stringify(clean));
+    localStorage.setItem(getDashStorageKey(), JSON.stringify(clean));
   } catch (_) {}
 }
 
@@ -869,6 +876,18 @@ export function openMarathiVoiceModal(actions = {}) {
                 mode: selectedMode,
                 userEmail: curSt.user.email
               });
+              if (res?.status === "committed") {
+                await maybeAutoPostCashbook({
+                  uid,
+                  txId: res.txId,
+                  kind: "CREDIT",
+                  name: chosen.b.name,
+                  amount: amtNum,
+                  mode: selectedMode,
+                  date: getIstTodayIso(),
+                  label: "Voice वसुली"
+                }).catch(() => {});
+              }
               closeModal("marathiVoiceModal");
               if (res.status === "queued_offline") showToast("ऑफलाइन: Encrypted रांगेत सेव्ह झाले!", "ok");
               else if (res.status === "duplicate") showToast("दुहेरी पेमेंट रोखले गेले.", "err");

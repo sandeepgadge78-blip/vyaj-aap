@@ -606,9 +606,12 @@ export function buildHistoricalTermUpdate(b, newTerms, currentYm) {
     : [];
 
   if (!existingTerms.length) {
+    const hasPrincipalMoves =
+      (Array.isArray(b.extraPrincipals) && b.extraPrincipals.length > 0) ||
+      (Array.isArray(b.principalReductions) && b.principalReductions.length > 0);
     existingTerms.push({
       effectiveYm: String(b.startYm || curYm).trim().slice(0, 7),
-      principal: Number(b.principal || 0),
+      principal: hasPrincipalMoves ? paiseToRupees(openingPaise) : Number(b.principal || 0),
       rate: Number(b.rate || 0),
       ratePeriod: String(b.ratePeriod || "monthly").toLowerCase(),
       interestType: String(b.interestType || "reducing").toLowerCase(),
@@ -824,4 +827,74 @@ export function calculateEmiBigInt({ principal, monthlyRate, months, type = "red
     if (bal <= 0n) break;
   }
   return { valid: true, type: "reducing", principalPaise: P, months: schedule.length, emiPaise, lastEmiPaise, totalInterestPaise, totalPayablePaise, schedule };
+}
+
+// आजच्या तारखेनुसार अचूक खाते बंद (Pro-Rata Foreclosure) रक्कम गणना (BigInt पैसे)
+export function computeProRataForeclosurePaise(b, targetDateIso = getIstTodayIso()) {
+  const chk = parseStrictDate(targetDateIso);
+  const iso = chk.valid ? chk.iso : getIstTodayIso();
+  const ym = iso.slice(0, 7);
+  const ledger = computeBorrowerLedger(b, ym);
+  if (ledger.isClosed) {
+    return {
+      iso, ym, isClosed: true, daysElapsed: 0, totalDaysInMonth: 30,
+      principalPaise: 0n, proRataInterestPaise: 0n, currentMonthInterestPaise: 0n,
+      alreadyPaidThisMonthPaise: 0n, currentPendingProRataPaise: 0n,
+      pastDuePaise: 0n, lateFeePaise: 0n, walletPaise: ledger.walletBalancePaise,
+      netSettlementPaise: 0n, fullMonthSettlementPaise: 0n
+    };
+  }
+
+  const [yNum, mNum, dNum] = iso.split("-").map(Number);
+  const mDays = daysInMonth(yNum, mNum) || 30;
+  const elapsedDays = Math.max(1, Math.min(mDays, dNum));
+  const beforeStart = Boolean(b?.startYm && ym < b.startYm);
+
+  let proRataIntP = 0n;
+  if (!beforeStart && ledger.monthlyInterestPaise > 0n) {
+    if (ledger.ratePeriod === "daily") {
+      proRataIntP = calcInterestPaise({
+        principalPaise: ledger.effectivePrincipalPaise,
+        rate: ledger.effectiveRate,
+        ratePeriod: "daily",
+        days: elapsedDays
+      });
+    } else if (ledger.ratePeriod === "yearly") {
+      proRataIntP = calcInterestPaise({
+        principalPaise: ledger.effectivePrincipalPaise,
+        rate: ledger.effectiveRate,
+        ratePeriod: "yearly",
+        days: elapsedDays
+      });
+    } else {
+      proRataIntP = divRoundHalfUp(ledger.monthlyInterestPaise * BigInt(elapsedDays), BigInt(mDays));
+    }
+  }
+
+  const curPendingProRataP = proRataIntP > ledger.paidThisMonthPaise
+    ? proRataIntP - ledger.paidThisMonthPaise
+    : 0n;
+  const grossProRataP = ledger.principalPaise + ledger.pastDuePaise + ledger.lateFeePaise + curPendingProRataP;
+  const netProRataP = grossProRataP > ledger.walletBalancePaise ? grossProRataP - ledger.walletBalancePaise : 0n;
+
+  const grossFullP = ledger.principalPaise + ledger.totalPayablePaise;
+  const netFullP = grossFullP > ledger.walletBalancePaise ? grossFullP - ledger.walletBalancePaise : 0n;
+
+  return {
+    iso,
+    ym,
+    isClosed: false,
+    daysElapsed: elapsedDays,
+    totalDaysInMonth: mDays,
+    principalPaise: ledger.principalPaise,
+    currentMonthInterestPaise: ledger.monthlyInterestPaise,
+    proRataInterestPaise: proRataIntP,
+    alreadyPaidThisMonthPaise: ledger.paidThisMonthPaise,
+    currentPendingProRataPaise: curPendingProRataP,
+    pastDuePaise: ledger.pastDuePaise,
+    lateFeePaise: ledger.lateFeePaise,
+    walletPaise: ledger.walletBalancePaise,
+    netSettlementPaise: netProRataP,
+    fullMonthSettlementPaise: netFullP
+  };
 }

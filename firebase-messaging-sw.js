@@ -15,19 +15,18 @@ const messaging = firebase.messaging();
 
 // अ‍ॅप पूर्ण बंद असताना Push Notification आल्यास रिंग व व्हायब्रेशनसह दाखवा
 messaging.onBackgroundMessage((payload) => {
-  const title =
-    (payload.notification && payload.notification.title) ||
-    "🔔 व्याज हिशोब वायदा अलर्ट";
+  if (payload.notification) return;
+  const title = payload.data?.title || "🔔 व्याज हिशोब वायदा अलर्ट";
   const options = {
-    body:
-      (payload.notification && payload.notification.body) ||
-      "आजचा वायदा तपासा.",
+    body: payload.data?.body || "आजचा वायदा तपासा.",
     icon: "./icon.png",
     badge: "./icon.png",
+    tag: payload.data?.tag || "vyaj-promise-alert",
+    renotify: true,
     vibrate: [300, 150, 300, 150, 400],
     requireInteraction: true
   };
-  self.registration.showNotification(title, options);
+  return self.registration.showNotification(title, options);
 });
 
 // नोटिफिकेशनवर क्लिक करताच थेट अ‍ॅप उघडा
