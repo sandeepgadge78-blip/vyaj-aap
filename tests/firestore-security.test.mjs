@@ -4,7 +4,7 @@ import { initializeTestEnvironment, assertSucceeds, assertFails } from '@firebas
 import { doc, getDoc, setDoc, updateDoc, deleteDoc, serverTimestamp, writeBatch, arrayUnion } from 'firebase/firestore';
 
 const projectId = 'demo-vyaj-security';
-if (!['127.0.0.1:8080','localhost:8080'].includes(process.env.FIRESTORE_EMULATOR_HOST))
+if (!['127.0.0.1:8788','localhost:8788'].includes(process.env.FIRESTORE_EMULATOR_HOST))
   throw new Error('Refusing to run without local Firestore emulator');
 let env, own, other, guest;
 const root = 'users/owner/';
@@ -14,7 +14,7 @@ const latest = root+'proBackups/latest';
 const prefix = 'copy_12345678-1234-4234-8234-123456789abc_';
 const manifest = {isChunked:true,chunkPrefix:prefix,chunkCount:1,sha256:'a'.repeat(64)};
 before(async()=>{
-  env = await initializeTestEnvironment({projectId,firestore:{host:'127.0.0.1',port:8080,rules:readFileSync(new URL('../firestore.rules',import.meta.url),'utf8')}});
+  env = await initializeTestEnvironment({projectId,firestore:{host:'127.0.0.1',port:8788,rules:readFileSync(new URL('../firestore.rules',import.meta.url),'utf8')}});
   own=env.authenticatedContext('owner').firestore();
   other=env.authenticatedContext('other').firestore();
   guest=env.unauthenticatedContext().firestore();
@@ -236,4 +236,196 @@ test('udhaari repeat top-up, metadata edit and closed-month loan conversion work
     paymentHistory:[]
   });
   await assertFails(closedConv.commit());
+});
+
+// Phase 5 extended rule verification: multi-tx same month, migration backfill guard,
+// ledger/basic tampering, reversal protections, /payments cleanup, udhaari givenYm, archives & cashbook
+test('2nd legitimate payment in the same month succeeds atomically while raw ledger tampering without tx log fails',async()=>{
+  const batch1=writeBatch(own);
+  batch1.update(doc(own,b),{
+    'partialPayments.2026-02':100,
+    paymentHistory:arrayUnion({id:'tx_m1',txId:'tx_m1',ym:'2026-02',amount:100}),
+    'paymentIds.tx_m1':true,
+    touchedYms:['2026-02']
+  });
+  batch1.set(doc(own,b+'/payments/tx_m1'),{id:'tx_m1',ym:'2026-02',amount:100});
+  await assertSucceeds(batch1.commit());
+
+  const batch2=writeBatch(own);
+  batch2.update(doc(own,b),{
+    'partialPayments.2026-02':150,
+    paymentHistory:arrayUnion({id:'tx_m2',txId:'tx_m2',ym:'2026-02',amount:150}),
+    'paymentIds.tx_m2':true,
+    touchedYms:['2026-02']
+  });
+  batch2.set(doc(own,b+'/payments/tx_m2'),{id:'tx_m2',ym:'2026-02',amount:150});
+  await assertSucceeds(batch2.commit());
+
+  // Direct ledger map update without recording paymentHistory/receiptCorrections/v18Compound/processedTxIds must fail
+  await assertFails(updateDoc(doc(own,b),{
+    'partialPayments.2026-02':999,
+    touchedYms:['2026-02']
+  }));
+});
+
+test('borrowerMigrationUpdate allows missing backfill only and denies overwriting existing ledger maps',async()=>{
+  await assertSucceeds(updateDoc(doc(own,b),{
+    schemaVersion:2,
+    paidMonths:{},
+    customPastDues:{},
+    migratedAt:'2026-02-01T00:00:00.000Z'
+  }));
+  await assertFails(updateDoc(doc(own,b),{
+    schemaVersion:2,
+    partialPayments:{},
+    migratedAt:'2026-02-01T00:00:00.000Z'
+  }));
+});
+
+test('borrowerBasicUpdate denies invalid accountStatus, negative wallet, and closed startYm shifts',async()=>{
+  await assertFails(updateDoc(doc(own,b),{accountStatus:'hacked'}));
+  await assertFails(updateDoc(doc(own,b),{v16AdvanceWallet:{balance:-10,balancePaise:'-1000'}}));
+  await assertFails(updateDoc(doc(own,b),{startYm:'2026-01',touchedYms:['2026-01']}));
+});
+
+test('PAYMENT_REVERSAL allows valid open-month reversal but denies erasing history or mutating closed-month history',async()=>{
+  const bRev=root+'borrowers/b_rev';
+  await env.withSecurityRulesDisabled(async ctx=>{
+    await setDoc(doc(ctx.firestore(),bRev),{
+      name:'रिव्हर्सल टेस्ट',
+      principal:10000,
+      rate:2,
+      startYm:'2026-01',
+      paidMonths:{'2026-01':{amount:200},'2026-02':{amount:200}},
+      paymentHistory:[
+        {id:'p_jan',txId:'p_jan',ym:'2026-01',amount:200},
+        {id:'p_feb',txId:'p_feb',ym:'2026-02',amount:200}
+      ],
+      paymentIds:{p_jan:true,p_feb:true},
+      processedTxIds:['p_jan','p_feb']
+    });
+  });
+
+  // Erasing paymentHistory length must fail
+  await assertFails(updateDoc(doc(own,bRev),{
+    paymentHistory:[{id:'p_jan',txId:'p_jan',ym:'2026-01',amount:200}],
+    touchedYms:['2026-02']
+  }));
+
+  // Mutating closed month 2026-01 reversal must fail
+  await assertFails(updateDoc(doc(own,bRev),{
+    'paidMonths.2026-01':null,
+    paymentHistory:[
+      {id:'p_jan',txId:'p_jan',ym:'2026-01',amount:0,isReversed:true},
+      {id:'p_feb',txId:'p_feb',ym:'2026-02',amount:200},
+      {id:'rev_jan',ym:'2026-01',type:'PAYMENT_REVERSAL',mode:'Reversal',amount:0,reversedAmount:200}
+    ],
+    'paymentIds.rev_jan':true,
+    processedTxIds:['p_jan','p_feb','rev_jan'],
+    touchedYms:['2026-01']
+  }));
+
+  // Valid reversal of open month 2026-02 succeeds with atomic /payments subdoc
+  const revBatch=writeBatch(own);
+  revBatch.update(doc(own,bRev),{
+    'paidMonths.2026-02':{amount:0},
+    paymentHistory:[
+      {id:'p_jan',txId:'p_jan',ym:'2026-01',amount:200},
+      {id:'p_feb',txId:'p_feb',ym:'2026-02',amount:0,isReversed:true},
+      {id:'rev_feb',ym:'2026-02',type:'PAYMENT_REVERSAL',mode:'Reversal',amount:0,reversedAmount:200}
+    ],
+    'paymentIds.rev_feb':true,
+    processedTxIds:['p_jan','p_feb','rev_feb'],
+    touchedYms:['2026-02']
+  });
+  revBatch.set(doc(own,bRev+'/payments/rev_feb'),{id:'rev_feb',ym:'2026-02',amount:0,type:'PAYMENT_REVERSAL'});
+  await assertSucceeds(revBatch.commit());
+});
+
+test('/payments subdoc deletion is denied while borrower is active and allowed after soft delete',async()=>{
+  const batch1=writeBatch(own);
+  batch1.update(doc(own,b),{
+    'partialPayments.2026-02':100,
+    paymentHistory:arrayUnion({id:'tx_del',txId:'tx_del',ym:'2026-02',amount:100}),
+    'paymentIds.tx_del':true,
+    touchedYms:['2026-02']
+  });
+  batch1.set(doc(own,b+'/payments/tx_del'),{id:'tx_del',ym:'2026-02',amount:100});
+  await assertSucceeds(batch1.commit());
+
+  await assertFails(deleteDoc(doc(own,b+'/payments/tx_del')));
+  await assertSucceeds(updateDoc(doc(own,b),{isDeleted:true}));
+  await assertSucceeds(deleteDoc(doc(own,b+'/payments/tx_del')));
+});
+
+test('udhaari denies shifting givenYm into closed month or editing closed-month givenYm',async()=>{
+  const uOpen=root+'udhaari/u_open';
+  const uClosed=root+'udhaari/u_closed';
+  await env.withSecurityRulesDisabled(async ctx=>{
+    await setDoc(doc(ctx.firestore(),uClosed),{amount:500,paidAmount:0,givenYm:'2026-01'});
+  });
+  await assertSucceeds(setDoc(doc(own,uOpen),{amount:500,paidAmount:0,givenYm:'2026-02',touchedYms:['2026-02']}));
+  await assertFails(updateDoc(doc(own,uOpen),{givenYm:'2026-01',touchedYms:['2026-01']}));
+  await assertFails(updateDoc(doc(own,uClosed),{givenYm:'2026-02',touchedYms:['2026-01','2026-02']}));
+});
+
+test('monthlyArchives and meta/cashbook enforce strict formats and non-negative bounds',async()=>{
+  await assertFails(setDoc(doc(own,root+'monthlyArchives/2026-13'),{closed:true,ym:'2026-13',archivedAt:'2026-02-28'}));
+  await assertFails(setDoc(doc(own,root+'monthlyArchives/2026-02'),{closed:false}));
+  await assertFails(setDoc(doc(own,root+'monthlyArchives/2026-02'),{closed:true}));
+  await assertSucceeds(setDoc(doc(own,root+'monthlyArchives/2026-02'),{closed:true,ym:'2026-02',archivedAt:'2026-02-28T10:00:00.000Z'}));
+
+  await assertSucceeds(setDoc(doc(own,root+'meta/cashbook'),{
+    entries:[{id:'cb1',date:'2026-02-01',type:'in',amount:100}]
+  }));
+  await assertFails(setDoc(doc(own,root+'meta/cashbook'),{
+    entries:[{id:'cb_neg',date:'2026-02-01',type:'in',amount:-10}]
+  }));
+  await assertFails(setDoc(doc(own,root+'meta/cashbook'),{
+    entries:[{id:'cb_bad',date:'2026-02-01',type:'hack',amount:100}]
+  }));
+});
+
+test('production cutover locks legacy balances, creation and physical deletion',async()=>{
+  await env.withSecurityRulesDisabled(async ctx=>setDoc(doc(ctx.firestore(),'integrity/strictLedger'),{enabled:true}));
+  await assertFails(updateDoc(doc(own,u),{paidAmount:500}));
+  await assertFails(setDoc(doc(own,root+'borrowers/new'),{name:'sample',principal:1}));
+  await assertFails(updateDoc(doc(own,b),{isDeleted:true}));
+  await assertFails(deleteDoc(doc(own,'integrity/strictLedger')));
+});
+denied('owner cannot create a server backup seal',()=>setDoc(doc(own,root+'backupSeals/'+prefix),{manifest}));
+denied('changed digest requires a trusted seal',()=>updateDoc(doc(own,latest),{sha256:'b'.repeat(64)}));
+denied('client timestamp cannot replace server time',()=>setDoc(doc(own,root+'auditLogs/new'),{action:'TEST',ts:'2026-12-02',recordedAt:'2026-12-02'}));
+denied('owner cannot issue a transaction reservation',()=>setDoc(doc(own,root+'transactionIds/id'),{paymentId:'id'}));
+denied('arbitrary legacy collection write',()=>setDoc(doc(own,root+'unknown/id'),{amount:2}));
+
+test('two distinct receipts in the same open month may carry identical touchedYms',async()=>{
+  for (const [id,amount] of [['first',100],['second',175]]) {
+    const tx=writeBatch(own);
+    tx.update(doc(own,b),{'partialPayments.2026-02':amount,paymentHistory:arrayUnion({id,ym:'2026-02',amount:id==='first'?100:75}),
+      ['paymentIds.'+id]:true,touchedYms:['2026-02']});
+    tx.set(doc(own,b+'/payments/'+id),{id,ym:'2026-02',amount:id==='first'?100:75});
+    await assertSucceeds(tx.commit());
+  }
+});
+denied('historical term array cannot change on declaration of an unrelated open month',()=>
+  updateDoc(doc(own,b),{v16Terms:[{effectiveYm:'2026-01',principal:500,rate:8}],touchedYms:['2026-02']}));
+
+test('legacy transactional principal edit preserves originalPrincipal and requires ledgerRevision bump',async()=>{
+  await assertFails(updateDoc(doc(own,b),{principal:4500,touchedYms:['2026-02']}));
+  const badOrig=writeBatch(own);
+  badOrig.update(doc(own,b),{principal:4500,originalPrincipal:4500,touchedYms:['2026-02']});
+  badOrig.set(doc(own,root+'meta/ledgerRevision'),{version:'rev_bad_1'});
+  await assertFails(badOrig.commit());
+
+  const okEdit=writeBatch(own);
+  okEdit.update(doc(own,b),{
+    principal:4500,
+    v17OpeningPrincipal:10000,
+    v16Terms:[{effectiveYm:'2026-01',principal:10000,rate:2},{effectiveYm:'2026-02',principal:4500,rate:2}],
+    principalAdjustments:[{id:'adj_1',ym:'2026-02',date:'2026-02-01',before:10000,after:4500,amount:-5500}],
+    touchedYms:['2026-02']
+  });
+  okEdit.set(doc(own,root+'meta/ledgerRevision'),{version:'rev_ok_1'});
+  await assertSucceeds(okEdit.commit());
 });

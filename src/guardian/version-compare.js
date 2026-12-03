@@ -19,7 +19,10 @@ export function captureVersionBaseline(label = "अपडेटपूर्व�
       principal: ledger.principal,
       monthlyInterest: ledger.monthlyInterest,
       collected: ledger.collectedInMonth,
-      pending: ledger.totalPayable
+      pastDue: ledger.pastDue || 0,
+      wallet: ledger.walletBalance || 0,
+      pending: ledger.totalPayable,
+      status: ledger.isClosed ? "closed" : ledger.status
     };
   });
 
@@ -45,8 +48,11 @@ export function captureVersionBaseline(label = "अपडेटपूर्व�
 
 export function getSavedBaseline() {
   try {
-    const raw = localStorage.getItem(getBaselineKey()) ?? localStorage.getItem(BASELINE_KEY) ?? "null";
-    return JSON.parse(raw);
+    const uid = getState().user?.uid;
+    const raw = uid
+      ? localStorage.getItem(getBaselineKey())
+      : (localStorage.getItem(BASELINE_KEY) || null);
+    return JSON.parse(raw || "null");
   } catch (_) {
     return null;
   }
@@ -100,7 +106,12 @@ export function compareWithBaseline() {
     afterMap.set(b.id, {
       name: b.name || "ग्राहक",
       principal: ledger.principal,
-      pending: ledger.totalPayable
+      monthlyInterest: ledger.monthlyInterest,
+      collected: ledger.collectedInMonth,
+      pastDue: ledger.pastDue || 0,
+      wallet: ledger.walletBalance || 0,
+      pending: ledger.totalPayable,
+      status: ledger.isClosed ? "closed" : ledger.status
     });
   });
 
@@ -115,12 +126,19 @@ export function compareWithBaseline() {
       changedAccounts.push({ id, name: bAcc.name, change: "खाते डिलीट / काढले गेले" });
     } else if (bAcc && aAcc) {
       const pDiff = paiseToRupees(toPaise(aAcc.principal) - toPaise(bAcc.principal));
+      const cDiff = paiseToRupees(toPaise(aAcc.collected || 0) - toPaise(bAcc.collected || 0));
       const dDiff = paiseToRupees(toPaise(aAcc.pending) - toPaise(bAcc.pending));
-      if (pDiff !== 0 || dDiff !== 0) {
+      const wDiff = paiseToRupees(toPaise(aAcc.wallet || 0) - toPaise(bAcc.wallet || 0));
+      if (pDiff !== 0 || cDiff !== 0 || dDiff !== 0 || wDiff !== 0) {
+        const parts = [];
+        if (pDiff !== 0) parts.push(`मुद्दल: ${pDiff > 0 ? "+" : ""}₹${pDiff}`);
+        if (cDiff !== 0) parts.push(`जमा: ${cDiff > 0 ? "+" : ""}₹${cDiff}`);
+        if (dDiff !== 0) parts.push(`बाकी: ${dDiff > 0 ? "+" : ""}₹${dDiff}`);
+        if (wDiff !== 0) parts.push(`वॉलेट: ${wDiff > 0 ? "+" : ""}₹${wDiff}`);
         changedAccounts.push({
           id,
           name: aAcc.name,
-          change: `मुद्दल फरक: ${pDiff >= 0 ? "+" : ""}₹${pDiff} | बाकी फरक: ${dDiff >= 0 ? "+" : ""}₹${dDiff}`
+          change: parts.join(" | ")
         });
       }
     }

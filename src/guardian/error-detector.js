@@ -20,7 +20,7 @@ export function runFinancialErrorScan(forceYm) {
     const principalP = toPaise(b.principal || 0);
     const origP = toPaise(b.originalPrincipal || 0);
     const rate = Number(b.rate || 0);
-    const fixedInt = Number(b.fixedMonthlyInterest || 0);
+    const fixedInt = Number(b.fixedMonthlyInterest || b.fixedInterest || 0);
 
     // अ) Negative Balance / चुकीचे मुद्दल
     if (principalP < 0n || origP < 0n) {
@@ -51,22 +51,24 @@ export function runFinancialErrorScan(forceYm) {
       }
     });
 
-    // ड) Duplicate Payment तपासणी (समान तारीख/वेळ आणि समान रक्कम)
+    // ड) Duplicate Payment तपासणी (रद्द / Reversal नोंदी वगळून व अचूक Timestamp असल्यासच)
     const payHist = Array.isArray(b.paymentHistory) ? b.paymentHistory : [];
     const seenTxIds = new Set();
     const seenDayAmt = new Map();
     payHist.forEach((p) => {
-      if (!p) return;
+      if (!p || p.isReversed || p.type === "PAYMENT_REVERSAL") return;
       if (p.txId) {
         if (seenTxIds.has(p.txId)) {
           pushIssue("critical", "DUPLICATE_TX_ID", `${name}: दुहेरी Transaction ID`, `रक्कम ₹${p.amount} (${p.ym || ""}) साठी समान txId पुन्हा आढळला.`, { borrowerId: b.id });
         }
         seenTxIds.add(p.txId);
       }
-      const dayKey = `${String(p.date || "").slice(0, 10)}|${toPaise(p.amount || 0).toString()}`;
+      const tsSrc = p.ts || p.recordedAt || (String(p.date || "").includes("T") ? p.date : "");
+      const curTs = tsSrc ? (Date.parse(tsSrc) || 0) : 0;
+      const modeStr = String(p.mode || "Cash").trim().toLowerCase();
+      const dayKey = `${String(p.date || "").slice(0, 10)}|${modeStr}|${toPaise(p.amount || 0).toString()}`;
       const prevTs = seenDayAmt.get(dayKey);
-      const curTs = Date.parse(p.date || "") || 0;
-      if (prevTs !== undefined && curTs > 0 && Math.abs(curTs - prevTs) < 120000) {
+      if (prevTs !== undefined && curTs > 0 && prevTs > 0 && Math.abs(curTs - prevTs) < 120000) {
         pushIssue(
           "warning",
           "POSSIBLE_DUPLICATE_PAY",
@@ -75,7 +77,7 @@ export function runFinancialErrorScan(forceYm) {
           { borrowerId: b.id }
         );
       }
-      seenDayAmt.set(dayKey, curTs);
+      if (curTs > 0) seenDayAmt.set(dayKey, curTs);
     });
 
     // इ) चालू महिन्यात अनपेक्षित जास्त जमा (Overpayment Check)

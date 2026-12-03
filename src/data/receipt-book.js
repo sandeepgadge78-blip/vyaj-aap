@@ -1,5 +1,8 @@
+import { protectedOperation } from "./trusted.js";
 import { db, getUserPaths } from "../core/firebase.js";
 import { toPaise, paiseToRupees, getIstParts, getIstTodayIso, getIstCurrentYm, computeBorrowerLedger } from "../core/ledger-v16.js";
+import { hasServerDuplicateTx, assertSafeFirestorePayload } from "../core/financial-validator.js";
+import { writeAtomicAuditLog } from "./account-image.js";
 import { guardMonths } from "./month-control.js";
 import { buildPaymentAllocationPayload, computeTouchedMonths } from "./borrowers-repo.js";
 
@@ -11,8 +14,9 @@ function entryDay(raw) {
 
 export function listReceipts(data) {
   const receipts = [];
-  for (const [kind, accounts] of [["borrower", data.borrowers], ["udhaari", data.udhaari]]) {
+  for (const [kind, accounts] of [["borrower", data?.borrowers || []], ["udhaari", data?.udhaari || []]]) {
     for (const account of accounts) {
+      if (!account || account.isDeleted) continue;
       const changes = account.receiptCorrections || [];
       const payments = (kind === "borrower" ? account.paymentHistory : account.payments) || [];
       for (const [index, p] of payments.entries()) {
@@ -26,7 +30,7 @@ export function listReceipts(data) {
         receipts.push({ key, kind, accountId: account.id, name: account.name, id, date: entryDay(p.ts || p.date),
           ym: p.ym, mode, amount, balanceAfter: p.balanceAfter, corrections,
           currentAmount: corrections.at(-1)?.newAmount ?? amount,
-          canCorrect: !!id && !p.isReversed && !account.isDeleted && account.accountStatus !== "closed" && mode !== "Advance Wallet" });
+          canCorrect: !!id && !p.isReversed && !account.isDeleted && account.accountStatus !== "closed" && !account.convertedToBorrowerId && account.status !== "converted" && mode !== "Advance Wallet" });
         if (p.isReversed && p.reversedAt) receipts.push({ key: key + "/reset", id, name: account.name, date: entryDay(p.reversedAt), mode,
           amount: -Number(amount), reason: p.reversalReason || "महिन्याची जमा रद्द" });
       }
@@ -39,18 +43,27 @@ export function listReceipts(data) {
 
 export function reconcileDay(data, date) {
   const receipts = listReceipts(data).filter(r => r.date === date && r.mode !== "Advance Wallet");
-  const entries = data.cashbook.filter(e => e.date === date);
+  const entries = (data?.cashbook || []).filter(e => e.date === date);
   const modes = [...new Set(["Cash","UPI","Bank", ...receipts.map(r => r.mode), ...entries.map(e => e.mode || "अज्ञात")])];
+  const isLinkedRefundOut = (e) => {
+    const rk = String(e.receiptKey || "");
+    return Boolean(rk) && !rk.startsWith("udhaari_out/") && !rk.startsWith("DEBIT/");
+  };
+  const signedPaise = n => {
+    const v = Number(n || 0);
+    return Number.isFinite(v) && v < 0 ? -toPaise(-v) : toPaise(n);
+  };
   const totals = modes.map(mode => {
-    const collected = receipts.filter(r => r.mode === mode).reduce((s,r) => s + toPaise(r.amount),0n);
-    const booked = entries.filter(e => (e.mode || "अज्ञात") === mode && (e.type !== "out" || e.receiptKey))
+    const collected = receipts.filter(r => r.mode === mode).reduce((s,r) => s + signedPaise(r.amount),0n);
+    const booked = entries.filter(e => (e.mode || "अज्ञात") === mode && (e.type !== "out" || isLinkedRefundOut(e)))
       .reduce((s,e) => s + (e.type === "out" ? -1n : 1n) * toPaise(e.amount),0n);
     return { mode, collected: paiseToRupees(collected), booked: paiseToRupees(booked), difference: paiseToRupees(collected - booked) };
   });
   return { totals, receipts, entries };
 }
 
-export async function correctReceipt(uid, receipt, revised, reason) {
+export const correctReceipt = protectedOperation("correctReceipt", correctReceiptLocal);
+async function correctReceiptLocal(uid, receipt, revised, reason, userEmail = "") {
   const reasonText = String(reason || "").trim();
   if (!reasonText || revised === "" || revised === null || !Number.isFinite(Number(revised)) || Number(revised) < 0)
     throw new Error("योग्य रक्कम आणि दुरुस्तीचे कारण लिहा.");
@@ -59,11 +72,14 @@ export async function correctReceipt(uid, receipt, revised, reason) {
   const isLoan = receipt.kind === "borrower";
   const ref = isLoan ? paths.borrowerDoc(receipt.accountId) : paths.udhaariDoc(receipt.accountId);
   const payRef = isLoan ? paths.borrowerPaymentDoc(receipt.accountId, id) : null;
-  return db.runTransaction(async tx => {
+  const res = await db.runTransaction(async tx => {
     const [snap, paySnap] = await Promise.all([tx.get(ref), payRef ? tx.get(payRef) : Promise.resolve(null)]);
     if (paySnap?.exists) throw new Error("पावती दुरुस्ती ID आधीच वापरला आहे.");
     const live = snap.data();
-    if (!live || live.isDeleted || live.accountStatus === "closed") throw new Error("खाते उपलब्ध नाही.");
+    if (!live || live.isDeleted || live.accountStatus === "closed" || live.convertedToBorrowerId || live.status === "converted") {
+      throw new Error("खाते उपलब्ध नाही किंवा बंद/वर्ग केलेले आहे.");
+    }
+    if (hasServerDuplicateTx(live, id)) throw new Error("पावती दुरुस्ती ID आधीच वापरला आहे.");
     const rows = (isLoan ? live.paymentHistory : live.payments) || [];
     const original = rows.find(p => (p.txId || p.id) === receipt.id);
     if (!receipt.id || !original || original.isReversed || original.mode === "Advance Wallet") throw new Error("मूळ पावती तपासा.");
@@ -78,14 +94,20 @@ export async function correctReceipt(uid, receipt, revised, reason) {
     let allocPayRecord = null;
     if (isLoan) {
       if (delta > 0n) {
-        // An adjustment belongs to the open month. Settle past dues via this month's dated cash pool.
         const ledger = computeBorrowerLedger(live,ym);
         const past = ledger.pastDuePaise < delta ? ledger.pastDuePaise : delta;
-        if (past) patch["customCashPaid." + ym] = paiseToRupees(toPaise(live.customCashPaid?.[ym]) + past);
+        const baseCustomCashP = toPaise(live.customCashPaid?.[ym]) + past;
+        if (past) patch["customCashPaid." + ym] = paiseToRupees(baseCustomCashP);
         if (delta > past) {
-          const alloc = buildPaymentAllocationPayload(live, { targetYm:ym, amtPaise:delta-past,
+          const preCustomBorrower = past
+            ? { ...live, customCashPaid: { ...(live.customCashPaid || {}), [ym]: paiseToRupees(baseCustomCashP) } }
+            : live;
+          const alloc = buildPaymentAllocationPayload(preCustomBorrower, { targetYm:ym, amtPaise:delta-past,
             safeMode:correction.mode, sendExtraToWallet:true, safeTxId:id, nowIso:date });
           Object.assign(patch, alloc.updatePayload);
+          if (past && alloc.updatePayload["customCashPaid." + ym] === undefined) {
+            patch["customCashPaid." + ym] = paiseToRupees(baseCustomCashP);
+          }
           allocPayRecord = alloc.paymentRecord;
         }
       } else {
@@ -101,9 +123,12 @@ export async function correctReceipt(uid, receipt, revised, reason) {
         else projected[field] = v;
       }
       const after = computeBorrowerLedger(projected,ym);
-      correction.balanceAfter = paiseToRupees(after.totalPayablePaise - after.walletBalancePaise);
+      const netBalP = after.totalPayablePaise > after.walletBalancePaise
+        ? after.totalPayablePaise - after.walletBalancePaise
+        : 0n;
+      correction.balanceAfter = paiseToRupees(netBalP);
     } else {
-      const paid = toPaise(live.paidAmount) + delta, total = toPaise(live.amount);
+      const paid = toPaise(live.paidAmount ?? (live.status === "paid" ? live.amount : 0)) + delta, total = toPaise(live.amount);
       if (paid < 0n || paid > total) throw new Error("दुरुस्तीमुळे शिल्लक मर्यादेबाहेर जाते.");
       correction.balanceAfter = paiseToRupees(total - paid);
       patch = { paidAmount:paiseToRupees(paid), status:paid === total ? "paid" : paid ? "partial" : "pending",
@@ -111,10 +136,15 @@ export async function correctReceipt(uid, receipt, revised, reason) {
         [`paymentIds.${id}`]: true, touchedYms: [ym],
         payments:[...rows,{ id, amount:correction.delta, date, ym, mode:correction.mode, adjustmentOf:receipt.id }] };
     }
+    const fullUpdate = { ...patch, receiptCorrections:[...changes,correction], updatedAt:date };
+    assertSafeFirestorePayload(fullUpdate);
     const guardList = patch.touchedYms?.length ? patch.touchedYms : [ym];
     await guardMonths(tx, uid, guardList);
-    tx.update(ref,{ ...patch, receiptCorrections:[...changes,correction], updatedAt:date });
+    tx.update(ref, fullUpdate);
     if (allocPayRecord && payRef) tx.set(payRef, allocPayRecord);
-    return correction;
+    const accName = live.name || receipt.name || "";
+    writeAtomicAuditLog(tx, uid, "RECEIPT_CORRECTED", `${accName} पावती दुरुस्ती ₹${correction.previousAmount} → ₹${correction.newAmount} (${reasonText})`, userEmail);
+    return { correction, accountName: accName };
   });
+  return res.correction;
 }

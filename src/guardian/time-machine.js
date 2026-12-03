@@ -43,29 +43,114 @@ export function inspectBorrowerAtDate(b, targetIso) {
   const closedDate = toIsoDateOnly(b.settlement?.date || b.settlement?.closedAt);
   const wasClosed = Boolean(b.accountStatus === "closed" && closedDate && closedDate <= cutDate);
 
-  // त्या तारखेपर्यंतचे मुद्दल = मूळ मुद्दल + अतिरिक्त मुद्दल (<= cutDate) - मुद्दल कपात (<= cutDate)
+  // त्या तारखेपर्यंतचे मुद्दल = मूळ मुद्दल + मुद्दल दुरुस्ती (<= cutDate) + अतिरिक्त मुद्दल (<= cutDate) - मुद्दल कपात (<= cutDate)
   let prinP = getOpeningPrincipalPaise(b);
+  for (const adj of b.principalAdjustments || []) {
+    const dt = toIsoDateOnly(adj?.date) || (adj?.ym ? `${String(adj.ym).slice(0, 7)}-01` : "");
+    if (!dt || dt <= cutDate) prinP += toPaise(adj?.amount || 0);
+  }
+  const seenPrinKeys = new Set();
+  const filteredExtraPrin = [];
   (Array.isArray(b.extraPrincipals) ? b.extraPrincipals : []).forEach((ep) => {
     const dt = toIsoDateOnly(ep?.date);
-    if (!dt || dt <= cutDate) prinP += toPaise(ep?.amount || 0);
+    const amtP = toPaise(ep?.amount || 0);
+    seenPrinKeys.add(`ADD|${dt}|${amtP}`);
+    if (!dt || dt <= cutDate) {
+      prinP += amtP;
+      if (ep) filteredExtraPrin.push(ep);
+    }
   });
+  const filteredRedPrin = [];
   (Array.isArray(b.principalReductions) ? b.principalReductions : []).forEach((pr) => {
     const dt = toIsoDateOnly(pr?.date);
+    const amtP = toPaise(pr?.amount || 0);
+    seenPrinKeys.add(`SUB|${dt}|${amtP}`);
     if (!dt || dt <= cutDate) {
-      const amtP = toPaise(pr?.amount || 0);
       prinP = prinP > amtP ? prinP - amtP : 0n;
+      if (pr) filteredRedPrin.push(pr);
+    }
+  });
+  (Array.isArray(b.principalHistory) ? b.principalHistory : []).forEach((ph) => {
+    if (!ph) return;
+    const rawNum = Number(ph.delta ?? ph.amount ?? 0);
+    if (!Number.isFinite(rawNum) || rawNum === 0) return;
+    const dt = toIsoDateOnly(ph.date);
+    const absP = toPaise(Math.abs(rawNum));
+    const isRed = ph.type === "SUB" || ph.type === "RED" || ph.type === "REDUCTION" || rawNum < 0;
+    const sig = `${isRed ? "SUB" : "ADD"}|${dt}|${absP}`;
+    if (seenPrinKeys.has(sig)) return;
+    seenPrinKeys.add(sig);
+    if (!dt || dt <= cutDate) {
+      if (isRed) prinP = prinP > absP ? prinP - absP : 0n;
+      else prinP += absP;
     }
   });
 
-  // त्या तारखेपर्यंत जमा झालेले एकूण व्याज (paymentHistory वरून, रद्द नोंदी वगळून)
+  // त्या तारखेपर्यंत जमा झालेले एकूण व्याज (paymentHistory + receiptCorrections वरून, रद्द व भविष्यातील नोंदी वगळून)
   let interestPaidTillDateP = 0n;
+  const filteredPayHist = [];
+  const futurePaidByYm = new Map();
   (Array.isArray(b.paymentHistory) ? b.paymentHistory : []).forEach((ph) => {
     if (!ph || ph.isReversed || ph.type === "PAYMENT_REVERSAL") return;
     const dt = toIsoDateOnly(ph?.date);
-    if (dt && dt <= cutDate) interestPaidTillDateP += toPaise(ph?.amount || 0);
+    const amtP = toPaise(ph?.amount || 0);
+    if (dt && dt <= cutDate) {
+      interestPaidTillDateP += amtP;
+      filteredPayHist.push(ph);
+    } else if (dt && dt > cutDate) {
+      const m = extractYm(ph.ym || dt);
+      if (m) futurePaidByYm.set(m, (futurePaidByYm.get(m) || 0n) + amtP);
+    }
   });
 
-  // आभासी (Virtual) ग्राहक तयार करून त्या महिन्याचा हिशोब काढा (मूळ डेटा न बदलता व भविष्यातील नियम वगळून)
+  const filteredCorrections = (Array.isArray(b.receiptCorrections) ? b.receiptCorrections : []).filter((c) => {
+    if (!c || c.isReversed) return false;
+    const dt = toIsoDateOnly(c.correctedAt || c.date);
+    return !dt || dt <= cutDate;
+  });
+  filteredCorrections.forEach((c) => {
+    const dNum = Number(c.delta || 0);
+    if (!Number.isFinite(dNum) || dNum === 0) return;
+    interestPaidTillDateP += dNum < 0 ? -toPaise(-dNum) : toPaise(dNum);
+  });
+  if (interestPaidTillDateP < 0n) interestPaidTillDateP = 0n;
+
+  const filterMonthMap = (obj) => {
+    if (!obj || typeof obj !== "object") return {};
+    const out = {};
+    Object.keys(obj).forEach((k) => {
+      if (/^\d{4}-\d{2}$/.test(k) && compareYm(k, cutYm) <= 0) {
+        out[k] = obj[k];
+      }
+    });
+    return out;
+  };
+
+  // cutDate नंतर झालेली जमा त्या महिन्यातील paidMonths/partialPayments मधून वजा करा
+  const cutPaidMonths = filterMonthMap(b.paidMonths);
+  const cutPartialPayments = filterMonthMap(b.partialPayments);
+  const cutCustomCashPaid = filterMonthMap(b.customCashPaid);
+  for (const [m, futP] of futurePaidByYm.entries()) {
+    if (futP <= 0n) continue;
+    const curPartial = toPaise(cutPartialPayments[m] || 0);
+    if (curPartial > 0n) {
+      const rem = curPartial > futP ? curPartial - futP : 0n;
+      if (rem > 0n) cutPartialPayments[m] = paiseToRupees(rem);
+      else delete cutPartialPayments[m];
+    }
+    const curCustom = toPaise(cutCustomCashPaid[m] || 0);
+    if (curCustom > 0n) {
+      const rem = curCustom > futP ? curCustom - futP : 0n;
+      if (rem > 0n) cutCustomCashPaid[m] = paiseToRupees(rem);
+      else delete cutCustomCashPaid[m];
+    }
+    if (cutPaidMonths[m]) {
+      const pmAmtP = toPaise(typeof cutPaidMonths[m] === "object" ? (cutPaidMonths[m].amount || 0) : 0);
+      if (pmAmtP <= futP || futP > 0n) delete cutPaidMonths[m];
+    }
+  }
+
+  // आभासी (Virtual) ग्राहक तयार करून त्या महिन्याचा हिशोब काढा (मूळ डेटा न बदलता व भविष्यातील नियम/दंड वगळून)
   const pastTerms = Array.isArray(b.v16Terms)
     ? b.v16Terms.filter((t) => t && t.effectiveYm && compareYm(t.effectiveYm, cutYm) <= 0)
     : undefined;
@@ -76,10 +161,21 @@ export function inspectBorrowerAtDate(b, targetIso) {
     ...b,
     principal: paiseToRupees(prinP),
     accountStatus: wasClosed ? "closed" : "active",
+    extraPrincipals: filteredExtraPrin,
+    principalReductions: filteredRedPrin,
+    paymentHistory: filteredPayHist,
+    receiptCorrections: filteredCorrections,
+    paidMonths: cutPaidMonths,
+    partialPayments: cutPartialPayments,
+    customCashPaid: cutCustomCashPaid,
+    customPastDues: filterMonthMap(b.customPastDues),
+    extraOut: filterMonthMap(b.extraOut),
+    extraIn: filterMonthMap(b.extraIn),
+    manualDueCollected: filterMonthMap(b.manualDueCollected),
     ...(pastTerms !== undefined ? { v16Terms: pastTerms } : {}),
     ...(pastLocks !== undefined ? { v16InterestLocks: pastLocks } : {})
   };
-  const ledger = computeBorrowerLedger(virtualBorrower, cutYm);
+  const ledger = computeBorrowerLedger(virtualBorrower, cutYm, { asOfIso: cutDate });
 
   return {
     valid: true,
@@ -167,9 +263,15 @@ export function inspectPortfolioAtDate(targetIso) {
     const pays = Array.isArray(u.payments) ? u.payments : [];
     if (pays.length) {
       pays.forEach((p) => {
-        const pd = toIsoDateOnly(p?.date);
-        if (!pd || pd <= cutDate) paidTillDateP += toPaise(p?.amount || 0);
+        const pd = toIsoDateOnly(p?.date || p?.ts);
+        if (!pd || pd <= cutDate) {
+          const rawNum = Number(p?.amount || 0);
+          if (Number.isFinite(rawNum)) {
+            paidTillDateP += rawNum < 0 ? -toPaise(-rawNum) : toPaise(rawNum);
+          }
+        }
       });
+      if (paidTillDateP < 0n) paidTillDateP = 0n;
     } else if (u.returnedDate && toIsoDateOnly(u.returnedDate) <= cutDate) {
       paidTillDateP = toPaise(u.paidAmount || 0);
     }

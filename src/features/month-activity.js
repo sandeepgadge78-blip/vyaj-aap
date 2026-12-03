@@ -172,8 +172,17 @@ export function analyzeMonthlyActivity(forceYm) {
     const pays = Array.isArray(u.payments) ? u.payments : [];
     if (pays.length) {
       pays.forEach((p) => {
-        if (extractYm(p.ym || p.date) === ym && toPaise(p.amount || 0) > 0n) {
-          const pP = toPaise(p.amount || 0);
+        if (!p || extractYm(p.ym || p.date) !== ym) return;
+        const rawNum = Number(p.amount || 0);
+        if (!Number.isFinite(rawNum) || rawNum === 0) return;
+        if (rawNum < 0) {
+          const absP = toPaise(-rawNum);
+          udRetInMonthP = udRetInMonthP >= absP ? udRetInMonthP - absP : 0n;
+          udMoves.push({ kind: "correction", name: u.name || "व्यक्ती", amount: -paiseToRupees(absP), date: p.date || ym, note: p.note || "पावती दुरुस्ती (-)" });
+          return;
+        }
+        const pP = toPaise(rawNum);
+        if (pP > 0n) {
           udRetInMonthP += pP;
           udMoves.push({ kind: "returned", name: u.name || "व्यक्ती", amount: paiseToRupees(pP), date: p.date || ym, note: `घेतले: ${fmtYmMr(gYm)}` });
         }

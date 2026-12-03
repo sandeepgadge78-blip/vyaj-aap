@@ -36,7 +36,7 @@ function getMemoizedDashboardMetrics(st, report, bkMeta, todayIso) {
 
   const promises = collectPromiseBuckets(report);
   const health = computeBusinessHealthScore(st, report);
-  const dueUdhaari = report.udhaari.rows.filter((u) => !u.isFull && u.promiseDate && u.promiseDate <= todayIso);
+  const dueUdhaari = report.udhaari.rows.filter((u) => !u.isFull && !u.isConverted && u.promiseDate && u.promiseDate <= todayIso);
   const dueUdSum = dueUdhaari.reduce((acc, u) => acc + Number(u.remP) / 100, 0);
 
   let highRiskCount = 0;
@@ -101,6 +101,13 @@ function formatIstTimeShort(val) {
   }
 }
 
+function pickFirstDefined(...vals) {
+  for (const v of vals) {
+    if (v !== undefined && v !== null && String(v).trim() !== "") return v;
+  }
+  return 0;
+}
+
 // निवडलेल्या तारखेच्या सर्व नोंदी गोळा करा (Read-Only, Reversal वगळून)
 function collectDaySummary(st, requestedIso) {
   const chk = parseStrictDate(requestedIso);
@@ -123,7 +130,7 @@ function collectDaySummary(st, requestedIso) {
       const bName = b.name || "ग्राहक";
       const bId = b.id || "";
 
-      // १. नवीन खाते
+      // १. नवीन खाते (उधारीमधून वर्ग केलेले खाते रोख खर्च म्हणून दुहेरी मोजू नका)
       const loanIso = toIstDateIso(b.loanDate);
       const createdIso = toIstDateIso(b.createdAt);
       const slot = String(b.createdAt || "").slice(0, 15);
@@ -133,24 +140,38 @@ function collectDaySummary(st, requestedIso) {
         : (createdIso === targetIso && !isBulk);
 
       if (isNewOnDate) {
-        const initP = toPaise(b.v17OpeningPrincipal ?? b.originalPrincipal ?? b.principal ?? 0);
+        const initP = toPaise(pickFirstDefined(b.v17OpeningPrincipal, b.originalPrincipal, b.principal));
         if (initP > 0n) {
-          outCashP += initP;
-          newAccOutP += initP;
-          items.push({
-            dir: "out",
-            tag: "नवीन खाते",
-            borrowerId: bId,
-            name: bName,
-            amount: paiseToRupees(initP),
-            time: createdIso === targetIso ? formatIstTimeShort(b.createdAt) : "",
-            sortKey: String(createdIso === targetIso ? (b.createdAt || b.loanDate || "") : (b.loanDate || "")),
-            note: `दर: ${b.rate || 0}%${b.guarantor ? ` • ${b.guarantor}` : ""}`
-          });
+          if (b.convertedFromUdhaariId) {
+            nonCashP += initP;
+            items.push({
+              dir: "noncash",
+              tag: "उधारी वर्ग (रोख नाही)",
+              borrowerId: bId,
+              name: bName,
+              amount: paiseToRupees(initP),
+              time: createdIso === targetIso ? formatIstTimeShort(b.createdAt) : "",
+              sortKey: String(createdIso === targetIso ? (b.createdAt || b.loanDate || "") : (b.loanDate || "")),
+              note: `उधारीमधून व्याज खात्यात वर्ग • दर: ${b.rate || 0}%`
+            });
+          } else {
+            outCashP += initP;
+            newAccOutP += initP;
+            items.push({
+              dir: "out",
+              tag: "नवीन खाते",
+              borrowerId: bId,
+              name: bName,
+              amount: paiseToRupees(initP),
+              time: createdIso === targetIso ? formatIstTimeShort(b.createdAt) : "",
+              sortKey: String(createdIso === targetIso ? (b.createdAt || b.loanDate || "") : (b.loanDate || "")),
+              note: `दर: ${b.rate || 0}%${b.guarantor ? ` • ${b.guarantor}` : ""}`
+            });
+          }
         }
       }
 
-      // २. व्याज जमा (रद्द Reset नोंदी वगळून)
+      // २. व्याज जमा (रद्द Reset नोंदी वगळून) + पावती दुरुस्ती
       (Array.isArray(b.paymentHistory) ? b.paymentHistory : []).forEach((p) => {
         if (!p || p.isReversed || p.type === "PAYMENT_REVERSAL" || toIstDateIso(p.date) !== targetIso) return;
         const amtP = toPaise(p.amount || 0);
@@ -185,11 +206,50 @@ function collectDaySummary(st, requestedIso) {
         }
       });
 
-      // ३. अतिरिक्त मुद्दल / चक्रवाढ
+      (Array.isArray(b.receiptCorrections) ? b.receiptCorrections : []).forEach((c) => {
+        if (!c || c.isReversed || toIstDateIso(c.correctedAt || c.date) !== targetIso) return;
+        const dNum = Number(c.delta || 0);
+        if (!Number.isFinite(dNum) || dNum === 0) return;
+        const absP = toPaise(Math.abs(dNum));
+        if (absP <= 0n) return;
+        if (dNum > 0) {
+          inCashP += absP;
+          interestInP += absP;
+          items.push({
+            dir: "in",
+            tag: "पावती दुरुस्ती (+)",
+            borrowerId: bId,
+            name: bName,
+            amount: paiseToRupees(absP),
+            time: formatIstTimeShort(c.correctedAt || c.date),
+            sortKey: String(c.correctedAt || c.date || ""),
+            note: c.reason || "पावती वाढ दुरुस्ती"
+          });
+        } else {
+          inCashP = inCashP >= absP ? inCashP - absP : 0n;
+          interestInP = interestInP >= absP ? interestInP - absP : 0n;
+          items.push({
+            dir: "out",
+            tag: "पावती दुरुस्ती (-)",
+            borrowerId: bId,
+            name: bName,
+            amount: paiseToRupees(absP),
+            time: formatIstTimeShort(c.correctedAt || c.date),
+            sortKey: String(c.correctedAt || c.date || ""),
+            note: c.reason || "पावती कपात दुरुस्ती"
+          });
+        }
+      });
+
+      // ३. अतिरिक्त मुद्दल / चक्रवाढ / मुद्दल परत (principalHistory सह सिंक)
+      const seenPrinKeys = new Set();
       (Array.isArray(b.extraPrincipals) ? b.extraPrincipals : []).forEach((ev) => {
-        if (!ev || toIstDateIso(ev.date) !== targetIso) return;
+        if (!ev) return;
+        const evIso = toIstDateIso(ev.date);
         const amtP = toPaise(ev.amount || 0);
         if (amtP <= 0n) return;
+        seenPrinKeys.add(`ADD|${evIso}|${amtP}`);
+        if (evIso !== targetIso) return;
         const isComp = Boolean(ev.isCompound || String(ev.note || "").includes("चक्रवाढ"));
 
         if (isComp) {
@@ -222,9 +282,12 @@ function collectDaySummary(st, requestedIso) {
 
       // ४. मुद्दल परत
       (Array.isArray(b.principalReductions) ? b.principalReductions : []).forEach((ev) => {
-        if (!ev || toIstDateIso(ev.date) !== targetIso) return;
+        if (!ev) return;
+        const evIso = toIstDateIso(ev.date);
         const amtP = toPaise(ev.amount || 0);
         if (amtP <= 0n) return;
+        seenPrinKeys.add(`SUB|${evIso}|${amtP}`);
+        if (evIso !== targetIso) return;
         inCashP += amtP;
         prinRedInP += amtP;
         items.push({
@@ -237,6 +300,46 @@ function collectDaySummary(st, requestedIso) {
           sortKey: String(ev.date || ""),
           note: ev.note || "मुद्दल परत जमा"
         });
+      });
+
+      (Array.isArray(b.principalHistory) ? b.principalHistory : []).forEach((ev) => {
+        if (!ev) return;
+        const rawAmt = Number(ev.delta ?? ev.amount ?? 0);
+        if (!Number.isFinite(rawAmt) || rawAmt === 0) return;
+        const evIso = toIstDateIso(ev.date);
+        const absP = toPaise(Math.abs(rawAmt));
+        if (absP <= 0n) return;
+        const isRed = ev.type === "SUB" || ev.type === "RED" || ev.type === "REDUCTION" || rawAmt < 0;
+        const sig = `${isRed ? "SUB" : "ADD"}|${evIso}|${absP}`;
+        if (seenPrinKeys.has(sig) || evIso !== targetIso) return;
+        seenPrinKeys.add(sig);
+        if (isRed) {
+          inCashP += absP;
+          prinRedInP += absP;
+          items.push({
+            dir: "in",
+            tag: "मुद्दल परत",
+            borrowerId: bId,
+            name: bName,
+            amount: paiseToRupees(absP),
+            time: formatIstTimeShort(ev.date),
+            sortKey: String(ev.date || ""),
+            note: ev.note || "मुद्दल परत जमा"
+          });
+        } else {
+          outCashP += absP;
+          extraPrinOutP += absP;
+          items.push({
+            dir: "out",
+            tag: "अतिरिक्त मुद्दल",
+            borrowerId: bId,
+            name: bName,
+            amount: paiseToRupees(absP),
+            time: formatIstTimeShort(ev.date),
+            sortKey: String(ev.date || ""),
+            note: ev.note || "अतिरिक्त मुद्दल दिले"
+          });
+        }
       });
 
       // ५. खाते बंद सेटलमेंट
@@ -282,22 +385,27 @@ function collectDaySummary(st, requestedIso) {
       });
     });
 
-    // ७. स्वतंत्र उधारी नोंदी
+    // ७. स्वतंत्र उधारी नोंदी (सुरुवातीची रक्कम, Top-up वाढ व पावती दुरुस्तीसह)
     (st.udhaari || []).forEach((u) => {
       if (!u || u.isDeleted) return;
       const uName = u.name || "व्यक्ती";
+      const adds = Array.isArray(u.additions) ? u.additions : [];
+      const addSumP = adds.reduce((s, a) => s + toPaise(a?.amount || 0), 0n);
 
       if (toIstDateIso(u.givenDate) === targetIso) {
-        const amtP = toPaise(u.amount || 0);
-        if (amtP > 0n) {
-          outCashP += amtP;
-          udGivenOutP += amtP;
+        const totalP = toPaise(u.amount || 0);
+        const origP = u.originalAmount !== undefined && u.originalAmount !== null && String(u.originalAmount).trim() !== ""
+          ? toPaise(u.originalAmount)
+          : (totalP >= addSumP ? totalP - addSumP : totalP);
+        if (origP > 0n) {
+          outCashP += origP;
+          udGivenOutP += origP;
           items.push({
             dir: "out",
             tag: "उधारी दिली",
             borrowerId: "",
             name: uName,
-            amount: paiseToRupees(amtP),
+            amount: paiseToRupees(origP),
             time: formatIstTimeShort(u.createdAt),
             sortKey: String(u.createdAt || u.givenDate || ""),
             note: u.promiseDate ? `वायदा: ${fmtDateShort(u.promiseDate)}` : (u.note || "")
@@ -305,11 +413,47 @@ function collectDaySummary(st, requestedIso) {
         }
       }
 
+      adds.forEach((a) => {
+        if (!a || toIstDateIso(a.date || a.ts) !== targetIso) return;
+        const aP = toPaise(a.amount || 0);
+        if (aP <= 0n) return;
+        outCashP += aP;
+        udGivenOutP += aP;
+        items.push({
+          dir: "out",
+          tag: "उधारी वाढ (Top-Up)",
+          borrowerId: "",
+          name: uName,
+          amount: paiseToRupees(aP),
+          time: formatIstTimeShort(a.ts || a.date),
+          sortKey: String(a.ts || a.date || ""),
+          note: a.note || "दुसऱ्यांदा उधारी दिले"
+        });
+      });
+
       const pays = Array.isArray(u.payments) ? u.payments : [];
       if (pays.length) {
         pays.forEach((p) => {
           if (!p || toIstDateIso(p.date || p.ts) !== targetIso) return;
-          const pP = toPaise(p.amount || 0);
+          const rawNum = Number(p.amount || 0);
+          if (!Number.isFinite(rawNum) || rawNum === 0) return;
+          if (rawNum < 0) {
+            const absP = toPaise(-rawNum);
+            inCashP = inCashP >= absP ? inCashP - absP : 0n;
+            udRetInP = udRetInP >= absP ? udRetInP - absP : 0n;
+            items.push({
+              dir: "out",
+              tag: "उधारी पावती दुरुस्ती (-)",
+              borrowerId: "",
+              name: uName,
+              amount: paiseToRupees(absP),
+              time: formatIstTimeShort(p.ts || p.date),
+              sortKey: String(p.ts || p.date || ""),
+              note: p.note || "पावती दुरुस्ती कपात"
+            });
+            return;
+          }
+          const pP = toPaise(rawNum);
           if (pP <= 0n) return;
           inCashP += pP;
           udRetInP += pP;
@@ -472,7 +616,10 @@ export function openTodaySummaryModal(actions = {}, initialDateIso = "") {
         card.querySelector("#tsTodayBtn")?.addEventListener("click", () => { daySummaryDateIso = todayIso; renderInner(); });
         card.querySelector("#tsDateInp")?.addEventListener("change", (ev) => {
           const picked = parseStrictDate(ev.target.value);
-          if (picked.valid) { daySummaryDateIso = picked.iso; renderInner(); }
+          if (picked.valid) {
+            daySummaryDateIso = picked.iso > todayIso ? todayIso : picked.iso;
+            renderInner();
+          }
         });
         card.querySelectorAll("[data-tstab]").forEach((btn) => {
           btn.addEventListener("click", () => { dayModalTab = btn.getAttribute("data-tstab"); renderInner(); });
@@ -695,7 +842,7 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
     s.currentPending, s.pastPending, s.totalPending, s.collectionPct,
     promises.today.length, promises.tomorrow.length, promises.overdue.length,
     promiseExpanded, promiseTab, report.udhaari.rows.filter((u) => !u.isFull).length,
-    dueUdhaari.length, highRiskCount, health.score, layoutSig, bkMeta?.ts || 0
+    dueUdhaari.length, dueUdSum, highRiskCount, health.score, layoutSig, bkMeta?.ts || 0, bkMeta?.reason || ""
   ].join("|");
 
   if (!forceRender && sig === lastDashSig && containerEl.children.length > 0) return;
@@ -758,7 +905,7 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
 
   const bkTag = bkMeta?.reason === "daily_auto" ? " (ऑटो)" : "";
   const bkLabel = bkMeta?.ts
-    ? `बॅकअप${bkTag}: ${new Date(bkMeta.ts).toLocaleDateString("en-IN", { day: "2-digit", month: "short" })} ${new Date(bkMeta.ts).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}`
+    ? `बॅकअप${bkTag}: ${new Date(bkMeta.ts).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short" })} ${new Date(bkMeta.ts).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit" })}`
     : "बॅकअप: अजून घेतलेला नाही";
 
   const zeroHint = (s.zeroInterestCount || 0) > 0
@@ -1004,26 +1151,40 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
   });
   containerEl.querySelectorAll("[data-dp-snooze]").forEach((btn) => {
     btn.addEventListener("click", async () => {
+      if (btn.disabled) return;
       const bId = btn.getAttribute("data-dp-snooze");
       const hit = activePromItems.find((x) => x.b.id === bId);
-      if (!hit || !st.user) return;
+      const curSt = getState();
+      if (!hit || !curSt.user) return;
+      const liveB = (curSt.borrowers || []).find((x) => x && x.id === bId) || hit.b;
       const nextIso = getIstTodayIso(3);
+      btn.disabled = true;
       try {
-        const curList = Array.isArray(hit.b.promiseList) ? [...hit.b.promiseList] : [];
+        const curList = (Array.isArray(liveB.promiseList) ? liveB.promiseList : []).map((p) => {
+          if (!p) return p;
+          return p.date === hit.date ? { ...p, status: "done", note: `${p.note ? p.note + " • " : ""}पुढे ढकलले` } : p;
+        });
         const existingDates = new Set(curList.map((p) => p?.date));
-        [hit.b.promiseDate1, hit.b.promiseDate2, hit.b.promiseDate3].forEach((d, idx) => {
+        [liveB.promiseDate1, liveB.promiseDate2, liveB.promiseDate3].forEach((d, idx) => {
           const sVal = String(d || "").trim();
           if (/^\d{4}-\d{2}-\d{2}$/.test(sVal) && !existingDates.has(sVal)) {
             existingDates.add(sVal);
-            curList.push({ id: `leg_${idx + 1}_${sVal}`, date: sVal, amount: 0, note: "", status: "pending" });
+            curList.push({
+              id: `leg_${idx + 1}_${sVal}`,
+              date: sVal,
+              amount: 0,
+              note: sVal === hit.date ? "पुढे ढकलले" : "",
+              status: sVal === hit.date ? "done" : "pending"
+            });
           }
         });
         if (!existingDates.has(nextIso)) {
           curList.push({ id: `pr_${Date.now()}`, date: nextIso, amount: hit.ledger.totalPayable, note: "+३ दिन पुढे ढकलले", status: "pending" });
         }
-        await saveUnifiedPromises(st.user.uid, hit.b.id, curList);
+        await saveUnifiedPromises(curSt.user.uid, liveB, curList, { userEmail: curSt.user.email });
         showToast(`नवीन वायदा ३ दिवसांनी (${fmtDateShort(nextIso)}) सेव्ह झाला!`, "ok");
       } catch (err) {
+        btn.disabled = false;
         showToast("वायदा बदल एरर: " + err.message, "err");
       }
     });

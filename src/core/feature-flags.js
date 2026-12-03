@@ -1,6 +1,6 @@
 // व्याज Infinity X - Adaptive Feature Manager व Operating Modes (Simple / Pro / Enterprise 360) (src/core/feature-flags.js)
 
-const STORAGE_KEY = "vyaj_infinity_modes_v1";
+const BASE_STORAGE_KEY = "vyaj_infinity_modes_v1";
 
 // हे ४ सुरक्षा व विश्वासार्हतेचे नियम कोणत्याही मोडमध्ये कधीही बंद होत नाहीत
 export const ALWAYS_ON_GUARDS = Object.freeze({
@@ -81,12 +81,18 @@ function normalizeModeId(id) {
   return OPERATING_MODES[id] ? id : "enterprise360";
 }
 
-let currentConfig = loadSavedConfig();
+let activeUid = "";
+let currentConfig = loadSavedConfig("");
 const listeners = new Set();
 
-function loadSavedConfig() {
+function storageKeyFor(uid = activeUid) {
+  return uid ? `${BASE_STORAGE_KEY}:${uid}` : BASE_STORAGE_KEY;
+}
+
+function loadSavedConfig(uid = activeUid) {
   try {
-    const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
+    const rawStr = localStorage.getItem(storageKeyFor(uid)) || (uid ? null : localStorage.getItem(BASE_STORAGE_KEY));
+    const raw = JSON.parse(rawStr || "null");
     if (raw && raw.mode) {
       return {
         mode: normalizeModeId(raw.mode),
@@ -99,8 +105,15 @@ function loadSavedConfig() {
 
 function persistConfig() {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(currentConfig));
+    localStorage.setItem(storageKeyFor(activeUid), JSON.stringify(currentConfig));
   } catch (_) {}
+}
+
+export function reloadFeatureFlagsForUser(uid = "") {
+  activeUid = String(uid || "").trim();
+  currentConfig = loadSavedConfig(activeUid);
+  notify();
+  return getFeatureState();
 }
 
 function notify() {

@@ -71,10 +71,21 @@ export function runAllFinancialSelfTests() {
   const walletOver = buildWalletTransaction({ v16AdvanceWallet: { balancePaise: "50000" } }, "apply", 600, "2026-11");
   check("Advance Wallet Blocks Overdraft", Boolean(walletOver.error), true);
 
-  // १०. Duplicate Transaction ID Guard
-  const testTx = createTxId("selftest");
-  markTxProcessed(testTx);
-  check("Duplicate Tx Guard Detects Repeat ID", isDuplicateTx(testTx), true);
+  // १०. Duplicate Transaction ID Guard (रिअल txId इतिहास खराब न करता तपासा)
+  const txStoreKey = "vyaj_recent_tx_ids_v1";
+  const prevTxStore = typeof localStorage !== "undefined" ? localStorage.getItem(txStoreKey) : null;
+  try {
+    const testTx = createTxId("selftest");
+    markTxProcessed(testTx);
+    check("Duplicate Tx Guard Detects Repeat ID", isDuplicateTx(testTx), true);
+  } finally {
+    if (typeof localStorage !== "undefined") {
+      try {
+        if (prevTxStore === null) localStorage.removeItem(txStoreKey);
+        else localStorage.setItem(txStoreKey, prevTxStore);
+      } catch (_) {}
+    }
+  }
 
   const passed = results.filter((r) => r.ok).length;
   return {

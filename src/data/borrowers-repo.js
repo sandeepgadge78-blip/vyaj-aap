@@ -1,12 +1,14 @@
+import { protectedOperation } from "./trusted.js";
 import { guardMonths } from "./month-control.js";
 // व्याज Infinity X - Borrowers Repository (BigInt वसुली + Atomic Wallet Apply + Reset Reversal + Fixed-Interest & Rate Sync + Safe Past-Due Ops) (src/data/borrowers-repo.js)
 
 import { db, getUserPaths, FieldValue } from "../core/firebase.js";
 import { getState, setState, updateUi } from "../core/store.js";
 import {
-  toPaise, paiseToRupees, compareYm, nextYm, fmtYmMr, getIstTodayIso, getIstCurrentYm,
+  toPaise, paiseToRupees, compareYm, nextYm, fmtYmMr, getIstTodayIso, getIstCurrentYm, getIstParts,
+  parseStrictDate, extractYm,
   computeMonthInterestDetails, computeBorrowerLedger, buildHistoricalTermUpdate,
-  syncTermsAfterPrincipalOrEdit, evaluateCompound, buildWalletTransaction, getAdvanceWalletBalancePaise
+  getOpeningPrincipalPaise, syncTermsAfterPrincipalOrEdit, evaluateCompound, buildWalletTransaction, getAdvanceWalletBalancePaise
 } from "../core/ledger-v16.js";
 import {
   assertNoVersionConflict, hasServerDuplicateTx, buildNextProcessedTxIds,
@@ -14,9 +16,15 @@ import {
   validatePrincipalChange, validateWalletAction, validateSettlementAmount,
   assertSafeFirestorePayload, isConflictError
 } from "../core/financial-validator.js";
+import { writeAtomicAuditLog } from "./account-image.js";
 import {
-  createTxId, isDuplicateTx, markTxProcessed, enqueueOfflineTx, registerOfflineHandler
+  createTxId, markTxProcessed, enqueueOfflineTx, registerOfflineHandler
 } from "./offline-queue.js";
+import { maybeAutoPostCashbook } from "./cashbook-repo.js";
+
+function isOfflineEnv() {
+  return typeof navigator !== "undefined" && navigator.onLine === false;
+}
 
 let unsubBorrowers = null;
 let unsubAudit = null;
@@ -38,7 +46,7 @@ export function startBorrowersSync(uid) {
   unsubBorrowers = paths.borrowers.onSnapshot(
     (snap) => {
       if (getState().user?.uid !== uid) return;
-      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      const list = snap.docs.map((d) => ({ ...d.data(), id: d.id }));
       setState({ borrowers: list });
       updateUi({ syncStatus: navigator.onLine ? "Synced" : "Offline Mode" });
     },
@@ -48,35 +56,46 @@ export function startBorrowersSync(uid) {
     }
   );
 
-  unsubAudit = paths.auditLogs.orderBy("ts", "desc").limit(60).onSnapshot(
+  const feeds = new Map();
+  const listen = (key) => paths.auditLogs.orderBy(key, "desc").limit(60).onSnapshot(
     (snap) => {
       if (getState().user?.uid !== uid) return;
-      setState({ auditLogs: snap.docs.map((d) => ({ id: d.id, ...d.data() })) });
+      feeds.set(key, snap.docs.map((d) => {
+        const value = d.data();
+        return { ...value, id: d.id, ts: value.recordedAt?.toDate?.().toISOString() || value.ts };
+      }));
+      const rows = new Map([...feeds.values()].flat().map((row) => [row.id, row]));
+      setState({ auditLogs: [...rows.values()].sort((a, b) => String(b.ts).localeCompare(String(a.ts))).slice(0, 60) });
     },
-    () => {
-      paths.auditLogs.limit(60).get().then((snap) => {
-        if (getState().user?.uid !== uid) return;
-        setState({ auditLogs: snap.docs.map((d) => ({ id: d.id, ...d.data() })) });
-      }).catch(() => {});
-    }
+    (err) => console.warn("Audit sync", err?.code || err?.message)
   );
+  const stops = [listen("recordedAt"), listen("ts")];
+  unsubAudit = () => stops.forEach((stop) => stop());
 }
 
 export async function appendAuditLog(uid, action, details, userEmail = "") {
-  if (!uid) return;
+  if (!uid || globalThis.__vyajServer) return;
   try {
     const paths = getUserPaths(uid);
-    const entry = {
+    await paths.auditLogs.add({
       action,
+      detail: details,
       details,
-      by: userEmail || uid,
-      ts: new Date().toISOString()
-    };
-    if (typeof FieldValue?.serverTimestamp === "function") {
-      entry.recordedAt = FieldValue.serverTimestamp();
-    }
-    await paths.auditLogs.add(entry);
+      by: uid,
+      ...(userEmail ? { byEmail: userEmail } : {}),
+      ts: new Date().toISOString(),
+      recordedAt: FieldValue.serverTimestamp()
+    });
   } catch (_) {}
+}
+
+function checkPaymentReplay(live, id, ym, amount, mode) {
+  if (!hasServerDuplicateTx(live, id)) return false;
+  const row = (live.paymentHistory || []).find((p) => p?.id === id || p?.txId === id);
+  if (!row || row.ym !== ym || toPaise(row.originalAmount ?? row.amount) !== amount || row.mode !== mode) {
+    throw new Error("हा व्यवहार ID वेगळ्या जमा नोंदीसाठी वापरला आहे.");
+  }
+  return true;
 }
 
 const MONTH_MAP_KEYS = [
@@ -156,8 +175,17 @@ async function runAtomicBorrowerMutation(uid, borrower, buildMutationFn, { check
     const out = buildMutationFn(live, { isOffline: false, serverVersion: version });
     if (!out || out.skip) return out?.result;
     const touched = computeTouchedMonths(live, out.payload, [...extraYms, ...(out.touchedYms || [])]);
-    const needsTouchedYms = touched.length > 0 || "paymentHistory" in out.payload || "receiptCorrections" in out.payload || "v16Terms" in out.payload;
-    const safeTouched = needsTouchedYms ? (touched.length ? touched : [ym].filter((m) => VALID_YM_RE.test(String(m || "")))) : [];
+    const ledgerKeys = [
+      "paymentHistory", "receiptCorrections", "v16Terms",
+      "principal", "rate", "fixedMonthlyInterest", "fixedInterest",
+      "originalPrincipal", "v17OpeningPrincipal", "startYm",
+      "extraPrincipals", "principalReductions", "v16AdvanceWallet",
+      "v18Compound", "accountStatus", "settlement"
+    ];
+    const needsTouchedYms = touched.length > 0 || ledgerKeys.some((k) => k in out.payload);
+    const safeTouched = needsTouchedYms
+      ? (touched.length ? touched : [ym || getIstCurrentYm()].filter((m) => VALID_YM_RE.test(String(m || ""))))
+      : [];
     const payload = {
       ...out.payload,
       ...(safeTouched.length ? { touchedYms: safeTouched } : {}),
@@ -169,6 +197,9 @@ async function runAtomicBorrowerMutation(uid, borrower, buildMutationFn, { check
     tx.update(ref, payload);
     if (out.paymentRecord && out.paymentRecord.id) {
       tx.set(paths.borrowerPaymentDoc(borrower.id, out.paymentRecord.id), out.paymentRecord);
+    }
+    if (out.audit) {
+      writeAtomicAuditLog(tx, uid, out.audit.action, out.audit.details, out.audit.userEmail || "");
     }
     return out.result;
   });
@@ -202,7 +233,8 @@ export function buildVersionSnapshot(b) {
   };
 }
 
-export async function addBorrower(uid, input, userEmail = "") {
+export const addBorrower = protectedOperation("addBorrower", addBorrowerLocal);
+async function addBorrowerLocal(uid, input, userEmail = "") {
   validateBorrowerCreateInput(input);
 
   const name = String(input.name || "").trim();
@@ -270,7 +302,7 @@ export async function addBorrower(uid, input, userEmail = "") {
     return { status: "queued_offline", txId: res.txId };
   };
 
-  if (!navigator.onLine && !input?._fromOfflineQueue) {
+  if (isOfflineEnv() && !input?._fromOfflineQueue) {
     return enqueueAdd();
   }
 
@@ -281,6 +313,7 @@ export async function addBorrower(uid, input, userEmail = "") {
       if (existing.exists) return;
       await guardMonths(tx, uid, [startYm]);
       tx.set(docRef, docData);
+      writeAtomicAuditLog(tx, uid, "BORROWER_ADDED", `${name} (₹${principal})`, userEmail);
     });
   } catch (err) {
     if (!input?._fromOfflineQueue && !isConflictError(err) && (err?.code === "unavailable" || err?.code === "failed-precondition")) {
@@ -288,23 +321,36 @@ export async function addBorrower(uid, input, userEmail = "") {
     }
     throw err;
   }
-  await appendAuditLog(uid, "BORROWER_ADDED", `${name} (₹${principal})`, userEmail);
   return docRef.id;
 }
 
-export async function updateBorrower(uid, borrower, patch, { saveVersion = true, userEmail = "" } = {}) {
+export const updateBorrower = protectedOperation("updateBorrower", updateBorrowerLocal);
+async function updateBorrowerLocal(uid, borrower, patch, { saveVersion = true, userEmail = "" } = {}) {
   validateBorrowerPatch(borrower, patch);
 
   const curActiveYm = getState().activeYm || getIstCurrentYm();
-  const hasFinancialChange = (
+  const hasFinancialFields = (
     "principal" in patch ||
     "rate" in patch ||
     "fixedMonthlyInterest" in patch ||
     "interestType" in patch ||
-    "ratePeriod" in patch
+    "ratePeriod" in patch ||
+    "startYm" in patch
   );
+  const extraYms = hasFinancialFields
+    ? Array.from(new Set([
+        curActiveYm,
+        getIstCurrentYm(),
+        ...("startYm" in patch && patch.startYm !== borrower?.startYm
+          ? [String(patch.startYm || "").slice(0, 7), String(borrower?.startYm || "").slice(0, 7)]
+          : [])
+      ].filter((m) => VALID_YM_RE.test(m))))
+    : [];
 
   await runAtomicBorrowerMutation(uid, borrower, (liveDoc) => {
+    if (patch.originalPrincipal != null && toPaise(patch.originalPrincipal) !== getOpeningPrincipalPaise(liveDoc)) {
+      throw new Error("मूळ मुद्दल बदलल्याने जुना हिशोब बदलेल. चालू मुद्दल सुधारा.");
+    }
     const nextPayload = { ...patch, updatedAt: new Date().toISOString() };
 
     // जर fixedMonthlyInterest शून्य केले तर जुने legacy fixedInterest फील्ड कायमचे काढा
@@ -312,30 +358,61 @@ export async function updateBorrower(uid, borrower, patch, { saveVersion = true,
       nextPayload.fixedInterest = FieldValue.delete();
     }
 
+    const principalChanged = "principal" in patch && toPaise(patch.principal) !== toPaise(liveDoc.principal || 0);
+    const hasFinancialChange = hasFinancialFields && (
+      principalChanged ||
+      ("rate" in patch && Number(patch.rate ?? 0) !== Number(liveDoc.rate ?? 0)) ||
+      ("fixedMonthlyInterest" in patch && toPaise(patch.fixedMonthlyInterest || 0) !== toPaise(liveDoc.fixedMonthlyInterest ?? liveDoc.fixedInterest ?? 0)) ||
+      ("interestType" in patch && String(patch.interestType || "reducing").toLowerCase() !== String(liveDoc.interestType || "reducing").toLowerCase()) ||
+      ("ratePeriod" in patch && String(patch.ratePeriod || "monthly").toLowerCase() !== String(liveDoc.ratePeriod || "monthly").toLowerCase()) ||
+      ("startYm" in patch && patch.startYm !== liveDoc.startYm)
+    );
+
     if (hasFinancialChange) {
       const termSync = syncTermsAfterPrincipalOrEdit(liveDoc, {
         effectiveYm: curActiveYm,
-        nextPrincipal: "principal" in patch ? Number(patch.principal) : undefined,
+        nextPrincipal: principalChanged ? paiseToRupees(toPaise(patch.principal)) : undefined,
         nextRate: "rate" in patch ? Number(patch.rate) : undefined,
         nextFixedInterest: "fixedMonthlyInterest" in patch ? Number(patch.fixedMonthlyInterest) : undefined,
         nextInterestType: "interestType" in patch ? patch.interestType : undefined,
-        nextRatePeriod: "ratePeriod" in patch ? patch.ratePeriod : undefined
+        nextRatePeriod: "ratePeriod" in patch ? patch.ratePeriod : undefined,
+        propagateTermsToFuture: false
       });
+      if (principalChanged) {
+        const beforeVal = liveDoc.principal ?? 0;
+        const afterVal = paiseToRupees(toPaise(patch.principal));
+        const adjId = typeof globalThis.crypto?.randomUUID === "function"
+          ? globalThis.crypto.randomUUID()
+          : `adj_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        nextPayload.principalAdjustments = [
+          ...(Array.isArray(liveDoc.principalAdjustments) ? liveDoc.principalAdjustments : []),
+          {
+            id: adjId,
+            ym: curActiveYm,
+            date: curActiveYm + "-01",
+            before: beforeVal,
+            after: afterVal,
+            amount: paiseToRupees(toPaise(patch.principal) - toPaise(beforeVal))
+          }
+        ];
+      }
       Object.assign(nextPayload, termSync);
     }
 
     if (saveVersion) {
       const prevVersions = Array.isArray(liveDoc.versionHistory) ? liveDoc.versionHistory : [];
-      nextPayload.versionHistory = [...prevVersions, buildVersionSnapshot(liveDoc)].slice(-8);
+      nextPayload.versionHistory = [...prevVersions, buildVersionSnapshot(liveDoc)];
     }
-    return { payload: nextPayload };
-  });
-
-  await appendAuditLog(uid, "BORROWER_UPDATED", `${patch.name || borrower.name} माहिती अपडेट`, userEmail);
+    return {
+      payload: nextPayload,
+      audit: { action: "BORROWER_UPDATED", details: `${patch.name || liveDoc.name} माहिती अपडेट`, userEmail }
+    };
+  }, { ym: curActiveYm, extraYms });
 }
 
 // १-क्लिक सुरक्षित सिंक: निश्चित व्याज व चालू महिन्याचा जुना लॉक साफ करून सध्याच्या मुद्दल व % दराने व्याज लागू करा
-export async function syncInterestToCurrentRate(uid, borrower, activeYm, userEmail = "") {
+export const syncInterestToCurrentRate = protectedOperation("syncInterestToCurrentRate", syncInterestToCurrentRateLocal);
+async function syncInterestToCurrentRateLocal(uid, borrower, activeYm, userEmail = "") {
   const effYm = String(activeYm || getState().activeYm || getIstCurrentYm()).trim().slice(0, 7);
 
   const info = await runAtomicBorrowerMutation(uid, borrower, (liveDoc) => {
@@ -350,7 +427,8 @@ export async function syncInterestToCurrentRate(uid, borrower, activeYm, userEma
       nextRate: curRate,
       nextFixedInterest: 0,
       nextInterestType: curType,
-      nextRatePeriod: curPer
+      nextRatePeriod: curPer,
+      propagateTermsToFuture: false
     });
 
     return {
@@ -360,67 +438,120 @@ export async function syncInterestToCurrentRate(uid, borrower, activeYm, userEma
         fixedInterest: FieldValue.delete(),
         updatedAt: new Date().toISOString()
       },
-      result: { curPrin, curRate, name: liveDoc.name }
+      result: { curPrin, curRate, name: liveDoc.name },
+      audit: {
+        action: "INTEREST_SYNCED_TO_RATE",
+        details: `${liveDoc.name || borrower.name} (${effYm}) ₹${curPrin} @ ${curRate}% लागू`,
+        userEmail
+      }
     };
-  });
+  }, { ym: effYm, extraYms: Array.from(new Set([effYm, getIstCurrentYm()])) });
 
-  await appendAuditLog(
-    uid,
-    "INTEREST_SYNCED_TO_RATE",
-    `${info?.name || borrower.name} (${effYm}) ₹${info?.curPrin} @ ${info?.curRate}% लागू`,
-    userEmail
-  );
   return info;
 }
 
-export async function softDeleteBorrower(uid, borrower, userEmail = "") {
-  await runAtomicBorrowerMutation(uid, borrower, () => ({
-    payload: { isDeleted: true, deletedAt: new Date().toISOString(), updatedAt: new Date().toISOString() }
-  }));
-  await appendAuditLog(uid, "BORROWER_SOFT_DELETE", `${borrower.name} Recycle Bin मध्ये`, userEmail);
+export const softDeleteBorrower = protectedOperation("softDeleteBorrower", softDeleteBorrowerLocal);
+async function softDeleteBorrowerLocal(uid, borrower, userEmail = "") {
+  await runAtomicBorrowerMutation(uid, borrower, (liveDoc) => {
+    const touched = Array.from(new Set([
+      liveDoc.startYm,
+      ...(Array.isArray(liveDoc.paymentHistory) ? liveDoc.paymentHistory.map((p) => p?.ym) : []),
+      ...Object.keys(liveDoc.paidMonths || {}),
+      ...Object.keys(liveDoc.partialPayments || {}),
+      ...Object.keys(liveDoc.customCashPaid || {})
+    ].map((m) => String(m || "").slice(0, 7)).filter((m) => VALID_YM_RE.test(m))));
+    return {
+      payload: { isDeleted: true, deletedAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
+      touchedYms: touched,
+      audit: { action: "BORROWER_SOFT_DELETE", details: `${liveDoc.name || borrower.name} Recycle Bin मध्ये`, userEmail }
+    };
+  }, { extraYms: [getIstCurrentYm()] });
 }
 
-export async function restoreBorrower(uid, borrower, userEmail = "") {
-  await runAtomicBorrowerMutation(uid, borrower, () => ({
-    payload: { isDeleted: false, deletedAt: FieldValue.delete(), updatedAt: new Date().toISOString() }
+export const restoreBorrower = protectedOperation("restoreBorrower", restoreBorrowerLocal);
+async function restoreBorrowerLocal(uid, borrower, userEmail = "") {
+  await runAtomicBorrowerMutation(uid, borrower, (liveDoc) => ({
+    payload: { isDeleted: false, deletedAt: FieldValue.delete(), updatedAt: new Date().toISOString() },
+    audit: { action: "BORROWER_RESTORED", details: `${liveDoc.name || borrower.name} Restore केले`, userEmail }
   }), { checkConflict: false });
-  await appendAuditLog(uid, "BORROWER_RESTORED", `${borrower.name} Restore केले`, userEmail);
 }
 
-export async function permanentDeleteBorrower(uid, borrower, userEmail = "") {
+export const permanentDeleteBorrower = protectedOperation("permanentDeleteBorrower", permanentDeleteBorrowerLocal);
+async function permanentDeleteBorrowerLocal(uid, borrower, userEmail = "") {
   const paths = getUserPaths(uid);
   const ref = paths.borrowerDoc(borrower.id);
-  const attachments = await paths.borrowerDocs(borrower.id).get({ source: "server" });
+  const [attachments, paymentDocs] = await Promise.all([
+    paths.borrowerDocs(borrower.id).get({ source: "server" }),
+    paths.borrowerPayments(borrower.id).get({ source: "server" })
+  ]);
   await db.runTransaction(async tx => {
     const live = (await tx.get(ref)).data();
     if (!live) return;
     if (!live.isDeleted) throw new Error("आधी खाते Recycle Bin मध्ये हलवा.");
-    await guardMonths(tx, uid, [live.startYm, ...(live.paymentHistory || []).map(p => p.ym)]);
+    await guardMonths(tx, uid, [live.startYm, ...(live.paymentHistory || []).map(p => p.ym)].filter((m) => VALID_YM_RE.test(String(m || ""))));
     attachments.docs.forEach(d => tx.delete(d.ref));
+    paymentDocs.docs.forEach(d => tx.delete(d.ref));
     tx.delete(ref);
+    writeAtomicAuditLog(tx, uid, "BORROWER_PERM_DELETE", `${live.name || borrower.name} कायमचे डिलीट`, userEmail);
   });
-  await appendAuditLog(uid, "BORROWER_PERM_DELETE", `${borrower.name} कायमचे डिलीट`, userEmail);
 }
 
-export async function closeAccount(uid, borrower, settlementAmount, note = "", userEmail = "") {
+export const closeAccount = protectedOperation("closeAccount", closeAccountLocal);
+async function closeAccountLocal(uid, borrower, settlementAmount, note = "", userEmail = "", {
+  date = getIstTodayIso(),
+  clearWallet = false,
+  txId = "",
+  postCashbook = false,
+  mode = "Cash"
+} = {}) {
   const safeSettle = validateSettlementAmount(settlementAmount);
+  const parsedDate = parseStrictDate(String(date || getIstTodayIso()).trim());
+  if (!parsedDate.valid) throw new Error(parsedDate.error || "खाते बंद करण्याची तारीख अवैध आहे.");
+  const settleDate = parsedDate.iso;
+  const settleYm = settleDate.slice(0, 7);
   const nowIso = new Date().toISOString();
 
-  await runAtomicBorrowerMutation(uid, borrower, () => ({
-    payload: {
+  await runAtomicBorrowerMutation(uid, borrower, (liveDoc) => {
+    if (liveDoc.isDeleted) throw new Error("हे खाते Recycle Bin मध्ये आहे.");
+    if (liveDoc.accountStatus === "closed") throw new Error("हे खाते आधीच बंद झाले आहे.");
+    const walletBalP = getAdvanceWalletBalancePaise(liveDoc);
+    const payload = {
       accountStatus: "closed",
-      settlement: { amount: safeSettle, date: getIstTodayIso(), note: String(note).trim(), closedAt: nowIso },
+      settlement: {
+        amount: safeSettle,
+        date: settleDate,
+        note: String(note || "").trim(),
+        closedAt: nowIso,
+        mode: String(mode || "Cash").trim() || "Cash",
+        postCashbook: Boolean(postCashbook),
+        ...(clearWallet && walletBalP > 0n ? { walletDeducted: paiseToRupees(walletBalP) } : {}),
+        ...(txId ? { txId } : {})
+      },
       updatedAt: nowIso
+    };
+    if (clearWallet && walletBalP > 0n) {
+      const wRes = buildWalletTransaction(
+        liveDoc,
+        "apply",
+        paiseToRupees(walletBalP),
+        settleYm,
+        "खाते बंद सेटलमेंटमध्ये वॉलेट समायोजित"
+      );
+      if (!wRes.error) payload.v16AdvanceWallet = wRes.v16AdvanceWallet;
     }
-  }));
-  await appendAuditLog(uid, "ACCOUNT_CLOSED", `${borrower.name} खाते बंद (₹${safeSettle})`, userEmail);
+    return {
+      payload,
+      audit: { action: "ACCOUNT_CLOSED", details: `${liveDoc.name || borrower.name} खाते बंद (₹${safeSettle})`, userEmail }
+    };
+  }, { ym: settleYm, extraYms: Array.from(new Set([settleYm, getIstCurrentYm()])) });
 }
 
-export async function reopenAccount(uid, borrower, userEmail = "") {
-  await runAtomicBorrowerMutation(uid, borrower, () => ({
-    payload: { accountStatus: "active", updatedAt: new Date().toISOString() }
+export const reopenAccount = protectedOperation("reopenAccount", reopenAccountLocal);
+async function reopenAccountLocal(uid, borrower, userEmail = "") {
+  await runAtomicBorrowerMutation(uid, borrower, (liveDoc) => ({
+    payload: { accountStatus: "active", updatedAt: new Date().toISOString() },
+    audit: { action: "ACCOUNT_REOPENED", details: `${liveDoc.name || borrower.name} पुन्हा सुरू`, userEmail }
   }));
-  await appendAuditLog(uid, "ACCOUNT_REOPENED", `${borrower.name} पुन्हा सुरू`, userEmail);
 }
 
 // =========================================================================
@@ -483,14 +614,41 @@ export function buildPaymentAllocationPayload(liveBorrower, {
     }
   }
 
-  if (extraLeftP > 0n && mIntP > 0n && !sendExtraToWallet) {
-    let cursor = workingBorrower.startYm || targetYm;
+  if (extraLeftP > 0n && !sendExtraToWallet) {
+    let remainingCashPool = 0n;
+    Object.entries(customCashPaid).forEach(([k, v]) => {
+      if (VALID_YM_RE.test(k) && compareYm(k, targetYm) <= 0) remainingCashPool += toPaise(v || 0);
+    });
+    (Array.isArray(workingBorrower?.v18Compound?.history) ? workingBorrower.v18Compound.history : []).forEach((h) => {
+      const hYm = extractYm(h?.ym || h?.date);
+      if (hYm && compareYm(hYm, targetYm) <= 0 && toPaise(h?.addedInterest || 0) > 0n) {
+        remainingCashPool += toPaise(h.addedInterest);
+      }
+    });
+
+    let netCustomP = 0n;
+    Object.keys(customPastDues)
+      .filter((k) => VALID_YM_RE.test(k) && compareYm(k, targetYm) <= 0 && toPaise(customPastDues[k] || 0) > 0n)
+      .sort(compareYm)
+      .forEach((mKey) => {
+        const origP = toPaise(customPastDues[mKey] || 0);
+        const cutP = origP < remainingCashPool ? origP : remainingCashPool;
+        remainingCashPool -= cutP;
+        netCustomP += (origP - cutP);
+      });
+
+    let cursor = extractYm(workingBorrower.startYm || workingBorrower.loanDate) || targetYm;
     let guard = 0;
     while (compareYm(cursor, targetYm) < 0 && extraLeftP > 0n && guard < 240) {
       guard++;
       const cIntP = computeMonthInterestDetails(workingBorrower, cursor).interestPaise;
       const cPaidP = paidMonths[cursor] ? cIntP : toPaise(partialPayments[cursor] || 0);
-      const cRemP = cIntP > cPaidP ? cIntP - cPaidP : 0n;
+      let cRemP = cIntP > cPaidP ? cIntP - cPaidP : 0n;
+      if (cRemP > 0n && remainingCashPool > 0n) {
+        const poolCutP = cRemP < remainingCashPool ? cRemP : remainingCashPool;
+        cRemP -= poolCutP;
+        remainingCashPool -= poolCutP;
+      }
       if (cRemP > 0n) {
         const cutP = extraLeftP < cRemP ? extraLeftP : cRemP;
         const nextCPaidP = cPaidP + cutP;
@@ -509,19 +667,12 @@ export function buildPaymentAllocationPayload(liveBorrower, {
       cursor = nextYm(cursor);
     }
 
-    if (extraLeftP > 0n) {
-      let totCustomP = 0n;
-      let totCustomPaidP = 0n;
-      Object.entries(customPastDues).forEach(([k, v]) => { if (compareYm(k, targetYm) <= 0) totCustomP += toPaise(v || 0); });
-      Object.entries(customCashPaid).forEach(([k, v]) => { if (compareYm(k, targetYm) <= 0) totCustomPaidP += toPaise(v || 0); });
-      const netCustomP = totCustomP > totCustomPaidP ? totCustomP - totCustomPaidP : 0n;
-      if (netCustomP > 0n) {
-        const cutCustomP = extraLeftP < netCustomP ? extraLeftP : netCustomP;
-        const nextCustomCashP = toPaise(customCashPaid[targetYm] || 0) + cutCustomP;
-        updatePayload[`customCashPaid.${targetYm}`] = paiseToRupees(nextCustomCashP);
-        newTransfers.push({ fromYm: targetYm, toYm: "custom", amount: paiseToRupees(cutCustomP), kind: "past_custom", ts: nowIso });
-        extraLeftP -= cutCustomP;
-      }
+    if (extraLeftP > 0n && netCustomP > 0n) {
+      const cutCustomP = extraLeftP < netCustomP ? extraLeftP : netCustomP;
+      const nextCustomCashP = toPaise(customCashPaid[targetYm] || 0) + cutCustomP;
+      updatePayload[`customCashPaid.${targetYm}`] = paiseToRupees(nextCustomCashP);
+      newTransfers.push({ fromYm: targetYm, toYm: "custom", amount: paiseToRupees(cutCustomP), kind: "past_custom", ts: nowIso });
+      extraLeftP -= cutCustomP;
     }
   }
 
@@ -582,7 +733,8 @@ export function buildPaymentAllocationPayload(liveBorrower, {
 // =========================================================================
 // ४. BigInt अचूक पेमेंट वसुली (Server Transaction + Duplicate Guard + Conflict Check + Offline Queue)
 // =========================================================================
-export async function collectMonthlyPayment(uid, borrower, { ym, amount, mode = "Cash", sendExtraToWallet = false, txId, userEmail = "", _fromOfflineQueue = false, recordedAt = new Date().toISOString() }) {
+export const collectMonthlyPayment = protectedOperation("collectMonthlyPayment", collectMonthlyPaymentLocal);
+async function collectMonthlyPaymentLocal(uid, borrower, { ym, amount, mode = "Cash", sendExtraToWallet = false, autoCashbook = false, txId, userEmail = "", _fromOfflineQueue = false, recordedAt = new Date().toISOString() }) {
   const { amtPaise, targetYm, safeMode } = validatePaymentInput(borrower, {
     ym: ym || getIstCurrentYm(),
     amount,
@@ -590,6 +742,7 @@ export async function collectMonthlyPayment(uid, borrower, { ym, amount, mode = 
   });
 
   const safeTxId = txId || createTxId("pay");
+
   const enqueueForLater = async () => {
     const res = await enqueueOfflineTx({
       uid,
@@ -598,10 +751,12 @@ export async function collectMonthlyPayment(uid, borrower, { ym, amount, mode = 
       payload: {
         recordedAt,
         borrowerId: borrower.id,
+        borrowerName: borrower.name || "",
         ym: targetYm,
         amount: paiseToRupees(amtPaise),
         mode: safeMode,
         sendExtraToWallet,
+        autoCashbook: Boolean(autoCashbook),
         txId: safeTxId,
         userEmail
       }
@@ -609,7 +764,7 @@ export async function collectMonthlyPayment(uid, borrower, { ym, amount, mode = 
     return { status: "queued_offline", txId: res.txId };
   };
 
-  if (!navigator.onLine && !_fromOfflineQueue) {
+  if (isOfflineEnv() && !_fromOfflineQueue) {
     return enqueueForLater();
   }
 
@@ -622,10 +777,13 @@ export async function collectMonthlyPayment(uid, borrower, { ym, amount, mode = 
     txResult = await db.runTransaction(async (tx) => {
       const [snap, paySnap] = await Promise.all([tx.get(docRef), tx.get(payRef)]);
       if (!snap.exists) throw new Error("हे ग्राहक खाते सापडले नाही.");
-      if (paySnap.exists) return { status: "duplicate", txId: safeTxId };
-      const liveBorrower = { id: snap.id, ...snap.data() };
+      const liveData = snap.data();
+      if (paySnap.exists && !checkPaymentReplay(liveData, safeTxId, targetYm, amtPaise, safeMode)) {
+        throw new Error("मूळ पावतीशी व्यवहार जुळत नाही.");
+      }
+      const liveBorrower = { ...liveData, id: snap.id };
 
-      if (hasServerDuplicateTx(liveBorrower, safeTxId)) {
+      if (checkPaymentReplay(liveBorrower, safeTxId, targetYm, amtPaise, safeMode)) {
         return { status: "duplicate", txId: safeTxId };
       }
 
@@ -651,6 +809,13 @@ export async function collectMonthlyPayment(uid, borrower, { ym, amount, mode = 
       await guardMonths(tx, uid, touchedYms);
       tx.update(docRef, updatePayload);
       tx.set(payRef, paymentRecord);
+      writeAtomicAuditLog(
+        tx,
+        uid,
+        isNowFull ? "PAYMENT_MARKED" : "PARTIAL_PAYMENT",
+        `${liveBorrower.name || borrower.name} (${targetYm}) ₹${amtRupees} [${safeMode}]`,
+        userEmail
+      );
       return { status: "committed", txId: safeTxId, transfers: newTransfers, isNowFull, amtRupees, liveName: liveBorrower.name };
     });
   } catch (err) {
@@ -666,19 +831,14 @@ export async function collectMonthlyPayment(uid, borrower, { ym, amount, mode = 
   }
 
   markTxProcessed(safeTxId);
-  await appendAuditLog(
-    uid,
-    txResult.isNowFull ? "PAYMENT_MARKED" : "PARTIAL_PAYMENT",
-    `${txResult.liveName || borrower.name} (${targetYm}) ₹${txResult.amtRupees} [${safeMode}]`,
-    userEmail
-  );
   return { status: "committed", txId: safeTxId, transfers: txResult.transfers };
 }
 
 // =========================================================================
 // ५. Reset Payment (Atomic Transaction + Passbook Reversal + Wallet balancePaise Auto-Sync)
 // =========================================================================
-export async function resetMonthPayment(uid, borrower, ym, userEmail = "", reason = "जमा रद्द") {
+export const resetMonthPayment = protectedOperation("resetMonthPayment", resetMonthPaymentLocal);
+async function resetMonthPaymentLocal(uid, borrower, ym, userEmail = "", reason = "जमा रद्द") {
   if (!reason.trim()) throw new Error("रद्द करण्याचे कारण आवश्यक आहे.");
   const targetYm = String(ym || getIstCurrentYm()).slice(0, 7);
 
@@ -740,6 +900,10 @@ export async function resetMonthPayment(uid, borrower, ym, userEmail = "", reaso
     }
 
     // टीप: extraIn[targetYm] मध्ये इतर महिन्यांतून आलेले एक्स्ट्रा हस्तांतरण असते, ते येथे पुसू नका.
+    // परंतु जर हा महिना स्वतः दुसऱ्या महिन्याच्या (fromExtra) हस्तांतरणाने पूर्ण झाला असेल तर आधी तो मूळ महिना Reset करा.
+    if (paidMonths[targetYm] && typeof paidMonths[targetYm] === "object" && paidMonths[targetYm].fromExtra) {
+      throw new Error(`या महिन्याची बाकी (${paidMonths[targetYm].fromExtra}) मधून एक्स्ट्रा वसुलीने भरलेली आहे. कृपया आधी तो महिना Reset करा.`);
+    }
 
     const rawHistory = Array.isArray(liveDoc.paymentHistory) ? liveDoc.paymentHistory : [];
     let reversedTotalP = 0n;
@@ -801,8 +965,10 @@ export async function resetMonthPayment(uid, borrower, ym, userEmail = "", reaso
         ? liveDoc.v16AdvanceWallet
         : { balance: 0, balancePaise: "0", transactions: [] };
       const curBalP = getAdvanceWalletBalancePaise(liveDoc);
-      let nextBalP = curBalP + walletApplyRefundP - walletCreditRevertP;
-      if (nextBalP < 0n) nextBalP = 0n;
+      const nextBalP = curBalP + walletApplyRefundP - walletCreditRevertP;
+      if (nextBalP < 0n) {
+        throw new Error("या महिन्यातून अ‍ॅडव्हान्स वॉलेटमध्ये जमा झालेली रक्कम नंतर वापरली आहे. कृपया आधी तो व्यवहार Reset करा.");
+      }
 
       const prevTxs = Array.isArray(prevW.transactions) ? [...prevW.transactions] : [];
       if (walletCreditRevertP > 0n) {
@@ -833,34 +999,35 @@ export async function resetMonthPayment(uid, borrower, ym, userEmail = "", reaso
         balancePaise: nextBalP.toString(),
         balance: paiseToRupees(nextBalP),
         updatedAt: nowIso,
-        transactions: prevTxs.slice(-120)
+        transactions: prevTxs
       };
     }
 
+    const revRupees = paiseToRupees(reversedTotalP);
     return {
       payload: updatePayload,
       paymentRecord,
       touchedYms: [targetYm],
       result: {
-        reversedRupees: paiseToRupees(reversedTotalP),
+        reversedRupees: revRupees,
         walletAdjusted: walletCreditRevertP > 0n || walletApplyRefundP > 0n
+      },
+      audit: {
+        action: "PAYMENT_RESET",
+        details: `${liveDoc.name || borrower.name} (${targetYm}) Reset${revRupees ? ` • ₹${revRupees} रद्द` : ""}`,
+        userEmail
       }
     };
   }, { ym: targetYm, extraYms: [targetYm] });
 
-  await appendAuditLog(
-    uid,
-    "PAYMENT_RESET",
-    `${borrower.name} (${targetYm}) Reset${resetInfo?.reversedRupees ? ` • ₹${resetInfo.reversedRupees} रद्द` : ""}`,
-    userEmail
-  );
   return resetInfo;
 }
 
 // =========================================================================
 // ६. सुरक्षित मागील बाकी कपात व मॅन्युअल मागील बाकी (Atomic + Conflict + Duplicate Guard)
 // =========================================================================
-export async function payPastDueAmount(uid, borrower, { ym, amount, mode = "Cash", txId, userEmail = "" }) {
+export const payPastDueAmount = protectedOperation("payPastDueAmount", payPastDueAmountLocal);
+async function payPastDueAmountLocal(uid, borrower, { ym, amount, mode = "Cash", txId, userEmail = "" }) {
   const { amtPaise, targetYm, safeMode } = validatePaymentInput(borrower, {
     ym: ym || getIstCurrentYm(),
     amount,
@@ -868,12 +1035,9 @@ export async function payPastDueAmount(uid, borrower, { ym, amount, mode = "Cash
   });
 
   const safeTxId = txId || createTxId("past");
-  if (isDuplicateTx(safeTxId)) {
-    return { status: "duplicate", txId: safeTxId };
-  }
 
   const res = await runAtomicBorrowerMutation(uid, borrower, (liveDoc) => {
-    if (hasServerDuplicateTx(liveDoc, safeTxId)) {
+    if (checkPaymentReplay(liveDoc, safeTxId, targetYm, amtPaise, safeMode)) {
       return { skip: true, result: { status: "duplicate", txId: safeTxId } };
     }
     if (liveDoc.accountStatus === "closed") {
@@ -914,23 +1078,21 @@ export async function payPastDueAmount(uid, borrower, { ym, amount, mode = "Cash
       },
       paymentRecord: buildPaymentSubdoc(safeTxId, { ym: targetYm, amount: amtRupees, mode: safeMode, type: "PAST_DUE_PAID", nowIso }),
       touchedYms: [targetYm],
-      result: { status: "committed", txId: safeTxId, amtRupees, liveName: liveDoc.name }
+      result: { status: "committed", txId: safeTxId, amtRupees, liveName: liveDoc.name },
+      audit: {
+        action: "PAST_DUE_PAID",
+        details: `${liveDoc.name || borrower.name} (${targetYm}) मागील बाकी ₹${amtRupees} [${safeMode}]`,
+        userEmail
+      }
     };
   }, { ym: targetYm, extraYms: [targetYm], paymentTxId: safeTxId });
 
   markTxProcessed(safeTxId);
-  if (res?.status === "committed") {
-    await appendAuditLog(
-      uid,
-      "PAST_DUE_PAID",
-      `${res.liveName || borrower.name} (${targetYm}) मागील बाकी ₹${res.amtRupees} [${safeMode}]`,
-      userEmail
-    );
-  }
   return res;
 }
 
-export async function saveManualPastDue(uid, borrower, targetYm, amount, userEmail = "") {
+export const saveManualPastDue = protectedOperation("saveManualPastDue", saveManualPastDueLocal);
+async function saveManualPastDueLocal(uid, borrower, targetYm, amount, userEmail = "") {
   const safeYm = String(targetYm || "").slice(0, 7);
   if (!VALID_YM_RE.test(safeYm)) {
     throw new Error("कृपया वैध महिना (YYYY-MM) निवडा.");
@@ -941,41 +1103,50 @@ export async function saveManualPastDue(uid, borrower, targetYm, amount, userEma
   }
   const amtRupees = paiseToRupees(toPaise(numAmt));
 
-  await runAtomicBorrowerMutation(uid, borrower, () => ({
+  await runAtomicBorrowerMutation(uid, borrower, (liveDoc) => ({
     payload: {
       [`customPastDues.${safeYm}`]: amtRupees,
       updatedAt: new Date().toISOString()
+    },
+    audit: {
+      action: "MANUAL_PAST_DUE_SAVED",
+      details: `${liveDoc.name || borrower.name} (${safeYm}) ₹${amtRupees}`,
+      userEmail
     }
   }), { ym: safeYm, extraYms: [safeYm] });
 
-  await appendAuditLog(uid, "MANUAL_PAST_DUE_SAVED", `${borrower.name} (${safeYm}) ₹${amtRupees}`, userEmail);
   return amtRupees;
 }
 
-export async function deleteManualPastDue(uid, borrower, targetYm, userEmail = "") {
+export const deleteManualPastDue = protectedOperation("deleteManualPastDue", deleteManualPastDueLocal);
+async function deleteManualPastDueLocal(uid, borrower, targetYm, userEmail = "") {
   const safeYm = String(targetYm || "").slice(0, 7);
   if (!VALID_YM_RE.test(safeYm)) {
     throw new Error("अवैध महिना.");
   }
 
-  await runAtomicBorrowerMutation(uid, borrower, () => ({
+  await runAtomicBorrowerMutation(uid, borrower, (liveDoc) => ({
     payload: {
       [`customPastDues.${safeYm}`]: FieldValue.delete(),
       updatedAt: new Date().toISOString()
+    },
+    audit: {
+      action: "MANUAL_PAST_DUE_DELETED",
+      details: `${liveDoc.name || borrower.name} (${safeYm}) बाकी काढली`,
+      userEmail
     }
   }), { ym: safeYm, extraYms: [safeYm] });
-
-  await appendAuditLog(uid, "MANUAL_PAST_DUE_DELETED", `${borrower.name} (${safeYm}) बाकी काढली`, userEmail);
 }
 
 // =========================================================================
 // ७. अतिरिक्त मुद्दल, मुद्दल कपात, Historical Lock, Compound, Atomic Wallet व Promises
 // =========================================================================
-export async function addExtraPrincipal(uid, borrower, amount, note = "अतिरिक्त मुद्दल", userEmail = "", { clearFixedInterest = false } = {}) {
+export const addExtraPrincipal = protectedOperation("addExtraPrincipal", addExtraPrincipalLocal);
+async function addExtraPrincipalLocal(uid, borrower, amount, note = "अतिरिक्त मुद्दल", userEmail = "", { clearFixedInterest = false } = {}) {
   validatePrincipalChange(borrower, amount, "add");
   const curActiveYm = getState().activeYm || getIstCurrentYm();
 
-  const addedRupees = await runAtomicBorrowerMutation(uid, borrower, (liveDoc) => {
+  await runAtomicBorrowerMutation(uid, borrower, (liveDoc) => {
     const { amtP, curP } = validatePrincipalChange(liveDoc, amount, "add");
     const nextP = paiseToRupees(curP + amtP);
     const addedAmt = paiseToRupees(amtP);
@@ -1012,17 +1183,24 @@ export async function addExtraPrincipal(uid, borrower, amount, note = "अति
       updatePayload.originalPrincipal = Number(liveDoc.principal || 0);
     }
 
-    return { payload: updatePayload, result: addedAmt };
-  });
-
-  await appendAuditLog(uid, "PRINCIPAL_ADDED", `${borrower.name} +₹${addedRupees}`, userEmail);
+    return {
+      payload: updatePayload,
+      result: addedAmt,
+      audit: {
+        action: "PRINCIPAL_ADDED",
+        details: `${liveDoc.name || borrower.name} +₹${addedAmt}`,
+        userEmail
+      }
+    };
+  }, { ym: curActiveYm, extraYms: Array.from(new Set([curActiveYm, getIstCurrentYm()])) });
 }
 
-export async function reducePrincipal(uid, borrower, amount, note = "मुद्दल कपात", userEmail = "", { clearFixedInterest = false } = {}) {
+export const reducePrincipal = protectedOperation("reducePrincipal", reducePrincipalLocal);
+async function reducePrincipalLocal(uid, borrower, amount, note = "मुद्दल कपात", userEmail = "", { clearFixedInterest = false } = {}) {
   validatePrincipalChange(borrower, amount, "reduce");
   const curActiveYm = getState().activeYm || getIstCurrentYm();
 
-  const reducedRupees = await runAtomicBorrowerMutation(uid, borrower, (liveDoc) => {
+  await runAtomicBorrowerMutation(uid, borrower, (liveDoc) => {
     const { amtP, curP } = validatePrincipalChange(liveDoc, amount, "reduce");
     const nextP = paiseToRupees(curP - amtP);
     const reducedAmt = paiseToRupees(amtP);
@@ -1052,13 +1230,20 @@ export async function reducePrincipal(uid, borrower, amount, note = "मुद�
       updatePayload.fixedInterest = FieldValue.delete();
     }
 
-    return { payload: updatePayload, result: reducedAmt };
-  });
-
-  await appendAuditLog(uid, "PRINCIPAL_REDUCED", `${borrower.name} -₹${reducedRupees}`, userEmail);
+    return {
+      payload: updatePayload,
+      result: reducedAmt,
+      audit: {
+        action: "PRINCIPAL_REDUCED",
+        details: `${liveDoc.name || borrower.name} -₹${reducedAmt}`,
+        userEmail
+      }
+    };
+  }, { ym: curActiveYm, extraYms: Array.from(new Set([curActiveYm, getIstCurrentYm()])) });
 }
 
-export async function saveHistoricalTerms(uid, borrower, newTerms, activeYm, userEmail = "") {
+export const saveHistoricalTerms = protectedOperation("saveHistoricalTerms", saveHistoricalTermsLocal);
+async function saveHistoricalTermsLocal(uid, borrower, newTerms, activeYm, userEmail = "") {
   validateBorrowerPatch(borrower, {
     rate: newTerms?.rate,
     principal: newTerms?.principal,
@@ -1080,14 +1265,20 @@ export async function saveHistoricalTerms(uid, borrower, newTerms, activeYm, use
         if (fx === 0) payload.fixedInterest = FieldValue.delete();
       }
     }
-    return { payload };
+    return {
+      payload,
+      audit: {
+        action: "HISTORICAL_TERM_LOCKED",
+        details: `${liveDoc.name || borrower.name} (${newTerms.effectiveYm})`,
+        userEmail
+      }
+    };
   }, { ym: newTerms.effectiveYm || activeYm, extraYms: [newTerms.effectiveYm || activeYm] });
-
-  await appendAuditLog(uid, "HISTORICAL_TERM_LOCKED", `${borrower.name} (${newTerms.effectiveYm})`, userEmail);
 }
 
-export async function toggleOptInCompound(uid, borrower, userEmail = "") {
-  const nextEnabled = await runAtomicBorrowerMutation(uid, borrower, (liveDoc) => {
+export const toggleOptInCompound = protectedOperation("toggleOptInCompound", toggleOptInCompoundLocal);
+async function toggleOptInCompoundLocal(uid, borrower, userEmail = "") {
+  await runAtomicBorrowerMutation(uid, borrower, (liveDoc) => {
     const prev = liveDoc.v18Compound && typeof liveDoc.v18Compound === "object" ? liveDoc.v18Compound : {};
     const nextState = !prev.enabled;
     return {
@@ -1095,16 +1286,21 @@ export async function toggleOptInCompound(uid, borrower, userEmail = "") {
         v18Compound: { ...prev, enabled: nextState, updatedAt: new Date().toISOString() },
         updatedAt: new Date().toISOString()
       },
-      result: nextState
+      result: nextState,
+      audit: {
+        action: "COMPOUND_TOGGLED",
+        details: `${liveDoc.name || borrower.name} चक्रवाढ ${nextState ? "ON" : "OFF"}`,
+        userEmail
+      }
     };
   });
-
-  await appendAuditLog(uid, "COMPOUND_TOGGLED", `${borrower.name} चक्रवाढ ${nextEnabled ? "ON" : "OFF"}`, userEmail);
 }
 
-export async function runOptInCompound(uid, borrower, activeYm, userEmail = "") {
+export const runOptInCompound = protectedOperation("runOptInCompound", runOptInCompoundLocal);
+async function runOptInCompoundLocal(uid, borrower, activeYm, userEmail = "") {
   const evRes = await runAtomicBorrowerMutation(uid, borrower, (liveDoc) => {
     const ledger = computeBorrowerLedger(liveDoc, activeYm);
+    const curDet = computeMonthInterestDetails(liveDoc, activeYm);
     const ev = evaluateCompound(liveDoc, activeYm, ledger.pastDuePaise);
     if (!ev.eligible) {
       throw new Error(ev.reason === "already_compounded_this_month" ? "या महिन्याचे चक्रवाढ आधीच पूर्ण झाले आहे." : "चक्रवाढसाठी थकीत बाकी नाही.");
@@ -1113,8 +1309,12 @@ export async function runOptInCompound(uid, borrower, activeYm, userEmail = "") 
     const nowIso = new Date().toISOString();
     const todayIst = getIstTodayIso();
     const lockPayload = buildHistoricalTermUpdate(liveDoc, {
-      effectiveYm: activeYm, principal: ev.newPrincipalRupees, rate: liveDoc.rate,
-      ratePeriod: liveDoc.ratePeriod || "monthly", interestType: liveDoc.interestType || "reducing"
+      effectiveYm: activeYm,
+      principal: ev.newPrincipalRupees,
+      rate: curDet.terms.rate,
+      ratePeriod: curDet.terms.ratePeriod,
+      interestType: curDet.terms.interestType,
+      fixedInterest: paiseToRupees(curDet.fixedInterestPaise)
     }, activeYm);
 
     const prevComp = liveDoc.v18Compound || {};
@@ -1134,45 +1334,53 @@ export async function runOptInCompound(uid, borrower, activeYm, userEmail = "") 
         },
         updatedAt: nowIso
       },
-      result: ev
+      result: ev,
+      audit: {
+        action: "COMPOUND_APPLIED",
+        details: `${liveDoc.name || borrower.name} ₹${ev.addedInterestRupees} मुद्दलात जोडले`,
+        userEmail
+      }
     };
-  }, { ym: activeYm });
+  }, { ym: activeYm, extraYms: Array.from(new Set([activeYm, getIstCurrentYm()])) });
 
-  await appendAuditLog(uid, "COMPOUND_APPLIED", `${borrower.name} ₹${evRes.addedInterestRupees} मुद्दलात जोडले`, userEmail);
   return evRes;
 }
 
-export async function creditAdvanceWallet(uid, borrower, amount, activeYm, note = "", userEmail = "") {
+export const creditAdvanceWallet = protectedOperation("creditAdvanceWallet", creditAdvanceWalletLocal);
+async function creditAdvanceWalletLocal(uid, borrower, amount, activeYm, note = "", userEmail = "") {
   validateWalletAction(borrower, amount, "credit");
+  const curYm = activeYm || getState().activeYm || getIstCurrentYm();
 
   await runAtomicBorrowerMutation(uid, borrower, (liveDoc) => {
     validateWalletAction(liveDoc, amount, "credit");
-    const res = buildWalletTransaction(liveDoc, "credit", amount, activeYm, note || "अ‍ॅडव्हान्स वॉलेट जमा");
+    const res = buildWalletTransaction(liveDoc, "credit", amount, curYm, note || "अ‍ॅडव्हान्स वॉलेट जमा");
     if (res.error) throw new Error(res.error);
     return {
-      payload: { v16AdvanceWallet: res.v16AdvanceWallet, updatedAt: new Date().toISOString() }
+      payload: { v16AdvanceWallet: res.v16AdvanceWallet, updatedAt: new Date().toISOString() },
+      audit: {
+        action: "WALLET_CREDITED",
+        details: `${liveDoc.name || borrower.name} +₹${amount}`,
+        userEmail
+      }
     };
-  });
-
-  await appendAuditLog(uid, "WALLET_CREDITED", `${borrower.name} +₹${amount}`, userEmail);
+  }, { ym: curYm, extraYms: Array.from(new Set([curYm, getIstCurrentYm()])) });
 }
 
-export async function applyAdvanceWalletToMonth(uid, borrower, amount, activeYm, userEmail = "") {
+export const applyAdvanceWalletToMonth = protectedOperation("applyAdvanceWalletToMonth", applyAdvanceWalletToMonthLocal);
+async function applyAdvanceWalletToMonthLocal(uid, borrower, amount, activeYm, userEmail = "") {
   validateWalletAction(borrower, amount, "apply");
   const { amtPaise, targetYm } = validatePaymentInput(borrower, {
     ym: activeYm || getIstCurrentYm(),
     amount,
-    mode: "Advance Wallet"
+    mode: "Advance Wallet",
+    allowInternalMode: true
   });
 
-  if (!navigator.onLine) {
+  if (isOfflineEnv()) {
     throw new Error("अ‍ॅडव्हान्स वॉलेट लागू करण्यासाठी इंटरनेट कनेक्शन आवश्यक आहे.");
   }
 
   const safeTxId = createTxId("wpay");
-  if (isDuplicateTx(safeTxId)) {
-    return { status: "duplicate", txId: safeTxId };
-  }
 
   const paths = getUserPaths(uid);
   const docRef = paths.borrowerDoc(borrower.id);
@@ -1181,7 +1389,7 @@ export async function applyAdvanceWalletToMonth(uid, borrower, amount, activeYm,
     const [snap, paySnap] = await Promise.all([tx.get(docRef), tx.get(payRef)]);
     if (!snap.exists) throw new Error("हे ग्राहक खाते सापडले नाही.");
     if (paySnap.exists) return { status: "duplicate", txId: safeTxId };
-    const liveBorrower = { id: snap.id, ...snap.data() };
+    const liveBorrower = { ...snap.data(), id: snap.id };
 
     if (hasServerDuplicateTx(liveBorrower, safeTxId)) {
       return { status: "duplicate", txId: safeTxId };
@@ -1216,22 +1424,27 @@ export async function applyAdvanceWalletToMonth(uid, borrower, amount, activeYm,
     await guardMonths(tx, uid, touchedYms);
     tx.update(docRef, updatePayload);
     tx.set(payRef, paymentRecord);
+    writeAtomicAuditLog(
+      tx,
+      uid,
+      "WALLET_APPLIED",
+      `${liveBorrower.name || borrower.name} (${targetYm}) वॉलेटमधून ₹${amtRupees} लागू`,
+      userEmail
+    );
     return { status: "committed", txId: safeTxId, transfers: newTransfers, isNowFull, amtRupees, liveName: liveBorrower.name };
   });
 
   markTxProcessed(safeTxId);
-  if (txResult?.status === "committed") {
-    await appendAuditLog(
-      uid,
-      "WALLET_APPLIED",
-      `${txResult.liveName || borrower.name} (${targetYm}) वॉलेटमधून ₹${txResult.amtRupees} लागू`,
-      userEmail
-    );
-  }
   return txResult;
 }
 
-export async function saveUnifiedPromises(uid, borrowerId, promiseList) {
+export async function saveUnifiedPromises(uid, borrowerIdOrObj, promiseList, { _fromOfflineQueue = false, userEmail = "" } = {}) {
+  const borrower = typeof borrowerIdOrObj === "string"
+    ? (getState().borrowers.find((x) => x.id === borrowerIdOrObj) || { id: borrowerIdOrObj })
+    : borrowerIdOrObj;
+  const borrowerId = borrower?.id;
+  if (!borrowerId) throw new Error("ग्राहक ID उपलब्ध नाही.");
+
   const clean = (Array.isArray(promiseList) ? promiseList : [])
     .filter((p) => p && /^\d{4}-\d{2}-\d{2}$/.test(String(p.date || "")))
     .map((p) => ({
@@ -1249,7 +1462,6 @@ export async function saveUnifiedPromises(uid, borrowerId, promiseList) {
   const expiredDates = pendingDates.filter((d) => d < todayIso).sort((a, b) => b.localeCompare(a));
   const top3 = [...upcomingDates, ...expiredDates].slice(0, 3);
 
-  const docRef = getUserPaths(uid).borrowerDoc(borrowerId);
   const basePayload = {
     promiseList: clean,
     promiseDate1: top3[0] || "",
@@ -1258,33 +1470,75 @@ export async function saveUnifiedPromises(uid, borrowerId, promiseList) {
     updatedAt: new Date().toISOString()
   };
 
-  if (navigator.onLine) {
-    try {
-      await db.runTransaction(async (tx) => {
-        const snap = await tx.get(docRef);
-        if (!snap.exists) throw new Error("ग्राहक खाते सापडले नाही.");
-        const serverVer = Number(snap.data()?.docVersion || 0);
-        const payload = { ...basePayload, docVersion: serverVer + 1 };
-        assertSafeFirestorePayload(payload);
-        tx.update(docRef, payload);
-      });
-      return;
-    } catch (err) {
-      if (err?.code !== "unavailable" && err?.code !== "failed-precondition") throw err;
-    }
+  if (isOfflineEnv() && !_fromOfflineQueue) {
+    await enqueueOfflineTx({
+      uid,
+      action: "UPDATE_PROMISES",
+      payload: { borrowerId, promiseList: clean, userEmail }
+    });
+    return { status: "queued_offline" };
   }
 
-  assertSafeFirestorePayload(basePayload);
-  await docRef.update(basePayload);
+  try {
+    const docRef = getUserPaths(uid).borrowerDoc(borrowerId);
+    await db.runTransaction(async (tx) => {
+      const snap = await tx.get(docRef);
+      if (!snap.exists) throw new Error("हे ग्राहक खाते सापडले नाही.");
+      const liveDoc = snap.data();
+      if (liveDoc.isDeleted) throw new Error("हे खाते Recycle Bin मध्ये आहे.");
+      if (!_fromOfflineQueue && borrower.docVersion !== undefined) {
+        assertNoVersionConflict(borrower, liveDoc);
+      }
+      const payload = { ...basePayload, docVersion: Number(liveDoc.docVersion || 0) + 1 };
+      assertSafeFirestorePayload(payload);
+      tx.update(docRef, payload);
+      writeAtomicAuditLog(tx, uid, "PROMISES_UPDATED", `${liveDoc.name || borrower.name || borrowerId} (${clean.length} वायदे)`, userEmail);
+    });
+    return { status: "committed" };
+  } catch (err) {
+    if (!_fromOfflineQueue && !isConflictError(err) && (err?.code === "unavailable" || err?.code === "failed-precondition")) {
+      await enqueueOfflineTx({
+        uid,
+        action: "UPDATE_PROMISES",
+        payload: { borrowerId, promiseList: clean, userEmail }
+      });
+      return { status: "queued_offline" };
+    }
+    throw err;
+  }
 }
 
+registerOfflineHandler("UPDATE_PROMISES", async (payload) => {
+  return saveUnifiedPromises(payload.uid, payload.borrowerId, payload.promiseList, {
+    userEmail: payload.userEmail || "",
+    _fromOfflineQueue: true
+  });
+});
+
 registerOfflineHandler("COLLECT_PAYMENT", async (payload) => {
-  const { borrowerId, ym, amount, mode, sendExtraToWallet, txId, userEmail } = payload;
+  const { borrowerId, borrowerName, ym, amount, mode, sendExtraToWallet, autoCashbook, txId, userEmail } = payload;
   const uid = payload.uid;
   if (!borrowerId) throw new Error("ग्राहक ID उपलब्ध नाही.");
-  return collectMonthlyPayment(uid, { id: borrowerId }, {
+  const res = await collectMonthlyPayment(uid, { id: borrowerId, name: borrowerName || "" }, {
     ym, amount, mode, sendExtraToWallet, txId, userEmail, recordedAt: payload.recordedAt, _fromOfflineQueue: true
   });
+  if (res?.status === "committed") {
+    const dt = payload.recordedAt ? getIstParts(new Date(payload.recordedAt)).isoDate : getIstTodayIso();
+    await maybeAutoPostCashbook({
+      uid,
+      txId: res.txId,
+      kind: "borrower",
+      type: "in",
+      accountId: borrowerId,
+      name: borrowerName || "ग्राहक",
+      amount,
+      mode: mode || "Cash",
+      date: dt,
+      force: Boolean(autoCashbook),
+      label: "मासिक व्याज जमा"
+    }).catch(() => {});
+  }
+  return res;
 });
 
 registerOfflineHandler("ADD_BORROWER", async (payload) => {
@@ -1292,3 +1546,30 @@ registerOfflineHandler("ADD_BORROWER", async (payload) => {
   const id = await addBorrower(uid, { ...(input || {}), _txId: txId, _offlineDocId: txId, _fromOfflineQueue: true }, userEmail);
   return { status: "committed", id };
 });
+
+export async function listBorrowerDocuments(uid, borrowerId) {
+  if (!uid || !borrowerId) throw new Error("अवैध ग्राहक ID.");
+  const snap = await getUserPaths(uid).borrowerDocs(borrowerId).get();
+  return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+}
+
+export async function addBorrowerDocument(uid, borrower, { docName, dataUrl, userEmail = "" }) {
+  if (!uid || !borrower?.id) throw new Error("अवैध ग्राहक ID.");
+  const cleanName = String(docName || "").trim();
+  if (!cleanName || !dataUrl) throw new Error("कृपया कागदपत्राचे नाव व वैध फाईल निवडा.");
+  const paths = getUserPaths(uid);
+  const payload = { docName: cleanName, dataUrl: String(dataUrl), uploadedAt: new Date().toISOString() };
+  assertSafeFirestorePayload(payload);
+  const ref = await paths.borrowerDocs(borrower.id).add(payload);
+  await paths.ledgerRevision.set({ version: crypto.randomUUID() }, { merge: true }).catch(() => {});
+  await appendAuditLog(uid, "DOC_ADDED", `${borrower.name || borrower.id}: ${cleanName}`, userEmail);
+  return ref.id;
+}
+
+export async function deleteBorrowerDocument(uid, borrower, docId, docName = "", userEmail = "") {
+  if (!uid || !borrower?.id || !docId) throw new Error("अवैध कागदपत्र ID.");
+  const paths = getUserPaths(uid);
+  await paths.borrowerDocs(borrower.id).doc(docId).delete();
+  await paths.ledgerRevision.set({ version: crypto.randomUUID() }, { merge: true }).catch(() => {});
+  await appendAuditLog(uid, "DOC_DELETED", `${borrower.name || borrower.id}: ${docName || docId}`, userEmail);
+}

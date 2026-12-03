@@ -3,6 +3,7 @@
 import { getIstParts } from "../core/ledger-v16.js";
 
 const overlayStack = []; // सध्या उघडे असलेले Modals/Drawers चा स्वच्छ क्रम
+const onCloseCallbacks = new Map();
 
 // =========================================================================
 // १. HTML Escaping व Date/Mobile Helpers
@@ -27,10 +28,17 @@ export function cleanMobile(raw) {
 
 export function fmtDateShort(val) {
   if (!val) return "-";
+  if (val instanceof Date && !Number.isNaN(val.getTime())) {
+    return fmtDateShort(getIstParts(val).isoDate);
+  }
   if (typeof val === "object" && typeof val.toDate === "function") {
     return fmtDateShort(getIstParts(val.toDate()).isoDate);
   }
   const s = String(val).trim();
+  if (/^\d{4}-\d{2}-\d{2}T/.test(s)) {
+    const dt = new Date(s);
+    if (!Number.isNaN(dt.getTime())) return fmtDateShort(getIstParts(dt).isoDate);
+  }
   const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
   if (iso) return `${iso[3]}/${iso[2]}/${iso[1]}`;
   return s || "-";
@@ -41,16 +49,22 @@ export function fmtDateShort(val) {
 // =========================================================================
 function marathiToRomanSkeleton(str) {
   if (!str) return "";
+  const preConjuncts = String(str)
+    .toLowerCase()
+    .replace(/क्ष/g, "ksh")
+    .replace(/ज्ञ/g, "dny")
+    .replace(/त्र/g, "tr")
+    .replace(/श्र/g, "shr");
   const map = {
     "अ":"a","आ":"a","इ":"i","ई":"i","उ":"u","ऊ":"u","ए":"e","ऐ":"ai","ओ":"o","औ":"au",
     "क":"k","ख":"kh","ग":"g","घ":"gh","च":"ch","छ":"chh","ज":"j","झ":"jh","ट":"t","ठ":"th",
     "ड":"d","ढ":"dh","ण":"n","त":"t","थ":"th","द":"d","ध":"dh","न":"n","प":"p","फ":"ph",
     "ब":"b","भ":"bh","म":"m","य":"y","र":"r","ल":"l","व":"v","श":"sh","ष":"sh","स":"s",
-    "ह":"h","ळ":"l","क्ष":"ksh","ज्ञ":"dny","ा":"a","ि":"i","ी":"i","ु":"u","ू":"u",
+    "ह":"h","ळ":"l","ा":"a","ि":"i","ी":"i","ु":"u","ू":"u",
     "े":"e","ै":"ai","ो":"o","ौ":"au","ं":"n","्":""
   };
   let out = "";
-  for (const ch of String(str).toLowerCase()) out += map[ch] !== undefined ? map[ch] : ch;
+  for (const ch of preConjuncts) out += map[ch] !== undefined ? map[ch] : ch;
   return out.replace(/[aeiou]/g, "");
 }
 
@@ -109,7 +123,13 @@ export function openWhatsApp(mobile, text) {
 // =========================================================================
 // ४. Zero-Observer Single Modal & Step-by-Step Back Stack
 // =========================================================================
-export function openModal(modalId, htmlContent, { maxWidth = "660px", onAfterRender } = {}) {
+export function openModal(modalId, htmlContent, { maxWidth = "660px", onAfterRender, onClose } = {}) {
+  const prevClose = onCloseCallbacks.get(modalId);
+  if (typeof prevClose === "function") {
+    onCloseCallbacks.delete(modalId);
+    try { prevClose(); } catch (_) {}
+  }
+
   let modal = document.getElementById(modalId);
   if (!modal) {
     modal = document.createElement("div");
@@ -140,6 +160,9 @@ export function openModal(modalId, htmlContent, { maxWidth = "660px", onAfterRen
   if (idx !== -1) overlayStack.splice(idx, 1);
   overlayStack.push(modalId);
 
+  if (typeof onClose === "function") onCloseCallbacks.set(modalId, onClose);
+  else onCloseCallbacks.delete(modalId);
+
   if (!alreadyOpen) {
     try { history.pushState({ vyajModal: modalId, ts: Date.now() }, ""); } catch (_) {}
   }
@@ -159,6 +182,7 @@ export function openConfirmDialog({
     const finish = (val) => {
       if (settled) return;
       settled = true;
+      onCloseCallbacks.delete("vyajConfirmDialog");
       closeModal("vyajConfirmDialog");
       resolve(val);
     };
@@ -175,13 +199,11 @@ export function openConfirmDialog({
       </div>
     `, {
       maxWidth: "430px",
-      onAfterRender: (card, modalEl) => {
+      onClose: () => finish(false),
+      onAfterRender: (card) => {
         card.querySelector("#vcdCloseBtn")?.addEventListener("click", () => finish(false));
         card.querySelector("#vcdCancelBtn")?.addEventListener("click", () => finish(false));
         card.querySelector("#vcdOkBtn")?.addEventListener("click", () => finish(true));
-        modalEl.addEventListener("click", (ev) => {
-          if (ev.target === modalEl) finish(false);
-        }, { once: true });
         setTimeout(() => card.querySelector("#vcdOkBtn")?.focus(), 40);
       }
     });
@@ -267,7 +289,8 @@ export function openPromptDialog({
       </div>
     `, {
       maxWidth: "440px",
-      onAfterRender: (card, modalEl) => {
+      onClose: () => finish(null),
+      onAfterRender: (card) => {
         const inp = card.querySelector("#vpdInp");
         const submit = () => {
           const val = String(inp?.value ?? "");
@@ -279,6 +302,7 @@ export function openPromptDialog({
           const extra = {};
           if (selectOptions.length) extra.selected = card.querySelector("#vpdSel")?.value || "";
           if (checkboxLabel) extra.checked = Boolean(card.querySelector("#vpdChk")?.checked);
+          onCloseCallbacks.delete("vyajPromptDialog");
           finish({ value: val, ...extra });
         };
 
@@ -293,9 +317,6 @@ export function openPromptDialog({
         inp?.addEventListener("keydown", (ev) => {
           if (ev.key === "Enter") { ev.preventDefault(); submit(); }
         });
-        modalEl.addEventListener("click", (ev) => {
-          if (ev.target === modalEl) finish(null);
-        }, { once: true });
         setTimeout(() => { inp?.focus(); try { inp?.select(); } catch (_) {} }, 40);
       }
     });
@@ -308,6 +329,12 @@ export function closeModal(modalId) {
   const idx = overlayStack.indexOf(modalId);
   if (idx !== -1) overlayStack.splice(idx, 1);
 
+  const cb = onCloseCallbacks.get(modalId);
+  if (typeof cb === "function") {
+    onCloseCallbacks.delete(modalId);
+    try { cb(); } catch (_) {}
+  }
+
   const topId = overlayStack[overlayStack.length - 1];
   if (topId) {
     document.getElementById(topId)?.classList.remove("hidden");
@@ -317,9 +344,19 @@ export function closeModal(modalId) {
 }
 
 export function closeAllModals() {
-  while (overlayStack.length > 0) {
-    const id = overlayStack.pop();
+  const toClose = [...overlayStack];
+  overlayStack.length = 0;
+  toClose.forEach((id) => {
     document.getElementById(id)?.classList.add("hidden");
+    const cb = onCloseCallbacks.get(id);
+    if (typeof cb === "function") {
+      onCloseCallbacks.delete(id);
+      try { cb(); } catch (_) {}
+    }
+  });
+  for (const [id, cb] of Array.from(onCloseCallbacks.entries())) {
+    onCloseCallbacks.delete(id);
+    try { cb(); } catch (_) {}
   }
   document.querySelectorAll(".modal-backdrop").forEach((m) => m.classList.add("hidden"));
   document.body.style.overflow = "";

@@ -1,9 +1,11 @@
+import { protectedOperation, isServerManagedAccount } from "./trusted.js";
 import { guardMonths } from "./month-control.js";
 // व्याज Infinity X - कॅशबुक, बिझनेस प्रोफाईल व सेटिंग्ज क्लाउड सिंक व रिस्टोर Repository (src/data/cashbook-repo.js)
 
-import { db, getUserPaths } from "../core/firebase.js";
+import { db, getUserPaths, FieldValue } from "../core/firebase.js";
 import { getState, setState } from "../core/store.js";
-import { getIstTodayIso } from "../core/ledger-v16.js";
+import { getIstTodayIso, parseStrictDate, toPaise, paiseToRupees } from "../core/ledger-v16.js";
+import { assertSafeFirestorePayload } from "../core/financial-validator.js";
 
 import { enqueueOfflineTx, registerOfflineHandler, createTxId } from "./offline-queue.js";
 
@@ -88,7 +90,8 @@ export async function pullUserMetaAndCashbook(uid) {
 
 }
 
-async function mutateCashbook({ uid, entry, removeId }) {
+const mutateCashbook = ({ uid, entry, removeId }) => writeCashbook(uid, { entry, removeId });
+export const writeCashbook = protectedOperation("writeCashbook", async (uid, { entry, removeId }) => {
   const ref = getUserPaths(uid).cashbook;
   await db.runTransaction(async tx => {
     const snap = await tx.get(ref);
@@ -101,27 +104,34 @@ async function mutateCashbook({ uid, entry, removeId }) {
     tx.set(ref, { entries, updatedAt: Date.now() }, { merge: true });
   });
   return { status: "committed" };
-}
+});
 
 registerOfflineHandler("CASHBOOK_CHANGE", mutateCashbook);
 
 async function submitChange(uid, payload) {
   if (navigator.onLine) {
     try { return await mutateCashbook({ uid, ...payload }); }
-    catch (err) { if (err.code !== "unavailable") throw err; }
+    catch (err) {
+      if (err?.code !== "unavailable" && err?.code !== "failed-precondition") throw err;
+    }
   }
   await enqueueOfflineTx({ uid, action: "CASHBOOK_CHANGE", payload });
   return { status: "queued_offline" };
 }
 
 export async function addCashbookEntry(uid, { date, type, amount, mode, note, receiptKey }) {
-  const amt = Number(amount || 0);
+  const amtP = toPaise(amount || 0);
+  const amt = paiseToRupees(amtP);
   const cleanNote = String(note || "").trim();
-  if (!Number.isFinite(amt) || amt <= 0) throw new Error("कृपया योग्य रक्कम (₹) टाका.");
+  if (!Number.isFinite(amt) || amtP <= 0n) throw new Error("कृपया योग्य रक्कम (₹) टाका.");
   if (!cleanNote) throw new Error("कृपया तपशील किंवा कारण लिहा.");
 
+  const rawDate = String(date || getIstTodayIso()).trim();
+  const parsedDate = parseStrictDate(rawDate);
+  if (!parsedDate.valid) throw new Error(parsedDate.error || "कॅशबुकची तारीख अयोग्य आहे.");
+
   const now = Date.now();
-  const dt = date || getIstTodayIso();
+  const dt = parsedDate.iso;
   const entry = {
     id: createTxId("cb"),
     ...(receiptKey ? { receiptKey } : {}),
@@ -129,10 +139,11 @@ export async function addCashbookEntry(uid, { date, type, amount, mode, note, re
     ym: dt.slice(0, 7),
     type: type === "out" ? "out" : "in",
     amount: amt,
-    mode: mode || "Cash",
+    mode: String(mode || "Cash").trim() || "Cash",
     note: cleanNote,
     createdAt: now
   };
+  assertSafeFirestorePayload(entry);
 
   return { ...entry, ...await submitChange(uid, { entry }) };
 }
@@ -140,12 +151,14 @@ export async function addCashbookEntry(uid, { date, type, amount, mode, note, re
 // वसुली किंवा सेटलमेंट झाल्यावर सेटिंग चालू असल्यास कॅशबुकमध्ये आपोआप नोंदवा (Duplicate Safe)
 export async function maybeAutoPostCashbook({ uid, txId, kind = "borrower", type = "", accountId = "", name = "", amount = 0, mode = "Cash", date = getIstTodayIso(), force = false, label = "व्याज जमा" }) {
   const st = getState();
-  if (!uid || (!force && !st.settings?.autoCashbookLink)) return null;
+  if (!uid || globalThis.__vyajServer || (!force && !st.settings?.autoCashbookLink)) return null;
+  if (await isServerManagedAccount(uid)) return null;
   const m = String(mode || "Cash").trim();
   if (m.toLowerCase() === "advance wallet" || m.toLowerCase() === "reversal") return null;
-  const amt = Number(amount || 0);
-  if (!Number.isFinite(amt) || amt <= 0) return null;
-  const cbType = type === "out" || kind === "DEBIT" ? "out" : "in";
+  const amtP = toPaise(amount || 0);
+  const amt = paiseToRupees(amtP);
+  if (!Number.isFinite(amt) || amtP <= 0n) return null;
+  const cbType = type === "out" || kind === "DEBIT" || kind === "udhaari_out" ? "out" : "in";
   const receiptKey = txId && accountId ? `${kind}/${accountId}/${txId}` : "";
   try {
     return await addCashbookEntry(uid, {
@@ -203,6 +216,19 @@ export async function saveAppSettings(uid, { autoLockMs, defaultRate, autoCashbo
   if (uid && navigator.onLine) {
     await getUserPaths(uid).appSettings.set(next, { merge: true });
   }
+}
+
+export async function saveUserFcmToken(uid, token) {
+  if (!uid || !token) return;
+  await getUserPaths(uid).root.set(
+    { fcmTokens: FieldValue.arrayUnion(token), fcmUpdatedAt: new Date().toISOString() },
+    { merge: true }
+  );
+}
+
+export async function removeUserFcmToken(uid, token) {
+  if (!uid || !token) return;
+  await getUserPaths(uid).root.update({ fcmTokens: FieldValue.arrayRemove(token) });
 }
 
 // =========================================================================

@@ -63,9 +63,11 @@ export function generateMasterMonthlyPdf(forceYm) {
   const udRowsHtml = ud.rows.length
     ? ud.rows.map((u, i) => {
         const mob = cleanMobile(u.mobile);
-        const stText = u.isFull
-          ? `जमा (${fmtYmShortMr(u.givenYm)} → ${fmtYmShortMr(u.retYm || ym)})`
-          : (u.givenYm < ym ? `बाकी (मागील: ${fmtYmShortMr(u.givenYm)})` : "बाकी");
+        const stText = u.isConverted
+          ? `व्याज खात्यात वर्ग (${fmtYmShortMr(u.convertedYm || ym)})`
+          : u.isFull
+            ? `जमा (${fmtYmShortMr(u.givenYm)} → ${fmtYmShortMr(u.retYm || ym)})`
+            : (u.givenYm < ym ? `बाकी (मागील: ${fmtYmShortMr(u.givenYm)})` : "बाकी");
         return `
           <tr>
             <td style="text-align:center;">${i + 1}</td>
@@ -162,7 +164,9 @@ export function generateMasterMonthlyPdf(forceYm) {
 // २. Excel-Ready UTF-8 BOM Monthly CSV Export (व्याज + स्वतंत्र उधारी)
 // =========================================================================
 function csvCell(v) {
-  return `"${String(v ?? "").replace(/"/g, '""')}"`;
+  let s = String(v ?? "");
+  if (/^[\t\r ]*[=+\-@]/.test(s)) s = "'" + s;
+  return `"${s.replace(/"/g, '""')}"`;
 }
 
 export function exportMonthlyExcelCsv(forceYm) {
@@ -201,6 +205,6 @@ export function exportMonthlyExcelCsv(forceYm) {
   a.href = url;
   a.download = `vyaj-hishob-${ym}.csv`;
   a.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
   showToast(`📊 ${fmtYmMr(ym)} ची Excel/CSV फाईल डाउनलोड झाली!`, "ok");
 }

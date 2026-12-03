@@ -8,7 +8,7 @@ import {
   calculateEmiBigInt, fmtYmMr
 } from "../core/ledger-v16.js";
 import { addCashbookEntry, deleteCashbookEntry } from "../data/cashbook-repo.js";
-import { getPendingTxList, syncPendingQueue } from "../data/offline-queue.js";
+import { getPendingTxList, syncPendingQueue, discardPendingTx } from "../data/offline-queue.js";
 import { CURRENT_SCHEMA_VERSION } from "../data/migration-engine.js";
 import { getLastBackupMeta, getLocalSnapshots } from "../data/backup-vault.js";
 import { runFinancialErrorScan } from "../guardian/error-detector.js";
@@ -108,6 +108,7 @@ export function openInterestPreviewModal() {
           }
 
           let days = 0, months = 1, desc = "";
+          let unit = "months";
           if (previewMode === "dates") {
             const diff = diffDaysStrict(card.querySelector("#ipStart")?.value, card.querySelector("#ipEnd")?.value);
             if (!diff.valid) {
@@ -116,24 +117,31 @@ export function openInterestPreviewModal() {
               return;
             }
             days = diff.days;
+            months = Math.floor(days / 30);
             desc = `${diff.start.iso} ते ${diff.end.iso} (${days} दिवस${diff.start.isLeap || diff.end.isLeap ? " • लीप वर्ष" : ""})`;
           } else {
             const cnt = Math.max(1, Math.round(Number(card.querySelector("#ipCount")?.value || 1)));
-            const unit = card.querySelector("#ipUnit")?.value || "months";
-            if (unit === "days") { days = cnt; months = Math.max(1, Math.round(cnt / 30)); desc = `${days} दिवस`; }
+            unit = card.querySelector("#ipUnit")?.value || "months";
+            if (unit === "days") { days = cnt; months = Math.floor(cnt / 30); desc = `${days} दिवस`; }
             else { months = cnt; days = cnt * 30; desc = `${months} महिने`; }
           }
 
           let intPaise = 0n;
           let note = "";
+          const useDayCount = previewMode === "dates" || unit === "days";
           if (method === "compound_monthly" && period === "monthly") {
-            const mCnt = previewMode === "dates" ? Math.max(1, Math.floor(days / 30)) : months;
+            const mCnt = useDayCount ? Math.floor(days / 30) : months;
+            const remDays = useDayCount ? (days % 30) : 0;
             let cur = pPaise;
             for (let i = 0; i < mCnt; i++) cur += calcInterestPaise({ principalPaise: cur, rate, ratePeriod: "monthly", months: 1 });
+            if (remDays > 0) {
+              const remMonthInt = calcInterestPaise({ principalPaise: cur, rate, ratePeriod: "monthly", months: 1 });
+              cur += divRoundHalfUp(remMonthInt * BigInt(remDays), 30n);
+            }
             intPaise = cur - pPaise;
-            note = `मासिक चक्रवाढ (${mCnt} महिने)`;
+            note = `मासिक चक्रवाढ (${mCnt} महिने${remDays > 0 ? ` + ${remDays} दिवस` : ""})`;
           } else if (period === "monthly") {
-            if (previewMode === "dates") {
+            if (useDayCount) {
               const oneM = calcInterestPaise({ principalPaise: pPaise, rate, ratePeriod: "monthly", months: 1 });
               intPaise = divRoundHalfUp(oneM * BigInt(days), 30n);
               note = `मासिक ${rate}% प्रमाणशीर (${days} दिवस)`;
@@ -254,6 +262,7 @@ let cbMonth = getIstCurrentYm();
 export function openCashbookModal() {
   const renderInner = () => {
     const st = getState();
+    const hide = Boolean(st.ui?.hideAmounts);
     const entries = (st.cashbook || [])
       .filter((e) => (e.ym || String(e.date || "").slice(0, 7)) === cbMonth)
       .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")) || Number(b.createdAt || 0) - Number(a.createdAt || 0));
@@ -273,7 +282,7 @@ export function openCashbookModal() {
               <div class="muted" style="font-size:0.7rem;">${esc(fmtDateShort(e.date))} • ${esc(e.mode || "Cash")}</div>
             </div>
             <div class="row" style="gap:6px;">
-              <strong class="${e.type === "in" ? "ok" : "err"}">${e.type === "in" ? "+" : "-"}${formatRupeesInr(e.amount)}</strong>
+              <strong class="${e.type === "in" ? "ok" : "err"}">${e.type === "in" ? "+" : "-"}${formatRupeesInr(e.amount, hide)}</strong>
               <button type="button" class="danger xs" data-cb-del="${esc(e.id)}" aria-label="डिलीट">${svgIcon("trash", 12)}</button>
             </div>
           </div>
@@ -295,9 +304,9 @@ export function openCashbookModal() {
       </div>
 
       <div class="grid-3" style="margin-bottom:9px;">
-        <div class="meta-box" style="text-align:center;"><div class="muted" style="font-size:0.66rem;">एकूण जमा (In)</div><strong class="ok">${formatPaiseInr(inP)}</strong></div>
-        <div class="meta-box" style="text-align:center;"><div class="muted" style="font-size:0.66rem;">एकूण खर्च (Out)</div><strong class="err">${formatPaiseInr(outP)}</strong></div>
-        <div class="meta-box" style="text-align:center;"><div class="muted" style="font-size:0.66rem;">निव्वळ शिल्लक</div><strong style="color:var(--accent);">${formatPaiseInr(netP)}</strong></div>
+        <div class="meta-box" style="text-align:center;"><div class="muted" style="font-size:0.66rem;">एकूण जमा (In)</div><strong class="ok">${formatPaiseInr(inP, false, hide)}</strong></div>
+        <div class="meta-box" style="text-align:center;"><div class="muted" style="font-size:0.66rem;">एकूण खर्च (Out)</div><strong class="err">${formatPaiseInr(outP, false, hide)}</strong></div>
+        <div class="meta-box" style="text-align:center;"><div class="muted" style="font-size:0.66rem;">निव्वळ शिल्लक</div><strong style="color:var(--accent);">${formatPaiseInr(netP, false, hide)}</strong></div>
       </div>
 
       <div class="meta-box" style="margin-bottom:9px;">
@@ -316,8 +325,11 @@ export function openCashbookModal() {
       onAfterRender: (card) => {
         card.querySelector("#cbCloseBtn")?.addEventListener("click", () => closeModal("cashbookModal"));
         card.querySelector("#cbMonthInp")?.addEventListener("change", (ev) => { cbMonth = ev.target.value || getIstCurrentYm(); renderInner(); });
-        card.querySelector("#cbAddBtn")?.addEventListener("click", async () => {
+        card.querySelector("#cbAddBtn")?.addEventListener("click", async (ev) => {
+          const btn = ev.currentTarget;
+          if (btn?.disabled) return;
           const cur = getState();
+          if (btn) btn.disabled = true;
           try {
             const result = await addCashbookEntry(cur.user?.uid, {
               date: card.querySelector("#cbDate").value,
@@ -330,15 +342,23 @@ export function openCashbookModal() {
             renderInner();
           } catch (err) {
             showToast(err.message, "err");
+          } finally {
+            if (btn) btn.disabled = false;
           }
         });
         card.querySelectorAll("[data-cb-del]").forEach((btn) => {
           btn.addEventListener("click", async () => {
+            if (btn.disabled) return;
             if (!await openConfirmDialog({ title: "कॅशबुक नोंद डिलीट करा", message: "ही नोंद डिलीट करायची का?", confirmText: "हो, डिलीट करा", danger: true })) return;
+            btn.disabled = true;
             try {
               const r = await deleteCashbookEntry(getState().user?.uid, btn.getAttribute("data-cb-del"));
               if (r.status === "queued_offline") showToast("बदल ऑफलाइन रांगेत सेव्ह झाला.", "ok");
-            } catch (err) { showToast(err.message, "err"); }
+            } catch (err) {
+              btn.disabled = false;
+              showToast(err.message, "err");
+              return;
+            }
             renderInner();
           });
         });
@@ -346,11 +366,18 @@ export function openCashbookModal() {
           if (!entries.length) { showToast("या महिन्यात नोंद नाही.", "err"); return; }
           const rows = [["तारीख", "प्रकार", "माध्यम", "तपशील", "जमा", "खर्च"]];
           entries.forEach((e) => rows.push([e.date, e.type === "in" ? "जमा" : "खर्च", e.mode, e.note, e.type === "in" ? e.amount : 0, e.type === "out" ? e.amount : 0]));
-          const csv = "\uFEFF" + rows.map((r) => r.map((c) => `"${String(c ?? "").replace(/"/g, '""')}"`).join(",")).join("\n");
+          const safeCell = (c) => {
+            let s = String(c ?? "");
+            if (/^[\t\r ]*[=+\-@]/.test(s)) s = "'" + s;
+            return `"${s.replace(/"/g, '""')}"`;
+          };
+          const csv = "\uFEFF" + rows.map((r) => r.map(safeCell).join(",")).join("\n");
+          const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" }));
           const a = document.createElement("a");
-          a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" }));
+          a.href = url;
           a.download = `vyaj-cashbook-${cbMonth}.csv`;
           a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
         });
       }
     });
@@ -387,11 +414,13 @@ async function copyTextSafe(text) {
 // =========================================================================
 let guardianTab = "errors"; // errors | timemachine | compare | tests | crashlogs | sysinfo
 let tmSelectedDate = getIstTodayIso(-30);
+let guardianRenderSeq = 0;
 
 export function openSystemGuardianModal(onJumpBorrower, initialTab = null) {
   if (initialTab) guardianTab = initialTab;
 
   const renderInner = async () => {
+    const seq = ++guardianRenderSeq;
     const st = getState();
     const uid = st.user?.uid;
     const crashLogs = getErrorLogs();
@@ -572,7 +601,7 @@ export function openSystemGuardianModal(onJumpBorrower, initialTab = null) {
               <tr><td><strong>स्टोरेज वापर</strong></td><td>${esc(storageTxt)}</td></tr>
               <tr><td><strong>सक्रिय डेटा नोंदी</strong></td><td>${activeBorrowers} खाती • ${(st.udhaari || []).length} उधारी • ${(st.cashbook || []).length} कॅशबुक</td></tr>
               <tr><td><strong>Offline Queue / Errors</strong></td><td>${pendingTx.length} प्रलंबित • ${crashLogs.length} Crash Logs • ${localSnaps.length} Snapshots</td></tr>
-              <tr><td><strong>शेवटचा बॅकअप</strong></td><td>${bkMeta?.ts ? esc(new Date(bkMeta.ts).toLocaleString("en-IN")) : "अजून घेतलेला नाही"}</td></tr>
+              <tr><td><strong>शेवटचा बॅकअप</strong></td><td>${bkMeta?.ts ? esc(new Date(bkMeta.ts).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })) : "अजून घेतलेला नाही"}</td></tr>
             </tbody>
           </table>
         </div>
@@ -600,12 +629,19 @@ export function openSystemGuardianModal(onJumpBorrower, initialTab = null) {
             <strong>Offline Encrypted Queue (${pendingTx.length} प्रलंबित)</strong>
             <button type="button" class="success xs" id="gdSyncQueueBtn" ${pendingTx.length ? "" : "disabled style='opacity:0.5;'"}>आत्ता Sync करा</button>
           </div>
-          <div class="muted" style="font-size:0.7rem; margin-top:4px;">
-            ${pendingTx.length ? pendingTx.map((t) => `• ${esc(t.action)} (${esc(t.txId)}) ${esc(t.lastError || "")}`).join("<br/>") : "कोणताही ऑफलाइन व्यवहार प्रलंबित नाही."}
+          <div style="font-size:0.7rem; margin-top:6px;">
+            ${pendingTx.length ? pendingTx.map((t) => `
+              <div class="row-between" style="padding:4px 0; border-bottom:1px dashed var(--border); gap:6px;">
+                <span class="muted" style="min-width:0; word-break:break-word;">• ${esc(t.action)} (${esc(t.txId)}) ${esc(t.lastError || "")}</span>
+                <button type="button" class="danger xs" data-gd-discard="${esc(t.txId)}">काढा</button>
+              </div>
+            `).join("") : `<span class="muted">कोणताही ऑफलाइन व्यवहार प्रलंबित नाही.</span>`}
           </div>
         </div>
       `;
     }
+
+    if (seq !== guardianRenderSeq) return;
 
     openModal("systemGuardianModal", `
       <div class="modal-head">
@@ -649,11 +685,38 @@ export function openSystemGuardianModal(onJumpBorrower, initialTab = null) {
           showToast("Baseline Snapshot सेव्ह झाला!", "ok");
           renderInner();
         });
-        card.querySelector("#gdSyncQueueBtn")?.addEventListener("click", async () => {
-          if (!uid) return;
-          const res = await syncPendingQueue(uid);
-          showToast(`Sync पूर्ण: ${res.synced} यशस्वी, ${res.failed} अयशस्वी`, res.failed ? "err" : "ok");
-          renderInner();
+        card.querySelector("#gdSyncQueueBtn")?.addEventListener("click", async (ev) => {
+          if (!uid || ev.currentTarget.disabled) return;
+          ev.currentTarget.disabled = true;
+          try {
+            const res = await syncPendingQueue(uid);
+            showToast(`Sync पूर्ण: ${res.synced} यशस्वी, ${res.failed} अयशस्वी`, res.failed ? "err" : "ok");
+            renderInner();
+          } catch (err) {
+            ev.currentTarget.disabled = false;
+            showToast(err?.message || "Sync एरर", "err");
+          }
+        });
+        card.querySelectorAll("[data-gd-discard]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const txId = btn.getAttribute("data-gd-discard");
+            if (!uid || !txId || btn.disabled) return;
+            if (!await openConfirmDialog({
+              title: "प्रलंबित ऑफलाइन नोंद काढा",
+              message: `ही अडकलेली ऑफलाइन नोंद (${txId}) या डिव्हाइसवरून कायमची काढायची का?`,
+              confirmText: "हो, काढा",
+              danger: true
+            })) return;
+            btn.disabled = true;
+            try {
+              await discardPendingTx(txId, uid);
+              showToast("ऑफलाइन नोंद काढली.", "ok");
+              renderInner();
+            } catch (err) {
+              btn.disabled = false;
+              showToast(err?.message || "एरर", "err");
+            }
+          });
         });
         card.querySelector("#gdCopyErrBtn")?.addEventListener("click", async () => {
           const ok = await copyTextSafe(buildErrorReportText());

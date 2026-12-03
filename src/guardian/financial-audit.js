@@ -3,7 +3,7 @@
 import { getState, getUnifiedMonthReport } from "../core/store.js";
 import {
   toPaise, paiseToRupees, formatPaiseInr, formatRupeesInr, fmtYmMr,
-  compareYm, getIstCurrentYm, getOpeningPrincipalPaise, getAdvanceWalletBalancePaise
+  compareYm, extractYm, getIstCurrentYm, getOpeningPrincipalPaise, getAdvanceWalletBalancePaise
 } from "../core/ledger-v16.js";
 import { esc, openModal, closeModal } from "../ui/dom-utils.js";
 import { svgIcon } from "../ui/icons.js";
@@ -72,17 +72,46 @@ export function runFinancialReconciliationAudit(targetYm) {
       unpaidCount += 1;
     }
 
-    // ब) मुद्दल ताळमेळ: मूळ मुद्दल + अतिरिक्त + चक्रवाढ − मुद्दल परत = चालू मुद्दल
+    // ब) निवडलेल्या महिन्यापर्यंत मुद्दल ताळमेळ: मूळ मुद्दल + अतिरिक्त + चक्रवाढ − मुद्दल परत = त्या महिन्याचे मुद्दल
     const openingP = getOpeningPrincipalPaise(b);
+    const seenPrinKeys = new Set();
     let extraP = 0n;
     (Array.isArray(b.extraPrincipals) ? b.extraPrincipals : []).forEach((ev) => {
-      if (ev) extraP += toPaise(ev.amount || 0);
+      if (!ev) return;
+      const amtP = toPaise(ev.amount || 0);
+      if (amtP <= 0n) return;
+      const evYm = extractYm(ev.ym || ev.date);
+      seenPrinKeys.add(`ADD|${String(ev.date || "").slice(0, 10)}|${amtP}`);
+      if (!evYm || compareYm(evYm, ym) <= 0) extraP += amtP;
     });
     let reducedP = 0n;
     (Array.isArray(b.principalReductions) ? b.principalReductions : []).forEach((ev) => {
-      if (ev) reducedP += toPaise(ev.amount || 0);
+      if (!ev) return;
+      const amtP = toPaise(ev.amount || 0);
+      if (amtP <= 0n) return;
+      const evYm = extractYm(ev.ym || ev.date);
+      seenPrinKeys.add(`SUB|${String(ev.date || "").slice(0, 10)}|${amtP}`);
+      if (!evYm || compareYm(evYm, ym) <= 0) reducedP += amtP;
     });
-    const expectedPrincipalP = openingP + extraP - reducedP;
+    (Array.isArray(b.principalHistory) ? b.principalHistory : []).forEach((ev) => {
+      if (!ev) return;
+      const rawNum = Number(ev.delta ?? ev.amount ?? 0);
+      if (!Number.isFinite(rawNum) || rawNum === 0) return;
+      const absP = toPaise(Math.abs(rawNum));
+      const isRed = ev.type === "SUB" || ev.type === "RED" || ev.type === "REDUCTION" || rawNum < 0;
+      const sig = `${isRed ? "SUB" : "ADD"}|${String(ev.date || "").slice(0, 10)}|${absP}`;
+      if (seenPrinKeys.has(sig)) return;
+      seenPrinKeys.add(sig);
+      const evYm = extractYm(ev.ym || ev.date);
+      if (!evYm || compareYm(evYm, ym) <= 0) {
+        if (isRed) reducedP += absP;
+        else extraP += absP;
+      }
+    });
+    const adjP = (Array.isArray(b.principalAdjustments) ? b.principalAdjustments : [])
+      .filter((a) => a && (!a.ym || String(a.ym).slice(0, 7) <= ym))
+      .reduce((sum, a) => sum + toPaise(a.amount || 0), 0n);
+    const expectedPrincipalP = openingP + extraP - reducedP + adjP;
     if (expectedPrincipalP !== ledger.principalPaise) {
       principalDiscrepancies.push({
         id: b.id,
@@ -94,7 +123,7 @@ export function runFinancialReconciliationAudit(targetYm) {
       });
     }
 
-    // क) मासिक जमा रक्कम vs Passbook (paymentHistory) पडताळणी
+    // क) मासिक जमा रक्कम vs Passbook (paymentHistory + receiptCorrections) पडताळणी
     let historyMonthP = 0n;
     (Array.isArray(b.paymentHistory) ? b.paymentHistory : []).forEach((p) => {
       if (!p || p.isReversed || p.type === "PAYMENT_REVERSAL") return;
@@ -102,6 +131,16 @@ export function runFinancialReconciliationAudit(targetYm) {
         historyMonthP += toPaise(p.amount || 0);
       }
     });
+    (Array.isArray(b.receiptCorrections) ? b.receiptCorrections : []).forEach((c) => {
+      if (!c || c.isReversed) return;
+      if (String(c.ym || "").slice(0, 7) === ym) {
+        const dNum = Number(c.delta || 0);
+        if (Number.isFinite(dNum)) {
+          historyMonthP += dNum < 0 ? -toPaise(-dNum) : toPaise(dNum);
+        }
+      }
+    });
+    if (historyMonthP < 0n) historyMonthP = 0n;
     if (historyMonthP !== ledger.collectedInMonthPaise) {
       const diffP = ledger.collectedInMonthPaise - historyMonthP;
       if (diffP > 1n || diffP < -1n) {
@@ -233,6 +272,20 @@ export function openFinancialAuditModal(callbacks = {}) {
       `).join("")
     : `<div class="ok" style="font-size:0.74rem; font-weight:700;">मासिक जमा रक्कम आणि Passbook इतिहास १००% जुळले आहेत.</div>`;
 
+  const walletRowsHtml = audit.walletDiscrepancies.length
+    ? audit.walletDiscrepancies.map((item) => `
+        <div class="meta-box row-between" style="margin-bottom:5px; border-left:3px solid var(--warn); gap:6px;">
+          <div style="min-width:0;">
+            <strong style="font-size:0.8rem;">${esc(item.name)}</strong>
+            <div class="muted" style="font-size:0.68rem;">
+              Paise शिल्लक: ${formatRupeesInr(item.balancePaiseRupees, hide)} • Balance फील्ड: ${formatRupeesInr(item.balanceField, hide)}
+            </div>
+          </div>
+          <button type="button" class="warn xs" data-fa-jump="${esc(item.id)}">तपासा</button>
+        </div>
+      `).join("")
+    : `<div class="ok" style="font-size:0.74rem; font-weight:700;">सर्व अ‍ॅडव्हान्स वॉलेट शिल्लक अचूक जुळलेल्या आहेत.</div>`;
+
   const html = `
     <div class="modal-head">
       <div>
@@ -286,6 +339,7 @@ export function openFinancialAuditModal(callbacks = {}) {
         <div class="row-between"><span>चालू महिना बाकी:</span><strong class="err">${formatRupeesInr(t.curPending, hide)}</strong></div>
         <div class="row-between"><span>मागील महिने बाकी:</span><strong class="warn-text">${formatRupeesInr(t.pastPending, hide)}</strong></div>
         <div class="row-between"><span>एकूण देय (दंडासह):</span><strong class="err">${formatRupeesInr(t.totalPayable, hide)}</strong></div>
+        ${t.lateFee > 0 ? `<div class="row-between"><span>विलंब दंड (Late Fee):</span><strong class="err">${formatRupeesInr(t.lateFee, hide)}</strong></div>` : ""}
       </div>
       ${t.wallet > 0 ? `<div class="muted" style="font-size:0.69rem; margin-top:5px;">अ‍ॅडव्हान्स वॉलेट एकूण शिल्लक: <strong class="purple-text">${formatRupeesInr(t.wallet, hide)}</strong></div>` : ""}
     </div>
@@ -299,11 +353,19 @@ export function openFinancialAuditModal(callbacks = {}) {
     </div>
 
     <!-- ४. जमा रक्कम व Passbook पडताळणी -->
-    <div class="meta-box">
+    <div class="meta-box" style="margin-bottom:9px;">
       <div class="row-between" style="margin-bottom:6px;">
         <strong style="font-size:0.79rem;">४. जमा व Passbook तपासणी (${audit.collectionDiscrepancies.length})</strong>
       </div>
       <div style="max-height:20vh; overflow-y:auto;">${colRowsHtml}</div>
+    </div>
+
+    <!-- ५. अ‍ॅडव्हान्स वॉलेट अखंडता तपासणी -->
+    <div class="meta-box">
+      <div class="row-between" style="margin-bottom:6px;">
+        <strong style="font-size:0.79rem;">५. अ‍ॅडव्हान्स वॉलेट ताळमेळ (${audit.walletDiscrepancies.length})</strong>
+      </div>
+      <div style="max-height:16vh; overflow-y:auto;">${walletRowsHtml}</div>
     </div>
   `;
 
