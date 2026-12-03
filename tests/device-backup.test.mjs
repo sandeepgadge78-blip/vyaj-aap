@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { latestPhoneBackupSlot, canonicalPhoneImage, writeVerifiedPhoneFile,
+import { latestPhoneBackupSlot, isPhoneBackupDue, canonicalPhoneImage, writeVerifiedPhoneFile,
   startDeviceBackupScheduler, stopDeviceBackupScheduler, configureDeviceBackup,
   runDeviceBackup, disableDeviceBackup, getDeviceBackupStatus, wakeDeviceBackup } from "../src/data/device-backup.js";
 
@@ -13,6 +13,15 @@ test("February, leap day and year rollover",()=>{
   assert.equal(latestPhoneBackupSlot(new Date("2028-02-29T00:00:00Z")).slot,"2028-02-29");
   assert.equal(latestPhoneBackupSlot(new Date("2027-02-28T00:00:00Z")).slot,"2027-02-28");
   assert.equal(latestPhoneBackupSlot(new Date("2027-01-01T00:00:00Z")).slot,"2026-12-31");
+});
+test("month-end follow-up is bounded, next-day catch-up does not claim historical capture",()=>{
+  const last={slot:"2026-12-31",checkedAt:Date.parse("2026-12-31T10:00:00Z")};
+  assert.equal(isPhoneBackupDue(last,new Date("2026-12-31T10:29:59Z")),false);
+  assert.equal(isPhoneBackupDue(last,new Date("2026-12-31T10:30:00Z")),true);
+  assert.equal(isPhoneBackupDue(last,new Date("2026-12-31T18:30:00Z")),true);
+  const checkedLater={...last,checkedAt:Date.parse("2026-12-31T19:00:00Z")};
+  assert.equal(isPhoneBackupDue(checkedLater,new Date("2027-01-02T00:00:00Z")),false);
+  assert.equal(isPhoneBackupDue({slot:"2027-01-15",checkedAt:Date.parse("2027-01-15T00:00:00Z")},new Date("2027-01-16T00:00:00Z")),false);
 });
 const image = () => ({ownerUid:"owner",format:3,borrowers:[{id:"b",principal:50000},{id:"a",principal:10}],udhaari:[],statements:[],documents:[],cashbook:[]});
 const stable = value => JSON.stringify(value,(_,v)=>v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])) : v);
