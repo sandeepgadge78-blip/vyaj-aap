@@ -1,7 +1,7 @@
 import { test, before, after, beforeEach } from 'node:test';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { initializeTestEnvironment, assertSucceeds, assertFails } from '@firebase/rules-unit-testing';
-import { doc, getDoc, setDoc, updateDoc, deleteDoc, serverTimestamp, writeBatch, arrayUnion } from 'firebase/firestore';
+import { doc, getDoc, setDoc, updateDoc, deleteDoc, serverTimestamp, writeBatch, arrayUnion, deleteField } from 'firebase/firestore';
 
 const projectId = 'demo-vyaj-security';
 if (!['127.0.0.1:8788','localhost:8788'].includes(process.env.FIRESTORE_EMULATOR_HOST))
@@ -30,7 +30,8 @@ after(async()=>{
     }
   } finally { if(env) await env.cleanup(); }
 });
-beforeEach(async()=>{
+beforeEach(async(t)=>{
+  console.log('[security-case] '+t.name);
   await env.clearFirestore();
   await env.withSecurityRulesDisabled(async ctx=>{
     const db=ctx.firestore();
@@ -503,4 +504,29 @@ test('common borrower guards preserve metadata and migration authorization',asyn
   await assertFails(updateDoc(doc(own,b),{originalPrincipal:1}));
   await assertSucceeds(updateDoc(doc(own,b),{name:'updated sample'}));
   await assertSucceeds(updateDoc(doc(own,b),{migratedAt:'2026-02-01',v17OpeningPrincipal:10000}));
+});
+
+test('legacy migration must not remove existing financial maps or identifiers',async()=>{
+  await env.withSecurityRulesDisabled(async ctx=>setDoc(doc(ctx.firestore(),b),{
+    name:'legacy map guard',principal:10000,rate:2,schemaVersion:1,
+    paidMonths:{'2026-01':{amount:100}},partialPayments:{'2026-01':100},
+    paymentHistory:[{id:'old',ym:'2026-01',amount:100}],paymentIds:{old:true},
+    processedTxIds:['old'],docVersion:1
+  }));
+  for(const field of ['paidMonths','partialPayments','paymentHistory','paymentIds','processedTxIds','docVersion','schemaVersion']){
+    await assertFails(updateDoc(doc(own,b),{[field]:deleteField(),migratedAt:'2026-02-01'}));
+  }
+  await assertSucceeds(updateDoc(doc(own,b),{schemaVersion:2,migratedAt:'2026-02-01'}));
+});
+
+test('legacy Udhaari optional month fields retain validation on creation, edit and removal',async()=>{
+  await setDoc(doc(own,root+'udhaari/optional_months'),{amount:500,paidAmount:0});
+  const ref=doc(own,root+'udhaari/optional_months');
+  await assertSucceeds(updateDoc(ref,{note:'metadata only'}));
+  await assertSucceeds(updateDoc(ref,{givenYm:'2026-02',returnedYm:''}));
+  await assertFails(updateDoc(ref,{givenYm:'2026-01'}));
+  await assertFails(updateDoc(ref,{returnedYm:'2026-01'}));
+  await assertFails(updateDoc(ref,{givenYm:deleteField()}));
+  await assertFails(updateDoc(ref,{returnedYm:deleteField()}));
+  await assertSucceeds(updateDoc(ref,{returnedYm:'2026-02'}));
 });
