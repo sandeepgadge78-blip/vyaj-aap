@@ -530,3 +530,30 @@ test('legacy Udhaari optional month fields retain validation on creation, edit a
   await assertFails(updateDoc(ref,{returnedYm:deleteField()}));
   await assertSucceeds(updateDoc(ref,{returnedYm:'2026-02'}));
 });
+
+test('ordinary receipt append preserves every existing history row including interior closed-month rows',async()=>{
+  const old=[
+    {id:'first',ym:'2026-02',amount:100},
+    {id:'middle',ym:'2026-01',amount:200},
+    {id:'last',ym:'2026-02',amount:300}
+  ];
+  await env.withSecurityRulesDisabled(async ctx=>setDoc(doc(ctx.firestore(),b),{
+    name:'immutable history',principal:10000,rate:2,paymentHistory:old,
+    paymentIds:{first:true,middle:true,last:true},partialPayments:{'2026-02':400},touchedYms:['2026-02']
+  }));
+  const receipt={id:'next',ym:'2026-02',amount:25};
+  for(const index of [0,1,2,-1]){
+    const history=old.map((row,i)=>i===index?{...row,amount:row.amount+1}:{...row});
+    const batch=writeBatch(own);
+    batch.update(doc(own,b),{
+      paymentHistory:[...history,receipt],
+      'partialPayments.2026-02':425,'paymentIds.next':true,touchedYms:['2026-02']
+    });
+    batch.set(doc(own,b+'/payments/next'),receipt);
+    if(index===-1) await assertSucceeds(batch.commit());
+    else await assertFails(batch.commit());
+  }
+  const saved=(await getDoc(doc(own,b))).data();
+  if(JSON.stringify(saved.paymentHistory.map(p=>[p.id,p.ym,p.amount]))!==JSON.stringify([...old,receipt].map(p=>[p.id,p.ym,p.amount])))
+    throw new Error('Existing history changed after rejected receipt writes');
+});
