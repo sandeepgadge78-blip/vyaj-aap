@@ -1,5 +1,5 @@
 // Hardened Firestore Security Rules — Candidate for Review & Emulator Gate Verification Only.
-// Keep original authorization policy; reduce missing-field errors and repeated validation.
+// Preserve authorization and reduce repeated validation; emulator budget gate is mandatory.
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -15,10 +15,12 @@ service cloud.firestore {
       return ym is string && ym.matches('[0-9]{4}-(0[1-9]|1[0-2])');
     }
 
+    function archiveOpen(path) {
+      return !exists(path) || get(path).data.get('closed', false) != true;
+    }
+
     function isOpenMonth(uid, ym) {
-      return validYm(ym)
-        && (!exists(/databases/$(database)/documents/users/$(uid)/monthlyArchives/$(ym))
-            || get(/databases/$(database)/documents/users/$(uid)/monthlyArchives/$(ym)).data.get('closed', false) != true);
+      return validYm(ym) && archiveOpen(/databases/$(database)/documents/users/$(uid)/monthlyArchives/$(ym));
     }
 
     function legacy(uid) {
@@ -53,10 +55,6 @@ service cloud.firestore {
         && (count <= 2 || isOpenMonth(uid, months[2]))
         && (count <= 3 || isOpenMonth(uid, months[3]))
         && (count <= 4 || isOpenMonth(uid, months[4]));
-    }
-
-    function allOpenMonths(uid, yms) {
-      return yms is list && yms.size() > 0 && yms.size() <= 5 && checkOpenMonthsList(uid, yms, yms.size());
     }
 
     // Strict Gregorian calendar validation + optional trusted server timestamp.
@@ -115,10 +113,10 @@ service cloud.firestore {
         && existsAfter(/databases/$(database)/documents/users/$(uid)/borrowers/$(borrowerId)/payments/$(txId));
     }
 
+    // Both callers separately require txId absent in old and present in new.
+    // Therefore the only permitted affected key is precisely the new txId.
     function pidDiffAddedOnly(pidDiff, txId) {
-      return pidDiff.removedKeys().size() == 0
-        && pidDiff.changedKeys().size() == 0
-        && pidDiff.addedKeys().hasOnly([txId]);
+      return pidDiff.affectedKeys().hasOnly([txId]);
     }
 
     function mapKeysInTouched(next, old, yms) {
@@ -133,7 +131,7 @@ service cloud.firestore {
         && (!('extraOut' in changed) || mapKeysInTouched(n.get('extraOut', null), o.get('extraOut', {}), yms))
         && (!('extraIn' in changed) || mapKeysInTouched(n.get('extraIn', null), o.get('extraIn', {}), yms))
         && (!('v16InterestLocks' in changed) || mapKeysInTouched(n.get('v16InterestLocks', null), o.get('v16InterestLocks', {}), yms))
-        && allOpenMonths(uid, yms);
+        && checkOpenMonthsList(uid, yms, yms.size());
     }
 
     function validPaymentTail(uid, id, n, o, nHist, oHist) {
@@ -204,8 +202,7 @@ service cloud.firestore {
           'jobType', 'companyDept', 'retirementDate', 'isDeleted', 'deletedAt',
           'updatedAt', 'docVersion', 'promiseList', 'promiseDate1', 'promiseDate2',
           'promiseDate3', 'followUps'
-        ])
-        && (!changed.hasAny(['name']) || (n.name is string && n.name.size() > 0));
+        ]);
     }
 
     // Legacy Schema v1 -> v2 non-destructive field backfill (cannot overwrite existing maps/history).
@@ -223,8 +220,7 @@ service cloud.firestore {
         && (!('paymentIds' in changed) || !('paymentIds' in o))
         && (!('paidMonths' in changed) || (!('paidMonths' in o) && n.paidMonths == {}))
         && (!('partialPayments' in changed) || (!('partialPayments' in o) && n.partialPayments == {}))
-        && (!('paymentHistory' in changed) || (!('paymentHistory' in o) && n.paymentHistory == []))
-        && (!('v17OpeningPrincipal' in changed) || nonnegative(n.v17OpeningPrincipal));
+        && (!('paymentHistory' in changed) || (!('paymentHistory' in o) && n.paymentHistory == []));
     }
 
     function validCorrectionTail(n, nCorr, oCorr) {
@@ -244,8 +240,6 @@ service cloud.firestore {
     function borrowerLedgerUpdate(uid, id, n, o, changed) {
       let yms = n.get('touchedYms', []);
       return yms is list && yms.size() > 0 && yms.size() <= 5
-        && !('originalPrincipal' in changed)
-        && borrowerScalarsOk(n, changed)
         && (!('v17OpeningPrincipal' in changed) || !('v17OpeningPrincipal' in o))
         && (!('startYm' in changed) || ((!('startYm' in o) || o.startYm == '' || o.startYm in n.touchedYms) && (n.startYm == '' || n.startYm in n.touchedYms)))
         && (!('accountStatus' in changed) || n.accountStatus in ['active', 'closed'])
@@ -259,20 +253,25 @@ service cloud.firestore {
             'interestType', 'ratePeriod', 'v16TermDefaults', 'v16Terms', 'principalAdjustments',
             'v17OpeningPrincipal'
           ]) && changed.hasAny(['paymentHistory', 'touchedYms'])) || revisionChanged(uid))
-        && validBorrowerMonthsUpdate(uid, n, o, changed, yms)
-        && (!('paymentHistory' in changed) || validPaymentAppend(uid, id, n, o));
+        && (!('paymentHistory' in changed) || validPaymentAppend(uid, id, n, o))
+        && validBorrowerMonthsUpdate(uid, n, o, changed, yms);
     }
 
     function borrowerUpdate(uid, id, n, o) {
       let changed = n.diff(o).affectedKeys();
-      return (changed.hasOnly([
-            'promiseList', 'promiseDate1', 'promiseDate2', 'promiseDate3', 'followUps', 'updatedAt', 'docVersion'
-          ]) && n.get('docVersion', 0) in [o.get('docVersion', 0), o.get('docVersion', 0) + 1])
-        || (legacy(uid) && (
-            borrowerBasicUpdate(n, changed)
-            || borrowerMigrationUpdate(n, o, changed)
-            || borrowerLedgerUpdate(uid, id, n, o, changed)
-          ));
+      // originalPrincipal was prohibited by every update route. Name and opening
+      // principal checks previously occurred inside separate routes; validate once.
+      return !('originalPrincipal' in changed)
+        && (!changed.hasAny(['principal', 'v17OpeningPrincipal', 'fixedMonthlyInterest', 'rate', 'name'])
+            || borrowerScalarsOk(n, changed))
+        && ((changed.hasOnly([
+              'promiseList', 'promiseDate1', 'promiseDate2', 'promiseDate3', 'followUps', 'updatedAt', 'docVersion'
+            ]) && n.get('docVersion', 0) in [o.get('docVersion', 0), o.get('docVersion', 0) + 1])
+          || (legacy(uid) && (
+              borrowerBasicUpdate(n, changed)
+              || borrowerMigrationUpdate(n, o, changed)
+              || borrowerLedgerUpdate(uid, id, n, o, changed)
+            )));
     }
 
     function balance(d) {
