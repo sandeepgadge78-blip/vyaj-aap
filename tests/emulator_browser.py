@@ -71,14 +71,72 @@ with sync_playwright() as p:
       check(u2Live.amount===150 && u2Live.additions.length===1 && u2Live.note==='एडिट','udhaari topup & edit');
       const conv=await ud.convertUdhaariToBorrower(uid,{id:u2Id,name:'उधारी चाचणी'},{rate:2,loanDate:date});
       check(conv.status==='committed' && conv.principal===150,'udhaari convert');
+      const bFc={id:'b_fc',name:'फोरक्लोजर नमुना',startYm:ym,originalPrincipal:10000,principal:10000,rate:2,docVersion:1,v16AdvanceWallet:{balance:100,balancePaise:'10000',transactions:[]}};
+      await paths.borrowerDoc('b_fc').set(bFc);
+      stat.setState({user:{uid},activeYm:ym,borrowers:[await snap(),bFc]});
+      return {uid,ym,date,u2Id,checks:'phase1_passed'};
+    }""",uid)
+    print(result,flush=True)
+    ym_cur=result['ym']
+    target_fc_date=f"{ym_cur}-02" if result['date'].endswith("-01") else f"{ym_cur}-01"
+
+    # Test openConfirmDialog inner-card click vs backdrop click resolution
+    page.evaluate("()=>{window.__dlgRes=null;import('./src/ui/dom-utils.js').then(m=>m.openConfirmDialog({title:'Backdrop Test',message:'Inner vs Outer'}).then(v=>{window.__dlgRes=v;}));}")
+    page.locator('#vyajConfirmDialog .modal-card h3').wait_for()
+    page.locator('#vyajConfirmDialog .modal-card h3').click()
+    assert page.locator('#vyajConfirmDialog').is_visible()
+    assert page.evaluate("window.__dlgRes") is None
+    page.locator('#vyajConfirmDialog').click(position={'x':2,'y':2})
+    page.locator('#vyajConfirmDialog').wait_for(state='hidden')
+    assert page.evaluate("window.__dlgRes") is False
+
+    # Quick Collect preserves draft amount across search filter re-renders (while month is open)
+    page.evaluate("document.querySelector('#menuOpenBtn').click()")
+    page.locator('[data-dr="qpay"]').dispatch_event('click')
+    assert page.locator('#quickCollectModal').is_visible()
+    page.locator('[data-qc-inp="b_fc"]').fill('345')
+    page.locator('#qcSearch').fill('zzzzz')
+    assert page.locator('[data-qc-inp="b_fc"]').count()==0
+    page.locator('#qcSearch').fill('')
+    assert page.locator('[data-qc-inp="b_fc"]').input_value()=='345'
+    page.locator('#qcCloseBtn').click()
+    page.locator('#quickCollectModal').wait_for(state='hidden')
+
+    # Foreclosure preserves draft note on date change and closes account + clears wallet (while month is open)
+    page.evaluate("async()=>{const {getState}=await import('./src/core/store.js'),{openForeclosureModal}=await import('./src/features/foreclosure.js');openForeclosureModal(getState().borrowers.find(x=>x.id==='b_fc'));}")
+    assert page.locator('#foreclosureModal').is_visible()
+    page.locator('#fcNoteInp').fill('कस्टम सेटलमेंट')
+    page.locator('#fcDateInp').fill(target_fc_date)
+    assert page.locator('#fcNoteInp').input_value()=='कस्टम सेटलमेंट'
+    page.locator('#fcConfirmCloseBtn').click()
+    page.locator('#vyajConfirmDialog').wait_for()
+    page.locator('#vcdOkBtn').click()
+    page.get_by_text('खाते सुरक्षित बंद झाले').wait_for()
+    page.locator('#foreclosureModal').wait_for(state='hidden')
+    fc_check=page.evaluate("""async()=>{
+      const {getState}=await import('./src/core/store.js'),{getUserPaths}=await import('./src/core/firebase.js');
+      const d=(await getUserPaths(getState().user.uid).borrowerDoc('b_fc').get()).data();
+      return {status:d.accountStatus,date:d.settlement?.date,walletPaise:d.v16AdvanceWallet?.balancePaise};
+    }""")
+    assert fc_check['status']=='closed' and fc_check['date']==target_fc_date and fc_check['walletPaise']=='0', fc_check
+
+    # Phase 2: Close month, verify closed-month locks (Udhaari return + Foreclosure), and restore into emulator
+    phase2=page.evaluate("""async info=>{
+      const stat=await import('./src/core/store.js'),{getUserPaths}=await import('./src/core/firebase.js'),
+        br=await import('./src/data/borrowers-repo.js'),ud=await import('./src/data/udhaari-repo.js'),
+        v=await import('./src/data/backup-vault.js'),ctl=await import('./src/data/month-control.js');
+      const {uid,ym,date,u2Id}=info,paths=getUserPaths(uid),check=(x,m)=>{if(!x)throw Error(m)};
+      const snap=async()=>({...((await paths.borrowerDoc('b').get()).data()),id:'b'});
       const close=await ctl.closeMonth(uid,ym);check(close.closed,'close');
-      try{await ud.collectUdhaariReturn(uid,u,1,ym,{txId:'blocked'});throw Error('lock missing');}catch(e){check(e.message.includes('बंद'),'lock');}
+      const u={id:'u',name:'sample'};
+      try{await ud.collectUdhaariReturn(uid,u,1,ym,{txId:'blocked'});throw Error('lock missing');}catch(e){check(e.message.includes('बंद'),'udhaari lock');}
+      try{await br.closeAccount(uid,await snap(),10000,'closed lock','',{date});throw Error('close lock missing');}catch(e){check(e.message.includes('बंद'),'closeAccount lock');}
       const res=await v.restoreFromPayload(uid,{borrowers:[{id:'test2',name:'test',rate:2,principal:1}]},"",()=>true);
       check(res.restoredBorrowers===1,'restore into emulator');
       stat.setState({user:{uid},borrowers:[await snap()],udhaari:[{...(await paths.udhaariDoc('u').get()).data(),id:'u'},{...(await paths.udhaariDoc(u2Id).get()).data(),id:u2Id}]});
-      return {uid,ym,date,checks:'passed'};
-    }""",uid)
-    print(result,flush=True)
+      return {checks:'phase2_passed'};
+    }""",result)
+    print(phase2,flush=True)
     for action,target in [('dailyLedger','#dailyLedger'),('statement','#monthStatement'),('trial','#restoreTrial')]:
         page.evaluate("document.querySelector('#menuOpenBtn').click()")
         page.locator(f'[data-dr="{action}"]').dispatch_event('click')
@@ -102,57 +160,6 @@ with sync_playwright() as p:
     page.locator('#udPbTopUpBtn').click()
     assert page.locator('#udhaariTopUpModal').is_visible()
     page.evaluate("async()=>{(await import('./src/ui/dom-utils.js')).closeAllModals()}")
-
-    # Test openConfirmDialog inner-card click vs backdrop click resolution
-    page.evaluate("()=>{window.__dlgRes=null;import('./src/ui/dom-utils.js').then(m=>m.openConfirmDialog({title:'Backdrop Test',message:'Inner vs Outer'}).then(v=>{window.__dlgRes=v;}));}")
-    page.locator('#vyajConfirmDialog .modal-card h3').wait_for()
-    page.locator('#vyajConfirmDialog .modal-card h3').click()
-    assert page.locator('#vyajConfirmDialog').is_visible()
-    assert page.evaluate("window.__dlgRes") is None
-    page.locator('#vyajConfirmDialog').click(position={'x':2,'y':2})
-    page.locator('#vyajConfirmDialog').wait_for(state='hidden')
-    assert page.evaluate("window.__dlgRes") is False
-
-    # Seed an open borrower in prevYm(ym) (open month) for Quick Collect + Foreclosure DOM tests
-    open_ym=page.evaluate("""async()=>{
-      const stat=await import('./src/core/store.js'),{getUserPaths}=await import('./src/core/firebase.js'),
-        {getIstCurrentYm,prevYm}=await import('./src/core/ledger-v16.js');
-      const uid=stat.getState().user.uid,openYm=prevYm(getIstCurrentYm());
-      const bFc={id:'b_fc',name:'फोरक्लोजर नमुना',startYm:openYm,originalPrincipal:10000,principal:10000,rate:2,docVersion:1,v16AdvanceWallet:{balance:100,balancePaise:'10000',transactions:[]}};
-      await getUserPaths(uid).borrowerDoc('b_fc').set(bFc);
-      stat.setState({user:{uid},activeYm:openYm,borrowers:[bFc]});
-      return openYm;
-    }""")
-
-    # Quick Collect preserves draft amount across search filter re-renders
-    page.evaluate("document.querySelector('#menuOpenBtn').click()")
-    page.locator('[data-dr="qpay"]').dispatch_event('click')
-    assert page.locator('#quickCollectModal').is_visible()
-    page.locator('[data-qc-inp="b_fc"]').fill('345')
-    page.locator('#qcSearch').fill('zzzzz')
-    assert page.locator('[data-qc-inp="b_fc"]').count()==0
-    page.locator('#qcSearch').fill('')
-    assert page.locator('[data-qc-inp="b_fc"]').input_value()=='345'
-    page.locator('#qcCloseBtn').click()
-    page.locator('#quickCollectModal').wait_for(state='hidden')
-
-    # Foreclosure preserves draft note on date change and closes account + clears wallet
-    page.evaluate("async()=>{const {getState}=await import('./src/core/store.js'),{openForeclosureModal}=await import('./src/features/foreclosure.js');openForeclosureModal(getState().borrowers.find(x=>x.id==='b_fc'));}")
-    assert page.locator('#foreclosureModal').is_visible()
-    page.locator('#fcNoteInp').fill('कस्टम सेटलमेंट')
-    page.locator('#fcDateInp').fill(f'{open_ym}-10')
-    assert page.locator('#fcNoteInp').input_value()=='कस्टम सेटलमेंट'
-    page.locator('#fcConfirmCloseBtn').click()
-    page.locator('#vyajConfirmDialog').wait_for()
-    page.locator('#vcdOkBtn').click()
-    page.get_by_text('खाते सुरक्षित बंद झाले').wait_for()
-    page.locator('#foreclosureModal').wait_for(state='hidden')
-    fc_check=page.evaluate("""async()=>{
-      const {getState}=await import('./src/core/store.js'),{getUserPaths}=await import('./src/core/firebase.js');
-      const d=(await getUserPaths(getState().user.uid).borrowerDoc('b_fc').get()).data();
-      return {status:d.accountStatus,date:d.settlement?.date,walletPaise:d.v16AdvanceWallet?.balancePaise};
-    }""")
-    assert fc_check['status']=='closed' and fc_check['date']==f'{open_ym}-10' and fc_check['walletPaise']=='0', fc_check
 
     # System Guardian tab switching without runtime errors
     page.evaluate("async()=>{const {openSystemGuardianModal}=await import('./src/features/tools-suite.js');openSystemGuardianModal(null,'errors');}")

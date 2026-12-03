@@ -36,7 +36,7 @@
 - **Security Rules, Automation & Tests**:
   - [firestore.rules](firestore.rules), [firebase.json](firebase.json)
   - [scripts/check-architecture.mjs](scripts/check-architecture.mjs), [scripts/send-reminders.js](scripts/send-reminders.js)
-  - [tests/ledger.test.mjs](tests/ledger.test.mjs), [tests/advanced.test.mjs](tests/advanced.test.mjs), [tests/firestore-security.test.mjs](tests/firestore-security.test.mjs), [tests/emulator_browser.py](tests/emulator_browser.py)
+  - [tests/ledger.test.mjs](tests/ledger.test.mjs), [tests/advanced.test.mjs](tests/advanced.test.mjs), [tests/remediation.test.mjs](tests/remediation.test.mjs), [tests/firestore-security.test.mjs](tests/firestore-security.test.mjs), [tests/emulator_browser.py](tests/emulator_browser.py)
   - [.github/workflows/checks.yml](.github/workflows/checks.yml), [.github/workflows/firestore-security.yml](.github/workflows/firestore-security.yml), [.github/workflows/promise-reminders.yml](.github/workflows/promise-reminders.yml)
 
 ---
