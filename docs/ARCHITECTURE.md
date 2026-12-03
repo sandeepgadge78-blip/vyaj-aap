@@ -11,7 +11,7 @@
   - [ledger-v16.js](src/core/ledger-v16.js): Exact `BigInt` paise arithmetic (`toPaise` with scientific-notation expansion & `scaledDecimal` checks, `calcInterestPaise`, `computeBorrowerLedger` with `asOfIso`, `computeMonthCollectionBreakdown`, `computeProRataForeclosurePaise`, `buildWalletTransaction`, `calculateEmiBigInt`)
   - [store.js](src/core/store.js): Reactive state store with `resetStoreForUser(user)`, `buildMonthReport`, and `getUnifiedMonthReport`
 - **Data (`src/data/`)**:
-  - [trusted.js](src/data/trusted.js): Server-managed cutover & emulator detection (`isServerManagedAccount`, `protectedOperation`, `backupOperation` calling `ledgerOperation` / `backupOperation` Cloud Functions)
+  - [trusted.js](src/data/trusted.js): Server-managed cutover & emulator detection (`resetTrustedModeCache`, `isServerManagedAccount`, `protectedOperation` calling `ledgerOperation` Cloud Function)
   - [offline-queue.js](src/data/offline-queue.js): IndexedDB encrypted queue (`createTxId`, `enqueueOfflineTx`, `syncPendingQueue`, `discardPendingTx`)
   - [month-control.js](src/data/month-control.js): `guardMonths`, `closeMonth`, `readMonthlyArchive`, `ledgerRevision` concurrency token
   - [account-image.js](src/data/account-image.js): Full account export, digest packing (`readAccountImage`, `localAccountImage`, `unpack`), and atomic in-transaction audit helper (`writeAtomicAuditLog`)
@@ -22,7 +22,7 @@
   - [migration-engine.js](src/data/migration-engine.js): Schema v1 -> v2 non-destructive backfill (`paymentIds`, `processedTxIds`, `docVersion`) with quota-safe recovery snapshot (`migrateBorrower`)
   - [backup-vault.js](src/data/backup-vault.js): Chunked Cloud backup manifests (SHA-256 verified + `backupSeals` / recovery jobs), AES-256-GCM encrypted export/restore, local 3-snapshot vault, recovery snapshots, monthly archives
 - **Trusted Server Functions (`functions/`)**:
-  - [functions/index.js](functions/index.js), [functions/integrity.js](functions/integrity.js), [functions/ledger.js](functions/ledger.js): Gen-2 callable `ledgerOperation` & `backupOperation` enforcing strict server timestamps, backup seals, recovery jobs, idempotency (`transactionIds`), and closed-month guards
+  - [functions/index.js](functions/index.js), [functions/integrity.js](functions/integrity.js), [functions/ledger.js](functions/ledger.js): Gen-2 `ledgerOperation` callable plus `sealBackup` and `stampLegacyAudit` Firestore triggers enforcing strict server timestamps, backup seals, recovery jobs, idempotency (`transactionIds`), and closed-month guards
 - **UI (`src/ui/`)**:
   - [dom-utils.js](src/ui/dom-utils.js): `esc`, IST `fmtDateShort`, phonetic search, toast, `openModal` with `onClose` stack lifecycle, `openConfirmDialog`, `openPromptDialog`, `printPureWhiteA4`
   - [icons.js](src/ui/icons.js): Offline SVG icon paths (`ICON_PATHS`)
