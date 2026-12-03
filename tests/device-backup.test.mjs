@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { latestPhoneBackupSlot, canonicalPhoneImage, writeVerifiedPhoneFile,
   startDeviceBackupScheduler, stopDeviceBackupScheduler, configureDeviceBackup,
-  runDeviceBackup, disableDeviceBackup, getDeviceBackupStatus } from "../src/data/device-backup.js";
+  runDeviceBackup, disableDeviceBackup, getDeviceBackupStatus, wakeDeviceBackup } from "../src/data/device-backup.js";
 
 test("IST 15th boundary and missed slot",()=>{
   assert.deepEqual(latestPhoneBackupSlot(new Date("2026-12-14T18:29:59Z")),{date:"2026-12-14",slot:"2026-11-30"});
@@ -29,7 +29,8 @@ test("dedup canonicalizes collection order, preserves real changes",()=>{
 function missing() { return Object.assign(new Error("not found"),{name:"NotFoundError"}); }
 function folderMock() {
   const files=new Map(), dirs=new Map();
-  const dir={name:"test",permission:"granted",files,dirs,
+  const dir={name:"test",kind:"directory",permission:"granted",files,dirs,
+    async *entries(){ for(const [k,d] of dirs)yield [k,d];for(const k of files.keys())yield [k,await this.getFileHandle(k)]; },
     async queryPermission(){return this.permission},
     async isSameEntry(other){return other===this},
     async getDirectoryHandle(name,{create=false}={}) {
@@ -39,7 +40,7 @@ function folderMock() {
     async getFileHandle(name,{create=false}={}) {
       if (!files.has(name)) {if (!create) throw missing();files.set(name,{text:""});}
       const file=files.get(name);
-      return {async createWritable(){let staged="";return {
+      return {kind:"file",async createWritable(){let staged="";return {
         async write(raw){staged=raw},async close(){file.text=staged},async abort(){}
       }},async getFile(){return {async text(){return file.text}}}};
     }
@@ -78,7 +79,7 @@ test("controller saves, skips same data, reuses historical content, blocks pendi
   const old=new Map();
   for(const name of ["navigator","indexedDB","window","document","showDirectoryPicker"]) old.set(name,Object.getOwnPropertyDescriptor(globalThis,name));
   const define=(name,value)=>Object.defineProperty(globalThis,name,{configurable:true,writable:true,value});
-  let data=image(), pending=[], active=true;
+  let data=image(), pending=[], active=true, enabled=true;
   define("navigator",{onLine:true,locks:{request:async(_name,fn)=>fn()}});
   define("indexedDB",idbMock());
   define("window",{addEventListener(){},removeEventListener(){}});
@@ -86,7 +87,7 @@ test("controller saves, skips same data, reuses historical content, blocks pendi
   define("showDirectoryPicker",async()=>dir);
   const hash=async raw=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(raw)))).map(x=>x.toString(16).padStart(2,"0")).join("");
   try {
-    startDeviceBackupScheduler({uid:"owner",canRun:()=>active,readImage:async()=>structuredClone(data),pending:async()=>pending,
+    startDeviceBackupScheduler({uid:"owner",canRun:()=>active,enabled:()=>enabled,readImage:async()=>structuredClone(data),pending:async()=>pending,
       serialize:stable,hash,validate:()=>({valid:true}),
       // इथे फक्त adapter contract mock; प्रत्यक्ष AES-GCM existing suite मध्ये स्वतंत्र आहे.
       encrypt:async obj=>({jsonString:JSON.stringify(obj)}),decrypt:async raw=>JSON.parse(raw)});
@@ -110,9 +111,18 @@ test("controller saves, skips same data, reuses historical content, blocks pendi
     assert.equal((await runDeviceBackup("owner",{force:true})).status,"inactive");
     active=true;
     assert.equal((await getDeviceBackupStatus("owner")).enabled,true);
+    enabled=false;
+    assert.equal((await getDeviceBackupStatus("owner")).paused,true);
+    assert.equal((await runDeviceBackup("owner",{force:true})).status,"inactive");
     await disableDeviceBackup("owner");
     assert.equal((await getDeviceBackupStatus("owner")).enabled,false);
     assert.equal(countFiles(dir),2);
+    enabled=true;
+    // स्थानिक index/सेटिंग्ज काढल्यानंतर त्याच folder मधील verified file परत शोधली पाहिजे.
+    assert.equal((await configureDeviceBackup("owner","strong-recovery-passphrase")).status,"unchanged");
+    assert.equal(countFiles(dir),2);
+    wakeDeviceBackup();
+    wakeDeviceBackup();
   } finally {
     stopDeviceBackupScheduler();
     for(const [name,desc] of old) {if(desc)Object.defineProperty(globalThis,name,desc);else delete globalThis[name]}
