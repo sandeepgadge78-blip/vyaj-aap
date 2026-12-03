@@ -137,3 +137,36 @@ test("controller saves, skips same data, reuses historical content, blocks pendi
     for(const [name,desc] of old) {if(desc)Object.defineProperty(globalThis,name,desc);else delete globalThis[name]}
   }
 });
+
+test("overlapping wake events keep one scheduler and disabled config stops polling",async()=>{
+  const names=["navigator","indexedDB","window","document","showDirectoryPicker","setTimeout","clearTimeout"];
+  const old=new Map(names.map(name=>[name,Object.getOwnPropertyDescriptor(globalThis,name)]));
+  const define=(name,value)=>Object.defineProperty(globalThis,name,{configurable:true,writable:true,value});
+  const timers=new Map();
+  let counter=0,release;
+  define("setTimeout",fn=>{const id=++counter;timers.set(id,fn);return id});
+  define("clearTimeout",id=>timers.delete(id));
+  define("navigator",{onLine:true,locks:{request:(_name,fn)=>new Promise((resolve,reject)=>{
+    release=()=>Promise.resolve().then(fn).then(resolve,reject);
+  })}});
+  define("indexedDB",idbMock());
+  define("window",{addEventListener(){},removeEventListener(){}});
+  define("document",{visibilityState:"visible",addEventListener(){},removeEventListener(){}});
+  define("showDirectoryPicker",async()=>folderMock());
+  try {
+    startDeviceBackupScheduler({uid:"timer-owner",canRun:()=>true});
+    wakeDeviceBackup();wakeDeviceBackup();
+    assert.equal(timers.size,1);
+    const [id,fn]=timers.entries().next().value;
+    timers.delete(id);
+    const running=fn();
+    wakeDeviceBackup();wakeDeviceBackup();
+    assert.equal(timers.size,0);
+    release();
+    await running;
+    assert.equal(timers.size,0);
+  } finally {
+    stopDeviceBackupScheduler();
+    for(const [name,desc] of old) {if(desc)Object.defineProperty(globalThis,name,desc);else delete globalThis[name]}
+  }
+});
