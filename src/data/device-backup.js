@@ -28,6 +28,19 @@ export function latestPhoneBackupSlot(now = new Date()) {
   return { date, slot: fmt(prev.getUTCFullYear(),prev.getUTCMonth()+1,prev.getUTCDate()) };
 }
 
+// महिनाअखेर शेवटच्या दिवशी पुन्हा तपासा; बंद App साठी पुढच्या दिवशी वास्तविक capture.
+export function isPhoneBackupDue(last,now=new Date(),force=false) {
+  if (force) return true;
+  const {date,slot} = latestPhoneBackupSlot(now);
+  if (last?.slot !== slot) return true;
+  const checked = new Date(last.checkedAt || 0);
+  const checkedDate = latestPhoneBackupSlot(checked).date;
+  const monthEndSlot = !slot.endsWith("-15");
+  if (!monthEndSlot) return false;
+  if (date === slot) return now.getTime() - checked.getTime() >= TICK_MS;
+  return checkedDate === slot && date > slot;
+}
+
 // तारीख/वेळ बदलली म्हणून डेटा बदलल्याचे समजू नये. व्यवहारांच्या याद्यांचा क्रम कायम.
 export function canonicalPhoneImage(image, serialize) {
   const byId = (a,b) => String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0;
@@ -209,11 +222,9 @@ export async function runDeviceBackup(uid,{force=false}={}) {
     check(s);
     let c = await getConfig(uid);
     if (!c) return {status:"disabled"};
-    const {date,slot} = latestPhoneBackupSlot();
-    // महिन्याची शेवटची तारीख: दिवसभरातील नवीन बदल पुढच्या मर्यादित तपासणीत पकडा.
-    const monthEnd = date === slot && !slot.endsWith("-15");
-    const followUpDue = monthEnd && Date.now() - (c.last?.checkedAt || 0) >= TICK_MS;
-    if (!force && c.last?.slot === slot && !followUpDue) return {status:"not_due"};
+    const now = new Date();
+    const {slot} = latestPhoneBackupSlot(now);
+    if (!isPhoneBackupDue(c.last,now,force)) return {status:"not_due"};
     try {
       if (await c.folder.queryPermission({mode:"readwrite"}) !== "granted") {
         throw new Error("Folder ची परवानगी पुन्हा द्या. Backup Vault मधून Folder निवडा.");
