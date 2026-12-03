@@ -146,11 +146,14 @@ service cloud.firestore {
         && !o.get('processedTxIds', []).hasAny([lastId])
         && (lastId in n.paymentIds)
         && pidDiffAddedOnly(n.paymentIds.diff(oPids), lastId)
-        && (oHist.size() == 0
-            || (nHist[0] == oHist[0] && nHist[oHist.size() - 1] == oHist[oHist.size() - 1])
+        // Normal receipts are strictly append-only, including every interior row.
+        // The existing Reset/Reversal route may edit old rows; retain its policy
+        // until a compatible append-only reversal migration is tested.
+        && (nHist == oHist.concat([last])
             || (last.get('type', '') == 'PAYMENT_REVERSAL'
                 && last.get('amount', 0) == 0
-                && (nHist[0] == oHist[0] || isOpenMonth(uid, oHist[0].get('ym', '')))))
+                && (oHist.size() == 0 || nHist[0] == oHist[0]
+                    || isOpenMonth(uid, oHist[0].get('ym', '')))))
         && paymentSubdocCreated(uid, id, lastId);
     }
 
