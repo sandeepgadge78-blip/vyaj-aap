@@ -8,7 +8,7 @@ import {
   loadRecovery, performLiveBackup, loadLatestCloudBackup, getLocalSnapshots, exportEncryptedBackupFile,
   restoreFromEncryptedText, restoreFromPayload, saveEmergencyLocalVault, saveMonthlyArchive
 } from "../data/backup-vault.js";
-import { configureDeviceBackup, disableDeviceBackup, getDeviceBackupStatus, runDeviceBackup } from "../data/device-backup.js";
+import { configureDeviceBackup, disableDeviceBackup, getDeviceBackupStatus, runDeviceBackup, wakeDeviceBackup } from "../data/device-backup.js";
 import { restoreBorrower, permanentDeleteBorrower } from "../data/borrowers-repo.js";
 import { esc, fmtDateShort, openModal, closeModal, openConfirmDialog, showToast } from "../ui/dom-utils.js";
 import { removeFcmTokenOnSignOut } from "./reminders-fcm.js";
@@ -382,6 +382,7 @@ export function showPinOverlay({ mode = "unlock", title = "", onVerified } = {})
     markSessionUnlocked();
     cleanupAndClose();
     onVerified?.();
+    wakeDeviceBackup();
   };
 
   // एकच केंद्रीय PIN इनपुट हँडलर (बटणे व कीबोर्ड दोन्हींसाठी)
@@ -700,7 +701,8 @@ export function openSettingsModal() {
             ["bankingV16Controls", "🏦 बँकिंग V16 कंट्रोल्स"],
             ["systemGuardian", "🛡️ System Guardian"],
             ["timeMachine", "⏳ Time Machine"],
-            ["cashbook", "📒 रोजचा कॅशबुक"]
+            ["cashbook", "📒 रोजचा कॅशबुक"],
+            ["deviceAutoBackup", "📱 मोबाइल Auto Backup"]
           ].map(([k, lbl]) => `
             <label class="row-between" style="background:var(--card); padding:6px 8px; border-radius:8px; border:1px solid var(--border);">
               <span>${lbl}</span>
@@ -931,7 +933,7 @@ export function openBackupVaultModal() {
 
       <div class="meta-box" style="margin-bottom:10px;">
         <strong>📱 मोबाइल Auto Backup — १५ तारीख व महिनाअखेर</strong>
-        <p class="muted" style="font-size:0.75rem;">App उघडे व अनलॉक असताना, इंटरनेट आणि Folder Permission असल्यास. वरील Passkey (किमान १२ अक्षरे) वापरून या डिव्हाइसवर encrypted स्वरूपात लक्षात ठेवली जाईल. ती स्वतंत्रपणे सुरक्षित ठेवा. App बंद असल्यास पुढच्या वेळी चालू डेटाची प्रत घेतली जाईल; जुनी तारीख लावली जाणार नाही.</p>
+        <p class="muted" style="font-size:0.75rem;">App उघडे व अनलॉक असताना, इंटरनेट आणि Folder Permission असल्यास. वरील Passkey (किमान १२ अक्षरे) वापरून या डिव्हाइसवर encrypted स्वरूपात लक्षात ठेवली जाईल. ती स्वतंत्रपणे सुरक्षित ठेवा. महिन्याच्या शेवटच्या दिवशी डेटा बदलल्यास अतिरिक्त सुरक्षित प्रत होऊ शकते. App बंद असल्यास पुढच्या वेळी चालू डेटाची प्रत घेतली जाईल; जुनी तारीख लावली जाणार नाही. ही संपूर्ण Firestore Disaster Recovery प्रत नाही.</p>
         <div class="row" style="gap:6px; flex-wrap:wrap;">
           <button type="button" class="primary sm" id="bvPhoneEnable">Folder निवडा / सुरू करा</button>
           <button type="button" class="success sm" id="bvPhoneNow">मोबाइल प्रत आता</button>
@@ -951,12 +953,12 @@ export function openBackupVaultModal() {
             const status = await getDeviceBackupStatus(st.user?.uid);
             phoneStatus.textContent = !status.supported
               ? "या Browser मध्ये Folder Auto Backup समर्थित नाही. Encrypted डाउनलोड वापरा."
-              : !status.enabled ? "Auto Backup बंद आहे."
+              : status.paused ? "Settings मधून मोबाइल Auto Backup थांबवला आहे." : !status.enabled ? "Auto Backup बंद आहे."
               : "Folder: " + status.folder + " • " + (status.last
                 ? "शेवटची पडताळलेली प्रत: " + new Date(status.last.capturedAt).toLocaleString("en-IN",{timeZone:"Asia/Kolkata"})
                 : "अजून प्रत पडताळलेली नाही.") + (status.error ? " • त्रुटी: " + status.error : "");
-            phoneButtons[0].disabled = !status.supported;
-            phoneButtons[1].disabled = !status.enabled;
+            phoneButtons[0].disabled = !status.supported || status.paused;
+            phoneButtons[1].disabled = !status.enabled || status.paused;
             phoneButtons[2].disabled = !status.enabled;
           } catch (err) { phoneStatus.textContent = err.message; }
         };
