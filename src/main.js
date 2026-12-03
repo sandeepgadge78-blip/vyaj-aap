@@ -634,6 +634,7 @@ function bootstrap() {
     startUdhaariSync(authUser.uid);
     pullUserMetaAndCashbook(authUser.uid);
     await refreshPendingCount(authUser.uid);
+    if (auth.currentUser?.uid !== authUser.uid) return;
     if (navigator.onLine) syncPendingQueue(authUser.uid);
     initAutoPushScheduler(() => getState().user?.uid);
     startDeviceBackupScheduler({
