@@ -8,6 +8,7 @@ import {
   loadRecovery, performLiveBackup, loadLatestCloudBackup, getLocalSnapshots, exportEncryptedBackupFile,
   restoreFromEncryptedText, restoreFromPayload, saveEmergencyLocalVault, saveMonthlyArchive
 } from "../data/backup-vault.js";
+import { configureDeviceBackup, disableDeviceBackup, getDeviceBackupStatus, runDeviceBackup } from "../data/device-backup.js";
 import { restoreBorrower, permanentDeleteBorrower } from "../data/borrowers-repo.js";
 import { esc, fmtDateShort, openModal, closeModal, openConfirmDialog, showToast } from "../ui/dom-utils.js";
 import { removeFcmTokenOnSignOut } from "./reminders-fcm.js";
@@ -928,11 +929,53 @@ export function openBackupVaultModal() {
         <div id="bvShaOut" class="muted" style="font-size:0.68rem; margin-top:6px; word-break:break-all;"></div>
       </div>
 
+      <div class="meta-box" style="margin-bottom:10px;">
+        <strong>📱 मोबाइल Auto Backup — १५ तारीख व महिनाअखेर</strong>
+        <p class="muted" style="font-size:0.75rem;">App उघडे व अनलॉक असताना, इंटरनेट आणि Folder Permission असल्यास. वरील Passkey (किमान १२ अक्षरे) वापरून या डिव्हाइसवर encrypted स्वरूपात लक्षात ठेवली जाईल. ती स्वतंत्रपणे सुरक्षित ठेवा. App बंद असल्यास पुढच्या वेळी चालू डेटाची प्रत घेतली जाईल; जुनी तारीख लावली जाणार नाही.</p>
+        <div class="row" style="gap:6px; flex-wrap:wrap;">
+          <button type="button" class="primary sm" id="bvPhoneEnable">Folder निवडा / सुरू करा</button>
+          <button type="button" class="success sm" id="bvPhoneNow">मोबाइल प्रत आता</button>
+          <button type="button" class="sm" id="bvPhoneDisable">Auto Backup बंद</button>
+        </div>
+        <div class="muted" id="bvPhoneStatus" role="status" style="margin-top:6px;word-break:break-word;"></div>
+      </div>
       <strong style="font-size:0.78rem; display:block; margin-bottom:6px;">🕒 शेवटचे ३ सेफ्टी Snapshots (व्याज + उधारी + कॅशबुक)</strong>
       ${snapRows}
     `, {
       onAfterRender: (card) => {
         card.querySelector("#bvCloseBtn")?.addEventListener("click", () => closeModal("backupVaultModal"));
+        const phoneStatus = card.querySelector("#bvPhoneStatus");
+        const phoneButtons = ["#bvPhoneEnable","#bvPhoneNow","#bvPhoneDisable"].map(id => card.querySelector(id));
+        const refreshPhone = async () => {
+          try {
+            const status = await getDeviceBackupStatus(st.user?.uid);
+            phoneStatus.textContent = !status.supported
+              ? "या Browser मध्ये Folder Auto Backup समर्थित नाही. Encrypted डाउनलोड वापरा."
+              : !status.enabled ? "Auto Backup बंद आहे."
+              : "Folder: " + status.folder + " • " + (status.last
+                ? "शेवटची पडताळलेली प्रत: " + new Date(status.last.capturedAt).toLocaleString("en-IN",{timeZone:"Asia/Kolkata"})
+                : "अजून प्रत पडताळलेली नाही.") + (status.error ? " • त्रुटी: " + status.error : "");
+            phoneButtons[0].disabled = !status.supported;
+            phoneButtons[1].disabled = !status.enabled;
+            phoneButtons[2].disabled = !status.enabled;
+          } catch (err) { phoneStatus.textContent = err.message; }
+        };
+        const phoneAction = async fn => {
+          if (!st.user) return;
+          phoneButtons.forEach(b => b.disabled = true);
+          try {
+            const result = await fn();
+            if (result?.status === "saved") showToast("मोबाइल Backup पडताळून सेव्ह झाला.", "ok");
+            else if (result?.status === "unchanged") showToast("डेटा समान आहे; Duplicate प्रत तयार केली नाही.", "ok");
+            else if (result?.status === "inactive") showToast("App अनलॉक करून पुन्हा प्रयत्न करा.", "err");
+            else if (!result) showToast("मोबाइल Auto Backup बंद; जुन्या फाईल्स सुरक्षित आहेत.", "ok");
+          } catch (err) { showToast(err.message, "err"); }
+          finally { await refreshPhone(); }
+        };
+        phoneButtons[0].onclick = () => phoneAction(() => configureDeviceBackup(st.user.uid, card.querySelector("#bvPass").value));
+        phoneButtons[1].onclick = () => phoneAction(() => runDeviceBackup(st.user.uid,{force:true}));
+        phoneButtons[2].onclick = () => phoneAction(() => disableDeviceBackup(st.user.uid));
+        refreshPhone();
         card.querySelector("#bvLiveBtn")?.addEventListener("click", async (ev) => {
           const btn = ev.currentTarget;
           if (btn?.disabled) return;
