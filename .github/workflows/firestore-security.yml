@@ -29,7 +29,12 @@ jobs:
       - run: python -m pip install playwright==1.55.0 && python -m playwright install --with-deps chromium
       - name: Authenticated Firestore rules
         run: |
-          "$RUNNER_TEMP/vyaj-cli/node_modules/.bin/firebase" emulators:exec --only firestore --project demo-vyaj-security --config firebase.json "node --test tests/firestore-security.test.mjs"
+          set -o pipefail
+          "$RUNNER_TEMP/vyaj-cli/node_modules/.bin/firebase" emulators:exec --only firestore --project demo-vyaj-security --config firebase.json "node --test tests/firestore-security.test.mjs" 2>&1 | tee "$RUNNER_TEMP/firestore-rules-test.log"
+          if grep -iF 'maximum of 1000 expressions' "$RUNNER_TEMP/firestore-rules-test.log"; then
+            echo "::error::Firestore expression budget exhausted; even expected denials must not depend on this limit."
+            exit 1
+          fi
       - name: Production ledger operations on isolated emulators
         env:
           VYAJ_TEST_SDK: node_modules/firebase
