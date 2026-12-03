@@ -28,6 +28,7 @@ jobs:
       - run: npm install --prefix "$RUNNER_TEMP/vyaj-cli" firebase-tools@15.34.2
       - run: python -m pip install playwright==1.55.0 && python -m playwright install --with-deps chromium
       - name: Authenticated Firestore rules
+        id: rules_check
         env:
           VYAJ_RULE_COVERAGE_FILE: ${{ runner.temp }}/firestore-rule-coverage.json
         run: |
@@ -43,7 +44,12 @@ jobs:
             exit 1
           fi
           exit "$status"
+      - name: Preserve first emulator debug log
+        if: ${{ !cancelled() && (steps.rules_check.outcome == 'success' || steps.rules_check.outcome == 'failure') }}
+        run: |
+          if [ -f firestore-debug.log ]; then cp firestore-debug.log "$RUNNER_TEMP/firestore-rules-debug.log"; fi
       - name: Production ledger operations on isolated emulators
+        if: ${{ !cancelled() && (steps.rules_check.outcome == 'success' || steps.rules_check.outcome == 'failure') }}
         env:
           VYAJ_TEST_SDK: node_modules/firebase
         run: |
@@ -61,6 +67,7 @@ jobs:
           path: |
             ${{ runner.temp }}/firestore-rules-test.log
             ${{ runner.temp }}/firestore-rule-coverage.json
+            ${{ runner.temp }}/firestore-rules-debug.log
             ${{ runner.temp }}/firestore-ledger-test.log
             firestore-debug.log
             firebase-debug.log
