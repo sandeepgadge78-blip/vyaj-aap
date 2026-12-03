@@ -100,11 +100,14 @@ export async function configureDeviceBackup(uid,password) {
   await lock(uid,async () => {
     check(s);
     const old = await getConfig(uid);
-    let last = null;
-    if (old && await folder.isSameEntry(old.folder)) {
-      try { if (await unwrapPassword(uid,old) === password) last = old.last; } catch { /* पुन्हा पडताळलेली प्रत तयार होईल. */ }
-    }
-    await putConfig(uid,{folder,...wrapped,last,error:""});
+    let last = null, copies = {};
+    try {
+      if (old && await folder.isSameEntry(old.folder) && await unwrapPassword(uid,old) === password) {
+        last = old.last;
+        copies = old.copies || {};
+      }
+    } catch { /* नव्या Folder/Passkey साठी स्वतंत्र प्रत तयार होईल. */ }
+    await putConfig(uid,{folder,...wrapped,last,copies,error:""});
   });
   return runDeviceBackup(uid,{force:true});
 }
@@ -155,7 +158,7 @@ export async function runDeviceBackup(uid,{force=false}={}) {
   if (!deviceBackupSupported() || !s || s.uid !== uid || !s.canRun()) return {status:"inactive"};
   return lock(uid,async () => {
     check(s);
-    const c = await getConfig(uid);
+    let c = await getConfig(uid);
     if (!c) return {status:"disabled"};
     const {date,slot} = latestPhoneBackupSlot();
     if (!force && c.last?.slot === slot) return {status:"not_due"};
@@ -177,16 +180,17 @@ export async function runDeviceBackup(uid,{force=false}={}) {
         const copy = await s.decrypt(text,password);
         if (copy.ownerUid !== uid || canonicalPhoneImage(copy,s.serialize) !== canonical) throw new Error("मोबाइल Backup पडताळणी अयशस्वी.");
       };
-      if (c.last?.hash === hash) {
+      const known = c.copies?.[hash] || (c.last?.hash === hash ? c.last : null);
+      if (known) {
         let matches = false;
         try {
-          const old = await fileFrom(c.folder,c.last.path);
+          const old = await fileFrom(c.folder,known.path);
           await verify(await (await old.getFile()).text());
           matches = true;
         } catch { /* हरवलेली/खराब प्रत नव्याने तयार करा. */ }
         if (matches) {
           check(s);
-          await putConfig(uid,{...c,error:"",last:{...c.last,slot,checkedAt:Date.now()}});
+          await putConfig(uid,{...c,error:"",last:{...known,slot,checkedAt:Date.now()}});
           return {status:"unchanged"};
         }
       }
@@ -194,9 +198,15 @@ export async function runDeviceBackup(uid,{force=false}={}) {
       const account = (await s.hash(uid)).slice(0,24);
       const path = ["Vyaj_Hishob_Backup","account-"+account,date.slice(0,4),date.slice(5,7),
         date+"_"+crypto.randomUUID()+".enc.json"];
+      // File write आणि IDB commit मधे App बंद पडला तरी पुनर्प्रयत्नात हीच प्रत तपासा.
+      const record = {hash,path,capturedAt:new Date().toISOString()};
+      check(s);
+      const reserved = {...c,copies:{...c.copies,[hash]:record}};
+      await putConfig(uid,reserved);
+      c = reserved;
       await writeVerifiedPhoneFile(c.folder,path,raw,verify,()=>check(s));
       check(s);
-      await putConfig(uid,{...c,error:"",last:{hash,path,slot,capturedAt:new Date().toISOString(),checkedAt:Date.now()}});
+      await putConfig(uid,{...c,error:"",last:{...record,slot,checkedAt:Date.now()}});
       return {status:"saved",path};
     } catch (err) {
       if (session === s && s.canRun()) await putConfig(uid,{...c,error:String(err.message || err)});
