@@ -557,3 +557,51 @@ test('ordinary receipt append preserves every existing history row including int
   if(JSON.stringify(saved.paymentHistory.map(p=>[p.id,p.ym,p.amount]))!==JSON.stringify([...old,receipt].map(p=>[p.id,p.ym,p.amount])))
     throw new Error('Existing history changed after rejected receipt writes');
 });
+
+test('receipt subdocument must match the payment history month and amount',async()=>{
+  const payment={id:'matching_receipt',ym:'2026-02',amount:25};
+  for(const record of [{...payment,ym:'2026-03'},{...payment,amount:26},payment]){
+    const batch=writeBatch(own);
+    batch.update(doc(own,b),{'partialPayments.2026-02':25,
+      paymentHistory:arrayUnion(payment),'paymentIds.matching_receipt':true,touchedYms:['2026-02']});
+    batch.set(doc(own,b+'/payments/matching_receipt'),record);
+    if(record.ym===payment.ym && record.amount===payment.amount) await assertSucceeds(batch.commit());
+    else await assertFails(batch.commit());
+  }
+  const data=(await getDoc(doc(own,b+'/payments/matching_receipt'))).data();
+  if(data.ym!==payment.ym || data.amount!==payment.amount) throw new Error('Receipt mismatch committed');
+});
+
+test('migration cannot replace existing opening principal and legacy financial histories',async()=>{
+  const fields={v17OpeningPrincipal:10000,extraPrincipals:[{id:'old',amount:25}],
+    principalReductions:[{id:'red',amount:10}],customPastDues:{'2026-01':100},customCashPaid:{'2026-01':50}};
+  await env.withSecurityRulesDisabled(async ctx=>setDoc(doc(ctx.firestore(),b),{
+    name:'legacy history guard',principal:10000,rate:2,schemaVersion:1,...fields
+  }));
+  for(const [key,value] of Object.entries({v17OpeningPrincipal:5000,extraPrincipals:[],principalReductions:[],customPastDues:{},customCashPaid:{}})){
+    await assertFails(updateDoc(doc(own,b),{[key]:value,migratedAt:'2026-02-01'}));
+  }
+  await assertSucceeds(updateDoc(doc(own,b),{schemaVersion:2,migratedAt:'2026-02-01'}));
+});
+
+test('existing receipt corrections cannot be rewritten while appending a new correction',async()=>{
+  const old={id:'cor_1',originalId:'p1',ym:'2026-01',newAmount:100};
+  const next={id:'cor_2',originalId:'p2',ym:'2026-02',newAmount:200};
+  await env.withSecurityRulesDisabled(async ctx=>setDoc(doc(ctx.firestore(),b),{
+    name:'correction guard',principal:10000,rate:2,receiptCorrections:[old],touchedYms:['2026-02']
+  }));
+  for(const first of [{...old,newAmount:1},old]){
+    const batch=writeBatch(own);
+    batch.update(doc(own,b),{receiptCorrections:[first,next],touchedYms:['2026-02']});
+    batch.set(doc(own,root+'meta/ledgerRevision'),{version:'correction_check'});
+    if(first.newAmount===old.newAmount) await assertSucceeds(batch.commit());
+    else await assertFails(batch.commit());
+  }
+});
+
+test('default deny still protects unmatched documents and server-owned collections',async()=>{
+  await assertFails(setDoc(doc(own,'integrity/strictLedger'),{enabled:false}));
+  await assertFails(setDoc(doc(own,root+'unrecognized/id'),{amount:1}));
+  await assertFails(getDoc(doc(own,'unrecognized/id')));
+  await assertFails(updateDoc(doc(other,b),{note:'cross account'}));
+});

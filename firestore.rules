@@ -108,9 +108,16 @@ service cloud.firestore {
         && validManifestChunks(uid, d.chunkPrefix, d.chunkCount);
     }
 
-    function paymentSubdocCreated(uid, borrowerId, txId) {
-      return !exists(/databases/$(database)/documents/users/$(uid)/borrowers/$(borrowerId)/payments/$(txId))
-        && existsAfter(/databases/$(database)/documents/users/$(uid)/borrowers/$(borrowerId)/payments/$(txId));
+    function paymentRecordMatches(record, payment, txId) {
+      return record.get('id', '') == txId
+        && record.get('ym', '') == payment.get('ym', '')
+        && (!('amount' in payment) || record.get('amount', null) == payment.amount);
+    }
+
+    function paymentSubdocCreated(uid, borrowerId, txId, payment) {
+      let path = /databases/$(database)/documents/users/$(uid)/borrowers/$(borrowerId)/payments/$(txId);
+      return !exists(path) && existsAfter(path)
+        && paymentRecordMatches(getAfter(path).data, payment, txId);
     }
 
     // Both callers separately require txId absent in old and present in new.
@@ -154,7 +161,7 @@ service cloud.firestore {
                 && last.get('amount', 0) == 0
                 && (oHist.size() == 0 || nHist[0] == oHist[0]
                     || isOpenMonth(uid, oHist[0].get('ym', '')))))
-        && paymentSubdocCreated(uid, id, lastId);
+        && paymentSubdocCreated(uid, id, lastId, last);
     }
 
     function validPaymentAppendCheck(uid, id, n, o, oHist, nHist) {
@@ -176,7 +183,7 @@ service cloud.firestore {
         && (!('amount' in p) || nonnegative(p.amount))
         && 'paymentIds' in d && d.paymentIds is map
         && d.paymentIds.size() == 1 && (txId in d.paymentIds)
-        && paymentSubdocCreated(uid, id, txId);
+        && paymentSubdocCreated(uid, id, txId, p);
     }
 
     function validSingleInitialPayment(uid, id, hist, d) {
@@ -225,12 +232,19 @@ service cloud.firestore {
         ])
         && (!('paidMonths' in changed) || n.get('paidMonths', null) == {})
         && (!('partialPayments' in changed) || n.get('partialPayments', null) == {})
-        && (!('paymentHistory' in changed) || n.get('paymentHistory', null) == []);
+        && (!('paymentHistory' in changed) || n.get('paymentHistory', null) == [])
+        // Migration may initialize missing/null legacy values, not replace existing financial facts.
+        && (!('v17OpeningPrincipal' in changed) || o.get('v17OpeningPrincipal', null) in [null, ''])
+        && (!('extraPrincipals' in changed) || (o.get('extraPrincipals', null) == null && n.get('extraPrincipals', null) == []))
+        && (!('principalReductions' in changed) || (o.get('principalReductions', null) == null && n.get('principalReductions', null) == []))
+        && (!('customPastDues' in changed) || (o.get('customPastDues', null) == null && n.get('customPastDues', null) == {}))
+        && (!('customCashPaid' in changed) || (o.get('customCashPaid', null) == null && n.get('customCashPaid', null) == {}));
     }
 
     function validCorrectionTail(n, nCorr, oCorr) {
-      return nCorr is list
+      return nCorr is list && oCorr is list
         && nCorr.size() >= oCorr.size()
+        && (oCorr.size() == 0 || nCorr[0:oCorr.size()] == oCorr)
         && (nCorr.size() == 0 || (nCorr[nCorr.size() - 1] is map
             && validYm(nCorr[nCorr.size() - 1].get('ym', ''))
             && nCorr[nCorr.size() - 1].ym in n.touchedYms
@@ -262,21 +276,23 @@ service cloud.firestore {
         && validBorrowerMonthsUpdate(uid, n, o, changed, yms);
     }
 
+    // Metadata-only requests do not need the expensive financial update route.
+    // Preserve the pre-cutover legacy authorization and post-cutover follow-up policy.
+    function borrowerAuthorizedUpdate(uid, id, n, o, changed) {
+      return borrowerBasicUpdate(changed)
+        ? ((changed.hasOnly([
+              'promiseList', 'promiseDate1', 'promiseDate2', 'promiseDate3', 'followUps', 'updatedAt', 'docVersion'
+            ]) && n.get('docVersion', 0) in [o.get('docVersion', 0), o.get('docVersion', 0) + 1]) || legacy(uid))
+        : (legacy(uid) && (borrowerMigrationUpdate(n, o, changed)
+              || borrowerLedgerUpdate(uid, id, n, o, changed)));
+    }
+
     function borrowerUpdate(uid, id, n, o) {
       let changed = n.diff(o).affectedKeys();
-      // originalPrincipal was prohibited by every update route. Name and opening
-      // principal checks previously occurred inside separate routes; validate once.
       return !('originalPrincipal' in changed)
         && (!changed.hasAny(['principal', 'v17OpeningPrincipal', 'fixedMonthlyInterest', 'rate', 'name'])
             || borrowerScalarsOk(n, changed))
-        && ((changed.hasOnly([
-              'promiseList', 'promiseDate1', 'promiseDate2', 'promiseDate3', 'followUps', 'updatedAt', 'docVersion'
-            ]) && n.get('docVersion', 0) in [o.get('docVersion', 0), o.get('docVersion', 0) + 1])
-          || (legacy(uid) && (
-              borrowerBasicUpdate(changed)
-              || borrowerMigrationUpdate(n, o, changed)
-              || borrowerLedgerUpdate(uid, id, n, o, changed)
-            )));
+        && borrowerAuthorizedUpdate(uid, id, n, o, changed);
     }
 
     function balance(d) {
@@ -452,8 +468,7 @@ service cloud.firestore {
       }
     }
 
-    match /{document=**} {
-      allow read, write: if false;
-    }
+    // Unmatched requests are denied by default. A redundant always-false
+    // recursive allow adds another matching rule to denial diagnostics.
   }
 }
