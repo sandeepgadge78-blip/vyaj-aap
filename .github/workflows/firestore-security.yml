@@ -30,13 +30,36 @@ jobs:
       - name: Authenticated Firestore rules
         run: |
           set -o pipefail
-          "$RUNNER_TEMP/vyaj-cli/node_modules/.bin/firebase" emulators:exec --only firestore --project demo-vyaj-security --config firebase.json "node --test tests/firestore-security.test.mjs" 2>&1 | tee "$RUNNER_TEMP/firestore-rules-test.log"
+          status=0
+          timeout --signal=TERM --kill-after=15s 5m "$RUNNER_TEMP/vyaj-cli/node_modules/.bin/firebase" emulators:exec --only firestore --project demo-vyaj-security --config firebase.json "node --test --test-timeout=60000 tests/firestore-security.test.mjs" 2>&1 | tee "$RUNNER_TEMP/firestore-rules-test.log" || status=$?
           if grep -iF 'maximum of 1000 expressions' "$RUNNER_TEMP/firestore-rules-test.log"; then
             echo "::error::Firestore expression budget exhausted; even expected denials must not depend on this limit."
             exit 1
           fi
+          if grep -iE 'Transaction lock timeout|Application error processing RPC' "$RUNNER_TEMP/firestore-rules-test.log"; then
+            echo "::error::Firestore emulator RPC/lock error; security verification is not valid."
+            exit 1
+          fi
+          exit "$status"
       - name: Production ledger operations on isolated emulators
         env:
           VYAJ_TEST_SDK: node_modules/firebase
         run: |
-          "$RUNNER_TEMP/vyaj-cli/node_modules/.bin/firebase" emulators:exec --only auth,firestore,functions --project demo-vyaj-security --config firebase.json "python tests/authenticated_browser.py"
+          set -o pipefail
+          timeout --signal=TERM --kill-after=15s 8m "$RUNNER_TEMP/vyaj-cli/node_modules/.bin/firebase" emulators:exec --only auth,firestore,functions --project demo-vyaj-security --config firebase.json "python tests/authenticated_browser.py" 2>&1 | tee "$RUNNER_TEMP/firestore-ledger-test.log"
+          if grep -iE 'maximum of 1000 expressions|Transaction lock timeout|Application error processing RPC' "$RUNNER_TEMP/firestore-ledger-test.log"; then
+            echo "::error::Firestore rules expression budget or emulator RPC failure."
+            exit 1
+          fi
+      - name: Preserve emulator diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-emulator-diagnostics
+          path: |
+            ${{ runner.temp }}/firestore-rules-test.log
+            ${{ runner.temp }}/firestore-ledger-test.log
+            firestore-debug.log
+            firebase-debug.log
+          if-no-files-found: warn
+          retention-days: 7
