@@ -417,12 +417,13 @@ function renderUniversalSearchResultsHtml(query, hideAmounts) {
     sections.push(`
       <div class="muted" style="font-size:0.7rem; font-weight:800; margin:8px 0 4px;">${svgIcon("handshake", 12)} स्वतंत्र उधारी (${res.udhaari.length})</div>
       ${res.udhaari.map((u) => {
-        const rem = Math.max(0, Number(u.amount || 0) - Number(u.paidAmount || 0));
+        const isConv = Boolean(u.convertedToBorrowerId || u.status === "converted");
+        const rem = isConv ? 0 : Math.max(0, Number(u.amount || 0) - Number(u.paidAmount || 0));
         return `
           <div class="meta-box row-between" style="margin-bottom:5px;">
             <div>
               <strong style="font-size:0.8rem;">${esc(u.name || "व्यक्ती")}</strong>
-              <div class="muted" style="font-size:0.69rem;">एकूण: ${formatRupeesInr(u.amount || 0, hideAmounts)} • बाकी: <strong class="${rem > 0 ? "err" : "ok"}">${formatRupeesInr(rem, hideAmounts)}</strong></div>
+              <div class="muted" style="font-size:0.69rem;">एकूण: ${formatRupeesInr(u.amount || 0, hideAmounts)} • ${isConv ? `<span class="ok">व्याज खात्यात वर्ग</span>` : `बाकी: <strong class="${rem > 0 ? "err" : "ok"}">${formatRupeesInr(rem, hideAmounts)}</strong>`}</div>
             </div>
             <button type="button" class="purple xs" data-us-udhaari="1">उघडा</button>
           </div>

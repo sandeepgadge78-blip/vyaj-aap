@@ -65,6 +65,7 @@ export function getUserPaths(uid) {
     monthlyArchives: root.collection("monthlyArchives"),
     latestProBackup: root.collection("proBackups").doc("latest"),
     appSettings: root.collection("meta").doc("appSettings"),
-    cashbook: root.collection("meta").doc("cashbook")
+    cashbook: root.collection("meta").doc("cashbook"),
+    ledgerRevision: root.collection("meta").doc("ledgerRevision")
   };
 }

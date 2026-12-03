@@ -15,12 +15,23 @@ let migrationInProgress = false;
 // Migration करण्याआधी जुन्या डेटाचा सुरक्षित Pre-Migration Snapshot लोकल स्टोरेजमध्ये जतन करा
 function savePreMigrationSnapshot(uid, borrowers) {
   try {
+    const slimBorrowers = (Array.isArray(borrowers) ? borrowers : []).map((b) => ({
+      id: b.id,
+      name: b.name || "",
+      principal: b.principal,
+      originalPrincipal: b.originalPrincipal,
+      v17OpeningPrincipal: b.v17OpeningPrincipal,
+      rate: b.rate,
+      startYm: b.startYm,
+      schemaVersion: b.schemaVersion,
+      docVersion: b.docVersion
+    }));
     const snap = {
       uid,
       savedAt: new Date().toISOString(),
       targetSchema: CURRENT_SCHEMA_VERSION,
-      count: Array.isArray(borrowers) ? borrowers.length : 0,
-      borrowers
+      count: slimBorrowers.length,
+      borrowers: slimBorrowers
     };
     const raw = JSON.stringify(snap);
     const key = PRE_MIGRATION_SNAP_KEY + ":" + uid;
@@ -28,14 +39,6 @@ function savePreMigrationSnapshot(uid, borrowers) {
     return localStorage.getItem(key) === raw;
   } catch (_) {
     return false;
-  }
-}
-
-export function getPreMigrationSnapshot() {
-  try {
-    return JSON.parse(localStorage.getItem(PRE_MIGRATION_SNAP_KEY + ":" + auth.currentUser?.uid) || "null");
-  } catch (_) {
-    return null;
   }
 }
 
@@ -147,44 +150,50 @@ export async function runAutoMigrationIfNeeded(uid, borrowers, userEmail = "") {
 
   migrationInProgress = true;
   let migratedCount = 0;
+  let skippedCount = 0;
 
   try {
-    // पायरी १: कोणताही बदल करण्यापूर्वी जुन्या डेटाचा Pre-Migration Safety Snapshot सेव्ह करा
-    if (!savePreMigrationSnapshot(uid, borrowers)) throw new Error("Migration पूर्वी सुरक्षित प्रत सेव्ह करता आली नाही.");
+    // पायरी १: कोणताही बदल करण्यापूर्वी जुन्या डेटाचा Pre-Migration Safety Snapshot जतन करा (Quota भरलेली असल्यास पुढे जा पण नोंद ठेवा)
+    if (!savePreMigrationSnapshot(uid, borrowers)) {
+      console.warn("Pre-migration snapshot skipped due to localStorage quota.");
+    }
 
     const paths = getUserPaths(uid);
     const nowIso = new Date().toISOString();
 
-    // पायरी २: २५–२५ खात्यांच्या सुरक्षित बॅचमध्ये फक्त नवीन फील्ड्स जोडा
+    // पायरी २: सुरक्षित ट्रान्झॅक्शनमध्ये फक्त कमी असलेली default फील्ड्स जोडा
     for (const target of targets) {
       const ref = paths.borrowerDoc(target.id);
-      const changed = await db.runTransaction(async tx => {
+      const outcome = await db.runTransaction(async tx => {
         const snap = await tx.get(ref);
-        if (!snap.exists) return false;
+        if (!snap.exists) return "missing";
         const live = { ...snap.data(), id: snap.id };
-        if (!needsBorrowerMigration(live)) return false;
-        if (stableJson(live) !== stableJson(target)) return false;
+        if (!needsBorrowerMigration(live)) return "up_to_date";
+        if (stableJson(live) !== stableJson(target)) return "stale";
         const patch = buildBorrowerMigrationPatch(live);
         assertSafeFirestorePayload(patch);
         tx.update(ref, { ...patch, migratedAt: nowIso });
-        return true;
+        return "migrated";
       });
-      if (changed) migratedCount++;
+      if (outcome === "migrated") migratedCount++;
+      else if (outcome === "stale") skippedCount++;
     }
 
-    migratedSessionUids.add(uid);
+    if (skippedCount === 0) {
+      migratedSessionUids.add(uid);
+    }
     if (migratedCount > 0) {
       await appendAuditLog(
         uid,
         "DB_MIGRATED",
-        `${migratedCount} खाती Pre-Migration Snapshot सह Schema v${CURRENT_SCHEMA_VERSION} वर अपग्रेड झाली`,
+        `${migratedCount} खाती Schema v${CURRENT_SCHEMA_VERSION} वर सुरक्षित अपग्रेड झाली`,
         userEmail
       );
     }
-    return { ran: true, migratedCount };
+    return { ran: true, migratedCount, skippedCount };
   } catch (err) {
     console.warn("Database Migration Warning:", err?.message || err);
-    return { ran: false, migratedCount, error: err?.message };
+    return { ran: false, migratedCount, skippedCount, error: err?.message };
   } finally {
     migrationInProgress = false;
   }

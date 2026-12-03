@@ -79,19 +79,24 @@ export function buildUdhaariPassbookEntries(u) {
       debitP: toPaise(a?.amount || 0),
       creditP: 0n
     })),
-    ...payments.map((p, idx) => ({
-      kind: "payment",
-      order: 2,
-      seq: idx + 1,
-      date: p?.date || "",
-      ym: p?.ym || "",
-      ts: p?.ts || "",
-      label: "परतफेड जमा",
-      mode: p?.mode || "Cash",
-      note: p?.note || "",
-      debitP: 0n,
-      creditP: toPaise(p?.amount || 0)
-    }))
+    ...payments.map((p, idx) => {
+      const rawNum = Number(p?.amount || 0);
+      const isNeg = Number.isFinite(rawNum) && rawNum < 0;
+      const absP = isNeg ? toPaise(-rawNum) : toPaise(rawNum);
+      return {
+        kind: isNeg ? "payment_correction" : "payment",
+        order: 2,
+        seq: idx + 1,
+        date: p?.date || "",
+        ym: p?.ym || "",
+        ts: p?.ts || "",
+        label: isNeg ? (p?.adjustmentOf ? "पावती दुरुस्ती (-)" : "परतफेड दुरुस्ती (-)") : "परतफेड जमा",
+        mode: p?.mode || "Cash",
+        note: p?.note || "",
+        debitP: isNeg ? absP : 0n,
+        creditP: isNeg ? 0n : absP
+      };
+    })
   ];
 
   raw.sort((a, b) => {
@@ -112,10 +117,7 @@ export function buildUdhaariPassbookEntries(u) {
 }
 
 function resolveLiveUdhaariRow(u) {
-  const report = getUnifiedMonthReport();
-  const fromReport = report.udhaari.rows.find((x) => x.id === u?.id);
-  if (fromReport) return fromReport;
-  const fromState = (getState().udhaari || []).find((x) => x.id === u?.id) || u;
+  const fromState = (getState().udhaari || []).find((x) => x && x.id === u?.id) || u || {};
   const amtP = toPaise(fromState?.amount || 0);
   const paidP = toPaise(fromState?.paidAmount || 0);
   const remP = amtP > paidP ? amtP - paidP : 0n;
@@ -164,7 +166,7 @@ export function openUdhaariTopUpModal(u, {
     </div>
 
     <div class="grid-2" style="gap:7px;">
-      <div class="field"><label>वाढीव रक्कम (₹) *</label><input type="number" id="udTopAmt" min="1" value="${esc(defaultAmount)}" placeholder="उदा. 2000" /></div>
+      <div class="field"><label>वाढीव रक्कम (₹) *</label><input type="number" id="udTopAmt" min="0.01" step="0.01" value="${esc(defaultAmount)}" placeholder="उदा. 2000" /></div>
       <div class="field"><label>दिल्याची तारीख *</label><input type="date" id="udTopDate" value="${esc(defaultDate || getIstTodayIso(0))}" /></div>
       <div class="field">
         <label>माध्यम</label>
@@ -233,13 +235,14 @@ export function openUdhaariTopUpModal(u, {
             mode,
             note,
             promiseDate,
+            autoCashbook: postCb,
             userEmail: curSt.user.email
           });
           if (res?.status === "committed" && postCb) {
             await maybeAutoPostCashbook({
               uid: curSt.user.uid,
               txId: res.txId,
-              kind: "DEBIT",
+              kind: "udhaari_out",
               type: "out",
               accountId: liveU.id,
               name: liveU.name,
@@ -428,7 +431,6 @@ export function openUdhaariPassbookModal(u, { reportYm, onDone } = {}) {
   let pbDirty = false;
   const finishPassbook = () => {
     closeModal("udhaariPassbookModal");
-    if (pbDirty && typeof onDone === "function") setTimeout(onDone, 60);
   };
   const renderPassbook = () => {
     const curSt = getState();
@@ -494,7 +496,7 @@ export function openUdhaariPassbookModal(u, { reportYm, onDone } = {}) {
       </div>
 
       <div class="meta-box" style="max-height:36vh; overflow:auto; padding:0;">
-        <table class="pw-tbl" style="width:100%; font-size:0.77rem;">
+        <table class="data-tbl" style="width:100%; font-size:0.77rem;">
           <thead><tr><th>तारीख</th><th>तपशील</th><th style="text-align:right;">दिले</th><th style="text-align:right;">जमा</th><th style="text-align:right;">बाकी</th></tr></thead>
           <tbody>${rowsHtml}${convRowHtml}</tbody>
         </table>
@@ -516,12 +518,10 @@ export function openUdhaariPassbookModal(u, { reportYm, onDone } = {}) {
 
     openModal("udhaariPassbookModal", html, {
       maxWidth: "620px",
-      onAfterRender: (card, modalEl) => {
-        if (modalEl) {
-          modalEl.onclick = (ev) => {
-            if (ev.target === modalEl && pbDirty && typeof onDone === "function") setTimeout(onDone, 60);
-          };
-        }
+      onClose: () => {
+        if (pbDirty && typeof onDone === "function") setTimeout(onDone, 60);
+      },
+      onAfterRender: (card) => {
         card.querySelector("#udPbCloseBtn")?.addEventListener("click", finishPassbook);
         card.querySelector("#udPbTopUpBtn")?.addEventListener("click", () => {
           openUdhaariTopUpModal(liveU, {
@@ -589,6 +589,13 @@ export function openUdhaariPassbookModal(u, { reportYm, onDone } = {}) {
 
 export function openUdhaariModal(initialTab = "pending") {
   activeTab = initialTab;
+  showAddForm = false;
+  searchQuery = "";
+
+  const refreshIfOpen = () => {
+    const el = document.getElementById("udhaariModal");
+    if (el && !el.classList.contains("hidden")) renderInner();
+  };
 
   const renderInner = () => {
     const st = getState();
@@ -679,7 +686,7 @@ export function openUdhaariModal(initialTab = "pending") {
           <div class="grid-2" style="gap:6px;">
             <div class="field"><label>व्यक्तीचे नाव *</label><input type="text" id="udInName" placeholder="पूर्ण नाव" /></div>
             <div class="field"><label>मोबाईल</label><input type="tel" id="udInMob" placeholder="10 अंकी नंबर" /></div>
-            <div class="field"><label>रक्कम (₹) *</label><input type="number" id="udInAmt" min="1" placeholder="5000" /></div>
+            <div class="field"><label>रक्कम (₹) *</label><input type="number" id="udInAmt" min="0.01" step="0.01" placeholder="5000" /></div>
             <div class="field"><label>दिल्याची तारीख</label><input type="date" id="udInDate" value="${todayIso}" /></div>
             <div class="field"><label>वायदा तारीख</label><input type="date" id="udInProm" /></div>
             <div class="field">
@@ -782,13 +789,14 @@ export function openUdhaariModal(initialTab = "pending") {
               givenDate,
               promiseDate: card.querySelector("#udInProm").value,
               note: card.querySelector("#udInNote").value,
-              mode
+              mode,
+              autoCashbook: postCb
             }, curSt.user.email);
             if (typeof res === "string" && postCb) {
               await maybeAutoPostCashbook({
                 uid: curSt.user.uid,
                 txId: `add_${res}`,
-                kind: "DEBIT",
+                kind: "udhaari_out",
                 type: "out",
                 accountId: res,
                 name: nameVal,
@@ -801,7 +809,7 @@ export function openUdhaariModal(initialTab = "pending") {
             }
             showAddForm = false;
             showToast(res?.status === "queued_offline" ? "📴 ऑफलाइन: उधारी नोंद रांगेत जतन!" : "✅ उधारी नोंद सेव्ह झाली!", "ok");
-            setTimeout(renderInner, 220);
+            setTimeout(refreshIfOpen, 220);
           } catch (err) {
             btn.disabled = false;
             showToast("❌ " + err.message, "err");
@@ -810,33 +818,33 @@ export function openUdhaariModal(initialTab = "pending") {
 
         card.querySelectorAll("[data-ud-topup]").forEach((b) => {
           b.addEventListener("click", () => {
-            const u = list.find((x) => x.id === b.getAttribute("data-ud-topup"));
-            if (!u) return;
-            openUdhaariTopUpModal(u, { onDone: renderInner });
+            const u = resolveLiveUdhaariRow({ id: b.getAttribute("data-ud-topup") });
+            if (!u?.id) return;
+            openUdhaariTopUpModal(u, { onDone: refreshIfOpen });
           });
         });
 
         card.querySelectorAll("[data-ud-edit]").forEach((b) => {
           b.addEventListener("click", () => {
-            const u = list.find((x) => x.id === b.getAttribute("data-ud-edit"));
-            if (!u) return;
-            openUdhaariEditModal(u, { onDone: renderInner });
+            const u = resolveLiveUdhaariRow({ id: b.getAttribute("data-ud-edit") });
+            if (!u?.id) return;
+            openUdhaariEditModal(u, { onDone: refreshIfOpen });
           });
         });
 
         card.querySelectorAll("[data-ud-passbook]").forEach((b) => {
           b.addEventListener("click", () => {
-            const u = list.find((x) => x.id === b.getAttribute("data-ud-passbook"));
-            if (!u) return;
-            openUdhaariPassbookModal(u, { reportYm: report.ym, onDone: renderInner });
+            const u = resolveLiveUdhaariRow({ id: b.getAttribute("data-ud-passbook") });
+            if (!u?.id) return;
+            openUdhaariPassbookModal(u, { reportYm: report.ym, onDone: refreshIfOpen });
           });
         });
 
         card.querySelectorAll("[data-ud-call]").forEach((b) => b.addEventListener("click", () => triggerCall(b.getAttribute("data-ud-call"))));
         card.querySelectorAll("[data-ud-wa]").forEach((b) => {
           b.addEventListener("click", () => {
-            const u = list.find((x) => x.id === b.getAttribute("data-ud-wa"));
-            if (!u) return;
+            const u = resolveLiveUdhaariRow({ id: b.getAttribute("data-ud-wa") });
+            if (!u?.id) return;
             const biz = st.profile?.bizName || "व्याज हिशोब वही";
             const msg = u.isConverted
               ? `नमस्कार *${u.name}*,\nतुमची उधारी *${formatRupeesInr(u.convertedAmount || 0)}* व्याज खात्यात वर्ग करण्यात आली आहे.\n— *${biz}*`
@@ -849,15 +857,18 @@ export function openUdhaariModal(initialTab = "pending") {
 
         card.querySelectorAll("[data-ud-pay]").forEach((b) => {
           b.addEventListener("click", async () => {
-            const u = list.find((x) => x.id === b.getAttribute("data-ud-pay"));
+            const u = resolveLiveUdhaariRow({ id: b.getAttribute("data-ud-pay") });
             const curSt = getState();
-            if (!u || !curSt.user) return;
+            if (!u?.id || !curSt.user) return;
             const remRup = paiseToRupees(u.remP);
             const rawAmt = await openPromptDialog({
               title: "उधारी परतफेड नोंद",
               message: `'${u.name}' यांच्या बाकी उधारी (₹${remRup.toLocaleString("en-IN")}) मधून किती रुपये परत मिळाले?`,
               defaultValue: String(remRup),
               inputType: "number",
+              inputMode: "decimal",
+              min: "0.01",
+              step: "0.01",
               confirmText: "जमा करा"
             });
             if (!rawAmt) return;
@@ -866,25 +877,35 @@ export function openUdhaariModal(initialTab = "pending") {
               showToast("⚠️ कृपया योग्य रक्कम टाका.", "err");
               return;
             }
-            const mode = b.parentElement.querySelector("[data-ud-mode]")?.value || "CASH";
+            const mode = b.parentElement.querySelector("[data-ud-mode]")?.value || "Cash";
+            const autoCashbook = Boolean(curSt.settings?.autoCashbookLink);
             b.disabled = true;
             try {
-              const res = await collectUdhaariReturn(curSt.user.uid, u, amt, report.ym, { mode, userEmail: curSt.user.email });
+              const res = await collectUdhaariReturn(curSt.user.uid, u, amt, report.ym, {
+                mode,
+                autoCashbook,
+                userEmail: curSt.user.email
+              });
+              if (res?.status === "duplicate") {
+                showToast("⚠️ ही परतफेड आधीच नोंदवली आहे.", "info");
+                b.disabled = false;
+                return;
+              }
               if (res?.status === "committed") {
                 await maybeAutoPostCashbook({
                   uid: curSt.user.uid,
                   txId: res.txId,
-                  kind: "CREDIT",
+                  kind: "udhaari",
                   accountId: u.id,
-                  name: u.name,
+                  name: res.name || u.name,
                   amount: amt,
                   mode,
-                  date: getIstTodayIso(),
+                  date: res.date || getIstTodayIso(),
                   label: "उधारी परतफेड"
                 }).catch(() => {});
               }
               showToast(res.status === "queued_offline" ? "📴 ऑफलाइन रांगेत जतन!" : `✅ ₹${amt} उधारी परतफेड जमा!`, "ok");
-              setTimeout(renderInner, 220);
+              setTimeout(refreshIfOpen, 220);
             } catch (err) {
               b.disabled = false;
               showToast("❌ " + err.message, "err");
@@ -894,9 +915,10 @@ export function openUdhaariModal(initialTab = "pending") {
 
         card.querySelectorAll("[data-ud-del]").forEach((b) => {
           b.addEventListener("click", async () => {
-            const u = list.find((x) => x.id === b.getAttribute("data-ud-del"));
+            if (b.disabled) return;
+            const u = resolveLiveUdhaariRow({ id: b.getAttribute("data-ud-del") });
             const curSt = getState();
-            if (!u || !curSt.user) return;
+            if (!u?.id || !curSt.user) return;
             const ok = await openConfirmDialog({
               title: "उधारी डिलीट करा",
               message: `'${u.name}' यांची उधारी कायमची डिलीट करायची का?`,
@@ -904,11 +926,13 @@ export function openUdhaariModal(initialTab = "pending") {
               danger: true
             });
             if (!ok) return;
+            b.disabled = true;
             try {
               await deleteUdhaari(curSt.user.uid, u, curSt.user.email);
               showToast("🗑️ उधारी डिलीट झाली.", "ok");
-              setTimeout(renderInner, 220);
+              setTimeout(refreshIfOpen, 220);
             } catch (err) {
+              b.disabled = false;
               showToast("❌ " + err.message, "err");
             }
           });

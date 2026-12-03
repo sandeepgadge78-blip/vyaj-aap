@@ -110,18 +110,23 @@ service cloud.firestore {
         && (!('v16InterestLocks' in changed) || mapKeysInTouched(n, o, 'v16InterestLocks', yms));
     }
 
-    function validPaymentTail(uid, id, n, o, last, lastId) {
+    function validPaymentTail(uid, id, n, o, nHist, oHist) {
+      let last = nHist[nHist.size() - 1];
+      let lastId = last.get('id', '');
+      let oPids = o.get('paymentIds', {});
       return validYm(last.get('ym', ''))
         && last.ym in n.touchedYms
         && (!('amount' in last) || nonnegative(last.amount))
         && lastId is string && lastId.size() > 0 && lastId.size() <= 128
-        && !(lastId in o.get('paymentIds', {}))
+        && !(lastId in oPids)
         && !o.get('processedTxIds', []).hasAny([lastId])
         && (lastId in n.paymentIds)
-        && pidDiffAddedOnly(n.paymentIds.diff(o.get('paymentIds', {})), lastId)
-        && (o.get('paymentHistory', []).size() == 0
-            || n.paymentHistory.hasAll(o.get('paymentHistory', []))
-            || (last.get('type', '') == 'PAYMENT_REVERSAL' && last.get('amount', 0) == 0))
+        && pidDiffAddedOnly(n.paymentIds.diff(oPids), lastId)
+        && (oHist.size() == 0
+            || (nHist[0] == oHist[0] && nHist[oHist.size() - 1] == oHist[oHist.size() - 1])
+            || (last.get('type', '') == 'PAYMENT_REVERSAL'
+                && last.get('amount', 0) == 0
+                && (nHist[0] == oHist[0] || isOpenMonth(uid, oHist[0].get('ym', '')))))
         && paymentSubdocCreated(uid, id, lastId);
     }
 
@@ -130,7 +135,7 @@ service cloud.firestore {
         && nHist.size() == oHist.size() + 1
         && 'paymentIds' in n && n.paymentIds is map
         && nHist[nHist.size() - 1] is map
-        && validPaymentTail(uid, id, n, o, nHist[nHist.size() - 1], nHist[nHist.size() - 1].get('id', ''));
+        && validPaymentTail(uid, id, n, o, nHist, oHist);
     }
 
     function validPaymentAppend(uid, id, n, o) {
@@ -161,20 +166,74 @@ service cloud.firestore {
 
     function borrowerScalarsOk(n, changed) {
       return (!changed.hasAny(['principal']) || nonnegative(n.principal))
+        && (!changed.hasAny(['originalPrincipal']) || nonnegative(n.originalPrincipal))
+        && (!changed.hasAny(['v17OpeningPrincipal']) || nonnegative(n.v17OpeningPrincipal))
+        && (!changed.hasAny(['fixedMonthlyInterest']) || nonnegative(n.fixedMonthlyInterest))
         && (!changed.hasAny(['rate']) || (nonnegative(n.rate) && n.rate <= 200))
         && (!changed.hasAny(['name']) || (n.name is string && n.name.size() > 0));
     }
 
     function borrowerBasicUpdate(n, changed) {
-      return !changed.hasAny(['paidMonths', 'partialPayments', 'customPastDues', 'customCashPaid', 'extraOut', 'extraIn', 'v16InterestLocks', 'paymentHistory', 'receiptCorrections', 'v16Terms'])
-        && borrowerScalarsOk(n, changed);
+      return !changed.hasAny([
+          'paidMonths', 'partialPayments', 'customPastDues', 'customCashPaid',
+          'manualDueCollected', 'extraOut', 'extraIn', 'v16InterestLocks',
+          'paymentHistory', 'receiptCorrections', 'v16Terms',
+          'principal', 'rate', 'fixedMonthlyInterest', 'fixedInterest',
+          'originalPrincipal', 'v17OpeningPrincipal', 'startYm',
+          'extraPrincipals', 'principalReductions', 'principalHistory',
+          'v16AdvanceWallet', 'v18Compound', 'accountStatus', 'settlement',
+          'paymentIds', 'processedTxIds'
+        ])
+        && (!changed.hasAny(['name']) || (n.name is string && n.name.size() > 0));
+    }
+
+    // Legacy Schema v1 -> v2 non-destructive field backfill (cannot overwrite existing maps/history).
+    function borrowerMigrationUpdate(n, o, changed) {
+      return 'migratedAt' in changed
+        && changed.hasOnly([
+          'schemaVersion', 'docVersion', 'processedTxIds', 'paymentIds',
+          'v17OpeningPrincipal', 'promiseList', 'paidMonths', 'partialPayments',
+          'paymentHistory', 'extraPrincipals', 'principalReductions',
+          'customPastDues', 'customCashPaid', 'accountStatus', 'isDeleted', 'migratedAt'
+        ])
+        && (!('schemaVersion' in changed) || (!('schemaVersion' in o) || o.schemaVersion < n.schemaVersion))
+        && (!('docVersion' in changed) || !('docVersion' in o))
+        && (!('processedTxIds' in changed) || !('processedTxIds' in o))
+        && (!('paymentIds' in changed) || !('paymentIds' in o))
+        && (!('paidMonths' in changed) || (!('paidMonths' in o) && n.paidMonths == {}))
+        && (!('partialPayments' in changed) || (!('partialPayments' in o) && n.partialPayments == {}))
+        && (!('paymentHistory' in changed) || (!('paymentHistory' in o) && n.paymentHistory == []))
+        && (!('v17OpeningPrincipal' in changed) || nonnegative(n.v17OpeningPrincipal));
+    }
+
+    function validCorrectionTail(n, nCorr, oCorr) {
+      return nCorr is list
+        && nCorr.size() >= oCorr.size()
+        && (nCorr.size() == 0 || (nCorr[nCorr.size() - 1] is map
+            && validYm(nCorr[nCorr.size() - 1].get('ym', ''))
+            && nCorr[nCorr.size() - 1].ym in n.touchedYms
+            && (!('newAmount' in nCorr[nCorr.size() - 1]) || nonnegative(nCorr[nCorr.size() - 1].newAmount))));
     }
 
     function borrowerLedgerUpdate(uid, id, n, o, changed) {
       return borrowerScalarsOk(n, changed)
-        && 'touchedYms' in changed && n.touchedYms is list
+        && (!('startYm' in changed) || ((!('startYm' in o) || o.startYm == '' || isOpenMonth(uid, o.startYm)) && (n.startYm == '' || isOpenMonth(uid, n.startYm))))
+        && (!('accountStatus' in changed) || n.accountStatus in ['active', 'closed'])
+        && (!('v16AdvanceWallet' in changed) || (n.v16AdvanceWallet is map && nonnegative(n.v16AdvanceWallet.get('balance', 0))))
+        && 'touchedYms' in n && n.touchedYms is list
+        && (!changed.hasAny(['paidMonths', 'partialPayments', 'customCashPaid', 'extraOut', 'extraIn'])
+            || changed.hasAny(['paymentHistory', 'receiptCorrections', 'v18Compound', 'processedTxIds']))
+        && (!('v16Terms' in changed) || n.v16Terms is list)
+        && (!('receiptCorrections' in changed) || validCorrectionTail(n, n.receiptCorrections, o.get('receiptCorrections', [])))
         && validBorrowerMonthsUpdate(uid, n, o, changed, n.touchedYms)
         && (!('paymentHistory' in changed) || validPaymentAppend(uid, id, n, o));
+    }
+
+    function borrowerUpdate(uid, id, n, o) {
+      let changed = n.diff(o).affectedKeys();
+      return borrowerBasicUpdate(n, changed)
+        || (('migratedAt' in changed) && borrowerMigrationUpdate(n, o, changed))
+        || borrowerLedgerUpdate(uid, id, n, o, changed);
     }
 
     function balance(d) {
@@ -186,6 +245,7 @@ service cloud.firestore {
       return last is map
         && lastId is string && lastId.size() > 0 && lastId.size() <= 128
         && last.get('ym', '') is string && isOpenMonth(uid, last.ym)
+        && (!('amount' in last) || last.amount is number)
         && !(lastId in o.get('paymentIds', {}))
         && (lastId in n.paymentIds)
         && pidDiffAddedOnly(n.paymentIds.diff(o.get('paymentIds', {})), lastId)
@@ -207,6 +267,7 @@ service cloud.firestore {
       return (!changed.hasAny(['amount']) || nonnegative(n.amount))
         && (!changed.hasAny(['paidAmount']) || nonnegative(n.paidAmount))
         && (!changed.hasAny(['amount', 'paidAmount']) || balance(n))
+        && (!('givenYm' in changed) || ((!('givenYm' in o) || o.givenYm == '' || isOpenMonth(uid, o.givenYm)) && (n.givenYm == '' || isOpenMonth(uid, n.givenYm))))
         && (!('returnedYm' in changed) || n.returnedYm == '' || isOpenMonth(uid, n.returnedYm))
         && (!('isDeleted' in changed) || !('givenYm' in o) || o.givenYm == '' || isOpenMonth(uid, o.givenYm))
         && (!('payments' in changed) || validUdhaariPaymentAppend(uid, n, o));
@@ -222,8 +283,7 @@ service cloud.firestore {
       match /borrowers/{id} {
         allow read: if isOwner(uid);
         allow create: if isOwner(uid) && borrowerCreate(uid, id, request.resource.data);
-        allow update: if isOwner(uid) && borrowerBasicUpdate(request.resource.data, request.resource.data.diff(resource.data).affectedKeys());
-        allow update: if isOwner(uid) && borrowerLedgerUpdate(uid, id, request.resource.data, resource.data, request.resource.data.diff(resource.data).affectedKeys());
+        allow update: if isOwner(uid) && borrowerUpdate(uid, id, request.resource.data, resource.data);
         allow delete: if isOwner(uid) && resource.data.get('isDeleted', false) == true;
 
         match /documents/{docId} {
@@ -236,7 +296,9 @@ service cloud.firestore {
             && request.resource.data.get('id', '') == txId
             && request.resource.data.get('ym', '') is string
             && isOpenMonth(uid, request.resource.data.ym);
-          allow update, delete: if false;
+          allow update: if false;
+          allow delete: if isOwner(uid)
+            && get(/databases/$(database)/documents/users/$(uid)/borrowers/$(id)).data.get('isDeleted', false) == true;
         }
       }
 
@@ -270,9 +332,15 @@ service cloud.firestore {
       }
 
       match /monthlyArchives/{id} {
-        allow read, create: if isOwner(uid);
-        allow update: if isOwner(uid) && (resource.data.get('closed', false) != true
-          || request.resource.data == resource.data);
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid)
+          && validYm(id)
+          && !('closed' in request.resource.data && request.resource.data.closed != true)
+          && (request.resource.data.get('closed', false) != true
+              || (request.resource.data.get('ym', '') == id && 'archivedAt' in request.resource.data));
+        allow update: if isOwner(uid)
+          && validYm(id)
+          && (resource.data.get('closed', false) != true || request.resource.data == resource.data);
         allow delete: if isOwner(uid) && resource.data.get('closed', false) != true;
       }
 
@@ -282,8 +350,19 @@ service cloud.firestore {
         allow delete: if isOwner(uid) && id != 'latest';
       }
 
+      function validCashbookEntry(e) {
+        return e is map && nonnegative(e.get('amount', 0)) && e.get('type', 'in') in ['in', 'out'];
+      }
+
       match /meta/{id} {
-        allow read, write: if isOwner(uid);
+        allow read: if isOwner(uid);
+        allow create, update: if isOwner(uid)
+          && (id != 'cashbook'
+              || (request.resource.data.get('entries', []) is list
+                  && (request.resource.data.get('entries', []).size() == 0
+                      || (validCashbookEntry(request.resource.data.entries[0])
+                          && validCashbookEntry(request.resource.data.entries[request.resource.data.entries.size() - 1])))));
+        allow delete: if isOwner(uid) && id != 'cashbook';
       }
 
       // Preserve unknown legacy collections pending inventory and migration.

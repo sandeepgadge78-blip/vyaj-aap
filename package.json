@@ -4,6 +4,8 @@
   "private": true,
   "description": "Vyaj Hishob Vahi Enterprise 360 PWA",
   "scripts": {
-    "test": "node --test tests/*.test.mjs"
+    "test": "node --test tests/ledger.test.mjs tests/advanced.test.mjs tests/remediation.test.mjs",
+    "check:arch": "node scripts/check-architecture.mjs --syntax",
+    "verify": "node scripts/check-architecture.mjs --syntax && node --test tests/ledger.test.mjs tests/advanced.test.mjs tests/remediation.test.mjs"
   }
 }

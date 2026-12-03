@@ -1,10 +1,9 @@
-import { openDailyLedger, openMonthStatement, openRestoreTrial } from "./features/ledger-controls.js";
-// व्याज Infinity X - मुख्य Application Shell व Controller (Enterprise 360 + On-Demand OCR Scanner + Strict 2-Step Confirmation Voice + Zero-Load Header + Financial Audit) (src/main.js)
+// व्याज Infinity X - मुख्य Application Shell व Controller (Enterprise 360 + Strict Security Gate + Feature-Flagged Drawer + Quick Collect Safe Sync) (src/main.js)
 
 import { auth, initOfflinePersistence } from "./core/firebase.js";
-import { getState, setState, updateUi, subscribeStore, getUnifiedMonthReport } from "./core/store.js";
-import { subscribeFeatureFlags, isFeatureEnabled } from "./core/feature-flags.js";
-import { fmtYmMr, formatRupeesInr, prevYm, getIstCurrentYm } from "./core/ledger-v16.js";
+import { getState, setState, updateUi, subscribeStore, resetStoreForUser, getUnifiedMonthReport } from "./core/store.js";
+import { subscribeFeatureFlags, isFeatureEnabled, reloadFeatureFlagsForUser } from "./core/feature-flags.js";
+import { fmtYmMr, formatRupeesInr, prevYm, getIstCurrentYm, getIstTodayIso } from "./core/ledger-v16.js";
 import { startBorrowersSync, stopBorrowersSync, collectMonthlyPayment } from "./data/borrowers-repo.js";
 import { startUdhaariSync, stopUdhaariSync } from "./data/udhaari-repo.js";
 import { stopCashbookSync, accountDefaults, pullUserMetaAndCashbook, maybeAutoPostCashbook } from "./data/cashbook-repo.js";
@@ -28,13 +27,14 @@ import {
 } from "./features/smart-suite.js";
 import { openOcrScannerModal } from "./features/ocr-scanner.js";
 import {
-  isPinEnabled, isUnlockedInSession, markSessionUnlocked, showPinOverlay,
+  isPinEnabled, isUnlockedInSession, markSessionUnlocked, showPinOverlay, dismissPinOverlay,
   initSecurityWatcher, resetAutoLockTimer, secureSignOut,
   openProfileModal, openSettingsModal, openBackupVaultModal, openRecycleAndAuditModal
 } from "./features/security-pin.js";
-import { initAutoPushScheduler, openRemindersModal } from "./features/reminders-fcm.js";
+import { initAutoPushScheduler, stopAutoPushScheduler, openRemindersModal } from "./features/reminders-fcm.js";
 import { openRecoveryQueueModal } from "./features/recovery-queue.js";
 import { openStatementParserModal } from "./features/statement-parser.js";
+import { openDailyLedger, openMonthStatement, openRestoreTrial } from "./features/ledger-controls.js";
 
 let wasLoggedOut = false;
 let quickCollectMode = "Cash";
@@ -66,7 +66,7 @@ function hideSplashScreen() {
 // लॉगिननंतर डेटा लोड झाल्यावर एकदाच बॅकग्राउंडमध्ये Auto-Migration व Daily Auto-Backup चालवा
 function scheduleBackgroundMaintenance() {
   const st = getState();
-  if (!st.user || maintenanceDoneUid === st.user.uid) return;
+  if (!navigator.onLine || !st.user || maintenanceDoneUid === st.user.uid) return;
   if (!st.borrowers.length && !st.udhaari.length && !st.cashbook.length) return;
   if (maintenanceTimer) return;
 
@@ -74,7 +74,7 @@ function scheduleBackgroundMaintenance() {
     maintenanceTimer = null;
     try {
       const cur = getState();
-      if (!cur.user) return;
+      if (!navigator.onLine || !cur.user) return;
       maintenanceDoneUid = cur.user.uid;
 
       if (cur.borrowers.length) {
@@ -170,9 +170,12 @@ function updateHeaderStatus() {
     }
   }
 
-  // Zero-Load Smart Bell Counter: फक्त डेटा किंवा नेटवर्क बदलल्यासच अलर्ट मोजा
+  const voiceBtn = document.getElementById("headerVoiceBtn");
+  if (voiceBtn) voiceBtn.classList.toggle("hidden", !isFeatureEnabled("voiceAndOcr"));
+
+  // Zero-Load Smart Bell Counter: फक्त डेटा, तारीख किंवा नेटवर्क बदलल्यासच अलर्ट मोजा
   if (dueBadge) {
-    const curNotifKey = `${st.activeYm}|${st.ui.pendingOfflineCount}|${st.ui.isOnline ? 1 : 0}`;
+    const curNotifKey = `${st.activeYm}|${getIstTodayIso()}|${st.ui.pendingOfflineCount}|${st.ui.isOnline ? 1 : 0}`;
     if (lastNotifBorrowersRef !== st.borrowers || lastNotifUdhaariRef !== st.udhaari || lastNotifKey !== curNotifKey) {
       const report = getUnifiedMonthReport();
       cachedBellBadgeCount = buildSmartNotifications(st, report).totalBadge;
@@ -195,6 +198,18 @@ function openSideDrawer() {
   const email = st.user?.email || "";
   const delCnt = (st.borrowers || []).filter((b) => b && b.isDeleted).length;
 
+  const allowUdhaari = isFeatureEnabled("udhaari");
+  const allowVoiceOcr = isFeatureEnabled("voiceAndOcr");
+  const allowAnalytics = isFeatureEnabled("analyticsCharts");
+  const allowPreview = isFeatureEnabled("interestPreview");
+  const allowMonthAct = isFeatureEnabled("monthActivity");
+  const allowCashbook = isFeatureEnabled("cashbook");
+  const allowEmi = isFeatureEnabled("emiCalculator");
+  const allowAudit = isFeatureEnabled("financialAudit");
+  const allowGuardian = isFeatureEnabled("systemGuardian");
+  const allowSysInfo = isFeatureEnabled("systemInfo");
+  const allowBanking = isFeatureEnabled("bankingV16Controls");
+
   drawer.innerHTML = `
     <div class="meta-box row-between" style="margin-bottom:10px; cursor:pointer;" id="drProfTrigger">
       <div style="min-width:0;">
@@ -208,37 +223,37 @@ function openSideDrawer() {
     <div class="grid-2" style="gap:6px; margin-bottom:10px;">
       <button type="button" class="primary sm btn-ic-row" data-dr="new">${svgIcon("plus", 14)} नवीन ग्राहक</button>
       <button type="button" class="success sm btn-ic-row" data-dr="qpay">${svgIcon("zap", 14)} फास्ट वसुली</button>
-      <button type="button" class="teal sm btn-ic-row" data-dr="voice">${svgIcon("mic", 14)} Voice जमा</button>
-      <button type="button" class="primary sm btn-ic-row" data-dr="ocr">${svgIcon("scan", 14)} OCR स्कॅनर</button>
-      <button type="button" class="purple sm btn-ic-row" data-dr="udhaari">${svgIcon("handshake", 14)} उधारी</button>
+      ${allowVoiceOcr ? `<button type="button" class="teal sm btn-ic-row" data-dr="voice">${svgIcon("mic", 14)} Voice जमा</button>` : ""}
+      ${allowVoiceOcr ? `<button type="button" class="primary sm btn-ic-row" data-dr="ocr">${svgIcon("scan", 14)} OCR स्कॅनर</button>` : ""}
+      ${allowUdhaari ? `<button type="button" class="purple sm btn-ic-row" data-dr="udhaari">${svgIcon("handshake", 14)} उधारी</button>` : ""}
       <button type="button" class="warn sm btn-ic-row" data-dr="usearch">${svgIcon("search", 14)} ग्लोबल शोध</button>
     </div>
 
     <div class="muted" style="font-size:0.68rem; font-weight:800; margin:8px 2px 5px;">अहवाल व स्मार्ट साधने</div>
     <div style="display:flex; flex-direction:column; gap:5px; margin-bottom:10px;">
       <button type="button" class="success sm btn-ic-left" data-dr="health">${svgIcon("activity", 14)} Business Health Score (0–100)</button>
-      <button type="button" class="teal sm btn-ic-left" data-dr="audit">${svgIcon("shieldCheck", 14)} स्वतंत्र आर्थिक पडताळणी (Audit)</button>
-      <button type="button" class="sm btn-ic-left" data-dr="analytics">${svgIcon("barChart", 14)} वार्षिक Analytics व नफा चार्ट</button>
+      ${allowAudit ? `<button type="button" class="teal sm btn-ic-left" data-dr="audit">${svgIcon("shieldCheck", 14)} स्वतंत्र आर्थिक पडताळणी (Audit)</button>` : ""}
+      ${allowAnalytics ? `<button type="button" class="sm btn-ic-left" data-dr="analytics">${svgIcon("barChart", 14)} वार्षिक Analytics व नफा चार्ट</button>` : ""}
       <button type="button" class="sm btn-ic-left" data-dr="notifs">${svgIcon("bell", 14)} Smart Notification Center</button>
       <button type="button" class="sm btn-ic-left" data-dr="customdash">${svgIcon("sliders", 14)} कस्टम डॅशबोर्ड लेआउट</button>
-      <button type="button" class="sm btn-ic-left" data-dr="risk">${svgIcon("target", 14)} Customer Risk Radar (परतफेड इतिहास)</button>
-      <button type="button" class="sm btn-ic-left" data-dr="preview">${svgIcon("calculator", 14)} व्याज अंदाज कॅल्क्युलेटर</button>
-      <button type="button" class="sm btn-ic-left" data-dr="mact">${svgIcon("list", 14)} महिना नोंदी (नवीन / मुद्दल / व्याज)</button>
+      ${allowAnalytics ? `<button type="button" class="sm btn-ic-left" data-dr="risk">${svgIcon("target", 14)} Customer Risk Radar (परतफेड इतिहास)</button>` : ""}
+      ${allowPreview ? `<button type="button" class="sm btn-ic-left" data-dr="preview">${svgIcon("calculator", 14)} व्याज अंदाज कॅल्क्युलेटर</button>` : ""}
+      ${allowMonthAct ? `<button type="button" class="sm btn-ic-left" data-dr="mact">${svgIcon("list", 14)} महिना नोंदी (नवीन / मुद्दल / व्याज)</button>` : ""}
       <button type="button" class="sm btn-ic-left" data-dr="pdf">${svgIcon("printer", 14)} Master A4 Portrait PDF</button>
       <button type="button" class="sm btn-ic-left" data-dr="excel">${svgIcon("spreadsheet", 14)} महिन्याची Excel / CSV</button>
-      <button type="button" class="sm btn-ic-left" data-dr="cashbook">${svgIcon("book", 14)} रोजचा कॅशबुक</button>
-      <button type="button" class="sm btn-ic-left" data-dr="emi">${svgIcon("calculator", 14)} EMI कॅल्क्युलेटर</button>
+      ${allowCashbook ? `<button type="button" class="sm btn-ic-left" data-dr="cashbook">${svgIcon("book", 14)} रोजचा कॅशबुक</button>` : ""}
+      ${allowEmi ? `<button type="button" class="sm btn-ic-left" data-dr="emi">${svgIcon("calculator", 14)} EMI कॅल्क्युलेटर</button>` : ""}
       <button type="button" class="sm btn-ic-left" data-dr="reminders">${svgIcon("bell", 14)} 10/4/6 Push व WhatsApp रिमाइंडर</button>
       <button type="button" class="sm btn-ic-left" data-dr="recovery">${svgIcon("whatsapp", 14)} आजची WhatsApp वसुली रांग</button>
-      <button type="button" class="sm btn-ic-left" data-dr="smsparse">${svgIcon("scan", 14)} बँक SMS / UPI ऑटो-पार्सर</button>
+      ${allowVoiceOcr ? `<button type="button" class="sm btn-ic-left" data-dr="smsparse">${svgIcon("scan", 14)} बँक SMS / UPI ऑटो-पार्सर</button>` : ""}
     </div>
 
     <div class="muted" style="font-size:0.68rem; font-weight:800; margin:8px 2px 5px;">सुरक्षा, बॅकअप व सिस्टम</div>
     <div style="display:flex; flex-direction:column; gap:5px;">
-      <button type="button" class="warn sm btn-ic-left" data-dr="guardian">${svgIcon("shield", 14)} System Guardian व Crash Monitor</button>
-      <button type="button" class="sm btn-ic-left" data-dr="sysinfo">${svgIcon("info", 14)} System Information (तांत्रिक माहिती)</button>
-      <button type="button" class="sm" data-dr="dailyLedger">रोजचा ताळमेळ व पावत्या</button>
-      <button type="button" class="sm" data-dr="statement">महिना बंद व स्टेटमेंट</button>
+      ${allowGuardian ? `<button type="button" class="warn sm btn-ic-left" data-dr="guardian">${svgIcon("shield", 14)} System Guardian व Crash Monitor</button>` : ""}
+      ${allowSysInfo ? `<button type="button" class="sm btn-ic-left" data-dr="sysinfo">${svgIcon("info", 14)} System Information (तांत्रिक माहिती)</button>` : ""}
+      ${allowBanking ? `<button type="button" class="sm" data-dr="dailyLedger">रोजचा ताळमेळ व पावत्या</button>` : ""}
+      ${allowBanking ? `<button type="button" class="sm" data-dr="statement">महिना बंद व स्टेटमेंट</button>` : ""}
       <button type="button" class="sm" data-dr="trial">बॅकअपची सराव पुनर्प्राप्ती</button>
       <button type="button" class="sm btn-ic-left" data-dr="backup">${svgIcon("cloud", 14)} Backup & Recovery Center (Vault)</button>
       <button type="button" class="sm btn-ic-left" data-dr="settings">${svgIcon("settings", 14)} सेटिंग्ज, PIN / फिंगरप्रिंट व मोड</button>
@@ -339,6 +354,7 @@ function openMonthsPickerModal() {
 
 // फास्ट १-क्लिक वसुली Modal
 function openQuickCollectModal() {
+  const draftAmounts = new Map();
   const renderInner = () => {
     const st = getState();
     const report = getUnifiedMonthReport();
@@ -351,6 +367,7 @@ function openQuickCollectModal() {
     const listHtml = pending.length
       ? pending.map(({ b, ledger }) => {
           const sug = ledger.remainingThisMonth > 0 ? ledger.remainingThisMonth : ledger.totalPayable;
+          const val = draftAmounts.has(b.id) ? draftAmounts.get(b.id) : String(sug);
           return `
             <div class="meta-box row-between" style="margin-bottom:6px; gap:6px;">
               <div style="min-width:0; flex:1;">
@@ -358,7 +375,7 @@ function openQuickCollectModal() {
                 <div class="muted" style="font-size:0.69rem;">एकूण बाकी: <strong class="err">${formatRupeesInr(ledger.totalPayable, st.ui.hideAmounts)}</strong></div>
               </div>
               <div class="row" style="gap:5px; flex-shrink:0;">
-                <input type="number" class="qc-amt" data-qc-inp="${esc(b.id)}" value="${sug}" min="1" style="width:82px; padding:5px 7px;" />
+                <input type="number" step="0.01" min="0.01" class="qc-amt" data-qc-inp="${esc(b.id)}" value="${esc(val)}" style="width:86px; padding:5px 7px;" />
                 <button type="button" class="success xs" data-qc-pay="${esc(b.id)}">जमा</button>
               </div>
             </div>
@@ -392,6 +409,12 @@ function openQuickCollectModal() {
           const next = document.getElementById("qcSearch");
           if (next) { next.focus(); next.setSelectionRange(pos, pos); }
         });
+        card.querySelectorAll(".qc-amt").forEach((inp) => {
+          inp.addEventListener("input", () => {
+            const bId = inp.getAttribute("data-qc-inp");
+            if (bId) draftAmounts.set(bId, inp.value);
+          });
+        });
         card.querySelectorAll("[data-qc-pay]").forEach((btn) => {
           btn.addEventListener("click", async () => {
             const bId = btn.getAttribute("data-qc-pay");
@@ -399,26 +422,43 @@ function openQuickCollectModal() {
             const curSt = getState();
             if (!found || !curSt.user) return;
             const amt = Number(card.querySelector(`[data-qc-inp="${bId}"]`)?.value || 0);
-            if (amt <= 0) return;
+            if (!(amt > 0)) return;
             btn.disabled = true;
             btn.textContent = "...";
             try {
+              const autoCashbook = Boolean(curSt.settings?.autoCashbookLink);
               const res = await collectMonthlyPayment(curSt.user.uid, found.b, {
-                ym: report.ym, amount: amt, mode: quickCollectMode, userEmail: curSt.user.email
+                ym: report.ym,
+                amount: amt,
+                mode: quickCollectMode,
+                autoCashbook,
+                userEmail: curSt.user.email
               });
+              if (res?.status === "duplicate") {
+                showToast("हे पेमेंट आधीच नोंदवले गेले आहे.", "info");
+                btn.disabled = false;
+                btn.textContent = "जमा";
+                return;
+              }
               if (res?.status === "committed") {
                 await maybeAutoPostCashbook({
                   uid: curSt.user.uid,
                   txId: res.txId,
-                  kind: "CREDIT",
+                  kind: "borrower",
+                  accountId: found.b.id,
                   name: found.b.name,
                   amount: amt,
                   mode: quickCollectMode,
+                  date: res.date || getIstTodayIso(),
                   label: "फास्ट वसुली"
                 }).catch(() => {});
               }
+              draftAmounts.delete(bId);
               showToast(res.status === "queued_offline" ? "ऑफलाइन रांगेत सेव्ह!" : `${found.b.name}: ₹${amt} जमा!`, "ok");
-              setTimeout(renderInner, 220);
+              setTimeout(() => {
+                const modalEl = document.getElementById("quickCollectModal");
+                if (modalEl && !modalEl.classList.contains("hidden")) renderInner();
+              }, 220);
             } catch (err) {
               btn.disabled = false;
               btn.textContent = "जमा";
@@ -452,7 +492,8 @@ function renderAll(forceDash = false) {
 // ५. Auth, Login, Silent Auto-Update Service Worker व बूटस्ट्रॅप
 // =========================================================================
 function bindAuthAndShellEvents() {
-  document.getElementById("emailLoginBtn")?.addEventListener("click", async () => {
+  const handleEmailLogin = async (ev) => {
+    ev?.preventDefault();
     const msg = document.getElementById("authMsg");
     const email = (document.getElementById("loginEmail")?.value || "").trim();
     const pass = document.getElementById("loginPassword")?.value || "";
@@ -463,6 +504,10 @@ function bindAuthAndShellEvents() {
     } catch (e) {
       msg.textContent = e.message;
     }
+  };
+  document.getElementById("emailLoginForm")?.addEventListener("submit", handleEmailLogin);
+  document.getElementById("emailLoginBtn")?.addEventListener("click", (ev) => {
+    if (!ev.currentTarget?.form) handleEmailLogin(ev);
   });
 
   document.getElementById("googleLoginBtn")?.addEventListener("click", async () => {
@@ -571,20 +616,43 @@ function bootstrap() {
   });
   subscribeFeatureFlags(() => renderAll(true));
 
-  auth.onAuthStateChanged(async (user) => {
-    const authScreen = document.getElementById("authScreen");
-    const appShell = document.getElementById("appShell");
+  const authScreen = document.getElementById("authScreen");
+  const appShell = document.getElementById("appShell");
 
+  const startAuthenticatedSession = async (authUser) => {
+    if (auth.currentUser?.uid !== authUser.uid) return;
+    updateUi({ syncStatus: navigator.onLine ? "Synced" : "Offline Mode" });
+    authScreen?.classList.add("hidden");
+    appShell?.classList.remove("hidden");
+    hideSplashScreen();
+
+    resetAutoLockTimer();
+    startBorrowersSync(authUser.uid);
+    startUdhaariSync(authUser.uid);
+    pullUserMetaAndCashbook(authUser.uid);
+    await refreshPendingCount(authUser.uid);
+    if (navigator.onLine) syncPendingQueue(authUser.uid);
+    initAutoPushScheduler(() => getState().user?.uid);
+  };
+
+  auth.onAuthStateChanged(async (user) => {
     if (!user) {
       wasLoggedOut = true;
       maintenanceDoneUid = "";
       if (maintenanceTimer) { clearTimeout(maintenanceTimer); maintenanceTimer = null; }
+      stopAutoPushScheduler();
       resetMigrationSession();
       stopCashbookSync();
       stopBorrowersSync();
       stopUdhaariSync();
+      lastNotifBorrowersRef = null;
+      lastNotifUdhaariRef = null;
+      lastNotifKey = "";
+      cachedBellBadgeCount = 0;
       closeAllModals();
-      setState({ ...accountDefaults(null), user: null });
+      dismissPinOverlay();
+      reloadFeatureFlagsForUser("");
+      resetStoreForUser(null);
       updateUi({ syncStatus: "Locked", pendingOfflineCount: 0, syncError: "" });
       authScreen?.classList.remove("hidden");
       appShell?.classList.add("hidden");
@@ -592,28 +660,37 @@ function bootstrap() {
       return;
     }
 
+    stopAutoPushScheduler();
+    stopCashbookSync();
+    stopBorrowersSync();
+    stopUdhaariSync();
+    maintenanceDoneUid = "";
+    if (maintenanceTimer) { clearTimeout(maintenanceTimer); maintenanceTimer = null; }
+    lastNotifBorrowersRef = null;
+    lastNotifUdhaariRef = null;
+    lastNotifKey = "";
+    cachedBellBadgeCount = 0;
+    closeAllModals();
+
+    reloadFeatureFlagsForUser(user.uid);
+    resetStoreForUser({ uid: user.uid, email: user.email || "" });
+    setState({ ...accountDefaults(user.uid), user: { uid: user.uid, email: user.email || "" } });
+
     await initOfflinePersistence();
     if (auth.currentUser?.uid !== user.uid) return;
     if (wasLoggedOut) {
       wasLoggedOut = false;
       markSessionUnlocked();
-    } else if (isPinEnabled() && !isUnlockedInSession()) {
-      showPinOverlay({ mode: "unlock" });
+    }
+    if (isPinEnabled() && !isUnlockedInSession()) {
+      authScreen?.classList.add("hidden");
+      appShell?.classList.add("hidden");
+      hideSplashScreen();
+      showPinOverlay({ mode: "unlock", onVerified: () => startAuthenticatedSession(user) });
+      return;
     }
 
-    setState({ ...accountDefaults(user.uid), user: { uid: user.uid, email: user.email || "" } });
-    updateUi({ syncStatus: navigator.onLine ? "Synced" : "Offline Mode" });
-    authScreen?.classList.add("hidden");
-    appShell?.classList.remove("hidden");
-    hideSplashScreen();
-
-    resetAutoLockTimer();
-    startBorrowersSync(user.uid);
-    startUdhaariSync(user.uid);
-    pullUserMetaAndCashbook(user.uid);
-    await refreshPendingCount(user.uid);
-    if (navigator.onLine) syncPendingQueue(user.uid);
-    initAutoPushScheduler(() => getState().user?.uid);
+    await startAuthenticatedSession(user);
   });
 
   setTimeout(hideSplashScreen, 2200);

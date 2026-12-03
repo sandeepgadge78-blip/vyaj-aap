@@ -10,9 +10,17 @@ on:
     - cron: '30 12 * * *'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: promise-reminders-ist
+  cancel-in-progress: false
+
 jobs:
   send-reminders:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Checkout Repo
         uses: actions/checkout@v4
@@ -23,7 +31,7 @@ jobs:
           node-version: '20'
 
       - name: Install firebase-admin
-        run: npm install firebase-admin
+        run: npm install --no-save firebase-admin@^13.0.0
 
       - name: Run Reminder Script
         env:

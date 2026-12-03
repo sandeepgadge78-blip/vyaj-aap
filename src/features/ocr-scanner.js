@@ -83,7 +83,7 @@ function preprocessReceiptImage(file) {
         } catch (_) {}
 
         resolve({
-          previewUrl: ev.target.result,
+          previewUrl: canvas.toDataURL("image/jpeg", 0.72),
           ocrDataUrl: canvas.toDataURL("image/jpeg", 0.85)
         });
       };
@@ -114,11 +114,13 @@ export function parseReceiptOcrText(rawText, activeRows) {
     || text.match(/\b(\d{12})\b/);
   if (utrMatch) utr = utrMatch[1];
 
-  // ३. १०-अंकी भारतीय मोबाईल नंबर शोधा (UTR पेक्षा वेगळा)
+  // ३. १०-अंकी भारतीय मोबाईल नंबर शोधा (UTR पेक्षा वेगळा + सर्व नंबर्स मधून ग्राहक जुळवा)
   let mobile = "";
-  const mobMatches = text.match(/(?:\+91[\s-]?)?([6-9]\d{9})\b/g) || [];
-  if (mobMatches.length) {
-    mobile = cleanMobile(mobMatches[0]);
+  const rawMobMatches = text.match(/(?:\+91[\s-]?)?([6-9]\d{9})\b/g) || [];
+  const mobCandidates = Array.from(new Set(rawMobMatches.map((m) => cleanMobile(m)).filter((m) => m.length === 10)));
+  if (mobCandidates.length) {
+    const knownMob = mobCandidates.find((m) => (activeRows || []).some(({ b }) => cleanMobile(b.mobile) === m));
+    mobile = knownMob || mobCandidates[0];
   }
 
   // ४. रक्कम ओळखा (₹ / Rs / INR / Paid / Amount ला प्राधान्य)
@@ -274,21 +276,24 @@ export function openOcrScannerModal(actions = {}) {
             btn.disabled = true;
             btn.textContent = "सेव्ह होत आहे...";
             try {
+              const autoCashbook = Boolean(curSt.settings?.autoCashbookLink);
               const res = await collectMonthlyPayment(uid, chosen.b, {
                 ym: report.ym,
                 amount: amtNum,
                 mode: selectedMode,
+                autoCashbook,
                 userEmail: curSt.user.email
               });
               if (res?.status === "committed") {
                 await maybeAutoPostCashbook({
                   uid,
                   txId: res.txId,
-                  kind: "CREDIT",
+                  kind: "borrower",
+                  accountId: chosen.b.id,
                   name: chosen.b.name,
                   amount: amtNum,
                   mode: selectedMode,
-                  date: getIstTodayIso(),
+                  date: res.date || getIstTodayIso(),
                   label: "OCR पावती वसुली"
                 }).catch(() => {});
               }
@@ -398,6 +403,11 @@ export function openOcrScannerModal(actions = {}) {
       </button>
     `, {
       maxWidth: "500px",
+      onClose: () => {
+        previewUrl = "";
+        ocrDataUrl = "";
+        rawOcrText = "";
+      },
       onAfterRender: (card) => {
         card.querySelector("#ocrCloseBtn")?.addEventListener("click", () => closeModal("ocrScannerModal"));
 

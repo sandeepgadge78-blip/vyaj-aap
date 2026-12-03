@@ -4,7 +4,7 @@ import { getState, getUnifiedMonthReport } from "../core/store.js";
 import { formatRupeesInr, fmtYmMr, toPaise, getIstTodayIso } from "../core/ledger-v16.js";
 import { collectMonthlyPayment } from "../data/borrowers-repo.js";
 import { maybeAutoPostCashbook } from "../data/cashbook-repo.js";
-import { esc, cleanMobile, matchesSmartSearch, openModal, closeModal, showToast } from "../ui/dom-utils.js";
+import { esc, cleanMobile, matchesSmartSearch, openModal, closeModal, openConfirmDialog, showToast } from "../ui/dom-utils.js";
 import { svgIcon } from "../ui/icons.js";
 
 const DEVANAGARI_DIGITS = { "०": "0", "१": "1", "२": "2", "३": "3", "४": "4", "५": "5", "६": "6", "७": "7", "८": "8", "९": "9" };
@@ -70,6 +70,7 @@ export function parseBankSmsText(rawText, activeRows = []) {
     });
 
     return {
+      spId: `sp_${idx}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       idx,
       raw: line,
       amount,
@@ -98,25 +99,25 @@ export function openStatementParserModal(actions = {}) {
     ].join("");
 
     const resultsHtml = parsedItems.length
-      ? parsedItems.map((it, i) => `
+      ? parsedItems.map((it) => `
           <div class="meta-box" style="margin-bottom:7px; border-left:3px solid ${it.borrowerId && it.amount > 0 ? "var(--accent-2)" : "var(--warn)"};">
             <div class="muted" style="font-size:0.68rem; margin-bottom:5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">📩 ${esc(it.raw)}</div>
             <div class="field" style="margin-bottom:6px;">
               <label>ग्राहक खाते *</label>
-              <select data-sp-br="${i}">${optionsFor(it.borrowerId)}</select>
+              <select data-sp-br="${esc(it.spId)}">${optionsFor(it.borrowerId)}</select>
             </div>
             <div class="grid-2" style="gap:6px; margin-bottom:6px;">
-              <div class="field"><label>रक्कम (₹)</label><input type="number" min="1" step="0.01" data-sp-amt="${i}" value="${esc(it.amount || "")}" /></div>
+              <div class="field"><label>रक्कम (₹)</label><input type="number" min="0.01" step="0.01" data-sp-amt="${esc(it.spId)}" value="${esc(it.amount || "")}" /></div>
               <div class="field">
                 <label>माध्यम</label>
-                <select data-sp-mode="${i}">
+                <select data-sp-mode="${esc(it.spId)}">
                   <option value="UPI" ${it.mode === "UPI" ? "selected" : ""}>UPI</option>
                   <option value="Bank" ${it.mode === "Bank" ? "selected" : ""}>Bank</option>
                   <option value="Cash" ${it.mode === "Cash" ? "selected" : ""}>Cash</option>
                 </select>
               </div>
             </div>
-            <button type="button" class="success xs" style="width:100%;" data-sp-save="${i}">✅ तपासून खात्यात जमा करा</button>
+            <button type="button" class="success xs" style="width:100%;" data-sp-save="${esc(it.spId)}">✅ तपासून खात्यात जमा करा</button>
           </div>
         `).join("")
       : `<div class="muted" style="text-align:center; padding:12px;">PhonePe, GPay किंवा बँक जमा SMS वर पेस्ट करून "ओळखा" दाबा.</div>`;
@@ -151,26 +152,30 @@ export function openStatementParserModal(actions = {}) {
         });
         card.querySelectorAll("[data-sp-br]").forEach((sel) => {
           sel.addEventListener("change", () => {
-            const idx = Number(sel.getAttribute("data-sp-br"));
-            if (parsedItems[idx]) parsedItems[idx].borrowerId = sel.value;
+            const spId = sel.getAttribute("data-sp-br");
+            const item = parsedItems.find((x) => x.spId === spId);
+            if (item) item.borrowerId = sel.value;
           });
         });
         card.querySelectorAll("[data-sp-amt]").forEach((inp) => {
           inp.addEventListener("input", () => {
-            const idx = Number(inp.getAttribute("data-sp-amt"));
-            if (parsedItems[idx]) parsedItems[idx].amount = Number(inp.value || 0);
+            const spId = inp.getAttribute("data-sp-amt");
+            const item = parsedItems.find((x) => x.spId === spId);
+            if (item) item.amount = Number(inp.value || 0);
           });
         });
         card.querySelectorAll("[data-sp-mode]").forEach((sel) => {
           sel.addEventListener("change", () => {
-            const idx = Number(sel.getAttribute("data-sp-mode"));
-            if (parsedItems[idx]) parsedItems[idx].mode = sel.value;
+            const spId = sel.getAttribute("data-sp-mode");
+            const item = parsedItems.find((x) => x.spId === spId);
+            if (item) item.mode = sel.value;
           });
         });
         card.querySelectorAll("[data-sp-save]").forEach((btn) => {
           btn.addEventListener("click", async () => {
-            const idx = Number(btn.getAttribute("data-sp-save"));
-            const item = parsedItems[idx];
+            if (btn.disabled) return;
+            const spId = btn.getAttribute("data-sp-save");
+            const item = parsedItems.find((x) => x.spId === spId);
             const curSt = getState();
             const uid = curSt.user?.uid;
             if (!item || !uid) return;
@@ -178,15 +183,30 @@ export function openStatementParserModal(actions = {}) {
             if (!found) { showToast("कृपया ग्राहक निवडा.", "err"); return; }
             if (!Number.isFinite(item.amount) || item.amount <= 0) { showToast("वैध रक्कम टाका.", "err"); return; }
 
+            const ok = await openConfirmDialog({
+              title: "SMS वसुली जमा खात्री करा",
+              message: `'${found.b.name}' यांच्या खात्यात ${fmtYmMr(report.ym)} साठी ₹${item.amount.toLocaleString("en-IN")} (${item.mode}) जमा करायचे का?`,
+              confirmText: "हो, जमा करा"
+            });
+            if (!ok) return;
+
             btn.disabled = true;
             btn.textContent = "सेव्ह होत आहे...";
             try {
+              const autoCashbook = Boolean(curSt.settings?.autoCashbookLink);
               const res = await collectMonthlyPayment(uid, found.b, {
                 ym: report.ym,
                 amount: item.amount,
                 mode: item.mode,
+                autoCashbook,
                 userEmail: curSt.user.email
               });
+              if (res?.status === "duplicate") {
+                showToast("⚠️ हे पेमेंट आधीच नोंदवले गेले आहे.", "info");
+                btn.disabled = false;
+                btn.textContent = "✅ तपासून खात्यात जमा करा";
+                return;
+              }
               if (res.status === "committed") {
                 await maybeAutoPostCashbook({
                   uid,
@@ -196,12 +216,13 @@ export function openStatementParserModal(actions = {}) {
                   name: found.b.name,
                   amount: item.amount,
                   mode: item.mode,
-                  date: getIstTodayIso(),
+                  date: res.date || getIstTodayIso(),
                   label: `${fmtYmMr(report.ym)} व्याज जमा`
-                });
+                }).catch(() => {});
               }
               showToast(res.status === "queued_offline" ? "📴 ऑफलाइन रांगेत सेव्ह!" : `✅ ${found.b.name}: ₹${item.amount.toLocaleString("en-IN")} जमा!`, "ok");
-              parsedItems.splice(idx, 1);
+              const rmIdx = parsedItems.findIndex((x) => x.spId === spId);
+              if (rmIdx !== -1) parsedItems.splice(rmIdx, 1);
               if (!parsedItems.length) {
                 closeModal("statementParserModal");
                 actions.onJumpBorrower?.(found.b.id);

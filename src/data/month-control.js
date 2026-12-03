@@ -7,6 +7,13 @@ import { requireAccount } from "./account-image.js";
 const validMonth = /^\d{4}-(0[1-9]|1[0-2])$/;
 export const revisionRef = uid => getUserPaths(uid).root.collection("meta").doc("ledgerRevision");
 
+export async function readMonthlyArchive(uid, ym) {
+  requireAccount(uid);
+  if (!validMonth.test(String(ym || ""))) throw new Error("महिना अवैध आहे.");
+  const snap = await getUserPaths(uid).monthlyArchives.doc(ym).get();
+  return snap.exists ? snap.data() : null;
+}
+
 export async function guardMonths(tx, uid, months) {
   requireAccount(uid);
   const paths = getUserPaths(uid);

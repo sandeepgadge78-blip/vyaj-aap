@@ -1,5 +1,15 @@
 name: Firestore security review
 on:
+  push:
+    branches:
+      - 'main'
+      - 'arch/**'
+    paths:
+      - 'firestore.rules'
+      - 'firebase.json'
+      - 'tests/firestore-security.test.mjs'
+      - '.github/workflows/firestore-security.yml'
+      - 'src/**'
   pull_request:
     paths:
       - 'firestore.rules'

@@ -1,6 +1,7 @@
 // व्याज Infinity X - Auto 10/4/6 IST Push अलर्ट + FCM Token Sync (व्याज + स्वतंत्र उधारी) (src/features/reminders-fcm.js)
 
-import { FIREBASE_VAPID_KEY, getUserPaths, FieldValue } from "../core/firebase.js";
+import { FIREBASE_VAPID_KEY } from "../core/firebase.js";
+import { saveUserFcmToken, removeUserFcmToken } from "../data/cashbook-repo.js";
 import { getState, getUnifiedMonthReport } from "../core/store.js";
 import { getIstParts, getIstTodayIso, fmtYmMr } from "../core/ledger-v16.js";
 import { openWhatsApp, openModal, closeModal, showToast, esc } from "../ui/dom-utils.js";
@@ -10,9 +11,14 @@ const DEVICE_FCM_TOKEN_KEY = "vyaj_device_fcm_token_v1";
 const SCHEDULE_HOURS = [10, 16, 18]; // सकाळी १०, दुपारी ४, संध्याकाळी ६ (IST)
 let intervalId = null;
 
+function slotsStorageKey() {
+  const uid = getState().user?.uid || "local";
+  return `${SENT_SLOTS_KEY}:${uid}`;
+}
+
 function getSentSlotsToday() {
   try {
-    const obj = JSON.parse(localStorage.getItem(SENT_SLOTS_KEY) || "{}");
+    const obj = JSON.parse(localStorage.getItem(slotsStorageKey()) || "{}");
     const today = getIstTodayIso();
     return obj && obj.date === today && Array.isArray(obj.slots) ? obj.slots : [];
   } catch (_) {
@@ -23,7 +29,7 @@ function getSentSlotsToday() {
 function markSlotsSent(slots) {
   const today = getIstTodayIso();
   const merged = Array.from(new Set([...getSentSlotsToday(), ...slots]));
-  try { localStorage.setItem(SENT_SLOTS_KEY, JSON.stringify({ date: today, slots: merged })); } catch (_) {}
+  try { localStorage.setItem(slotsStorageKey(), JSON.stringify({ date: today, slots: merged })); } catch (_) {}
 }
 
 export async function showNativeNotification(title, body, tag = "vyaj-alert") {
@@ -52,10 +58,7 @@ export async function syncFcmTokenToFirestore(uid) {
     const token = await messaging.getToken({ vapidKey: FIREBASE_VAPID_KEY, serviceWorkerRegistration: swReg });
     if (token) {
       try { localStorage.setItem(`${DEVICE_FCM_TOKEN_KEY}:${uid}`, token); } catch (_) {}
-      await getUserPaths(uid).root.set(
-        { fcmTokens: FieldValue.arrayUnion(token), fcmUpdatedAt: new Date().toISOString() },
-        { merge: true }
-      );
+      await saveUserFcmToken(uid, token);
       return token;
     }
   } catch (err) {
@@ -69,7 +72,7 @@ export async function removeFcmTokenOnSignOut(uid) {
   try {
     const token = localStorage.getItem(`${DEVICE_FCM_TOKEN_KEY}:${uid}`);
     if (!token) return;
-    await getUserPaths(uid).root.update({ fcmTokens: FieldValue.arrayRemove(token) });
+    await removeUserFcmToken(uid, token);
     localStorage.removeItem(`${DEVICE_FCM_TOKEN_KEY}:${uid}`);
   } catch (_) {}
 }
@@ -124,7 +127,7 @@ export async function runIstSlotCheck() {
     }
   });
 
-  const udDue = report.udhaari.rows.filter((u) => !u.isFull && u.promiseDate && u.promiseDate <= todayIso);
+  const udDue = report.udhaari.rows.filter((u) => !u.isFull && !u.isConverted && u.promiseDate && u.promiseDate <= todayIso);
 
   const latest = dueSlots[dueSlots.length - 1];
   const slotLbl = latest === 10 ? "सकाळ १०:००" : latest === 16 ? "दुपार ४:००" : "संध्याकाळ ६:००";
@@ -147,6 +150,13 @@ export async function runIstSlotCheck() {
   }
 
   markSlotsSent(dueSlots);
+}
+
+export function stopAutoPushScheduler() {
+  if (intervalId) {
+    clearInterval(intervalId);
+    intervalId = null;
+  }
 }
 
 export function initAutoPushScheduler(getUidFn) {
@@ -213,8 +223,14 @@ export function openRemindersModal() {
     maxWidth: "500px",
     onAfterRender: (card) => {
       card.querySelector("#rmCloseBtn")?.addEventListener("click", () => closeModal("remindersModal"));
-      card.querySelector("#rmEnablePushBtn")?.addEventListener("click", async () => {
-        await enableFcmAndAutoPush(st.user?.uid);
+      card.querySelector("#rmEnablePushBtn")?.addEventListener("click", async (ev) => {
+        const btn = ev.currentTarget;
+        if (btn) btn.disabled = true;
+        try {
+          await enableFcmAndAutoPush(st.user?.uid);
+        } finally {
+          if (btn) btn.disabled = false;
+        }
         openRemindersModal();
       });
       card.querySelector("#rmTestPushBtn")?.addEventListener("click", async () => {

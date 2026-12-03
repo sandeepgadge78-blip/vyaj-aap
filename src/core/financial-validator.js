@@ -1,6 +1,6 @@
 // व्याज Infinity X - Financial Validation, Conflict Resolution व Server Duplicate Guard Engine (src/core/financial-validator.js)
 
-import { toPaise, paiseToRupees, parseStrictDate } from "./ledger-v16.js";
+import { toPaise, paiseToRupees, parseStrictDate, getAdvanceWalletBalancePaise } from "./ledger-v16.js";
 
 const VALID_YM_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 const NON_NEGATIVE_KEYS = new Set([
@@ -9,8 +9,16 @@ const NON_NEGATIVE_KEYS = new Set([
   "v17OpeningPrincipal",
   "rate",
   "fixedMonthlyInterest",
+  "fixedInterest",
   "lateFeePerDay",
   "balance"
+]);
+const TOP_LEVEL_NON_NEGATIVE_KEYS = new Set([
+  "amount",
+  "paidAmount",
+  "originalAmount",
+  "convertedAmount",
+  "customDue"
 ]);
 
 // Conflict Error ओळखण्यासाठी सहाय्यक
@@ -28,8 +36,10 @@ function createConflictError(message) {
 export function assertNoVersionConflict(clientDoc, serverDoc) {
   if (!clientDoc || !serverDoc) return;
 
-  const clientVer = Number(clientDoc.docVersion || 0);
-  const serverVer = Number(serverDoc.docVersion || 0);
+  const rawClientVer = Number(clientDoc.docVersion || 0);
+  const rawServerVer = Number(serverDoc.docVersion || 0);
+  const clientVer = Number.isFinite(rawClientVer) ? rawClientVer : 0;
+  const serverVer = Number.isFinite(rawServerVer) ? rawServerVer : 0;
 
   if (serverVer !== clientVer) {
     throw createConflictError(
@@ -107,7 +117,7 @@ export function validateBorrowerCreateInput(input) {
     throw new Error("व्याज तारीख 1 ते 31 दरम्यान असावी.");
   }
 
-  if (input?.startYm && !VALID_YM_RE.test(String(input.startYm).slice(0, 7))) {
+  if (input?.startYm && !VALID_YM_RE.test(String(input.startYm).trim())) {
     throw new Error("हिशोब सुरू महिना (YYYY-MM) अवैध आहे.");
   }
 
@@ -120,43 +130,70 @@ export function validateBorrowerCreateInput(input) {
 export function validateBorrowerPatch(borrower, patch) {
   if (!patch || typeof patch !== "object") throw new Error("अपडेट माहिती अवैध आहे.");
 
-  if ("name" in patch && !String(patch.name || "").trim()) {
+  if ("name" in patch && patch.name !== undefined && !String(patch.name || "").trim()) {
     throw new Error("ग्राहकाचे नाव रिकामे ठेवता येणार नाही.");
   }
 
-  if ("principal" in patch) {
+  if ("principal" in patch && patch.principal !== undefined) {
     const p = Number(patch.principal);
     if (!Number.isFinite(p) || p < 0) throw new Error("मुद्दल शून्यापेक्षा कमी असू शकत नाही.");
   }
 
-  if ("originalPrincipal" in patch) {
+  if ("originalPrincipal" in patch && patch.originalPrincipal !== undefined) {
     const op = Number(patch.originalPrincipal);
     if (!Number.isFinite(op) || op < 0) throw new Error("मूळ मुद्दल शून्यापेक्षा कमी असू शकत नाही.");
   }
 
-  if ("rate" in patch) {
+  if ("v17OpeningPrincipal" in patch && patch.v17OpeningPrincipal !== undefined) {
+    const op17 = Number(patch.v17OpeningPrincipal);
+    if (!Number.isFinite(op17) || op17 < 0) throw new Error("मूळ मुद्दल शून्यापेक्षा कमी असू शकत नाही.");
+  }
+
+  if ("rate" in patch && patch.rate !== undefined) {
     const r = Number(patch.rate);
     if (!Number.isFinite(r) || r < 0 || r > 200) throw new Error("व्याज दर 0 ते 200% दरम्यान असावा.");
   }
 
-  if ("fixedMonthlyInterest" in patch) {
+  if ("fixedMonthlyInterest" in patch && patch.fixedMonthlyInterest !== undefined) {
     const f = Number(patch.fixedMonthlyInterest);
     if (!Number.isFinite(f) || f < 0) throw new Error("निश्चित व्याज शून्यापेक्षा कमी असू शकत नाही.");
   }
 
-  if ("lateFeePerDay" in patch) {
+  if ("lateFeePerDay" in patch && patch.lateFeePerDay !== undefined) {
     const lf = Number(patch.lateFeePerDay);
     if (!Number.isFinite(lf) || lf < 0) throw new Error("विलंब दंड शून्यापेक्षा कमी असू शकत नाही.");
   }
 
-  if ("interestDay" in patch) {
+  if ("interestDay" in patch && patch.interestDay !== undefined) {
     const iday = Number(patch.interestDay || 0);
     if (!Number.isFinite(iday) || iday < 0 || iday > 31) throw new Error("व्याज तारीख 1 ते 31 दरम्यान असावी.");
+  }
+
+  if ("startYm" in patch && patch.startYm !== undefined && patch.startYm !== "" && !VALID_YM_RE.test(String(patch.startYm).trim())) {
+    throw new Error("हिशोब सुरू महिना (YYYY-MM) अवैध आहे.");
+  }
+
+  if ("loanDate" in patch && patch.loanDate !== undefined && patch.loanDate !== "" && !parseStrictDate(patch.loanDate).valid) {
+    throw new Error("मुद्दल तारीख अवैध आहे.");
+  }
+
+  if ("ratePeriod" in patch && patch.ratePeriod !== undefined) {
+    const rp = String(patch.ratePeriod).toLowerCase();
+    if (!["monthly", "daily", "yearly"].includes(rp)) throw new Error("व्याज कालावधी अवैध आहे.");
+  }
+
+  if ("interestType" in patch && patch.interestType !== undefined) {
+    const it = String(patch.interestType).toLowerCase();
+    if (!["reducing", "flat"].includes(it)) throw new Error("व्याज पद्धत अवैध आहे.");
+  }
+
+  if ("accountStatus" in patch && patch.accountStatus !== undefined) {
+    if (!["active", "closed"].includes(String(patch.accountStatus))) throw new Error("खाते स्थिती अवैध आहे.");
   }
 }
 
 // ५. मासिक पेमेंट वसुली तपासणी (BigInt पातळीवर)
-export function validatePaymentInput(borrower, { ym, amount, mode }) {
+export function validatePaymentInput(borrower, { ym, amount, mode, allowInternalMode = false }) {
   if (!borrower?.id) throw new Error("ग्राहक खाते सापडले नाही.");
   if (borrower.accountStatus === "closed") {
     throw new Error("हे खाते बंद (Closed) आहे. पेमेंट नोंदवण्यासाठी आधी खाते Re-open करा.");
@@ -170,13 +207,16 @@ export function validatePaymentInput(borrower, { ym, amount, mode }) {
   const amtPaise = toPaise(numAmt);
   if (amtPaise <= 0n) throw new Error("कृपया शून्यापेक्षा जास्त रक्कम (₹) टाका.");
 
-  const targetYm = String(ym || "").slice(0, 7);
+  const targetYm = String(ym || "").trim();
   if (!VALID_YM_RE.test(targetYm)) {
     throw new Error("अवैध महिना निवडला आहे (YYYY-MM आवश्यक).");
   }
 
   const safeMode = String(mode || "Cash").trim();
   if (!safeMode) throw new Error("कृपया पेमेंट माध्यम (Cash / UPI / Bank) निवडा.");
+  if (!allowInternalMode && ["advance wallet", "reversal"].includes(safeMode.toLowerCase())) {
+    throw new Error("हा अंतर्गत व्यवहार प्रकार आहे; थेट वसुलीसाठी Cash / UPI / Bank निवडा.");
+  }
 
   return { amtPaise, targetYm, safeMode };
 }
@@ -184,6 +224,9 @@ export function validatePaymentInput(borrower, { ym, amount, mode }) {
 // ६. अतिरिक्त मुद्दल व मुद्दल कपात तपासणी (Negative Balance Protection)
 export function validatePrincipalChange(borrower, amount, direction = "add") {
   if (!borrower?.id) throw new Error("ग्राहक खाते सापडले नाही.");
+  if (borrower.isDeleted) {
+    throw new Error("हे खाते Recycle Bin मध्ये आहे. आधी खाते Restore करा.");
+  }
   if (borrower.accountStatus === "closed") {
     throw new Error("बंद खात्याचे मुद्दल बदलता येणार नाही. आधी खाते Re-open करा.");
   }
@@ -206,12 +249,14 @@ export function validatePrincipalChange(borrower, amount, direction = "add") {
 // ७. अ‍ॅडव्हान्स वॉलेट व्यवहार तपासणी
 export function validateWalletAction(borrower, amount, type = "credit") {
   if (!borrower?.id) throw new Error("ग्राहक खाते सापडले नाही.");
+  if (borrower.isDeleted) throw new Error("हे खाते Recycle Bin मध्ये आहे.");
+  if (borrower.accountStatus === "closed") throw new Error("बंद खात्यावर वॉलेट व्यवहार करता येणार नाही.");
   const numAmt = Number(amount);
   if (!Number.isFinite(numAmt) || toPaise(numAmt) <= 0n) {
     throw new Error("कृपया वॉलेटसाठी शून्यापेक्षा जास्त वैध रक्कम टाका.");
   }
   if (type === "apply") {
-    const balP = toPaise(borrower.v16AdvanceWallet?.balance || 0);
+    const balP = getAdvanceWalletBalancePaise(borrower);
     const reqP = toPaise(numAmt);
     if (reqP > balP) {
       throw new Error(`वॉलेटमध्ये फक्त ₹${paiseToRupees(balP).toLocaleString("en-IN")} शिल्लक आहे.`);
@@ -228,10 +273,14 @@ export function validateSettlementAmount(amount) {
   return num;
 }
 
-// ९. Firestore मध्ये सेव्ह करण्याआधी BigInt / NaN / Negative Leakage तपासणी
+// ९. Firestore मध्ये सेव्ह करण्याआधी BigInt / NaN / Undefined / Negative Leakage तपासणी
 export function assertSafeFirestorePayload(payload) {
   const inspect = (obj, path = "") => {
-    if (obj === null || obj === undefined) return;
+    if (obj === undefined) {
+      if (path) throw new Error(`तांत्रिक सुरक्षा त्रुटी: '${path}' मध्ये undefined मूल्य सापडले.`);
+      return;
+    }
+    if (obj === null) return;
     const t = typeof obj;
 
     if (t === "bigint") {
@@ -246,9 +295,12 @@ export function assertSafeFirestorePayload(payload) {
     }
     // फक्त साधे Plain Objects तपासा (FieldValue.delete / arrayUnion यांना हात लावू नका)
     if (t === "object" && Object.getPrototypeOf(obj) === Object.prototype) {
+      const isAdjustmentItem = Boolean(obj.adjustmentOf);
       Object.entries(obj).forEach(([k, v]) => {
         const nextPath = path ? `${path}.${k}` : k;
-        if (NON_NEGATIVE_KEYS.has(k) && typeof v === "number" && v < 0) {
+        const leafKey = String(k).split(".").at(-1);
+        const topLevelKey = !path && !isAdjustmentItem && TOP_LEVEL_NON_NEGATIVE_KEYS.has(leafKey);
+        if ((NON_NEGATIVE_KEYS.has(leafKey) || topLevelKey) && typeof v === "number" && v < 0) {
           throw new Error(`आर्थिक सुरक्षा त्रुटी: '${k}' शून्यापेक्षा कमी (Negative) सेव्ह करता येणार नाही.`);
         }
         inspect(v, nextPath);

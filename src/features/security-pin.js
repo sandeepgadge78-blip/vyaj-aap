@@ -249,6 +249,16 @@ export function markSessionUnlocked() {
   lastActiveTs = Date.now();
 }
 
+let activeOverlayCleanup = null;
+
+export function dismissPinOverlay() {
+  if (typeof activeOverlayCleanup === "function") {
+    try { activeOverlayCleanup(); } catch (_) {}
+  } else {
+    document.getElementById("vyajPinOverlay")?.remove();
+  }
+}
+
 // PIN + Fingerprint लॉक किंवा सुरक्षा पडताळणी स्क्रीन (Lockout + Keyboard सपोर्टसह)
 export function showPinOverlay({ mode = "unlock", title = "", onVerified } = {}) {
   if (!isPinEnabled()) { onVerified?.(); return; }
@@ -287,7 +297,9 @@ export function showPinOverlay({ mode = "unlock", title = "", onVerified } = {})
       ${[1, 2, 3, 4, 5, 6, 7, 8, 9, "C", 0, "⌫"].map((k) => `<button type="button" data-pk="${k}" style="height:54px; font-size:1.1rem; border-radius:14px; background:#1c2230; color:#fff; border:1px solid rgba(255,255,255,0.16); cursor:pointer;">${k}</button>`).join("")}
     </div>
     <div class="muted" style="font-size:0.68rem; margin-top:12px; opacity:0.75;">PC/लॅपटॉपवर कीबोर्डचे 0-9 अंक वापरता येतात</div>
-    ${mode === "confirm" ? `<button type="button" id="pinCancelBtn" class="sm" style="margin-top:12px;">रद्द करा</button>` : ""}
+    ${mode === "confirm"
+      ? `<button type="button" id="pinCancelBtn" class="sm" style="margin-top:12px;">रद्द करा</button>`
+      : `<button type="button" id="pinSignOutBtn" class="sm" style="margin-top:12px; color:#f07178; background:transparent; border:1px solid rgba(240,113,120,0.35);">खाते बदला / लॉगआउट (Sign Out)</button>`}
   `;
   document.body.appendChild(overlay);
 
@@ -353,6 +365,7 @@ export function showPinOverlay({ mode = "unlock", title = "", onVerified } = {})
   const cleanupAndClose = () => {
     if (done) return;
     done = true;
+    activeOverlayCleanup = null;
     if (lockInterval) {
       clearInterval(lockInterval);
       lockInterval = null;
@@ -360,6 +373,7 @@ export function showPinOverlay({ mode = "unlock", title = "", onVerified } = {})
     window.removeEventListener("keydown", handleKeyDown, true);
     overlay.remove();
   };
+  activeOverlayCleanup = cleanupAndClose;
 
   const completeUnlock = () => {
     if (done) return;
@@ -483,6 +497,14 @@ export function showPinOverlay({ mode = "unlock", title = "", onVerified } = {})
   };
 
   overlay.querySelector("#pinCancelBtn")?.addEventListener("click", cleanupAndClose);
+  overlay.querySelector("#pinSignOutBtn")?.addEventListener("click", async () => {
+    const uid = getSecurityUid();
+    cleanupAndClose();
+    try { sessionStorage.removeItem(secKey(SESSION_UNLOCKED_KEY)); } catch (_) {}
+    if (uid && uid !== "local") await removeFcmTokenOnSignOut(uid);
+    try { await auth.signOut(); } catch (_) {}
+    showToast("🔒 खाते लॉगआउट झाले.", "ok");
+  });
   overlay.querySelector("#pinBioBtn")?.addEventListener("click", () => triggerBioUnlock(false));
   keypadBtns.forEach((btn) => {
     btn.addEventListener("click", () => handlePinKey(btn.getAttribute("data-pk")));
@@ -567,7 +589,10 @@ export function openProfileModal() {
     maxWidth: "490px",
     onAfterRender: (card) => {
       card.querySelector("#prCloseBtn")?.addEventListener("click", () => closeModal("profileModal"));
-      card.querySelector("#prSaveBtn")?.addEventListener("click", async () => {
+      card.querySelector("#prSaveBtn")?.addEventListener("click", async (ev) => {
+        const btn = ev.currentTarget;
+        if (btn?.disabled) return;
+        btn.disabled = true;
         try {
           await saveBusinessProfile(getState().user?.uid, {
             bizName: card.querySelector("#prBiz").value.trim(),
@@ -579,6 +604,7 @@ export function openProfileModal() {
           closeModal("profileModal");
           showToast("✅ बिझनेस प्रोफाईल सेव्ह झाले!", "ok");
         } catch (err) {
+          btn.disabled = false;
           showToast("❌ " + err.message, "err");
         }
       });
@@ -862,7 +888,7 @@ export function openBackupVaultModal() {
       ? snaps.map((s, idx) => `
           <div class="meta-box row-between" style="margin-bottom:6px;">
             <div>
-              <strong>#${idx + 1} • ${new Date(s.ts).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}</strong>
+              <strong>#${idx + 1} • ${new Date(s.ts).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}</strong>
               <div class="muted" style="font-size:0.7rem;">खाती: ${s.count} • उधारी: ${s.udhaariCount || 0}${s.cashbookCount ? ` • कॅशबुक: ${s.cashbookCount}` : ""} (${esc(s.reason)})</div>
             </div>
             <div class="row" style="gap:4px;">
@@ -907,14 +933,23 @@ export function openBackupVaultModal() {
     `, {
       onAfterRender: (card) => {
         card.querySelector("#bvCloseBtn")?.addEventListener("click", () => closeModal("backupVaultModal"));
-        card.querySelector("#bvLiveBtn")?.addEventListener("click", async () => {
-          const res = await performLiveBackup(st.user?.uid, { reason: "manual", userEmail: st.user?.email });
-          showToast(res.message, res.ok ? "ok" : "err");
-          renderInner();
+        card.querySelector("#bvLiveBtn")?.addEventListener("click", async (ev) => {
+          const btn = ev.currentTarget;
+          if (btn?.disabled) return;
+          btn.disabled = true;
+          try {
+            const res = await performLiveBackup(st.user?.uid, { reason: "manual", userEmail: st.user?.email });
+            showToast(res.message, res.ok ? "ok" : "err");
+            renderInner();
+          } finally {
+            btn.disabled = false;
+          }
         });
-        card.querySelector("#bvCloudResBtn")?.addEventListener("click", async () => {
-          if (!st.user) return;
+        card.querySelector("#bvCloudResBtn")?.addEventListener("click", async (ev) => {
+          const btn = ev.currentTarget;
+          if (!st.user || btn?.disabled) return;
           if (!await openConfirmDialog({ title: "Cloud Backup Restore", message: "ताजा Cloud Backup रिस्टोर करायचा का? आधी सध्याच्या डेटाचा Local Safety Snapshot जतन केला जाईल.", confirmText: "पुढे चला" })) return;
+          btn.disabled = true;
           try {
             showToast("⏳ Cloud Backup लोड होत आहे...", "info", 1600);
             const cloudPayload = await loadLatestCloudBackup(st.user.uid);
@@ -923,61 +958,91 @@ export function openBackupVaultModal() {
             renderInner();
           } catch (err) {
             showToast("❌ " + err.message, "err");
+          } finally {
+            btn.disabled = false;
           }
         });
-        card.querySelector("#bvRecovery").onclick = async () => {
+        card.querySelector("#bvRecovery").onclick = async (ev) => {
+          const btn = ev.currentTarget;
+          if (btn?.disabled) return;
+          btn.disabled = true;
           try {
             const r = await restoreFromPayload(st.user.uid, await loadRecovery(st.user.uid), st.user.email, confirmChanges);
             showToast(formatRestoreToast(r), "ok");
           } catch (err) { showToast(err.message, "err"); }
+          finally { btn.disabled = false; }
         };
-        card.querySelector("#bvArchBtn")?.addEventListener("click", async () => {
-          if (!st.user) return;
-          try { await saveMonthlyArchive(st.user.uid, st.activeYm, st.user.email); }
-          catch (err) { showToast(err.message, "err"); return; }
-          showToast(`📦 ${st.activeYm} Archive सेव्ह झाले!`, "ok");
+        card.querySelector("#bvArchBtn")?.addEventListener("click", async (ev) => {
+          const btn = ev.currentTarget;
+          if (!st.user || btn?.disabled) return;
+          btn.disabled = true;
+          try {
+            await saveMonthlyArchive(st.user.uid, st.activeYm, st.user.email);
+            showToast(`📦 ${st.activeYm} Archive सेव्ह झाले!`, "ok");
+          } catch (err) {
+            showToast(err.message, "err");
+          } finally {
+            btn.disabled = false;
+          }
         });
-        card.querySelector("#bvExpEncBtn")?.addEventListener("click", async () => {
+        card.querySelector("#bvExpEncBtn")?.addEventListener("click", async (ev) => {
+          const btn = ev.currentTarget;
+          if (btn?.disabled) return;
+          btn.disabled = true;
           try {
             const r = await exportEncryptedBackupFile(card.querySelector("#bvPass").value);
             card.querySelector("#bvShaOut").textContent = `SHA-256: ${r.sha256}`;
             showToast("🔐 Encrypted बॅकअप डाउनलोड झाला!", "ok");
           } catch (err) { showToast("❌ " + err.message, "err"); }
+          finally { btn.disabled = false; }
         });
-        card.querySelector("#bvVaultSaveBtn")?.addEventListener("click", async () => {
+        card.querySelector("#bvVaultSaveBtn")?.addEventListener("click", async (ev) => {
+          const btn = ev.currentTarget;
+          if (btn?.disabled) return;
+          btn.disabled = true;
           try {
             await saveEmergencyLocalVault(card.querySelector("#bvPass").value);
             showToast("🛡️ Emergency Local Vault सेव्ह झाले!", "ok");
           } catch (err) { showToast("❌ " + err.message, "err"); }
+          finally { btn.disabled = false; }
         });
-        card.querySelector("#bvImpEncBtn")?.addEventListener("click", async () => {
+        card.querySelector("#bvImpEncBtn")?.addEventListener("click", async (ev) => {
+          const btn = ev.currentTarget;
+          if (btn?.disabled) return;
           const file = card.querySelector("#bvFileInp").files?.[0];
           const pass = card.querySelector("#bvPass").value;
           if (!file || !st.user) { showToast("कृपया फाईल व Passkey द्या.", "err"); return; }
           if (!await openConfirmDialog({ title: "Encrypted Backup Restore", message: "Encrypted Backup रिस्टोर करायचा का? आधी सेफ्टी Snapshot जतन केला जाईल.", confirmText: "पुढे चला" })) return;
+          btn.disabled = true;
           try {
             const res = await restoreFromEncryptedText(st.user.uid, await file.text(), pass, st.user.email, confirmChanges);
             showToast(formatRestoreToast(res), "ok");
           } catch (err) { showToast("❌ " + err.message, "err"); }
+          finally { btn.disabled = false; }
         });
         card.querySelectorAll("[data-sn-dl]").forEach((btn) => {
           btn.addEventListener("click", () => {
             const snap = snaps[Number(btn.getAttribute("data-sn-dl"))];
             if (!snap) return;
+            const url = URL.createObjectURL(new Blob([JSON.stringify(snap, null, 2)], { type: "application/json" }));
             const a = document.createElement("a");
-            a.href = URL.createObjectURL(new Blob([JSON.stringify(snap, null, 2)], { type: "application/json" }));
+            a.href = url;
             a.download = `vyaj-snapshot-${new Date(snap.ts).toISOString().slice(0, 10)}.json`;
             a.click();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
           });
         });
         card.querySelectorAll("[data-sn-res]").forEach((btn) => {
           btn.addEventListener("click", async () => {
+            if (btn.disabled) return;
             const snap = snaps[Number(btn.getAttribute("data-sn-res"))];
             if (!snap || !st.user || !await openConfirmDialog({ title: "Snapshot Restore", message: `हा Snapshot (${snap.count} खाती) Restore करायचा का?`, confirmText: "हो, Restore करा" })) return;
+            btn.disabled = true;
             try {
               const r = await restoreFromPayload(st.user.uid, snap, st.user.email, confirmChanges);
               showToast(formatRestoreToast(r), "ok");
             } catch (err) { showToast("❌ " + err.message, "err"); }
+            finally { btn.disabled = false; }
           });
         });
       }
@@ -1037,20 +1102,40 @@ export function openRecycleAndAuditModal(initialTab = "recycle") {
         });
         card.querySelectorAll("[data-rb-res]").forEach((btn) => {
           btn.addEventListener("click", async () => {
+            if (btn.disabled) return;
             const b = deleted.find((x) => x.id === btn.getAttribute("data-rb-res"));
             if (!b || !st.user) return;
-            await restoreBorrower(st.user.uid, b, st.user.email);
-            showToast("♻️ खाते Restore झाले!", "ok");
-            setTimeout(renderInner, 220);
+            btn.disabled = true;
+            try {
+              await restoreBorrower(st.user.uid, b, st.user.email);
+              showToast("♻️ खाते Restore झाले!", "ok");
+              setTimeout(() => {
+                const el = document.getElementById("recycleAuditModal");
+                if (el && !el.classList.contains("hidden")) renderInner();
+              }, 220);
+            } catch (err) {
+              btn.disabled = false;
+              showToast("❌ " + (err?.message || "एरर"), "err");
+            }
           });
         });
         card.querySelectorAll("[data-rb-del]").forEach((btn) => {
           btn.addEventListener("click", async () => {
+            if (btn.disabled) return;
             const b = deleted.find((x) => x.id === btn.getAttribute("data-rb-del"));
             if (!b || !st.user || !await openConfirmDialog({ title: "कायमचे डिलीट करा", message: `'${b.name}' कायमचे डिलीट करायचे का? (पूर्ववत करता येणार नाही.)`, confirmText: "हो, डिलीट करा", danger: true })) return;
-            await permanentDeleteBorrower(st.user.uid, b, st.user.email);
-            showToast("❌ खाते कायमचे डिलीट झाले.", "ok");
-            setTimeout(renderInner, 220);
+            btn.disabled = true;
+            try {
+              await permanentDeleteBorrower(st.user.uid, b, st.user.email);
+              showToast("❌ खाते कायमचे डिलीट झाले.", "ok");
+              setTimeout(() => {
+                const el = document.getElementById("recycleAuditModal");
+                if (el && !el.classList.contains("hidden")) renderInner();
+              }, 220);
+            } catch (err) {
+              btn.disabled = false;
+              showToast("❌ " + (err?.message || "एरर"), "err");
+            }
           });
         });
       }

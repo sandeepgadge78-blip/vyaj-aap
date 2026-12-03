@@ -102,7 +102,68 @@ with sync_playwright() as p:
     page.locator('#udPbTopUpBtn').click()
     assert page.locator('#udhaariTopUpModal').is_visible()
     page.evaluate("async()=>{(await import('./src/ui/dom-utils.js')).closeAllModals()}")
-    print("Menu, receipt, archived statement, restore trial and udhaari modals passed",flush=True)
+
+    # Test openConfirmDialog inner-card click vs backdrop click resolution
+    page.evaluate("()=>{window.__dlgRes=null;import('./src/ui/dom-utils.js').then(m=>m.openConfirmDialog({title:'Backdrop Test',message:'Inner vs Outer'}).then(v=>{window.__dlgRes=v;}));}")
+    page.locator('#vyajConfirmDialog .modal-card h3').wait_for()
+    page.locator('#vyajConfirmDialog .modal-card h3').click()
+    assert page.locator('#vyajConfirmDialog').is_visible()
+    assert page.evaluate("window.__dlgRes") is None
+    page.locator('#vyajConfirmDialog').click(position={'x':2,'y':2})
+    page.locator('#vyajConfirmDialog').wait_for(state='hidden')
+    assert page.evaluate("window.__dlgRes") is False
+
+    # Seed an open borrower in prevYm(ym) (open month) for Quick Collect + Foreclosure DOM tests
+    open_ym=page.evaluate("""async()=>{
+      const stat=await import('./src/core/store.js'),{getUserPaths}=await import('./src/core/firebase.js'),
+        {getIstCurrentYm,prevYm}=await import('./src/core/ledger-v16.js');
+      const uid=stat.getState().user.uid,openYm=prevYm(getIstCurrentYm());
+      const bFc={id:'b_fc',name:'फोरक्लोजर नमुना',startYm:openYm,originalPrincipal:10000,principal:10000,rate:2,docVersion:1,v16AdvanceWallet:{balance:100,balancePaise:'10000',transactions:[]}};
+      await getUserPaths(uid).borrowerDoc('b_fc').set(bFc);
+      stat.setState({user:{uid},activeYm:openYm,borrowers:[bFc]});
+      return openYm;
+    }""")
+
+    # Quick Collect preserves draft amount across search filter re-renders
+    page.evaluate("document.querySelector('#menuOpenBtn').click()")
+    page.locator('[data-dr="qpay"]').dispatch_event('click')
+    assert page.locator('#quickCollectModal').is_visible()
+    page.locator('[data-qc-inp="b_fc"]').fill('345')
+    page.locator('#qcSearch').fill('zzzzz')
+    assert page.locator('[data-qc-inp="b_fc"]').count()==0
+    page.locator('#qcSearch').fill('')
+    assert page.locator('[data-qc-inp="b_fc"]').input_value()=='345'
+    page.locator('#qcCloseBtn').click()
+    page.locator('#quickCollectModal').wait_for(state='hidden')
+
+    # Foreclosure preserves draft note on date change and closes account + clears wallet
+    page.evaluate("async()=>{const {getState}=await import('./src/core/store.js'),{openForeclosureModal}=await import('./src/features/foreclosure.js');openForeclosureModal(getState().borrowers.find(x=>x.id==='b_fc'));}")
+    assert page.locator('#foreclosureModal').is_visible()
+    page.locator('#fcNoteInp').fill('कस्टम सेटलमेंट')
+    page.locator('#fcDateInp').fill(f'{open_ym}-10')
+    assert page.locator('#fcNoteInp').input_value()=='कस्टम सेटलमेंट'
+    page.locator('#fcConfirmCloseBtn').click()
+    page.locator('#vyajConfirmDialog').wait_for()
+    page.locator('#vcdOkBtn').click()
+    page.get_by_text('खाते सुरक्षित बंद झाले').wait_for()
+    page.locator('#foreclosureModal').wait_for(state='hidden')
+    fc_check=page.evaluate("""async()=>{
+      const {getState}=await import('./src/core/store.js'),{getUserPaths}=await import('./src/core/firebase.js');
+      const d=(await getUserPaths(getState().user.uid).borrowerDoc('b_fc').get()).data();
+      return {status:d.accountStatus,date:d.settlement?.date,walletPaise:d.v16AdvanceWallet?.balancePaise};
+    }""")
+    assert fc_check['status']=='closed' and fc_check['date']==f'{open_ym}-10' and fc_check['walletPaise']=='0', fc_check
+
+    # System Guardian tab switching without runtime errors
+    page.evaluate("async()=>{const {openSystemGuardianModal}=await import('./src/features/tools-suite.js');openSystemGuardianModal(null,'errors');}")
+    assert page.locator('#systemGuardianModal').is_visible()
+    for tab,marker in [('timemachine','#tmDateInp'),('compare','#vcCaptureBtn'),('tests','#gdSyncQueueBtn'),('crashlogs','#gdCopyErrBtn'),('sysinfo','#gdSysAuditBtn')]:
+        page.locator(f'[data-gdtab="{tab}"]').click()
+        page.locator(marker).wait_for()
+    page.locator('#gdCloseBtn').click()
+    page.locator('#systemGuardianModal').wait_for(state='hidden')
+
+    print("Menu, receipt, archived statement, restore trial, udhaari, confirm backdrop, quick collect, foreclosure and guardian modals passed",flush=True)
     assert not errors, errors
     browser.close()
 srv.shutdown()

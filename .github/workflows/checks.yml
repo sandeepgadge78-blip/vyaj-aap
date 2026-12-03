@@ -10,8 +10,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: git ls-files -z '*.js' | xargs -0 -n1 node --check
-      - run: node --test tests/ledger.test.mjs tests/advanced.test.mjs
+      - run: git ls-files -z '*.js' '*.mjs' | xargs -0 -n1 node --check
+      - run: node scripts/check-architecture.mjs --syntax
+      - run: node --test tests/ledger.test.mjs tests/advanced.test.mjs tests/remediation.test.mjs
   browser:
     runs-on: ubuntu-24.04
     steps:

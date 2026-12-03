@@ -3,10 +3,11 @@ import { guardMonths } from "./month-control.js";
 
 import { db, getUserPaths } from "../core/firebase.js";
 import { getState, setState } from "../core/store.js";
-import { toPaise, paiseToRupees, getIstTodayIso, getIstParts, getIstCurrentYm, parseStrictDate } from "../core/ledger-v16.js";
-import { validateBorrowerCreateInput, assertSafeFirestorePayload } from "../core/financial-validator.js";
-import { createTxId, markTxProcessed, enqueueOfflineTx, registerOfflineHandler } from "./offline-queue.js";
+import { toPaise, paiseToRupees, getIstTodayIso, getIstParts, getIstCurrentYm, parseStrictDate, extractYm } from "../core/ledger-v16.js";
+import { validateBorrowerCreateInput, assertSafeFirestorePayload, assertNoVersionConflict } from "../core/financial-validator.js";
+import { createTxId, isDuplicateTx, markTxProcessed, enqueueOfflineTx, registerOfflineHandler, getPendingTxList } from "./offline-queue.js";
 import { appendAuditLog, normalizeMobile } from "./borrowers-repo.js";
+import { maybeAutoPostCashbook } from "./cashbook-repo.js";
 
 const VALID_YM_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 
@@ -73,6 +74,7 @@ export async function addUdhaari(uid, data, userEmail = "") {
     additionIds: {},
     paymentIds: {},
     payments: [],
+    docVersion: 1,
     isDeleted: false,
     createdAt: nowIso,
     updatedAt: nowIso
@@ -85,7 +87,11 @@ export async function addUdhaari(uid, data, userEmail = "") {
       uid,
       action: "ADD_UDHAARI",
       txId: safeTxId,
-      payload: { data: { ...data, givenDate, promiseDate, mode: givenMode, _txId: safeTxId }, userEmail }
+      payload: {
+        data: { ...data, givenDate, promiseDate, mode: givenMode, _txId: safeTxId },
+        autoCashbook: Boolean(data?.autoCashbook),
+        userEmail
+      }
     });
     return { status: "queued_offline", txId: res.txId };
   };
@@ -95,12 +101,14 @@ export async function addUdhaari(uid, data, userEmail = "") {
   }
 
   const ref = data?._offlineDocId ? getUserPaths(uid).udhaari.doc(data._offlineDocId) : getUserPaths(uid).udhaari.doc();
+  let created = false;
   try {
     await db.runTransaction(async tx => {
       const existing = await tx.get(ref);
       if (existing.exists) return;
       await guardMonths(tx, uid, [docData.givenYm]);
       tx.set(ref, docData);
+      created = true;
     });
   } catch (err) {
     if (!data?._fromOfflineQueue && (err?.code === "unavailable" || err?.code === "failed-precondition")) {
@@ -108,7 +116,9 @@ export async function addUdhaari(uid, data, userEmail = "") {
     }
     throw err;
   }
-  await appendAuditLog(uid, "UDHAARI_ADDED", `${name} (₹${docData.amount})`, userEmail);
+  if (created) {
+    await appendAuditLog(uid, "UDHAARI_ADDED", `${name} (₹${docData.amount})`, userEmail);
+  }
   return ref.id;
 }
 
@@ -117,6 +127,7 @@ export async function topUpUdhaari(uid, u, addAmount, {
   mode = "Cash",
   note = "",
   promiseDate = undefined,
+  autoCashbook = false,
   txId,
   userEmail = "",
   _fromOfflineQueue = false
@@ -153,11 +164,13 @@ export async function topUpUdhaari(uid, u, addAmount, {
       txId: safeTxId,
       payload: {
         udhaariId: u.id,
+        udhaariName: u.name || "",
         addAmount: paiseToRupees(addP),
         date: addDate,
         mode: cleanMode,
         note: cleanNote,
         promiseDate: cleanPromiseDate,
+        autoCashbook: Boolean(autoCashbook),
         userEmail
       }
     });
@@ -219,6 +232,7 @@ export async function topUpUdhaari(uid, u, addAmount, {
         additions: [...additions, entry],
         [`additionIds.${safeTxId}`]: true,
         touchedYms: [addYm],
+        docVersion: Number(live.docVersion || 0) + 1,
         updatedAt: ts
       };
       if (cleanPromiseDate !== undefined) patch.promiseDate = cleanPromiseDate;
@@ -246,7 +260,7 @@ export async function topUpUdhaari(uid, u, addAmount, {
     `${result.name} +₹${paiseToRupees(addP)} (एकूण ₹${result.nextTotal})`,
     userEmail
   );
-  return { status: "committed", txId: safeTxId, amount: result.nextTotal };
+  return { status: "committed", txId: safeTxId, amount: result.nextTotal, name: result.name };
 }
 
 export async function updateUdhaari(uid, u, patchData = {}, userEmail = "") {
@@ -290,6 +304,9 @@ export async function updateUdhaari(uid, u, patchData = {}, userEmail = "") {
     const snap = await tx.get(ref);
     if (!snap.exists || snap.data().isDeleted) throw new Error("उधारी सापडली नाही. नोंद तपासा.");
     const live = snap.data();
+    if (u?.docVersion !== undefined) {
+      assertNoVersionConflict(u, live);
+    }
 
     const monthsToGuard = [];
     if (nextGivenYm && nextGivenYm !== (live.givenYm || "")) {
@@ -311,6 +328,7 @@ export async function updateUdhaari(uid, u, patchData = {}, userEmail = "") {
     const payload = {
       ...cleanPatch,
       ...(monthsToGuard.length ? { touchedYms: Array.from(new Set(monthsToGuard)) } : {}),
+      docVersion: Number(live.docVersion || 0) + 1,
       updatedAt: new Date().toISOString()
     };
     assertSafeFirestorePayload(payload);
@@ -322,63 +340,97 @@ export async function updateUdhaari(uid, u, patchData = {}, userEmail = "") {
   return { status: "committed" };
 }
 
-export async function collectUdhaariReturn(uid, u, payAmount, activeYm, { txId, userEmail = "", _fromOfflineQueue = false, mode = "Cash", recordedAt = new Date().toISOString() } = {}) {
+export async function collectUdhaariReturn(uid, u, payAmount, activeYm, { txId, userEmail = "", _fromOfflineQueue = false, mode = "Cash", autoCashbook = false, recordedAt = new Date().toISOString() } = {}) {
   const payP = toPaise(payAmount);
   if (payP <= 0n) throw new Error("कृपया शून्यापेक्षा जास्त रक्कम टाका.");
   if (!u?.id) throw new Error("उधारी नोंद सापडली नाही.");
 
   const safeTxId = txId || createTxId("udpay");
+  if (!_fromOfflineQueue && isDuplicateTx(safeTxId)) {
+    return { status: "duplicate", txId: safeTxId };
+  }
 
-
-  if (isOfflineEnv() && !_fromOfflineQueue) {
+  const enqueueReturn = async () => {
     const res = await enqueueOfflineTx({
       uid,
       action: "UDHAARI_RETURN",
       txId: safeTxId,
-      payload: { udhaariId: u.id, payAmount: paiseToRupees(payP), activeYm: activeYm || getIstCurrentYm(), mode, recordedAt, userEmail }
+      payload: {
+        udhaariId: u.id,
+        udhaariName: u.name || "",
+        payAmount: paiseToRupees(payP),
+        activeYm: activeYm || getIstCurrentYm(),
+        mode,
+        autoCashbook: Boolean(autoCashbook),
+        recordedAt,
+        userEmail
+      }
     });
     return { status: "queued_offline", txId: res.txId };
+  };
+
+  if (isOfflineEnv() && !_fromOfflineQueue) {
+    return enqueueReturn();
   }
 
   const ref = getUserPaths(uid).udhaariDoc(u.id);
   const ym = activeYm || getIstCurrentYm();
-  const result = await db.runTransaction(async (tx) => {
-    const snap = await tx.get(ref);
-    if (!snap.exists || snap.data().isDeleted) throw new Error("उधारी सापडली नाही. नोंद तपासा.");
-    const live = snap.data();
-    if (live.convertedToBorrowerId || live.status === "converted") {
-      throw new Error("ही उधारी आधीच व्याज खात्यात वर्ग केली आहे. कृपया व्याज खात्यातून वसुली नोंदवा.");
-    }
-    const payments = live.payments || [];
-    if (Object.hasOwn(live.paymentIds || {}, safeTxId) || payments.some(p => p.id === safeTxId)) return "duplicate";
-    if (!VALID_YM_RE.test(ym) || ym < (live.givenYm || "")) throw new Error("परतफेडीचा महिना तपासा.");
-    const total = toPaise(live.amount);
-    const next = toPaise(live.paidAmount || 0) + payP;
-    if (next > total) throw new Error("परतफेड सध्याच्या बाकीपेक्षा जास्त आहे.");
-    const full = next === total;
-    const ts = recordedAt;
-    const date = getIstParts(new Date(ts)).isoDate;
-    await guardMonths(tx, uid, [ym]);
-    tx.update(ref, {
-      paidAmount: paiseToRupees(next), status: full ? "paid" : "partial",
-      returnedDate: full ? date : "", returnedYm: full ? ym : "",
-      [`paymentIds.${safeTxId}`]: true,
-      touchedYms: [ym],
-      payments: [...payments, { id: safeTxId, amount: paiseToRupees(payP), date, ym, ts, mode, balanceAfter: paiseToRupees(total - next) }],
-      updatedAt: ts
+  let result;
+  let liveName = u.name || "";
+  let retDate = getIstTodayIso();
+  try {
+    result = await db.runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists || snap.data().isDeleted) throw new Error("उधारी सापडली नाही. नोंद तपासा.");
+      const live = snap.data();
+      liveName = live.name || liveName;
+      if (live.convertedToBorrowerId || live.status === "converted") {
+        throw new Error("ही उधारी आधीच व्याज खात्यात वर्ग केली आहे. कृपया व्याज खात्यातून वसुली नोंदवा.");
+      }
+      const payments = live.payments || [];
+      if (Object.hasOwn(live.paymentIds || {}, safeTxId) || payments.some(p => p.id === safeTxId)) return "duplicate";
+      if (!VALID_YM_RE.test(ym) || ym < (live.givenYm || "")) throw new Error("परतफेडीचा महिना तपासा.");
+      const total = toPaise(live.amount);
+      const next = toPaise(live.paidAmount || 0) + payP;
+      if (next > total) throw new Error("परतफेड सध्याच्या बाकीपेक्षा जास्त आहे.");
+      const full = next === total;
+      const ts = recordedAt;
+      const date = getIstParts(new Date(ts)).isoDate;
+      retDate = date;
+      const dateYm = extractYm(date);
+      const monthsToGuard = Array.from(new Set([ym, dateYm].filter((m) => VALID_YM_RE.test(m || ""))));
+      await guardMonths(tx, uid, monthsToGuard);
+      tx.update(ref, {
+        paidAmount: paiseToRupees(next), status: full ? "paid" : "partial",
+        returnedDate: full ? date : "", returnedYm: full ? ym : "",
+        [`paymentIds.${safeTxId}`]: true,
+        touchedYms: [ym],
+        docVersion: Number(live.docVersion || 0) + 1,
+        payments: [...payments, { id: safeTxId, amount: paiseToRupees(payP), date, ym, ts, mode, balanceAfter: paiseToRupees(total - next) }],
+        updatedAt: ts
+      });
+      return "committed";
     });
-    return "committed";
-  });
+  } catch (err) {
+    if (!_fromOfflineQueue && (err?.code === "unavailable" || err?.code === "failed-precondition")) {
+      return enqueueReturn();
+    }
+    throw err;
+  }
   if (result === "duplicate") return { status: result, txId: safeTxId };
   markTxProcessed(safeTxId);
-  await appendAuditLog(uid, "UDHAARI_RETURNED", `${u.name} परत ₹${paiseToRupees(payP)}`, userEmail);
-  return { status: "committed", txId: safeTxId };
+  await appendAuditLog(uid, "UDHAARI_RETURNED", `${liveName} परत ₹${paiseToRupees(payP)}`, userEmail);
+  return { status: "committed", txId: safeTxId, date: retDate, name: liveName };
 }
 
 export async function convertUdhaariToBorrower(uid, u, loanInput = {}, userEmail = "") {
   if (!u?.id) throw new Error("उधारी नोंद सापडली नाही.");
   if (isOfflineEnv()) {
     throw new Error("उधारी व्याज खात्यात वर्ग करण्यासाठी इंटरनेट (Online) आवश्यक आहे.");
+  }
+  const pending = await getPendingTxList(uid, { strict: false });
+  if (pending.some((tx) => tx?.payload?.udhaariId === u.id)) {
+    throw new Error("या उधारी खात्याची ऑफलाइन नोंद सिंक होणे बाकी आहे. कृपया आधी Sync पूर्ण करा.");
   }
 
   const parsedLoanDate = parseStrictDate(String(loanInput.loanDate || getIstTodayIso()).trim());
@@ -543,13 +595,33 @@ export async function deleteUdhaari(uid, u, userEmail = "") {
 }
 
 registerOfflineHandler("UDHAARI_RETURN", async (payload) => {
-  return collectUdhaariReturn(payload.uid, { id: payload.udhaariId }, payload.payAmount, payload.activeYm, {
-    txId: payload.txId, recordedAt: payload.recordedAt, mode: payload.mode || "Cash", userEmail: payload.userEmail, _fromOfflineQueue: true
+  const res = await collectUdhaariReturn(payload.uid, { id: payload.udhaariId, name: payload.udhaariName || "" }, payload.payAmount, payload.activeYm, {
+    txId: payload.txId,
+    recordedAt: payload.recordedAt,
+    mode: payload.mode || "Cash",
+    userEmail: payload.userEmail,
+    _fromOfflineQueue: true
   });
+  if (res?.status === "committed") {
+    await maybeAutoPostCashbook({
+      uid: payload.uid,
+      txId: payload.txId,
+      kind: "udhaari",
+      type: "in",
+      accountId: payload.udhaariId,
+      name: res.name || payload.udhaariName || "उधारी",
+      amount: payload.payAmount,
+      mode: payload.mode || "Cash",
+      date: res.date || getIstTodayIso(),
+      force: Boolean(payload.autoCashbook),
+      label: "उधारी परतफेड"
+    }).catch(() => {});
+  }
+  return res;
 });
 
 registerOfflineHandler("UDHAARI_TOPUP", async (payload) => {
-  return topUpUdhaari(payload.uid, { id: payload.udhaariId }, payload.addAmount, {
+  const res = await topUpUdhaari(payload.uid, { id: payload.udhaariId, name: payload.udhaariName || "" }, payload.addAmount, {
     date: payload.date,
     mode: payload.mode || "Cash",
     note: payload.note || "",
@@ -558,9 +630,41 @@ registerOfflineHandler("UDHAARI_TOPUP", async (payload) => {
     userEmail: payload.userEmail,
     _fromOfflineQueue: true
   });
+  if (res?.status === "committed") {
+    await maybeAutoPostCashbook({
+      uid: payload.uid,
+      txId: payload.txId,
+      kind: "udhaari_out",
+      type: "out",
+      accountId: payload.udhaariId,
+      name: res.name || payload.udhaariName || "उधारी",
+      amount: payload.addAmount,
+      mode: payload.mode || "Cash",
+      date: payload.date || getIstTodayIso(),
+      force: Boolean(payload.autoCashbook),
+      label: "उधारी वाढवली"
+    }).catch(() => {});
+  }
+  return res;
 });
 
 registerOfflineHandler("ADD_UDHAARI", async (payload) => {
-  const id = await addUdhaari(payload.uid, { ...(payload.data || {}), _txId: payload.txId, _offlineDocId: payload.txId, _fromOfflineQueue: true }, payload.userEmail);
+  const rawData = payload.data || {};
+  const id = await addUdhaari(payload.uid, { ...rawData, _txId: payload.txId, _offlineDocId: payload.txId, _fromOfflineQueue: true }, payload.userEmail);
+  if (typeof id === "string") {
+    await maybeAutoPostCashbook({
+      uid: payload.uid,
+      txId: `add_${id}`,
+      kind: "udhaari_out",
+      type: "out",
+      accountId: id,
+      name: rawData.name || "उधारी",
+      amount: rawData.amount || 0,
+      mode: rawData.mode || "Cash",
+      date: rawData.givenDate || getIstTodayIso(),
+      force: Boolean(payload.autoCashbook),
+      label: "उधारी दिली"
+    }).catch(() => {});
+  }
   return { status: "committed", id };
 });

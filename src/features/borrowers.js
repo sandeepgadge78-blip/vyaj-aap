@@ -2,7 +2,6 @@
 
 import { getState, updateFilters, getUnifiedMonthReport } from "../core/store.js";
 import { isFeatureEnabled } from "../core/feature-flags.js";
-import { getUserPaths } from "../core/firebase.js";
 import {
   formatRupeesInr, formatPaiseInr, fmtYmMr, fmtYmShortMr, getIstTodayIso, getIstCurrentYm,
   getIstParts, parseStrictDate, nextYm, prevYm, MONTHS_MR, evaluateCompound, toPaise, paiseToRupees,
@@ -12,7 +11,8 @@ import {
   addBorrower, updateBorrower, syncInterestToCurrentRate, softDeleteBorrower, closeAccount, reopenAccount,
   collectMonthlyPayment, resetMonthPayment, payPastDueAmount, saveManualPastDue, deleteManualPastDue,
   addExtraPrincipal, reducePrincipal, saveHistoricalTerms, toggleOptInCompound, runOptInCompound,
-  creditAdvanceWallet, applyAdvanceWalletToMonth, saveUnifiedPromises
+  creditAdvanceWallet, applyAdvanceWalletToMonth, saveUnifiedPromises,
+  listBorrowerDocuments, addBorrowerDocument, deleteBorrowerDocument
 } from "../data/borrowers-repo.js";
 import { maybeAutoPostCashbook } from "../data/cashbook-repo.js";
 import { computeCustomerRisk } from "./analytics-pro.js";
@@ -26,6 +26,7 @@ import {
 let openCardId = null;
 const activeTabByCard = new Map(); // borrowerId -> ledger | loan | contact | tools
 const busyPayIds = new Set();      // Double-Tap Payment Guard
+const busyActionKeys = new Set();  // Double-Tap Action Guard
 
 // Smart Diff व Typing Protection स्टेट (बॅकग्राउंड Sync मुळे टाइपिंग पुसले जाऊ नये म्हणून)
 let lastBorrowersSig = "";
@@ -54,7 +55,7 @@ function calcExpectedRateInterestPaise(b, ledger, activeYm) {
   const baseP = ledger.interestType === "flat" ? ledger.openingPrincipalPaise : ledger.principalPaise;
   return calcInterestPaise({
     principalPaise: baseP,
-    rate: Number(b.rate || 0),
+    rate: Number(ledger.effectiveRate ?? b.rate ?? 0),
     ratePeriod: ledger.ratePeriod || b.ratePeriod || "monthly",
     days: mDays,
     months: 1
@@ -532,7 +533,7 @@ function buildExpandedTabsHtml(b, ledger, activeYm, tab, promises, hide, risk = 
           <button type="button" class="primary sm" style="flex:1;" data-act="red-prin" data-id="${esc(b.id)}">▼ मुद्दल कपात</button>
         </div>
         <div class="muted" style="font-size:0.72rem;">
-          व्याज पद्धत: <strong>${ledger.interestType === "flat" ? "Flat (मूळ मुद्दलावर)" : "Reducing Balance"}</strong> • दरमहा तारीख: <strong>${b.interestDay || "-"}</strong>
+          व्याज पद्धत: <strong>${ledger.interestType === "flat" ? "Flat (मूळ मुद्दलावर)" : "Reducing Balance"}</strong> • दरमहा तारीख: <strong>${esc(b.interestDay || "-")}</strong>
           ${ledger.isFixedInterest ? ` • <strong class="warn-text">निश्चित व्याज: ${formatRupeesInr(ledger.fixedInterest, hide)}</strong>` : ""}
         </div>
       </div>
@@ -711,18 +712,34 @@ function bindListEvents(listEl, rows, activeYm) {
       const item = findRow(id);
       if (!item || !uid) return;
       const { b, ledger } = item;
+      const getLiveB = () => (getState().borrowers || []).find((x) => x && x.id === b.id) || b;
+      const runLocked = async (fn) => {
+        const lockKey = `${act}:${id}`;
+        if (busyActionKeys.has(lockKey)) return;
+        busyActionKeys.add(lockKey);
+        actBtn.disabled = true;
+        try {
+          return await fn();
+        } finally {
+          actBtn.disabled = false;
+          busyActionKeys.delete(lockKey);
+        }
+      };
 
       try {
         if (act === "sync-rate-int") {
-          const expIntP = calcExpectedRateInterestPaise(b, ledger, activeYm);
-          const ok = await openConfirmDialog({
-            title: "व्याज दर सिंक करा",
-            message: `${fmtYmMr(activeYm)} पासून निश्चित व्याज / जुना लॉक साफ करून सध्याच्या मुद्दल (₹${ledger.principal.toLocaleString("en-IN")}) व ${Number(b.rate || 0)}% दराने व्याज (${formatPaiseInr(expIntP)}) लागू करायचे का?\n(मागील महिन्यांचा हिशोब बदलणार नाही.)`,
-            confirmText: "हो, लागू करा"
+          await runLocked(async () => {
+            const effRate = Number(ledger.effectiveRate ?? b.rate ?? 0);
+            const expIntP = calcExpectedRateInterestPaise(b, ledger, activeYm);
+            const ok = await openConfirmDialog({
+              title: "व्याज दर सिंक करा",
+              message: `${fmtYmMr(activeYm)} पासून निश्चित व्याज / जुना लॉक साफ करून सध्याच्या मुद्दल (₹${ledger.principal.toLocaleString("en-IN")}) व ${effRate}% दराने व्याज (${formatPaiseInr(expIntP)}) लागू करायचे का?\n(मागील महिन्यांचा हिशोब बदलणार नाही.)`,
+              confirmText: "हो, लागू करा"
+            });
+            if (!ok) return;
+            await syncInterestToCurrentRate(uid, getLiveB(), activeYm, email);
+            showToast(`✅ व्याज आता % दराने (${formatPaiseInr(expIntP)}) अचूक लागू झाले!`, "ok");
           });
-          if (!ok) return;
-          await syncInterestToCurrentRate(uid, b, activeYm, email);
-          showToast(`✅ व्याज आता % दराने (${formatPaiseInr(expIntP)}) अचूक लागू झाले!`, "ok");
           return;
         }
         if (act === "quick-focus-pay") {
@@ -739,11 +756,12 @@ function bindListEvents(listEl, rows, activeYm) {
           try {
             const amt = Number(document.getElementById(`payInp_${b.id}`)?.value || 0);
             const mode = document.getElementById(`payMode_${b.id}`)?.value || "Cash";
-            const res = await collectMonthlyPayment(uid, b, { ym: activeYm, amount: amt, mode, userEmail: email });
+            const liveB = getLiveB();
+            const res = await collectMonthlyPayment(uid, liveB, { ym: activeYm, amount: amt, mode, userEmail: email });
             if (res.status === "queued_offline") showToast("📴 ऑफलाइन: Encrypted रांगेत सुरक्षित जतन झाले!", "ok");
             else if (res.status === "duplicate") showToast("⚠️ दुहेरी पेमेंट रोखले गेले.", "err");
             else {
-              await maybeAutoPostCashbook({ uid, txId: res.txId, kind: "borrower", accountId: b.id, name: b.name, amount: amt, mode, date: getIstTodayIso(), label: `${fmtYmMr(activeYm)} व्याज जमा` });
+              await maybeAutoPostCashbook({ uid, txId: res.txId, kind: "borrower", accountId: liveB.id, name: liveB.name, amount: amt, mode, date: getIstTodayIso(), label: `${fmtYmMr(activeYm)} व्याज जमा` });
               showToast(`✅ ₹${amt.toLocaleString("en-IN")} यशस्वीरित्या जमा झाले!`, "ok");
             }
           } finally {
@@ -753,27 +771,29 @@ function bindListEvents(listEl, rows, activeYm) {
           return;
         }
         if (act === "reset-pay") {
-          const ok = await openConfirmDialog({
-            title: "जमा नोंद Reset करा",
-            message: `${fmtYmMr(activeYm)} ची जमा नोंद Reset, Passbook Reversal व Wallet Sync करायची का?`,
-            confirmText: "पुढे जा",
-            danger: true
+          await runLocked(async () => {
+            const ok = await openConfirmDialog({
+              title: "जमा नोंद Reset करा",
+              message: `${fmtYmMr(activeYm)} ची जमा नोंद Reset, Passbook Reversal व Wallet Sync करायची का?`,
+              confirmText: "पुढे जा",
+              danger: true
+            });
+            if (!ok) return;
+            const resPr = await openPromptDialog({
+              title: "जमा रद्द कारण",
+              label: "रद्द करण्याचे कारण *",
+              placeholder: "उदा. चुकीची रक्कम / डबल नोंद",
+              confirmText: "Reset करा"
+            });
+            if (!resPr?.value?.trim()) return;
+            const info = await resetMonthPayment(uid, getLiveB(), activeYm, email, resPr.value.trim());
+            showToast(
+              info?.walletAdjusted
+                ? "↺ जमा नोंद Reset झाली (Passbook व वॉलेट दोन्ही अपडेट झाले)."
+                : "↺ जमा नोंद Reset व Passbook Reversal पूर्ण झाले.",
+              "ok"
+            );
           });
-          if (!ok) return;
-          const resPr = await openPromptDialog({
-            title: "जमा रद्द कारण",
-            label: "रद्द करण्याचे कारण *",
-            placeholder: "उदा. चुकीची रक्कम / डबल नोंद",
-            confirmText: "Reset करा"
-          });
-          if (!resPr?.value?.trim()) return;
-          const info = await resetMonthPayment(uid, b, activeYm, email, resPr.value.trim());
-          showToast(
-            info?.walletAdjusted
-              ? "↺ जमा नोंद Reset झाली (Passbook व वॉलेट दोन्ही अपडेट झाले)."
-              : "↺ जमा नोंद Reset व Passbook Reversal पूर्ण झाले.",
-            "ok"
-          );
           return;
         }
         if (act === "add-manual-due") {
@@ -824,69 +844,75 @@ function bindListEvents(listEl, rows, activeYm) {
           return;
         }
         if (act === "add-prin") {
-          const resPr = await openPromptDialog({
-            title: `अतिरिक्त मुद्दल — ${b.name}`,
-            message: `सध्याचे मुद्दल: ₹${ledger.principal.toLocaleString("en-IN")}`,
-            label: "वाढवायची मुद्दल रक्कम (₹) *",
-            inputType: "number",
-            inputMode: "decimal",
-            min: "1",
-            step: "0.01",
-            presets: [
-              { label: "+₹5,000", value: "5000" },
-              { label: "+₹10,000", value: "10000" },
-              { label: "+₹25,000", value: "25000" }
-            ],
-            checkboxLabel: ledger.isFixedInterest
-              ? `निश्चित व्याज (₹${ledger.fixedInterest}) बंद करून ${Number(b.rate || 0)}% दराने व्याज मोजा`
-              : "",
-            confirmText: "मुद्दल वाढवा"
+          await runLocked(async () => {
+            const resPr = await openPromptDialog({
+              title: `अतिरिक्त मुद्दल — ${b.name}`,
+              message: `सध्याचे मुद्दल: ₹${ledger.principal.toLocaleString("en-IN")}`,
+              label: "वाढवायची मुद्दल रक्कम (₹) *",
+              inputType: "number",
+              inputMode: "decimal",
+              min: "1",
+              step: "0.01",
+              presets: [
+                { label: "+₹5,000", value: "5000" },
+                { label: "+₹10,000", value: "10000" },
+                { label: "+₹25,000", value: "25000" }
+              ],
+              checkboxLabel: ledger.isFixedInterest
+                ? `निश्चित व्याज (₹${ledger.fixedInterest}) बंद करून ${Number(b.rate || 0)}% दराने व्याज मोजा`
+                : "",
+              confirmText: "मुद्दल वाढवा"
+            });
+            const amt = Number(resPr?.value || 0);
+            if (!resPr || amt <= 0) return;
+            await addExtraPrincipal(uid, getLiveB(), amt, "अतिरिक्त मुद्दल", email, { clearFixedInterest: Boolean(resPr.checked) });
+            showToast(`✅ अतिरिक्त मुद्दल +₹${amt.toLocaleString("en-IN")} जोडले!`, "ok");
           });
-          const amt = Number(resPr?.value || 0);
-          if (!resPr || amt <= 0) return;
-          await addExtraPrincipal(uid, b, amt, "अतिरिक्त मुद्दल", email, { clearFixedInterest: Boolean(resPr.checked) });
-          showToast(`✅ अतिरिक्त मुद्दल +₹${amt.toLocaleString("en-IN")} जोडले!`, "ok");
           return;
         }
         if (act === "red-prin") {
-          const resPr = await openPromptDialog({
-            title: `मुद्दल परत / कपात — ${b.name}`,
-            message: `सध्याचे मुद्दल: ₹${ledger.principal.toLocaleString("en-IN")}`,
-            label: "परत आलेली रक्कम (₹) *",
-            inputType: "number",
-            inputMode: "decimal",
-            min: "1",
-            step: "0.01",
-            presets: [
-              ...(ledger.principal > 0 ? [{ label: `पूर्ण (₹${ledger.principal})`, value: String(ledger.principal) }] : []),
-              ...(ledger.principal >= 10000 ? [{ label: "₹5,000", value: "5000" }, { label: "₹10,000", value: "10000" }] : [])
-            ],
-            checkboxLabel: ledger.isFixedInterest
-              ? `निश्चित व्याज (₹${ledger.fixedInterest}) बंद करून ${Number(b.rate || 0)}% दराने व्याज मोजा`
-              : "",
-            confirmText: "मुद्दल कमी करा"
+          await runLocked(async () => {
+            const resPr = await openPromptDialog({
+              title: `मुद्दल परत / कपात — ${b.name}`,
+              message: `सध्याचे मुद्दल: ₹${ledger.principal.toLocaleString("en-IN")}`,
+              label: "परत आलेली रक्कम (₹) *",
+              inputType: "number",
+              inputMode: "decimal",
+              min: "1",
+              step: "0.01",
+              presets: [
+                ...(ledger.principal > 0 ? [{ label: `पूर्ण (₹${ledger.principal})`, value: String(ledger.principal) }] : []),
+                ...(ledger.principal >= 10000 ? [{ label: "₹5,000", value: "5000" }, { label: "₹10,000", value: "10000" }] : [])
+              ],
+              checkboxLabel: ledger.isFixedInterest
+                ? `निश्चित व्याज (₹${ledger.fixedInterest}) बंद करून ${Number(b.rate || 0)}% दराने व्याज मोजा`
+                : "",
+              confirmText: "मुद्दल कमी करा"
+            });
+            const amt = Number(resPr?.value || 0);
+            if (!resPr || amt <= 0) return;
+            await reducePrincipal(uid, getLiveB(), amt, "मुद्दल कपात", email, { clearFixedInterest: Boolean(resPr.checked) });
+            showToast(`✅ मुद्दल -₹${amt.toLocaleString("en-IN")} कमी झाले!`, "ok");
           });
-          const amt = Number(resPr?.value || 0);
-          if (!resPr || amt <= 0) return;
-          await reducePrincipal(uid, b, amt, "मुद्दल कपात", email, { clearFixedInterest: Boolean(resPr.checked) });
-          showToast(`✅ मुद्दल -₹${amt.toLocaleString("en-IN")} कमी झाले!`, "ok");
           return;
         }
         if (act === "wallet-add") {
-          const resPr = await openPromptDialog({
-            title: `अ‍ॅडव्हान्स वॉलेट जमा — ${b.name}`,
-            message: `सध्याची वॉलेट शिल्लक: ₹${ledger.walletBalance.toLocaleString("en-IN")}`,
-            label: "जमा रक्कम (₹) *",
-            inputType: "number",
-            inputMode: "decimal",
-            min: "1",
-            step: "0.01",
-            confirmText: "वॉलेटमध्ये जमा करा"
+          await runLocked(async () => {
+            const resPr = await openPromptDialog({
+              title: `अ‍ॅडव्हान्स वॉलेट जमा — ${b.name}`,
+              message: `सध्याची वॉलेट शिल्लक: ₹${ledger.walletBalance.toLocaleString("en-IN")}`,
+              label: "जमा रक्कम (₹) *",
+              inputType: "number",
+              inputMode: "decimal",
+              min: "1",
+              step: "0.01",
+              confirmText: "वॉलेटमध्ये जमा करा"
+            });
+            const amt = Number(resPr?.value || 0);
+            if (!resPr || amt <= 0) return;
+            await creditAdvanceWallet(uid, getLiveB(), amt, activeYm, "अ‍ॅडव्हान्स वॉलेट जमा", email);
+            showToast(`💼 ₹${amt.toLocaleString("en-IN")} वॉलेटमध्ये सुरक्षित जमा!`, "ok");
           });
-          const amt = Number(resPr?.value || 0);
-          if (!resPr || amt <= 0) return;
-          await creditAdvanceWallet(uid, b, amt, activeYm, "अ‍ॅडव्हान्स वॉलेट जमा", email);
-          showToast(`💼 ₹${amt.toLocaleString("en-IN")} वॉलेटमध्ये सुरक्षित जमा!`, "ok");
           return;
         }
         if (act === "wallet-apply") {
@@ -919,67 +945,79 @@ function bindListEvents(listEl, rows, activeYm) {
           return;
         }
         if (act === "comp-toggle") {
-          await toggleOptInCompound(uid, b, email);
-          showToast("🔁 चक्रवाढ सेटिंग अपडेट झाले!", "ok");
+          await runLocked(async () => {
+            await toggleOptInCompound(uid, getLiveB(), email);
+            showToast("🔁 चक्रवाढ सेटिंग अपडेट झाले!", "ok");
+          });
           return;
         }
         if (act === "comp-run") {
-          const ok = await openConfirmDialog({
-            title: "थकीत व्याज चक्रवाढ",
-            message: `थकीत व्याज ₹${ledger.pastDue.toLocaleString("en-IN")} मुद्दलात जोडायचे का?\n(रोख जमा म्हणून मोजले जाणार नाही.)`,
-            confirmText: "हो, मुद्दलात जोडा",
-            danger: true
+          await runLocked(async () => {
+            const ok = await openConfirmDialog({
+              title: "थकीत व्याज चक्रवाढ",
+              message: `थकीत व्याज ₹${ledger.pastDue.toLocaleString("en-IN")} मुद्दलात जोडायचे का?\n(रोख जमा म्हणून मोजले जाणार नाही.)`,
+              confirmText: "हो, मुद्दलात जोडा",
+              danger: true
+            });
+            if (!ok) return;
+            const res = await runOptInCompound(uid, getLiveB(), activeYm, email);
+            showToast(`✅ चक्रवाढ पूर्ण! नवीन मुद्दल ₹${res.newPrincipalRupees}`, "ok");
           });
-          if (!ok) return;
-          const res = await runOptInCompound(uid, b, activeYm, email);
-          showToast(`✅ चक्रवाढ पूर्ण! नवीन मुद्दल ₹${res.newPrincipalRupees}`, "ok");
           return;
         }
         if (act === "save-lock") {
-          const terms = {
-            ratePeriod: document.getElementById(`lkPer_${b.id}`)?.value || "monthly",
-            interestType: document.getElementById(`lkTyp_${b.id}`)?.value || "reducing",
-            rate: Number(document.getElementById(`lkRate_${b.id}`)?.value || 0),
-            principal: Number(document.getElementById(`lkPrin_${b.id}`)?.value || 0),
-            fixedInterest: Math.max(0, Number(document.getElementById(`lkFix_${b.id}`)?.value || 0)),
-            effectiveYm: document.getElementById(`lkYm_${b.id}`)?.value || nextYm(activeYm)
-          };
-          await saveHistoricalTerms(uid, b, terms, activeYm, email);
-          showToast(`🔒 ऐतिहासिक लॉक सेव्ह! नवीन दर ${fmtYmMr(terms.effectiveYm)} पासून लागू.`, "ok");
+          await runLocked(async () => {
+            const terms = {
+              ratePeriod: document.getElementById(`lkPer_${b.id}`)?.value || "monthly",
+              interestType: document.getElementById(`lkTyp_${b.id}`)?.value || "reducing",
+              rate: Number(document.getElementById(`lkRate_${b.id}`)?.value || 0),
+              principal: Number(document.getElementById(`lkPrin_${b.id}`)?.value || 0),
+              fixedInterest: Math.max(0, Number(document.getElementById(`lkFix_${b.id}`)?.value || 0)),
+              effectiveYm: document.getElementById(`lkYm_${b.id}`)?.value || nextYm(activeYm)
+            };
+            await saveHistoricalTerms(uid, getLiveB(), terms, activeYm, email);
+            showToast(`🔒 ऐतिहासिक लॉक सेव्ह! नवीन दर ${fmtYmMr(terms.effectiveYm)} पासून लागू.`, "ok");
+          });
           return;
         }
         if (act === "edit-mob") {
-          const resPr = await openPromptDialog({
-            title: `मोबाईल नंबर — ${b.name}`,
-            label: "१० अंकी मोबाईल नंबर",
-            defaultValue: b.mobile || "",
-            inputType: "tel",
-            inputMode: "tel",
-            required: false,
-            confirmText: "सेव्ह करा"
+          await runLocked(async () => {
+            const resPr = await openPromptDialog({
+              title: `मोबाईल नंबर — ${b.name}`,
+              label: "१० अंकी मोबाईल नंबर",
+              defaultValue: b.mobile || "",
+              inputType: "tel",
+              inputMode: "tel",
+              required: false,
+              confirmText: "सेव्ह करा"
+            });
+            if (!resPr) return;
+            await updateBorrower(uid, getLiveB(), { mobile: cleanMobile(resPr.value) }, { saveVersion: false, userEmail: email });
+            showToast("✅ मोबाईल नंबर सेव्ह झाला.", "ok");
           });
-          if (!resPr) return;
-          await updateBorrower(uid, b, { mobile: cleanMobile(resPr.value) }, { saveVersion: false, userEmail: email });
-          showToast("✅ मोबाईल नंबर सेव्ह झाला.", "ok");
           return;
         }
         if (act === "edit-guar") {
-          const resPr = await openPromptDialog({
-            title: `जामीनदार — ${b.name}`,
-            label: "जामीनदाराचे नाव",
-            defaultValue: b.guarantor || "",
-            required: false,
-            confirmText: "सेव्ह करा"
+          await runLocked(async () => {
+            const resPr = await openPromptDialog({
+              title: `जामीनदार — ${b.name}`,
+              label: "जामीनदाराचे नाव",
+              defaultValue: b.guarantor || "",
+              required: false,
+              confirmText: "सेव्ह करा"
+            });
+            if (!resPr) return;
+            await updateBorrower(uid, getLiveB(), { guarantor: resPr.value.trim() }, { saveVersion: false, userEmail: email });
+            showToast("✅ जामीनदार अपडेट झाला.", "ok");
           });
-          if (!resPr) return;
-          await updateBorrower(uid, b, { guarantor: resPr.value.trim() }, { saveVersion: false, userEmail: email });
-          showToast("✅ जामीनदार अपडेट झाला.", "ok");
           return;
         }
         if (act === "save-note") {
-          const txt = document.getElementById(`noteInp_${b.id}`)?.value || "";
-          await updateBorrower(uid, b, { note: txt.trim() }, { saveVersion: false, userEmail: email });
-          showToast("💾 टीप सेव्ह झाली!", "ok");
+          await runLocked(async () => {
+            const txt = document.getElementById(`noteInp_${b.id}`)?.value || "";
+            await updateBorrower(uid, getLiveB(), { note: txt.trim() }, { saveVersion: false, userEmail: email });
+            showToast("💾 टीप सेव्ह झाली!", "ok");
+          });
           return;
         }
         if (act === "prom-add") {
@@ -992,14 +1030,20 @@ function bindListEvents(listEl, rows, activeYm) {
           return;
         }
         if (act === "prom-toggle") {
-          const pid = actBtn.getAttribute("data-pid");
-          const next = getUnifiedPromises(b).map((p) => (p.id === pid ? { ...p, status: p.status === "done" ? "pending" : "done" } : p));
-          await saveUnifiedPromises(uid, b.id, next);
+          await runLocked(async () => {
+            const pid = actBtn.getAttribute("data-pid");
+            const liveB = getLiveB();
+            const next = getUnifiedPromises(liveB).map((p) => (p.id === pid ? { ...p, status: p.status === "done" ? "pending" : "done" } : p));
+            await saveUnifiedPromises(uid, liveB, next, { userEmail: email });
+          });
           return;
         }
         if (act === "prom-del") {
-          const pid = actBtn.getAttribute("data-pid");
-          await saveUnifiedPromises(uid, b.id, getUnifiedPromises(b).filter((p) => p.id !== pid));
+          await runLocked(async () => {
+            const pid = actBtn.getAttribute("data-pid");
+            const liveB = getLiveB();
+            await saveUnifiedPromises(uid, liveB, getUnifiedPromises(liveB).filter((p) => p.id !== pid), { userEmail: email });
+          });
           return;
         }
         if (act === "wa-receipt") {
@@ -1023,27 +1067,31 @@ function bindListEvents(listEl, rows, activeYm) {
           return;
         }
         if (act === "reopen") {
-          const ok = await openConfirmDialog({
-            title: "खाते पुन्हा सुरू करा",
-            message: `'${b.name}' चे बंद खाते पुन्हा Active करायचे का?`,
-            confirmText: "हो, Active करा"
+          await runLocked(async () => {
+            const ok = await openConfirmDialog({
+              title: "खाते पुन्हा सुरू करा",
+              message: `'${b.name}' चे बंद खाते पुन्हा Active करायचे का?`,
+              confirmText: "हो, Active करा"
+            });
+            if (!ok) return;
+            await reopenAccount(uid, getLiveB(), email);
+            showToast("🔓 खाते पुन्हा सुरू झाले.", "ok");
           });
-          if (!ok) return;
-          await reopenAccount(uid, b, email);
-          showToast("🔓 खाते पुन्हा सुरू झाले.", "ok");
           return;
         }
         if (act === "soft-del") {
-          const ok = await openConfirmDialog({
-            title: "Recycle Bin मध्ये पाठवा",
-            message: `'${b.name}' यांना Recycle Bin मध्ये पाठवायचे का? (तुम्ही नंतर Restore करू शकता.)`,
-            confirmText: "हो, पाठवा",
-            danger: true
+          await runLocked(async () => {
+            const ok = await openConfirmDialog({
+              title: "Recycle Bin मध्ये पाठवा",
+              message: `'${b.name}' यांना Recycle Bin मध्ये पाठवायचे का? (तुम्ही नंतर Restore करू शकता.)`,
+              confirmText: "हो, पाठवा",
+              danger: true
+            });
+            if (!ok) return;
+            await softDeleteBorrower(uid, getLiveB(), email);
+            openCardId = null;
+            showToast("🗑️ खाते Recycle Bin मध्ये गेले.", "ok");
           });
-          if (!ok) return;
-          await softDeleteBorrower(uid, b, email);
-          openCardId = null;
-          showToast("🗑️ खाते Recycle Bin मध्ये गेले.", "ok");
           return;
         }
       } catch (err) {
@@ -1063,9 +1111,12 @@ function bindListEvents(listEl, rows, activeYm) {
 
 // डॅशबोर्डवरून थेट विशिष्ट ग्राहकाच्या कार्डवर उडी मारण्यासाठी
 export function jumpToBorrowerCard(containerEl, borrowerId) {
+  const st = getState();
+  const target = (st.borrowers || []).find((x) => x && x.id === borrowerId);
+  const accMode = target && (target.accountStatus === "closed" || target.isClosed) ? "closed" : "active";
   openCardId = borrowerId;
   activeTabByCard.set(borrowerId, "ledger");
-  updateFilters({ search: "", status: "all", job: "all", account: "active" });
+  updateFilters({ search: "", status: "all", job: "all", account: accMode });
   renderBorrowersSection(containerEl, true);
   setTimeout(() => {
     const card = containerEl?.querySelector(`[data-card-id="${borrowerId}"]`);
@@ -1236,10 +1287,13 @@ function openPromiseModal(b, ledger, initialEditId = null) {
           });
         });
 
-        card.querySelector("#pmSaveBtn")?.addEventListener("click", async () => {
+        card.querySelector("#pmSaveBtn")?.addEventListener("click", async (ev) => {
+          const saveBtn = ev.currentTarget;
+          if (saveBtn?.disabled) return;
           const curSt = getState();
           const uid = curSt.user?.uid;
           if (!uid) return;
+          const liveB = (curSt.borrowers || []).find((x) => x && x.id === b.id) || b;
           syncInputs();
           const picked = parseStrictDate(card.querySelector("#pmDateInp")?.value || selDate);
           if (!picked.valid) {
@@ -1261,8 +1315,9 @@ function openPromiseModal(b, ledger, initialEditId = null) {
             ];
           }
 
+          if (saveBtn) saveBtn.disabled = true;
           try {
-            await saveUnifiedPromises(uid, b.id, nextList);
+            await saveUnifiedPromises(uid, liveB, nextList, { userEmail: curSt.user.email });
             localList = nextList;
             const wasEdit = Boolean(editingId);
             editingId = null;
@@ -1273,6 +1328,8 @@ function openPromiseModal(b, ledger, initialEditId = null) {
             renderInner();
           } catch (err) {
             showToast("❌ वायदा सेव्ह एरर: " + (err?.message || "अज्ञात एरर"), "err");
+          } finally {
+            if (saveBtn) saveBtn.disabled = false;
           }
         });
 
@@ -1291,37 +1348,47 @@ function openPromiseModal(b, ledger, initialEditId = null) {
 
         card.querySelectorAll("[data-pm-toggle]").forEach((btn) => {
           btn.addEventListener("click", async () => {
+            if (btn.disabled) return;
             const curSt = getState();
             const uid = curSt.user?.uid;
             const pid = btn.getAttribute("data-pm-toggle");
             if (!uid || !pid) return;
+            const liveB = (curSt.borrowers || []).find((x) => x && x.id === b.id) || b;
             const nextList = localList.map((p) => (p.id === pid ? { ...p, status: p.status === "done" ? "pending" : "done" } : p));
+            btn.disabled = true;
             try {
-              await saveUnifiedPromises(uid, b.id, nextList);
+              await saveUnifiedPromises(uid, liveB, nextList, { userEmail: curSt.user.email });
               localList = nextList;
               renderInner();
             } catch (err) {
               showToast("❌ एरर: " + (err?.message || "अज्ञात एरर"), "err");
+            } finally {
+              btn.disabled = false;
             }
           });
         });
 
         card.querySelectorAll("[data-pm-del]").forEach((btn) => {
           btn.addEventListener("click", async () => {
+            if (btn.disabled) return;
             const curSt = getState();
             const uid = curSt.user?.uid;
             const pid = btn.getAttribute("data-pm-del");
             if (!uid || !pid) return;
             if (!await openConfirmDialog({ title: "वायदा काढा", message: "हा वायदा काढून टाकायचा का?", confirmText: "हो, काढा", danger: true })) return;
+            const liveB = (getState().borrowers || []).find((x) => x && x.id === b.id) || b;
             const nextList = localList.filter((p) => p.id !== pid);
+            btn.disabled = true;
             try {
-              await saveUnifiedPromises(uid, b.id, nextList);
+              await saveUnifiedPromises(uid, liveB, nextList, { userEmail: curSt.user.email });
               localList = nextList;
               if (editingId === pid) editingId = null;
               showToast("🗑️ वायदा काढला.", "ok");
               renderInner();
             } catch (err) {
               showToast("❌ एरर: " + (err?.message || "अज्ञात एरर"), "err");
+            } finally {
+              btn.disabled = false;
             }
           });
         });
@@ -1446,11 +1513,14 @@ function openManualPastDueModal(b, ledger, activeYm) {
           renderInner();
         });
 
-        card.querySelector("#mpdSaveBtn")?.addEventListener("click", async () => {
+        card.querySelector("#mpdSaveBtn")?.addEventListener("click", async (ev) => {
+          const saveBtn = ev.currentTarget;
+          if (saveBtn?.disabled) return;
           const curSt = getState();
           const uid = curSt.user?.uid;
           if (!uid) return;
           const amtNum = Number(card.querySelector("#mpdAmtInp")?.value || 0);
+          if (saveBtn) saveBtn.disabled = true;
           try {
             const savedAmt = await saveManualPastDue(uid, getLiveBorrower(), selYm, amtNum, curSt.user.email);
             localDues[selYm] = savedAmt;
@@ -1458,6 +1528,8 @@ function openManualPastDueModal(b, ledger, activeYm) {
             renderInner();
           } catch (err) {
             showToast("❌ " + (err?.message || "सेव्ह एरर"), "err");
+          } finally {
+            if (saveBtn) saveBtn.disabled = false;
           }
         });
 
@@ -1475,11 +1547,13 @@ function openManualPastDueModal(b, ledger, activeYm) {
 
         card.querySelectorAll("[data-mpd-del]").forEach((btn) => {
           btn.addEventListener("click", async () => {
+            if (btn.disabled) return;
             const ymKey = btn.getAttribute("data-mpd-del");
             const curSt = getState();
             const uid = curSt.user?.uid;
             if (!ymKey || !uid) return;
             if (!await openConfirmDialog({ title: "बाकी नोंद काढा", message: `${fmtYmMr(ymKey)} ची मॅन्युअल बाकी नोंद काढून टाकायची का?`, confirmText: "हो, काढा", danger: true })) return;
+            btn.disabled = true;
             try {
               await deleteManualPastDue(uid, getLiveBorrower(), ymKey, curSt.user.email);
               delete localDues[ymKey];
@@ -1487,6 +1561,8 @@ function openManualPastDueModal(b, ledger, activeYm) {
               renderInner();
             } catch (err) {
               showToast("❌ " + (err?.message || "डिलीट एरर"), "err");
+            } finally {
+              btn.disabled = false;
             }
           });
         });
@@ -1532,9 +1608,12 @@ export function openAddBorrowerModal() {
   openModal("addBorrowerModal", html, {
     onAfterRender: (card) => {
       card.querySelector("#abCloseBtn")?.addEventListener("click", () => closeModal("addBorrowerModal"));
-      card.querySelector("#abSaveBtn")?.addEventListener("click", async () => {
+      card.querySelector("#abSaveBtn")?.addEventListener("click", async (ev) => {
+        const saveBtn = ev.currentTarget;
+        if (saveBtn?.disabled) return;
         const curSt = getState();
         if (!curSt.user) return;
+        if (saveBtn) saveBtn.disabled = true;
         try {
           const addRes = await addBorrower(curSt.user.uid, {
             name: card.querySelector("#abName").value,
@@ -1558,6 +1637,8 @@ export function openAddBorrowerModal() {
           showToast(addRes?.status === "queued_offline" ? "📴 ऑफलाइन: नवीन खाते रांगेत सुरक्षित जतन!" : "✅ नवीन ग्राहक खाते जोडले गेले!", "ok");
         } catch (err) {
           showToast("❌ " + err.message, "err");
+        } finally {
+          if (saveBtn) saveBtn.disabled = false;
         }
       });
     }
@@ -1568,6 +1649,9 @@ export function openEditBorrowerModal(b) {
   const curFixedInt = b.fixedMonthlyInterest !== undefined && b.fixedMonthlyInterest !== null && b.fixedMonthlyInterest !== ""
     ? b.fixedMonthlyInterest
     : (b.fixedInterest || 0);
+  const openingBaseline = b.v17OpeningPrincipal !== undefined && b.v17OpeningPrincipal !== null && b.v17OpeningPrincipal !== ""
+    ? b.v17OpeningPrincipal
+    : (b.originalPrincipal ?? b.principal ?? 0);
 
   const html = `
     <div class="modal-head">
@@ -1577,18 +1661,20 @@ export function openEditBorrowerModal(b) {
     <div class="grid-3">
       <div class="field"><label>नाव *</label><input type="text" id="ebName" value="${esc(b.name || "")}" /></div>
       <div class="field"><label>मोबाईल</label><input type="tel" id="ebMob" value="${esc(b.mobile || "")}" /></div>
-      <div class="field"><label>सध्याचे मुद्दल (₹)</label><input type="number" id="ebPrin" value="${esc(b.principal || 0)}" /></div>
-      <div class="field"><label>मूळ मुद्दल (₹)</label><input type="number" id="ebOrig" value="${esc(b.originalPrincipal || b.principal || 0)}" /></div>
-      <div class="field"><label>व्याज दर (%)</label><input type="number" step="0.01" id="ebRate" value="${esc(b.rate || 0)}" /></div>
+      <div class="field"><label>सध्याचे मुद्दल (₹)</label><input type="number" min="0" step="0.01" id="ebPrin" value="${esc(b.principal || 0)}" /></div>
+      <div class="field"><label>मूळ मुद्दल (₹)</label><input type="number" min="0" step="0.01" id="ebOrig" value="${esc(openingBaseline)}" /></div>
+      <div class="field"><label>व्याज दर (%)</label><input type="number" min="0" step="0.01" id="ebRate" value="${esc(b.rate || 0)}" /></div>
+      <div class="field"><label>दर कालावधी</label><select id="ebPer"><option value="monthly" ${(b.ratePeriod || "monthly") === "monthly" ? "selected" : ""}>मासिक</option><option value="daily" ${b.ratePeriod === "daily" ? "selected" : ""}>दैनिक</option><option value="yearly" ${b.ratePeriod === "yearly" ? "selected" : ""}>वार्षिक (365)</option></select></div>
+      <div class="field"><label>व्याज पद्धत</label><select id="ebType"><option value="reducing" ${(b.interestType || "reducing") === "reducing" ? "selected" : ""}>Reducing</option><option value="flat" ${b.interestType === "flat" ? "selected" : ""}>Flat</option></select></div>
       <div class="field"><label>निश्चित व्याज (₹ • 0 = % दर)</label><input type="number" min="0" id="ebFix" value="${esc(curFixedInt)}" /></div>
       <div class="field"><label>मुद्दल तारीख</label><input type="date" id="ebDate" value="${esc(b.loanDate || "")}" /></div>
       <div class="field"><label>सुरू महिना</label><input type="month" id="ebYm" value="${esc(b.startYm || "")}" /></div>
-      <div class="field"><label>व्याज तारीख (1-31)</label><input type="number" id="ebDay" value="${esc(b.interestDay || "")}" /></div>
+      <div class="field"><label>व्याज तारीख (1-31)</label><input type="number" id="ebDay" min="1" max="31" value="${esc(b.interestDay || "")}" /></div>
       <div class="field"><label>जामीनदार</label><input type="text" id="ebGuar" value="${esc(b.guarantor || "")}" /></div>
       <div class="field"><label>नोकरी</label><select id="ebJob"><option value="">निवडा</option><option value="govt" ${b.jobType === "govt" ? "selected" : ""}>सरकारी</option><option value="private" ${b.jobType === "private" ? "selected" : ""}>खाजगी</option><option value="business" ${b.jobType === "business" ? "selected" : ""}>व्यवसाय</option></select></div>
       <div class="field"><label>कंपनी / विभाग</label><input type="text" id="ebDept" value="${esc(b.companyDept || "")}" /></div>
       <div class="field"><label>रिटायरमेंट तारीख</label><input type="date" id="ebRet" value="${esc(b.retirementDate || "")}" /></div>
-      <div class="field"><label>विलंब दंड (₹/दिन)</label><input type="number" id="ebLate" value="${esc(b.lateFeePerDay || 0)}" /></div>
+      <div class="field"><label>विलंब दंड (₹/दिन)</label><input type="number" min="0" id="ebLate" value="${esc(b.lateFeePerDay || 0)}" /></div>
     </div>
     <div class="field" style="margin-top:8px;"><label>टीप</label><textarea id="ebNote" rows="2">${esc(b.note || "")}</textarea></div>
     <button type="button" id="ebSaveBtn" class="success" style="width:100%; margin-top:10px;">💾 बदल सेव्ह करा</button>
@@ -1597,31 +1683,58 @@ export function openEditBorrowerModal(b) {
   openModal("editBorrowerModal", html, {
     onAfterRender: (card) => {
       card.querySelector("#ebCloseBtn")?.addEventListener("click", () => closeModal("editBorrowerModal"));
-      card.querySelector("#ebSaveBtn")?.addEventListener("click", async () => {
+      card.querySelector("#ebSaveBtn")?.addEventListener("click", async (ev) => {
+        const saveBtn = ev.currentTarget;
+        if (saveBtn?.disabled) return;
         const curSt = getState();
         if (!curSt.user) return;
+        const liveB = (curSt.borrowers || []).find((x) => x && x.id === b.id) || b;
+
+        const rawPrin = card.querySelector("#ebPrin").value.trim();
+        const rawOrig = card.querySelector("#ebOrig").value.trim();
+        const nextPrin = rawPrin === "" ? NaN : Number(rawPrin);
+        const nextOrig = rawOrig === "" ? Number(openingBaseline || 0) : Number(rawOrig);
+        if (!Number.isFinite(nextPrin) || nextPrin < 0) {
+          showToast("सध्याचे मुद्दल वैध (>= 0) असणे आवश्यक आहे.", "err");
+          return;
+        }
+        if (!Number.isFinite(nextOrig) || nextOrig < 0) {
+          showToast("मूळ मुद्दल वैध (>= 0) असणे आवश्यक आहे.", "err");
+          return;
+        }
+
+        const patch = {
+          name: card.querySelector("#ebName").value.trim(),
+          mobile: cleanMobile(card.querySelector("#ebMob").value),
+          principal: nextPrin,
+          originalPrincipal: nextOrig,
+          rate: Number(card.querySelector("#ebRate").value || 0),
+          ratePeriod: card.querySelector("#ebPer").value || "monthly",
+          interestType: card.querySelector("#ebType").value || "reducing",
+          fixedMonthlyInterest: Math.max(0, Number(card.querySelector("#ebFix").value || 0)),
+          loanDate: card.querySelector("#ebDate").value || "",
+          startYm: card.querySelector("#ebYm").value || liveB.startYm,
+          interestDay: Number(card.querySelector("#ebDay").value || 0),
+          guarantor: card.querySelector("#ebGuar").value.trim(),
+          jobType: card.querySelector("#ebJob").value || "",
+          companyDept: card.querySelector("#ebDept").value.trim(),
+          retirementDate: card.querySelector("#ebRet").value || "",
+          lateFeePerDay: Math.max(0, Number(card.querySelector("#ebLate").value || 0)),
+          note: card.querySelector("#ebNote").value.trim()
+        };
+        if (nextOrig !== Number(openingBaseline || 0)) {
+          patch.v17OpeningPrincipal = nextOrig;
+        }
+
+        if (saveBtn) saveBtn.disabled = true;
         try {
-          await updateBorrower(curSt.user.uid, b, {
-            name: card.querySelector("#ebName").value.trim(),
-            mobile: cleanMobile(card.querySelector("#ebMob").value),
-            principal: Number(card.querySelector("#ebPrin").value || 0),
-            originalPrincipal: Number(card.querySelector("#ebOrig").value || 0),
-            rate: Number(card.querySelector("#ebRate").value || 0),
-            fixedMonthlyInterest: Math.max(0, Number(card.querySelector("#ebFix").value || 0)),
-            loanDate: card.querySelector("#ebDate").value || "",
-            startYm: card.querySelector("#ebYm").value || b.startYm,
-            interestDay: Number(card.querySelector("#ebDay").value || 0),
-            guarantor: card.querySelector("#ebGuar").value.trim(),
-            jobType: card.querySelector("#ebJob").value || "",
-            companyDept: card.querySelector("#ebDept").value.trim(),
-            retirementDate: card.querySelector("#ebRet").value || "",
-            lateFeePerDay: Number(card.querySelector("#ebLate").value || 0),
-            note: card.querySelector("#ebNote").value.trim()
-          }, { saveVersion: true, userEmail: curSt.user.email });
+          await updateBorrower(curSt.user.uid, liveB, patch, { saveVersion: true, userEmail: curSt.user.email });
           closeModal("editBorrowerModal");
           showToast("✅ माहिती सेव्ह झाली!", "ok");
         } catch (err) {
           showToast("❌ " + err.message, "err");
+        } finally {
+          if (saveBtn) saveBtn.disabled = false;
         }
       });
     }
@@ -1661,6 +1774,7 @@ function buildPassbookData(b, activeYm) {
   let interestCashP = 0n;
   let interestWalletP = 0n;
 
+  const seenPrinKeys = new Set();
   (Array.isArray(b.extraPrincipals) ? b.extraPrincipals : []).forEach((x) => {
     if (!x) return;
     const amtP = toPaise(x.amount || 0);
@@ -1668,11 +1782,13 @@ function buildPassbookData(b, activeYm) {
     const isComp = Boolean(x.isCompound || String(x.note || "").includes("चक्रवाढ"));
     if (isComp) compoundP += amtP;
     else extraCashP += amtP;
+    const dIso = pbToIstIso(x.date) || "";
+    seenPrinKeys.add(`ADD|${dIso}|${amtP}`);
 
     events.push({
       category: "principal",
       orderRank: 1,
-      date: pbToIstIso(x.date) || "",
+      date: dIso,
       sortTs: String(x.date || ""),
       title: isComp ? "चक्रवाढ मुद्दल" : "अतिरिक्त मुद्दल",
       tag: isComp ? "🔁 चक्रवाढ (रोख नाही)" : "➕ मुद्दल वाढ",
@@ -1688,17 +1804,46 @@ function buildPassbookData(b, activeYm) {
     const amtP = toPaise(x.amount || 0);
     if (amtP <= 0n) return;
     totalRedP += amtP;
+    const dIso = pbToIstIso(x.date) || "";
+    seenPrinKeys.add(`SUB|${dIso}|${amtP}`);
 
     events.push({
       category: "principal",
       orderRank: 1,
-      date: pbToIstIso(x.date) || "",
+      date: dIso,
       sortTs: String(x.date || ""),
       title: "मुद्दल परत",
       tag: "➖ मुद्दल कपात",
       subNote: x.note || "",
       isNonCash: false,
       pDeltaP: -amtP,
+      iColP: 0n
+    });
+  });
+
+  (Array.isArray(b.principalHistory) ? b.principalHistory : []).forEach((x) => {
+    if (!x) return;
+    const rawP = toPaise(x.delta ?? x.amount ?? 0);
+    if (rawP === 0n) return;
+    const dIso = pbToIstIso(x.date) || "";
+    const absP = rawP < 0n ? -rawP : rawP;
+    const isRed = x.type === "SUB" || x.type === "RED" || x.type === "REDUCTION" || rawP < 0n;
+    const sig = `${isRed ? "SUB" : "ADD"}|${dIso}|${absP}`;
+    if (seenPrinKeys.has(sig)) return;
+    seenPrinKeys.add(sig);
+    if (isRed) totalRedP += absP;
+    else extraCashP += absP;
+
+    events.push({
+      category: "principal",
+      orderRank: 1,
+      date: dIso,
+      sortTs: String(x.date || ""),
+      title: isRed ? "मुद्दल परत" : "अतिरिक्त मुद्दल",
+      tag: isRed ? "➖ मुद्दल कपात" : "➕ मुद्दल वाढ",
+      subNote: x.note || "",
+      isNonCash: false,
+      pDeltaP: isRed ? -absP : absP,
       iColP: 0n
     });
   });
@@ -1747,6 +1892,28 @@ function buildPassbookData(b, activeYm) {
       isNonCash: isWallet,
       pDeltaP: 0n,
       iColP: amtP
+    });
+  });
+
+  (Array.isArray(b.receiptCorrections) ? b.receiptCorrections : []).forEach((x) => {
+    if (!x || x.isReversed) return;
+    const deltaNum = Number(x.delta || 0);
+    if (!Number.isFinite(deltaNum) || deltaNum === 0) return;
+    const deltaP = deltaNum < 0 ? -toPaise(-deltaNum) : toPaise(deltaNum);
+    interestCashP += deltaP;
+    if (interestCashP < 0n) interestCashP = 0n;
+    const ymLbl = x.ym ? fmtYmShortMr(x.ym) : "";
+    events.push({
+      category: "interest",
+      orderRank: 1,
+      date: pbToIstIso(x.correctedAt || x.date) || "",
+      sortTs: String(x.correctedAt || x.date || ""),
+      title: "पावती दुरुस्ती",
+      tag: `📝 ${deltaP >= 0n ? "+" : "-"}${formatPaiseInr(deltaP >= 0n ? deltaP : -deltaP)}${ymLbl ? ` • ${ymLbl}` : ""}`,
+      subNote: x.reason || x.note || "",
+      isNonCash: false,
+      pDeltaP: 0n,
+      iColP: deltaP
     });
   });
 
@@ -1855,11 +2022,12 @@ function openPassbookModal(b) {
   const renderInner = () => {
     try {
       const st = getState();
+      const liveB = (st.borrowers || []).find((x) => x && x.id === b.id) || b;
       const activeYm = st.activeYm || getIstCurrentYm();
       const hide = st.ui.hideAmounts;
       const fmtP = (p) => (hide ? "₹••••" : formatPaiseInr(p));
 
-      const data = buildPassbookData(b, activeYm);
+      const data = buildPassbookData(liveB, activeYm);
       const t = data.totals;
       const l = data.ledger;
 
@@ -1879,7 +2047,9 @@ function openPassbookModal(b) {
 
             const iCell = ev.iColP > 0n
               ? `<strong class="${ev.isNonCash ? "purple-text" : "ok"}">+${fmtP(ev.iColP)}</strong>`
-              : `<span class="muted">-</span>`;
+              : ev.iColP < 0n
+                ? `<strong class="err">-${fmtP(-ev.iColP)}</strong>`
+                : `<span class="muted">-</span>`;
 
             return `
               <tr style="${ev.isNonCash ? "background:rgba(229,169,82,0.06);" : ""}">
@@ -1903,9 +2073,9 @@ function openPassbookModal(b) {
             <div class="row-between">
               <div>
                 <div style="font-weight:800; font-size:0.78rem;">🔒 खाते बंद (Final Settlement)</div>
-                <div class="muted" style="font-size:0.68rem;">दिनांक: ${esc(fmtDateShort(b.settlement?.date))}${b.settlement?.note ? ` • ${esc(b.settlement.note)}` : ""}</div>
+                <div class="muted" style="font-size:0.68rem;">दिनांक: ${esc(fmtDateShort(liveB.settlement?.date))}${liveB.settlement?.note ? ` • ${esc(liveB.settlement.note)}` : ""}</div>
               </div>
-              <strong class="ok" style="font-size:0.95rem;">${formatRupeesInr(b.settlement?.amount || 0, hide)}</strong>
+              <strong class="ok" style="font-size:0.95rem;">${formatRupeesInr(liveB.settlement?.amount || 0, hide)}</strong>
             </div>
           </div>
         `
@@ -1926,9 +2096,9 @@ function openPassbookModal(b) {
       const html = `
         <div class="modal-head">
           <div>
-            <h3>📖 Passbook — ${esc(b.name)}</h3>
+            <h3>📖 Passbook — ${esc(liveB.name)}</h3>
             <div class="muted" style="font-size:0.69rem;">
-              दर: ${Number(b.rate || 0)}% • सुरू: ${esc(fmtYmMr(b.startYm || activeYm))}${data.autoFixed ? ` • <span class="ok">Auto-Fixed</span>` : ""}
+              दर: ${Number(l.effectiveRate ?? liveB.rate ?? 0)}% • सुरू: ${esc(fmtYmMr(liveB.startYm || activeYm))}${data.autoFixed ? ` • <span class="ok">Auto-Fixed</span>` : ""}
             </div>
           </div>
           <div class="row" style="gap:5px;">
@@ -2003,7 +2173,7 @@ function openPassbookModal(b) {
             const biz = st.profile?.bizName || "व्याज हिशोब वही";
             const pdfRows = data.events.map((ev, i) => {
               const pTxt = ev.pDeltaP > 0n ? `+${formatPaiseInr(ev.pDeltaP)}` : ev.pDeltaP < 0n ? `-${formatPaiseInr(-ev.pDeltaP)}` : "-";
-              const iTxt = ev.iColP > 0n ? `+${formatPaiseInr(ev.iColP)}` : "-";
+              const iTxt = ev.iColP > 0n ? `+${formatPaiseInr(ev.iColP)}` : ev.iColP < 0n ? `-${formatPaiseInr(-ev.iColP)}` : "-";
               return `
                 <tr>
                   <td>${i + 1}</td>
@@ -2161,7 +2331,7 @@ function openVachanChitthiModal(b, ledger) {
       <h2 style="text-align:center; margin:0;">${esc(biz)}</h2>
       <h3 style="text-align:center; margin:4px 0 10px;">वचनचिट्ठी (Promissory Note)</h3>
       <div style="text-align:right;"><strong>दिनांक:</strong> ${esc(fmtDateShort(getIstTodayIso()))}</div>
-      <p>मी <strong>${esc(b.name)}</strong> (मोबाईल: ${esc(cleanMobile(b.mobile) || "-")}, जामीनदार: <strong>${esc(b.guarantor || "-")}</strong>), रक्कम <strong>₹${ledger.principal.toLocaleString("en-IN")}</strong> मुद्दल म्हणून घेतली असून दरमहा <strong>${b.interestDay || 10} तारखेला ₹${ledger.monthlyInterest.toLocaleString("en-IN")}</strong> व्याज वेळेवर परत करण्याची हमी देतो/देते.</p>
+      <p>मी <strong>${esc(b.name)}</strong> (मोबाईल: ${esc(cleanMobile(b.mobile) || "-")}, जामीनदार: <strong>${esc(b.guarantor || "-")}</strong>), रक्कम <strong>₹${ledger.principal.toLocaleString("en-IN")}</strong> मुद्दल म्हणून घेतली असून दरमहा <strong>${esc(b.interestDay || 10)} तारखेला ₹${ledger.monthlyInterest.toLocaleString("en-IN")}</strong> व्याज वेळेवर परत करण्याची हमी देतो/देते.</p>
       <div style="display:flex; justify-content:space-between; margin-top:42px;"><div>__________________<br/>ग्राहकाची सही</div><div>__________________<br/>जामीनदाराची सही</div></div>
     </div>
   `;
@@ -2178,23 +2348,25 @@ function openDocsModal(b) {
     if (!grid) return;
     grid.innerHTML = `<div class="muted">लोड होत आहे...</div>`;
     try {
-      const snap = await getUserPaths(uid).borrowerDocs(b.id).orderBy("uploadedAt", "desc").get();
-      if (snap.empty) { grid.innerHTML = `<div class="muted">अजून कोणतेही डॉक्युमेंट नाही.</div>`; return; }
-      grid.innerHTML = snap.docs.map((d) => {
-        const doc = d.data() || {};
+      const docs = await listBorrowerDocuments(uid, b.id);
+      if (!docs.length) { grid.innerHTML = `<div class="muted">अजून कोणतेही डॉक्युमेंट नाही.</div>`; return; }
+      grid.innerHTML = docs.map((doc) => {
         const rawSrc = doc.dataUrl || doc.payload || "";
         const imgHtml = isSafeImageDataUrl(rawSrc)
           ? `<img src="${esc(rawSrc)}" alt="${esc(doc.docName || "Doc")}" style="max-width:100%; max-height:150px; border-radius:8px;" />`
           : `<div class="muted" style="padding:20px; border:1px dashed var(--border); border-radius:8px;">📄 दस्तऐवज नोंद</div>`;
-        return `<div class="meta-box" style="text-align:center;">${imgHtml}<div style="margin-top:5px; font-weight:700;">${esc(doc.docName || "डॉक्युमेंट")}</div><button type="button" class="danger xs" style="margin-top:5px;" data-del-doc="${esc(d.id)}">🗑️ डिलीट</button></div>`;
+        return `<div class="meta-box" style="text-align:center;">${imgHtml}<div style="margin-top:5px; font-weight:700;">${esc(doc.docName || "डॉक्युमेंट")}</div><button type="button" class="danger xs" style="margin-top:5px;" data-del-doc="${esc(doc.id)}" data-del-name="${esc(doc.docName || "")}">🗑️ डिलीट</button></div>`;
       }).join("");
       grid.querySelectorAll("[data-del-doc]").forEach((btn) => {
         btn.addEventListener("click", async () => {
           if (!await openConfirmDialog({ title: "डॉक्युमेंट डिलीट करा", message: "हे डॉक्युमेंट कायमचे डिलीट करायचे का?", confirmText: "डिलीट करा", danger: true })) return;
+          btn.disabled = true;
           try {
-            await getUserPaths(uid).borrowerDocs(b.id).doc(btn.getAttribute("data-del-doc")).delete();
+            const curSt = getState();
+            await deleteBorrowerDocument(uid, b, btn.getAttribute("data-del-doc"), btn.getAttribute("data-del-name") || "", curSt.user?.email || "");
             renderDocs(card);
           } catch (err) {
+            btn.disabled = false;
             showToast("❌ " + (err?.message || "डिलीट एरर"), "err");
           }
         });
@@ -2237,7 +2409,12 @@ function openDocsModal(b) {
               c.width = Math.round(img.width * scale);
               c.height = Math.round(img.height * scale);
               c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
-              await getUserPaths(uid).borrowerDocs(b.id).add({ docName: name, dataUrl: c.toDataURL("image/jpeg", 0.65), uploadedAt: new Date().toISOString() });
+              const curSt = getState();
+              await addBorrowerDocument(uid, b, {
+                docName: name,
+                dataUrl: c.toDataURL("image/jpeg", 0.65),
+                userEmail: curSt.user?.email || ""
+              });
               card.querySelector("#dmName").value = "";
               card.querySelector("#dmFile").value = "";
               showToast("✅ डॉक्युमेंट अपलोड झाले!", "ok");
@@ -2292,7 +2469,7 @@ export function openDrillListModal(drillType, onJumpBorrower) {
     <div style="max-height:62vh; overflow-y:auto;">
       ${list.map((x, i) => `
         <div class="meta-box row-between" style="margin-bottom:6px; cursor:pointer;" data-dl-jump="${esc(x.b.id)}">
-          <div><strong>${i + 1}. ${esc(x.b.name)}</strong><div class="muted" style="font-size:0.71rem;">${x.sub}</div></div>
+          <div><strong>${i + 1}. ${esc(x.b.name)}</strong><div class="muted" style="font-size:0.71rem;">${esc(x.sub)}</div></div>
           <strong class="gold-text">${formatRupeesInr(x.val, ui.hideAmounts)}</strong>
         </div>
       `).join("") || `<div class="muted" style="text-align:center; padding:16px;">नोंद नाही.</div>`}

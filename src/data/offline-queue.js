@@ -151,9 +151,18 @@ export async function getPendingTxList(uid, { strict = false } = {}) {
       if (!uid || row.uid !== uid) continue;
       try {
         const payload = await decryptObj(row.uid, row.encrypted);
-        out.push({ txId: row.txId, uid: row.uid, action: row.action, createdAt: row.createdAt, retries: row.retries || 0, lastError: row.lastError || "", payload });
+        out.push({
+          txId: row.txId,
+          uid: row.uid,
+          action: row.action,
+          createdAt: row.createdAt,
+          retries: row.retries || 0,
+          lastError: row.lastError || "",
+          isPermanent: Boolean(row.isPermanent),
+          payload
+        });
       } catch (err) {
-        out.push({ txId: row.txId, action: row.action, createdAt: row.createdAt, unreadable: true });
+        out.push({ txId: row.txId, uid: row.uid, action: row.action, createdAt: row.createdAt, lastError: "डिक्रिप्शन अयशस्वी", isPermanent: true, unreadable: true });
       }
     }
     out.sort((a, b) => Number(a.createdAt || 0) - Number(b.createdAt || 0));
@@ -176,22 +185,31 @@ export async function enqueueOfflineTx({ uid, action, payload, txId }) {
 
   const encrypted = await encryptObj(uid, payload);
   const db = await openQueueDb();
+  let duplicate = false;
   await new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, "readwrite");
-    tx.objectStore(STORE_NAME).add({
-      txId: id,
-      uid,
-      action,
-      encrypted,
-      retries: 0,
-      createdAt: Date.now()
-    });
+    const store = tx.objectStore(STORE_NAME);
+    const checkReq = store.get(id);
+    checkReq.onsuccess = () => {
+      if (checkReq.result) {
+        duplicate = true;
+        return;
+      }
+      store.add({
+        txId: id,
+        uid,
+        action,
+        encrypted,
+        retries: 0,
+        createdAt: Date.now()
+      });
+    };
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
 
   await refreshPendingCount(uid);
-  return { queued: true, duplicate: false, txId: id };
+  return { queued: true, duplicate, txId: id };
 }
 
 export async function removePendingTx(txId, uid) {
@@ -205,11 +223,28 @@ export async function removePendingTx(txId, uid) {
   await refreshPendingCount(uid);
 }
 
+export async function discardPendingTx(txId, uid) {
+  if (!txId || !uid) return;
+  await removePendingTx(txId, uid);
+}
+
 // =========================================================================
 // ४. हँडलर नोंदणी व ऑटो-सिंक इंजिन (नेट परत येताच Pending व्यवहार Sync करा)
 // =========================================================================
 export function registerOfflineHandler(actionName, fn) {
   if (actionName && typeof fn === "function") handlers.set(actionName, fn);
+}
+
+function isPermanentSyncError(msg) {
+  const s = String(msg || "");
+  return (
+    s.includes("बंद आहे") ||
+    s.includes("सापडले नाही") ||
+    s.includes("सापडली नाही") ||
+    s.includes("आधीच व्याज खात्यात") ||
+    s.includes("permission-denied") ||
+    s.includes("वाचता आली नाही")
+  );
 }
 
 async function rememberFailure(item, message) {
@@ -219,7 +254,14 @@ async function rememberFailure(item, message) {
     const store = tx.objectStore(STORE_NAME);
     const read = store.get(item.txId);
     read.onsuccess = () => {
-      if (read.result) store.put({ ...read.result, retries: (read.result.retries || 0) + 1, lastError: message });
+      if (read.result) {
+        store.put({
+          ...read.result,
+          retries: (read.result.retries || 0) + 1,
+          lastError: message,
+          isPermanent: isPermanentSyncError(message)
+        });
+      }
     };
     tx.oncomplete = resolve;
     tx.onabort = () => reject(tx.error);

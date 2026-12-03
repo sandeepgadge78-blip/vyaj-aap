@@ -1,8 +1,8 @@
 import { guardMonths } from "./month-control.js";
 // व्याज Infinity X - PBKDF2 + AES-256-GCM + SHA-256 Encrypted Backup Vault, Chunked Cloud Backup, Full Cashbook/Profile Restore व True Rollback (src/data/backup-vault.js)
 
-import { auth, db, getUserPaths } from "../core/firebase.js";
-import { getState, getUnifiedMonthReport } from "../core/store.js";
+import { auth, db, getUserPaths, FieldValue } from "../core/firebase.js";
+import { getUnifiedMonthReport } from "../core/store.js";
 import { getIstTodayIso, getIstCurrentYm } from "../core/ledger-v16.js";
 import { assertSafeFirestorePayload } from "../core/financial-validator.js";
 import { buildBorrowerMigrationPatch, CURRENT_SCHEMA_VERSION } from "./migration-engine.js";
@@ -234,8 +234,12 @@ export function verifyBackupPayload(parsedData) {
     // जुन्या बॅकअपमधील नोंदी नवीन Schema v2 शी सुसंगत करा
     const migPatch = buildBorrowerMigrationPatch({ ...sanitized, id: sanitized.id || `tmp_${idx}` });
     const merged = { ...sanitized, ...migPatch, schemaVersion: CURRENT_SCHEMA_VERSION };
-    assertSafeFirestorePayload(merged);
-    cleanBorrowers.push(merged);
+    try {
+      assertSafeFirestorePayload(merged);
+      cleanBorrowers.push(merged);
+    } catch (err) {
+      errors.push(`ग्राहक '${sanitized.name}': ${err.message}`);
+    }
   });
 
   const cleanUdhaari = [];
@@ -276,8 +280,12 @@ export function verifyBackupPayload(parsedData) {
       amount: amt,
       paidAmount: paid
     };
-    assertSafeFirestorePayload(sanitizedU);
-    cleanUdhaari.push(sanitizedU);
+    try {
+      assertSafeFirestorePayload(sanitizedU);
+      cleanUdhaari.push(sanitizedU);
+    } catch (err) {
+      errors.push(`उधारी '${sanitizedU.name}': ${err.message}`);
+    }
   });
 
   let cleanCashbook = null;
@@ -295,6 +303,7 @@ export function verifyBackupPayload(parsedData) {
       }
       const dt = String(c.date || getIstTodayIso());
       const entry = {
+        ...(c.receiptKey ? { receiptKey: String(c.receiptKey) } : {}),
         id: String(c.id || `cb_res_${idx}_${Date.now()}`),
         date: dt,
         ym: String(c.ym || dt.slice(0, 7)),
@@ -304,8 +313,12 @@ export function verifyBackupPayload(parsedData) {
         note: String(c.note || "").trim() || "नोंद",
         createdAt: Number(c.createdAt || Date.now())
       };
-      assertSafeFirestorePayload(entry);
-      cleanCashbook.push(entry);
+      try {
+        assertSafeFirestorePayload(entry);
+        cleanCashbook.push(entry);
+      } catch (err) {
+        errors.push(`कॅशबुक #${idx + 1}: ${err.message}`);
+      }
     });
   }
 
@@ -325,7 +338,8 @@ export function verifyBackupPayload(parsedData) {
   if (parsedData.settings && typeof parsedData.settings === "object" && !Array.isArray(parsedData.settings)) {
     cleanSettings = {
       autoLockMs: Number(parsedData.settings.autoLockMs) || 300000,
-      defaultRate: Number.isFinite(Number(parsedData.settings.defaultRate)) ? Number(parsedData.settings.defaultRate) : 2
+      defaultRate: Number.isFinite(Number(parsedData.settings.defaultRate)) ? Number(parsedData.settings.defaultRate) : 2,
+      autoCashbookLink: Boolean(parsedData.settings.autoCashbookLink)
     };
   }
 
@@ -352,11 +366,16 @@ function readLocal(key, fallback) {
   try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
 }
 
-export function getLocalSnapshots() { return readLocal(scopedKey(SNAPSHOTS_KEY), []); }
-export function getLastBackupMeta() { return readLocal(scopedKey(LAST_META_KEY), null); }
+export function getLocalSnapshots(uid = auth.currentUser?.uid) { return readLocal(scopedKey(SNAPSHOTS_KEY, uid), []); }
+export function getLastBackupMeta(uid = auth.currentUser?.uid) { return readLocal(scopedKey(LAST_META_KEY, uid), null); }
 
 export async function checkImageDigest(payload) {
-  if (!payload?.imageDigest) return;
+  if (!payload?.imageDigest) {
+    if (payload?.format >= 3 && payload?.reason) {
+      throw new Error("बॅकअपची SHA-256 पडताळणी माहिती गहाळ आहे.");
+    }
+    return;
+  }
   const { imageDigest, ...fields } = payload;
   if (await computeSha256Hex(stableJson(fields)) !== imageDigest) throw new Error("प्रत बदलली आहे. SHA-256 जुळत नाही.");
 }
@@ -391,7 +410,10 @@ async function readChunks(paths, manifest) {
 async function saveGeneration(uid, payload) {
   requireAccount(uid);
   const paths = getUserPaths(uid);
-  const raw = stableJson(payload);
+  const stampedPayload = payload?.imageDigest
+    ? payload
+    : { ...payload, imageDigest: await computeSha256Hex(stableJson(payload)) };
+  const raw = stableJson(stampedPayload);
   const sha256 = await computeSha256Hex(raw);
   const prefix = "copy_" + crypto.randomUUID() + "_";
   const parts = [];
@@ -443,7 +465,7 @@ export async function loadLatestCloudBackup(uid) {
 }
 
 export async function maybeRunDailyAutoBackup(uid) {
-  const last = getLastBackupMeta();
+  const last = getLastBackupMeta(uid);
   if (last?.date === getIstTodayIso() && last.cloudOk) return { ran: false };
   return { ran: true, ...await performLiveBackup(uid, { reason: "daily_auto" }) };
 }
@@ -482,14 +504,14 @@ function safeId(value) {
 
 function stripId({ id, ...fields }) { return fields; }
 
-function restoreOperations(paths, payload, current) {
-  const check = verifyBackupPayload(payload);
+function restoreOperations(paths, payload, current, verifiedCheck = null) {
+  const check = verifiedCheck || verifyBackupPayload(payload);
   if (!check.valid) throw new Error(check.errors[0]);
   const ops = [], seen = new Set();
-  function add(ref, before, after, label) {
+  function add(ref, before, after, label, extraMeta = {}) {
     if (seen.has(ref.path)) throw new Error("बॅकअपमध्ये दुबार ID आहे: " + label);
     seen.add(ref.path);
-    if (stableJson(before) !== stableJson(after)) ops.push({ ref, before, after, label });
+    if (stableJson(before) !== stableJson(after)) ops.push({ ref, before, after, label, ...extraMeta });
   }
   function records(items, live, collection, label) {
     const existing = new Map(live.map(v => [v.id, v]));
@@ -500,8 +522,8 @@ function restoreOperations(paths, payload, current) {
       add(collection.doc(id), before, { ...before, ...stripId(row) }, label + " " + (row.name || id));
     }
   }
-  records(payload.borrowers || [], current.borrowers, paths.borrowers, "ग्राहक");
-  records(payload.udhaari || [], current.udhaari, paths.udhaari, "उधारी");
+  records(check.cleanBorrowers || payload.borrowers || [], current.borrowers, paths.borrowers, "ग्राहक");
+  records(check.cleanUdhaari || payload.udhaari || [], current.udhaari, paths.udhaari, "उधारी");
   for (const { borrowerId, doc } of payload.documents || []) {
     const owner = safeId(borrowerId);
     if (!current.borrowers.some(b => b.id === owner) && !payload.borrowers?.some(b => b.id === owner))
@@ -519,22 +541,31 @@ function restoreOperations(paths, payload, current) {
 
 async function prepareRestore(uid, payload, current) {
   if (payload.ownerUid && payload.ownerUid !== uid) throw new Error("हा बॅकअप दुसऱ्या खात्याचा आहे.");
+  const check = verifyBackupPayload(payload);
+  if (!check.valid) throw new Error(check.errors[0]);
   const paths = getUserPaths(uid);
-  const ops = restoreOperations(paths, payload, current);
+  const ops = restoreOperations(paths, payload, current, check);
   async function addMeta(ref, patch, label) {
     const snap = await ref.get({ source: "server" });
     const before = snap.exists ? portable(snap.data()) : null;
     const after = { ...before, ...patch };
     if (stableJson(before) !== stableJson(after)) ops.push({ ref, before, after, label });
   }
-  if (Array.isArray(payload.cashbook)) {
+  if (Array.isArray(check.cleanCashbook)) {
+    const liveMap = new Map(current.cashbook.map(x => [x.id, x]));
     const combined = new Map(current.cashbook.map(x => [x.id, x]));
     const ids = new Set();
-    for (const x of payload.cashbook) {
+    const cashbookYms = new Set();
+    for (const x of check.cleanCashbook) {
       const id = safeId(x.id);
       if (ids.has(id)) throw new Error("कॅशबुकमध्ये दुबार ID आहे.");
       ids.add(id);
-      combined.set(id, { ...combined.get(id), ...x });
+      const mergedEntry = { ...combined.get(id), ...x };
+      if (stableJson(liveMap.get(id) || null) !== stableJson(mergedEntry)) {
+        const entryYm = String(mergedEntry.ym || mergedEntry.date || "").slice(0, 7);
+        if (/^\d{4}-(0[1-9]|1[0-2])$/.test(entryYm)) cashbookYms.add(entryYm);
+      }
+      combined.set(id, mergedEntry);
     }
     const ref = paths.cashbook;
     const snap = await ref.get({ source: "server" });
@@ -542,11 +573,11 @@ async function prepareRestore(uid, payload, current) {
     if (stableJson(before?.entries || []) !== stableJson(current.cashbook)) throw new Error("कॅशबुक बदलले. पुन्हा तपासा.");
     const entries = [...combined.values()];
     if (stableJson(entries) !== stableJson(current.cashbook))
-      ops.push({ ref, before, after: { ...before, entries }, label: "कॅशबुक" });
+      ops.push({ ref, before, after: { ...before, entries }, label: "कॅशबुक", guardYms: [...cashbookYms] });
   }
-  if (payload.settings) await addMeta(paths.appSettings, payload.settings, "सेटिंग्ज");
-  if (payload.profile) {
-    const p = { ...current.profile, ...payload.profile };
+  if (check.cleanSettings) await addMeta(paths.appSettings, check.cleanSettings, "सेटिंग्ज");
+  if (check.cleanProfile || payload.profile) {
+    const p = { ...current.profile, ...(check.cleanProfile || payload.profile) };
     const { selfWaNumber, webhookUrl, ...bizProfile } = p;
     await addMeta(paths.root, { bizProfile,
       selfUpiId: p.upiId || "", selfWaNumber: p.selfWaNumber || "", webhookUrl: p.webhookUrl || "" }, "प्रोफाईल");
@@ -615,18 +646,36 @@ export async function restoreFromPayload(uid, payload, email = "", confirmChange
     const beforeUdIds = new Set(beforeUdPays.map((p) => p?.id).filter(Boolean));
     const extraBorrowerPays = targetHist ? targetHist.filter((p) => p && (p.id || p.txId) && !beforeHistIds.has(p.id || p.txId)) : [];
     const extraUdPays = targetUdPays ? targetUdPays.filter((p) => p?.id && !beforeUdIds.has(p.id)) : [];
+    const extraBIds = new Set(extraBorrowerPays.map((p) => p?.id || p?.txId).filter(Boolean));
+    const extraUIds = new Set(extraUdPays.map((p) => p?.id).filter(Boolean));
 
-    const baseAfter = extraBorrowerPays.length
-      ? { ...op.after, paymentHistory: beforeHist, ...(op.before?.paymentIds ? { paymentIds: op.before.paymentIds } : {}) }
-      : extraUdPays.length
-        ? { ...op.after, payments: beforeUdPays, ...(op.before?.paymentIds ? { paymentIds: op.before.paymentIds } : {}) }
-        : { ...op.after };
+    const filterPidMap = (pidObj, excludeSet) => {
+      const out = {};
+      if (!pidObj || typeof pidObj !== "object") return out;
+      for (const [k, v] of Object.entries(pidObj)) {
+        if (!excludeSet.has(k)) out[k] = v;
+      }
+      return out;
+    };
 
-    if (!extraBorrowerPays.length && isBorrowerOp && targetHist?.length) {
-      baseAfter.paymentIds = { ...(op.before?.paymentIds || {}), ...txPaymentIdsFor(targetHist) };
-    }
-    if (!extraUdPays.length && isUdhaariOp && targetUdPays?.length) {
-      baseAfter.paymentIds = { ...(op.before?.paymentIds || {}), ...txPaymentIdsFor(targetUdPays) };
+    let baseAfter;
+    if (extraBorrowerPays.length) {
+      const prevIds = op.before?.paymentIds ? op.before.paymentIds : filterPidMap(op.after?.paymentIds, extraBIds);
+      const prevProcessed = Array.isArray(op.before?.processedTxIds)
+        ? op.before.processedTxIds
+        : (Array.isArray(op.after?.processedTxIds) ? op.after.processedTxIds.filter((id) => !extraBIds.has(id)) : []);
+      baseAfter = { ...op.after, paymentHistory: beforeHist, paymentIds: prevIds, processedTxIds: prevProcessed };
+    } else if (extraUdPays.length) {
+      const prevIds = op.before?.paymentIds ? op.before.paymentIds : filterPidMap(op.after?.paymentIds, extraUIds);
+      baseAfter = { ...op.after, payments: beforeUdPays, paymentIds: prevIds };
+    } else {
+      baseAfter = { ...op.after };
+      if (isBorrowerOp && targetHist?.length) {
+        baseAfter.paymentIds = { ...(op.before?.paymentIds || {}), ...txPaymentIdsFor(targetHist) };
+      }
+      if (isUdhaariOp && targetUdPays?.length) {
+        baseAfter.paymentIds = { ...(op.before?.paymentIds || {}), ...txPaymentIdsFor(targetUdPays) };
+      }
     }
 
     await db.runTransaction(async tx => {
@@ -637,16 +686,18 @@ export async function restoreFromPayload(uid, payload, email = "", confirmChange
       if (stableJson(existCmp) === stableJson(stripVolatile(op.after)) || stableJson(existCmp) === stableJson(stripVolatile(baseAfter))) return;
       if (stableJson(existCmp) !== stableJson(stripVolatile(op.before))) throw new Error("दरम्यान नोंद बदलली: " + op.label + ". पूर्वावलोकन पुन्हा तपासा.");
       let writePayload = stripVolatile(baseAfter);
-      let guardList = [];
+      let guardList = Array.isArray(op.guardYms) ? [...op.guardYms] : [];
       if (isBorrowerOp) {
         const touched = computeTouchedMonths(op.before, writePayload);
-        if (touched.length || "v16Terms" in writePayload) {
-          guardList = touched;
-          if (touched.length) writePayload = { ...writePayload, touchedYms: touched };
+        if (touched.length || "v16Terms" in writePayload || "receiptCorrections" in writePayload) {
+          const safeTouched = touched.length ? touched : [getIstCurrentYm()];
+          guardList = safeTouched;
+          writePayload = { ...writePayload, touchedYms: safeTouched };
         }
       } else if (isUdhaariOp && writePayload.isDeleted && writePayload.givenYm) {
         guardList = [writePayload.givenYm];
       }
+      assertSafeFirestorePayload(writePayload);
       await guardMonths(tx, uid, guardList);
       tx.set(op.ref, unpack(writePayload), { mergeFields: Object.keys(writePayload) });
     });
@@ -660,12 +711,18 @@ export async function restoreFromPayload(uid, payload, email = "", confirmChange
         const [snap, paySnap] = await Promise.all([tx.get(op.ref), tx.get(payRef)]);
         const live = readBefore(snap) || {};
         if ((live.paymentHistory || []).some((x) => (x?.id || x?.txId) === pid)) return;
-        const nextHist = [...(live.paymentHistory || []), p];
+        const normalizedP = p.id ? p : { ...p, id: pid };
+        const nextHist = [...(live.paymentHistory || []), normalizedP];
+        const prevProc = Array.isArray(live.processedTxIds) ? live.processedTxIds : [];
+        const nextProc = prevProc.includes(pid) ? prevProc : [...prevProc, pid].slice(-80);
         const upd = {
           paymentHistory: nextHist,
           [`paymentIds.${pid}`]: true,
+          processedTxIds: nextProc,
+          docVersion: Number(live.docVersion || 0) + 1,
           ...(pYm ? { touchedYms: [pYm] } : {})
         };
+        assertSafeFirestorePayload(upd);
         await guardMonths(tx, uid, pYm ? [pYm] : []);
         tx.update(op.ref, unpack(upd));
         if (!paySnap.exists) {
@@ -689,8 +746,10 @@ export async function restoreFromPayload(uid, payload, email = "", confirmChange
         const upd = {
           payments: [...(live.payments || []), p],
           [`paymentIds.${p.id}`]: true,
+          docVersion: Number(live.docVersion || 0) + 1,
           ...(pYm ? { touchedYms: [pYm] } : {})
         };
+        assertSafeFirestorePayload(upd);
         await guardMonths(tx, uid, pYm ? [pYm] : []);
         tx.update(op.ref, unpack(upd));
       });
@@ -744,8 +803,11 @@ export async function saveMonthlyArchive(uid, ym, userEmail = "") {
     }))
   };
   await db.runTransaction(async tx => {
+    const ref = paths.monthlyArchives.doc(targetYm);
+    const existing = (await tx.get(ref)).data();
+    if (existing?.closed) throw new Error(`${targetYm} महिना आधीच बंद व लॉक आहे.`);
     await guardMonths(tx, uid, [targetYm]);
-    tx.set(paths.monthlyArchives.doc(targetYm), snapshot);
+    tx.set(ref, snapshot);
   });
   await appendAuditLog(uid, "MONTHLY_ARCHIVE", `${targetYm} Archive सेव्ह`, userEmail);
 }

@@ -29,14 +29,30 @@ export function divRoundHalfUp(num, den) {
   return neg ? -q : q;
 }
 
+function expandDecimalString(rawInput) {
+  const s = String(rawInput || "").trim();
+  const sci = s.match(/^([+-]?)(\d+)(?:\.(\d*))?[eE]([+-]?\d+)$/);
+  if (!sci) return s;
+  const sign = sci[1] || "";
+  const digits = sci[2] + (sci[3] || "");
+  const exp = parseInt(sci[4], 10) - (sci[3] || "").length;
+  if (!Number.isFinite(exp) || Math.abs(exp) > 250) return "0";
+  if (exp >= 0) return sign + digits + "0".repeat(exp);
+  const pos = digits.length + exp;
+  if (pos <= 0) return sign + "0." + "0".repeat(-pos) + digits;
+  return sign + digits.slice(0, pos) + "." + digits.slice(pos);
+}
+
 export function toPaise(val) {
   if (typeof val === "bigint") return val;
   if (val === null || val === undefined || val === "") return 0n;
-  const raw = String(val).replace(/[,₹\s]/g, "").trim();
+  let raw = String(val).replace(/[,₹\s]/g, "").trim();
   if (!raw || raw === "-" || raw === "+") return 0n;
   if (!/^[+-]?\d*(\.\d*)?$/.test(raw)) {
     const parsed = Number(raw);
-    return Number.isFinite(parsed) ? toPaise(parsed.toFixed(4)) : 0n;
+    if (!Number.isFinite(parsed)) return 0n;
+    raw = expandDecimalString(String(parsed));
+    if (!/^[+-]?\d*(\.\d*)?$/.test(raw)) return 0n;
   }
   const neg = raw.startsWith("-");
   const clean = raw.replace(/^[+-]/, "");
@@ -52,10 +68,12 @@ export function toPaise(val) {
 export function rateToScaled(rateVal) {
   if (typeof rateVal === "bigint") return rateVal;
   if (rateVal === null || rateVal === undefined || rateVal === "") return 0n;
-  const raw = String(rateVal).replace(/[%\s,]/g, "").trim();
+  let raw = String(rateVal).replace(/[%\s,]/g, "").trim();
   if (!/^[+-]?\d*(\.\d*)?$/.test(raw)) {
     const n = Number(raw);
-    return Number.isFinite(n) && n > 0 ? rateToScaled(n.toFixed(4)) : 0n;
+    if (!Number.isFinite(n) || n <= 0) return 0n;
+    raw = expandDecimalString(String(n));
+    if (!/^[+-]?\d*(\.\d*)?$/.test(raw)) return 0n;
   }
   const clean = raw.replace(/^[+-]/, "");
   const [intStr = "0", fracStr = ""] = clean.split(".");
@@ -230,7 +248,8 @@ export function calcInterestPaise({ principalPaise, rate, ratePeriod = "monthly"
   if (period === "yearly") {
     return divRoundHalfUp(P * R * BigInt(Math.max(0, Math.round(Number(days || 0)))), YEAR_DENOM);
   }
-  return divRoundHalfUp(P * R * BigInt(Math.max(0, Math.round(Number(months || 1)))), PCT_DENOM);
+  const safeMonths = months === undefined || months === null || months === "" ? 1 : Number(months);
+  return divRoundHalfUp(P * R * BigInt(Math.max(0, Math.round(Number.isFinite(safeMonths) ? safeMonths : 0))), PCT_DENOM);
 }
 
 export function getOpeningPrincipalPaise(b) {
@@ -261,7 +280,8 @@ export function resolveTermsForMonth(b, ym) {
     rate: Number(b?.rate || 0),
     ratePeriod: String(b?.ratePeriod || "monthly").toLowerCase(),
     interestType: String(b?.interestType || "reducing").toLowerCase(),
-    fixedInterestPaise: getBaseFixedInterestPaise(b)
+    fixedInterestPaise: getBaseFixedInterestPaise(b),
+    hasMatchedTerm: false
   };
   const terms = Array.isArray(b?.v16Terms) ? b.v16Terms : [];
   if (!terms.length || !targetYm) return base;
@@ -276,14 +296,15 @@ export function resolveTermsForMonth(b, ym) {
     if (compareYm(t.effectiveYm, targetYm) <= 0) matched = t;
     else break;
   }
-  if (!matched) return { ...base, principalPaise: getOpeningPrincipalPaise(b) };
+  if (!matched) return { ...base, principalPaise: getOpeningPrincipalPaise(b), hasMatchedTerm: true };
   return {
     effectiveYm: matched.effectiveYm,
     principalPaise: matched.principal !== undefined ? toPaise(matched.principal) : base.principalPaise,
     rate: matched.rate !== undefined ? Number(matched.rate) : base.rate,
     ratePeriod: String(matched.ratePeriod || base.ratePeriod).toLowerCase(),
     interestType: String(matched.interestType || base.interestType).toLowerCase(),
-    fixedInterestPaise: matched.fixedInterest !== undefined ? toPaise(matched.fixedInterest) : base.fixedInterestPaise
+    fixedInterestPaise: matched.fixedInterest !== undefined ? toPaise(matched.fixedInterest) : base.fixedInterestPaise,
+    hasMatchedTerm: true
   };
 }
 
@@ -327,20 +348,22 @@ export function computeMonthInterestDetails(b, ym) {
 }
 
 // IST नुसार विलंब दंड (BigInt पैसे)
-export function computeLateFeeIstPaise(b, targetYm, isPaid = false) {
+export function computeLateFeeIstPaise(b, targetYm, isPaid = false, asOfIso = "") {
   if (isPaid || b?.accountStatus === "closed") return { daysLate: 0, feePaise: 0n };
   const feePerDayPaise = toPaise(b.lateFeePerDay ?? b.lateFee ?? 0);
   const dueDay = parseInt(b.interestDay || 0, 10);
   if (feePerDayPaise <= 0n || dueDay < 1 || dueDay > 31) return { daysLate: 0, feePaise: 0n };
 
+  const parsedAsOf = asOfIso ? parseStrictDate(asOfIso) : null;
   const ist = getIstParts();
+  const refIso = parsedAsOf?.valid ? parsedAsOf.iso : ist.isoDate;
   const [yStr, mStr] = String(targetYm || ist.ym).split("-");
   const y = parseInt(yStr, 10), m = parseInt(mStr, 10);
   if (!y || !m) return { daysLate: 0, feePaise: 0n };
 
   const dueIso = `${y}-${String(m).padStart(2, "0")}-${String(Math.min(dueDay, daysInMonth(y, m))).padStart(2, "0")}`;
-  if (ist.isoDate <= dueIso) return { daysLate: 0, feePaise: 0n };
-  const diff = diffDaysStrict(dueIso, ist.isoDate);
+  if (refIso <= dueIso) return { daysLate: 0, feePaise: 0n };
+  const diff = diffDaysStrict(dueIso, refIso);
   if (!diff.valid || diff.days <= 0) return { daysLate: 0, feePaise: 0n };
   return { daysLate: diff.days, feePaise: feePerDayPaise * BigInt(diff.days) };
 }
@@ -414,31 +437,80 @@ export function getPrincipalEventsInMonth(b, targetYm) {
   };
 }
 
+function computeMonthCollectionBreakdown(borrower, ym, monthlyIntPaise) {
+  const paidMonths = borrower?.paidMonths || {};
+  const partialPayments = borrower?.partialPayments || {};
+  const customCashPaid = borrower?.customCashPaid || {};
+  const manualDueCollected = borrower?.manualDueCollected || {};
+  const extraOutMap = borrower?.extraOut || {};
+  const extraInMap = borrower?.extraIn || {};
+
+  const paidEntry = paidMonths[ym];
+  const paidThisMonthPaise = paidEntry
+    ? monthlyIntPaise
+    : (toPaise(partialPayments[ym] || 0) > monthlyIntPaise ? monthlyIntPaise : toPaise(partialPayments[ym] || 0));
+
+  const extraOutList = Array.isArray(extraOutMap[ym]) ? extraOutMap[ym] : [];
+  const extraInList = Array.isArray(extraInMap[ym]) ? extraInMap[ym] : [];
+  const extraOutNonCustomPaise = extraOutList
+    .filter((x) => x && x.kind !== "past_custom")
+    .reduce((s, x) => s + toPaise(x.amount || 0), 0n);
+
+  const extraInPaise = extraInList.reduce((s, x) => s + toPaise(x?.amount || 0), 0n);
+  let directCurPaidP = 0n;
+  if (paidEntry && typeof paidEntry === "object" && paidEntry.fromCompound) {
+    directCurPaidP = 0n;
+  } else if (extraInPaise > 0n) {
+    directCurPaidP = paidThisMonthPaise > extraInPaise ? paidThisMonthPaise - extraInPaise : 0n;
+  } else if (paidEntry && typeof paidEntry === "object" && paidEntry.fromExtra && paidEntry.fromExtra !== ym) {
+    directCurPaidP = 0n;
+  } else {
+    directCurPaidP = paidThisMonthPaise;
+  }
+
+  const pastPaidInMonthPaise = toPaise(customCashPaid[ym] || 0) + toPaise(manualDueCollected[ym] || 0);
+  const collectedInMonthPaise = directCurPaidP + pastPaidInMonthPaise + extraOutNonCustomPaise;
+  return { paidThisMonthPaise, collectedInMonthPaise, extraOutList, extraInList };
+}
+
 // =========================================================================
 // ५. एकच केंद्रीय ग्राहक महिना हिशोब (Single Source of Truth — BigInt)
 // =========================================================================
-export function computeBorrowerLedger(borrower, targetYm) {
+export function computeBorrowerLedger(borrower, targetYm, options = {}) {
   const ym = String(targetYm || getIstCurrentYm()).trim().slice(0, 7);
   const openingPaise = getOpeningPrincipalPaise(borrower);
   const walletPaise = getAdvanceWalletBalancePaise(borrower);
+  const asOfIso = options?.asOfIso || "";
 
   const closedYm = extractYm(borrower?.settlement?.date || borrower?.settlement?.closedAt);
   if (!borrower || (borrower.accountStatus === "closed" && (!closedYm || closedYm <= ym))) {
+    let closedColP = 0n;
+    let closedPaidP = 0n;
+    let closedExtraOut = [];
+    let closedExtraIn = [];
+    if (borrower && closedYm === ym) {
+      const cDet = computeMonthInterestDetails(borrower, ym);
+      const col = computeMonthCollectionBreakdown(borrower, ym, cDet.interestPaise);
+      closedColP = col.collectedInMonthPaise;
+      closedPaidP = col.paidThisMonthPaise;
+      closedExtraOut = col.extraOutList;
+      closedExtraIn = col.extraInList;
+    }
     return {
       ym, isClosed: true, status: "closed", statusLabel: "बंद",
       principalPaise: 0n, principal: 0, openingPrincipalPaise: openingPaise,
       effectivePrincipalPaise: 0n, effectivePrincipal: 0, effectiveRate: Number(borrower?.rate || 0),
       isFixedInterest: false, fixedInterestPaise: 0n, fixedInterest: 0,
       monthlyInterestPaise: 0n, monthlyInterest: 0,
-      paidThisMonthPaise: 0n, paidThisMonth: 0,
-      collectedInMonthPaise: 0n, collectedInMonth: 0,
+      paidThisMonthPaise: closedPaidP, paidThisMonth: paiseToRupees(closedPaidP),
+      collectedInMonthPaise: closedColP, collectedInMonth: paiseToRupees(closedColP),
       remainingThisMonthPaise: 0n, remainingThisMonth: 0,
       pastDuePaise: 0n, pastDue: 0,
       lateDays: 0, lateFeePaise: 0n, lateFee: 0,
       totalPayablePaise: 0n, totalPayable: 0,
       walletBalancePaise: walletPaise, walletBalance: paiseToRupees(walletPaise),
       pastPendingMonths: [], pastBreakdownText: "-",
-      extraOutList: [], extraInList: [],
+      extraOutList: closedExtraOut, extraInList: closedExtraIn,
       principalEvents: getPrincipalEventsInMonth(borrower || {}, ym),
       isLocked: false, ratePeriod: borrower?.ratePeriod || "monthly",
       interestType: borrower?.interestType || "reducing"
@@ -449,18 +521,23 @@ export function computeBorrowerLedger(borrower, targetYm) {
   const partialPayments = borrower.partialPayments || {};
   const customPastDues = borrower.customPastDues || {};
   const customCashPaid = borrower.customCashPaid || {};
-  const manualDueCollected = borrower.manualDueCollected || {};
-  const extraOutMap = borrower.extraOut || {};
-  const extraInMap = borrower.extraIn || {};
 
   const curDet = computeMonthInterestDetails(borrower, ym);
-  const principalPaise = ym < getIstCurrentYm() ? curDet.terms.principalPaise : toPaise(borrower.principal || 0);
+  const principalPaise = (curDet.terms.hasMatchedTerm || ym < getIstCurrentYm())
+    ? curDet.terms.principalPaise
+    : toPaise(borrower.principal || 0);
   const monthlyIntPaise = curDet.interestPaise;
 
-  // १. targetYm पर्यंतची सर्व customCashPaid रक्कम
+  // १. targetYm पर्यंतची सर्व customCashPaid रक्कम + Opt-in चक्रवाढ झालेली मागील बाकी
   let remainingCashPool = 0n;
   Object.entries(customCashPaid).forEach(([k, v]) => {
     if (compareYm(k, ym) <= 0) remainingCashPool += toPaise(v || 0);
+  });
+  (Array.isArray(borrower?.v18Compound?.history) ? borrower.v18Compound.history : []).forEach((h) => {
+    const hYm = extractYm(h?.ym || h?.date);
+    if (hYm && compareYm(hYm, ym) <= 0 && toPaise(h?.addedInterest || 0) > 0n) {
+      remainingCashPool += toPaise(h.addedInterest);
+    }
   });
 
   // २. सर्व वर्षांचे customPastDues (startYm आधीचेही अचूक मोजा)
@@ -480,7 +557,7 @@ export function computeBorrowerLedger(borrower, targetYm) {
 
   // ३. startYm पासून targetYm आधीपर्यंतच्या नियमित महिन्यांची बाकी
   const combinedMap = new Map();
-  let cursor = borrower.startYm || ym;
+  let cursor = extractYm(borrower.startYm || borrower.loanDate) || ym;
   let guard = 0;
   while (compareYm(cursor, ym) < 0 && guard < 240) {
     guard++;
@@ -524,26 +601,22 @@ export function computeBorrowerLedger(borrower, targetYm) {
     pastBreakdownText = parts.join(" | ");
   }
 
-  // ४. चालू महिन्याची जमा रक्कम
-  const paidThisMonthPaise = paidMonths[ym]
-    ? monthlyIntPaise
-    : (toPaise(partialPayments[ym] || 0) > monthlyIntPaise ? monthlyIntPaise : toPaise(partialPayments[ym] || 0));
+  // ४. चालू महिन्याची जमा रक्कम (Cash-basis double-count मुक्त)
+  const {
+    paidThisMonthPaise,
+    collectedInMonthPaise,
+    extraOutList,
+    extraInList
+  } = computeMonthCollectionBreakdown(borrower, ym, monthlyIntPaise);
   const remainingThisMonthPaise = monthlyIntPaise > paidThisMonthPaise ? monthlyIntPaise - paidThisMonthPaise : 0n;
-
-  const extraOutList = Array.isArray(extraOutMap[ym]) ? extraOutMap[ym] : [];
-  const extraInList = Array.isArray(extraInMap[ym]) ? extraInMap[ym] : [];
-  const extraOutNonCustomPaise = extraOutList
-    .filter((x) => x.kind !== "past_custom")
-    .reduce((s, x) => s + toPaise(x.amount || 0), 0n);
-  const pastPaidInMonthPaise = toPaise(customCashPaid[ym] || 0) + toPaise(manualDueCollected[ym] || 0);
-  const collectedInMonthPaise = paidThisMonthPaise + pastPaidInMonthPaise + extraOutNonCustomPaise;
 
   let status = "pending";
   let statusLabel = "बाकी";
   if (remainingThisMonthPaise === 0n && monthlyIntPaise > 0n) { status = "paid"; statusLabel = "पूर्ण जमा"; }
   else if (paidThisMonthPaise > 0n && remainingThisMonthPaise > 0n) { status = "partial"; statusLabel = "अर्धवट"; }
 
-  const late = computeLateFeeIstPaise(borrower, ym, status === "paid");
+  const isSettledForLateFee = status === "paid" || (monthlyIntPaise === 0n && pastDuePaise === 0n);
+  const late = computeLateFeeIstPaise(borrower, ym, isSettledForLateFee, asOfIso);
   const totalPayablePaise = pastDuePaise + remainingThisMonthPaise + late.feePaise;
 
   return {
@@ -648,7 +721,8 @@ export function syncTermsAfterPrincipalOrEdit(b, {
   nextRate,
   nextFixedInterest,
   nextInterestType,
-  nextRatePeriod
+  nextRatePeriod,
+  propagateTermsToFuture = false
 } = {}) {
   const hasTerms = Array.isArray(b?.v16Terms) && b.v16Terms.length > 0;
   const hasLocks = Boolean(
@@ -705,13 +779,15 @@ export function syncTermsAfterPrincipalOrEdit(b, {
         const curFtP = toPaise(copy.principal ?? nextPrincipal ?? b.principal ?? 0);
         const nextFtP = curFtP + toPaise(principalDelta);
         copy.principal = paiseToRupees(nextFtP > 0n ? nextFtP : 0n);
-      } else if (nextPrincipal !== undefined) {
+      } else if (propagateTermsToFuture && nextPrincipal !== undefined) {
         copy.principal = Number(nextPrincipal);
       }
-      if (nextRate !== undefined) copy.rate = Number(nextRate);
-      if (nextFixedInterest !== undefined) copy.fixedInterest = Math.max(0, Number(nextFixedInterest));
-      if (nextInterestType !== undefined) copy.interestType = String(nextInterestType).toLowerCase();
-      if (nextRatePeriod !== undefined) copy.ratePeriod = String(nextRatePeriod).toLowerCase();
+      if (propagateTermsToFuture) {
+        if (nextRate !== undefined) copy.rate = Number(nextRate);
+        if (nextFixedInterest !== undefined) copy.fixedInterest = Math.max(0, Number(nextFixedInterest));
+        if (nextInterestType !== undefined) copy.interestType = String(nextInterestType).toLowerCase();
+        if (nextRatePeriod !== undefined) copy.ratePeriod = String(nextRatePeriod).toLowerCase();
+      }
       copy.updatedAt = new Date().toISOString();
       return copy;
     });
@@ -757,8 +833,11 @@ export function buildWalletTransaction(b, type, amountRupees, ym, note) {
   if (type === "apply" && amtP > curBal) return { error: "अ‍ॅडव्हान्स वॉलेटमध्ये पुरेशी शिल्लक नाही." };
   const nextBal = type === "credit" ? curBal + amtP : curBal - amtP;
   const prevTx = Array.isArray(b?.v16AdvanceWallet?.transactions) ? b.v16AdvanceWallet.transactions.slice(-49) : [];
+  const randSuffix = typeof globalThis.crypto?.randomUUID === "function"
+    ? globalThis.crypto.randomUUID().slice(0, 8)
+    : Math.random().toString(36).slice(2, 10);
   const tx = {
-    id: `wtx_${Date.now()}`, type,
+    id: `wtx_${Date.now()}_${randSuffix}`, type,
     amountPaise: amtP.toString(), amount: paiseToRupees(amtP),
     ym: String(ym || getIstCurrentYm()).slice(0, 7),
     date: getIstTodayIso(), note: String(note || ""), ts: new Date().toISOString()
@@ -847,12 +926,17 @@ export function computeProRataForeclosurePaise(b, targetDateIso = getIstTodayIso
 
   const [yNum, mNum, dNum] = iso.split("-").map(Number);
   const mDays = daysInMonth(yNum, mNum) || 30;
-  const elapsedDays = Math.max(1, Math.min(mDays, dNum));
-  const beforeStart = Boolean(b?.startYm && ym < b.startYm);
+  const loanChk = b?.loanDate ? parseStrictDate(b.loanDate) : null;
+  const startDay = loanChk?.valid && loanChk.iso.slice(0, 7) === ym ? loanChk.day : 1;
+  const elapsedDays = Math.max(1, Math.min(mDays, dNum) - startDay + 1);
+  const startYmClean = extractYm(b?.startYm || b?.loanDate);
+  const beforeStart = Boolean((startYmClean && ym < startYmClean) || (loanChk?.valid && iso < loanChk.iso));
 
   let proRataIntP = 0n;
   if (!beforeStart && ledger.monthlyInterestPaise > 0n) {
-    if (ledger.ratePeriod === "daily") {
+    if (ledger.isFixedInterest) {
+      proRataIntP = divRoundHalfUp(ledger.monthlyInterestPaise * BigInt(elapsedDays), BigInt(mDays));
+    } else if (ledger.ratePeriod === "daily") {
       proRataIntP = calcInterestPaise({
         principalPaise: ledger.effectivePrincipalPaise,
         rate: ledger.effectiveRate,

@@ -69,6 +69,18 @@ export function captureAppError(source = "APP", err = null, meta = {}) {
       online: navigator.onLine
     };
 
+    // १० सेकंदांत ३+ गंभीर एरर्स आल्यास आपोआप Crash Recovery पट्टी दाखवा (dedupe करण्यापूर्वी मोजा)
+    const now = Date.now();
+    if (now - burstWindowStart > 10000) {
+      burstWindowStart = now;
+      burstCount = 1;
+    } else {
+      burstCount += 1;
+      if (burstCount >= 3) {
+        showCrashRecoveryBanner("वारंवार तांत्रिक त्रुटी आढळल्या. Safe Recovery वापरून अ‍ॅप पुन्हा सुरू करा.");
+      }
+    }
+
     const prev = getErrorLogs();
     // लागोपाठ अगदी तोच एरर ५ सेकंदांत पुन्हा आल्यास डुप्लिकेट वाढवू नका
     if (prev[0] && prev[0].message === entry.message && prev[0].source === entry.source && (entry.ts - prev[0].ts < 5000)) {
@@ -80,18 +92,6 @@ export function captureAppError(source = "APP", err = null, meta = {}) {
 
     const next = [{ ...entry, count: 1 }, ...prev].slice(0, MAX_ERROR_LOGS);
     localStorage.setItem(ERROR_LOG_KEY, JSON.stringify(next));
-
-    // १० सेकंदांत ३+ गंभीर एरर्स आल्यास आपोआप Crash Recovery पट्टी दाखवा
-    const now = Date.now();
-    if (now - burstWindowStart > 10000) {
-      burstWindowStart = now;
-      burstCount = 1;
-    } else {
-      burstCount += 1;
-      if (burstCount >= 3) {
-        showCrashRecoveryBanner("वारंवार तांत्रिक त्रुटी आढळल्या. Safe Recovery वापरून अ‍ॅप पुन्हा सुरू करा.");
-      }
-    }
 
     return entry;
   } catch (_) {

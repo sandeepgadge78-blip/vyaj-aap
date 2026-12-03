@@ -108,6 +108,7 @@ export function openCustomDashboardModal(onLayoutChanged) {
       </div>
     `, {
       maxWidth: "480px",
+      onClose: stopMic,
       onAfterRender: (card) => {
         card.querySelector("#cdCloseBtn")?.addEventListener("click", () => closeModal("customDashboardModal"));
 
@@ -451,7 +452,7 @@ export function buildSmartNotifications(st = getState(), report = getUnifiedMont
   });
 
   (report.udhaari?.rows || []).forEach((u) => {
-    if (u.isFull || !u.promiseDate || u.promiseDate > todayIso) return;
+    if (u.isFull || u.isConverted || !u.promiseDate || u.promiseDate > todayIso) return;
     urgent.push({
       kind: "udhaari",
       priority: u.promiseDate === todayIso ? 1 : 2,
@@ -506,7 +507,7 @@ export function buildSmartNotifications(st = getState(), report = getUnifiedMont
       id: "sys_backup_ok",
       level: "ok",
       title: "आजचा डेटा बॅकअप सुरक्षित आहे",
-      sub: `शेवटचा बॅकअप: ${new Date(bkMeta.ts).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}`,
+      sub: `शेवटचा बॅकअप: ${new Date(bkMeta.ts).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit" })}`,
       act: "vault",
       actLabel: "Vault"
     });
@@ -535,6 +536,7 @@ export function buildSmartNotifications(st = getState(), report = getUnifiedMont
 
 export function openSmartNotificationCenterModal(actions = {}, initialTab = "urgent") {
   let tab = initialTab;
+  let autoSwitched = false;
 
   const renderInner = () => {
     const st = getState();
@@ -543,7 +545,10 @@ export function openSmartNotificationCenterModal(actions = {}, initialTab = "urg
     const biz = st.profile?.bizName || "व्याज हिशोब वही";
     const data = buildSmartNotifications(st, report);
 
-    if (tab === "urgent" && !data.urgent.length && data.risk.length) tab = "risk";
+    if (!autoSwitched) {
+      autoSwitched = true;
+      if (tab === "urgent" && !data.urgent.length && data.risk.length) tab = "risk";
+    }
 
     let bodyHtml = "";
 
@@ -858,6 +863,7 @@ export function openMarathiVoiceModal(actions = {}) {
         </div>
       `, {
         maxWidth: "480px",
+        onClose: stopMic,
         onAfterRender: (card) => {
           card.querySelector("#vmCloseBtn")?.addEventListener("click", () => { stopMic(); closeModal("marathiVoiceModal"); });
           card.querySelector("#vmBackEditBtn")?.addEventListener("click", () => { step = "input"; renderInner(); });
@@ -870,21 +876,24 @@ export function openMarathiVoiceModal(actions = {}) {
             btn.textContent = "सेव्ह होत आहे...";
             try {
               stopMic();
+              const autoCashbook = Boolean(curSt.settings?.autoCashbookLink);
               const res = await collectMonthlyPayment(uid, chosen.b, {
                 ym: report.ym,
                 amount: amtNum,
                 mode: selectedMode,
+                autoCashbook,
                 userEmail: curSt.user.email
               });
               if (res?.status === "committed") {
                 await maybeAutoPostCashbook({
                   uid,
                   txId: res.txId,
-                  kind: "CREDIT",
+                  kind: "borrower",
+                  accountId: chosen.b.id,
                   name: chosen.b.name,
                   amount: amtNum,
                   mode: selectedMode,
-                  date: getIstTodayIso(),
+                  date: res.date || getIstTodayIso(),
                   label: "Voice वसुली"
                 }).catch(() => {});
               }
@@ -974,6 +983,7 @@ export function openMarathiVoiceModal(actions = {}) {
       </div>
     `, {
       maxWidth: "480px",
+      onClose: stopMic,
       onAfterRender: (card) => {
         card.querySelector("#vmCloseBtn")?.addEventListener("click", () => {
           stopMic();

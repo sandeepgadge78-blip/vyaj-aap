@@ -1,7 +1,6 @@
 import { getState, buildMonthReport } from "../core/store.js";
 import { getIstTodayIso, formatRupeesInr, toPaise } from "../core/ledger-v16.js";
-import { getUserPaths } from "../core/firebase.js";
-import { closeMonth } from "../data/month-control.js";
+import { closeMonth, readMonthlyArchive } from "../data/month-control.js";
 import { correctReceipt, reconcileDay } from "../data/receipt-book.js";
 import { addCashbookEntry } from "../data/cashbook-repo.js";
 import { checkImageDigest, getLocalSnapshots, loadLatestCloudBackup, decryptBackupPayload, verifyBackupPayload } from "../data/backup-vault.js";
@@ -22,8 +21,13 @@ function receiptHtml(r) {
     <p>मूळ रक्कम ${money(r.amount)} · दुरुस्तीनंतर ${money(r.currentAmount ?? r.amount)}</p>
     ${r.balanceAfter !== undefined ? `<p>व्यवहारानंतरची बाकी ${money(r.balanceAfter)}</p>` : ""}
     ${r.reason ? `<p>${esc(r.reason)} · मूळ पावती ${esc(r.originalId || r.id)}</p>` : ""}
-    ${r.corrections?.length ? table(["दुरुस्ती क्रमांक","तारीख","मूळ → सुधारित","कारण","नवीन बाकी"],r.corrections.map(c=>[c.id,c.date.slice(0,10),money(c.previousAmount)+" → "+money(c.newAmount),c.reason,money(c.balanceAfter)])) : ""}`;
+    ${r.corrections?.length ? table(["दुरुस्ती क्रमांक","तारीख","मूळ → सुधारित","कारण","नवीन बाकी"],r.corrections.map(c=>[c.id,String(c.date||"").slice(0,10),money(c.previousAmount)+" → "+money(c.newAmount),c.reason,money(c.balanceAfter)])) : ""}`;
 }
+
+const toSignedPaise = (n) => {
+  const v = Number(n || 0);
+  return Number.isFinite(v) && v < 0 ? -toPaise(-v) : toPaise(n);
+};
 
 export function openDailyLedger(date = getIstTodayIso()) {
   const st = getState(), uid = st.user?.uid;
@@ -32,7 +36,7 @@ export function openDailyLedger(date = getIstTodayIso()) {
   const receiptRows = day.receipts.map((r,i)=>{
     const linked = day.entries.filter(e=>e.receiptKey===r.key);
     const exact = linked.length === 1 && linked[0].mode === r.mode &&
-      toPaise(linked[0].amount) * (linked[0].type === "out" ? -1n : 1n) === toPaise(r.amount);
+      toPaise(linked[0].amount) * (linked[0].type === "out" ? -1n : 1n) === toSignedPaise(r.amount);
     return `<div class="meta-box"><strong>${esc(r.name)} · ${money(r.amount)}</strong> · ${esc(r.mode)}
       <div>${linked.length ? (exact ? "कॅशबुक जुळले" : "रक्कम / माध्यम तपासा") : "पावतीशी जोडलेली कॅशबुक नोंद नाही"}</div>
       <button class="sm" data-receipt="${i}">पावती</button>
@@ -84,8 +88,12 @@ export function openDailyLedger(date = getIstTodayIso()) {
   });
 }
 
+let statementReqSeq = 0;
+
 export function openMonthStatement(ym = getState().activeYm) {
   const uid = getState().user?.uid;
+  if (!uid) return;
+  const reqSeq = ++statementReqSeq;
   openModal("monthStatement",header("महिना बंद व स्टेटमेंट","msClose")+
     `<label>महिना <input type="month" id="msYm" value="${esc(ym)}"></label><div id="msResult">स्टेटमेंट शोधत आहे…</div>`, {
     async onAfterRender(card) {
@@ -93,13 +101,17 @@ export function openMonthStatement(ym = getState().activeYm) {
       card.querySelector("#msYm").onchange=e=>{if(e.target.value)openMonthStatement(e.target.value);};
       const out=card.querySelector("#msResult");
       try {
-        const ref=getUserPaths(uid).monthlyArchives.doc(ym);
-        const saved=(await ref.get()).data();
+        const saved = await readMonthlyArchive(uid, ym);
+        if (reqSeq !== statementReqSeq || card.querySelector("#msYm")?.value !== ym) return;
         if(saved?.closed){
-          const report=`<h3>${esc(ym)} · बंद स्टेटमेंट</h3><p>बंद केल्याची वेळ ${esc(saved.archivedAt)} · मुद्दल ${money(saved.summary.totalPrincipal)} · एकूण बाकी ${money(saved.summary.totalPending)}</p>`+
-            table(["ग्राहक","मुद्दल","व्याज","जमा","बाकी"],saved.records.map(r=>[r.name,money(r.principal),money(r.monthlyInterest),money(r.collectedInMonth),money(r.totalPayable)]))+
-            "<h4>उधारी</h4>"+table(["नाव","रक्कम","परत","बाकी"],saved.udhaari.map(r=>[r.name,money(r.amount),money(r.paid),money(r.remaining)]))+
-            "<h4>कॅशबुक</h4>"+table(["तारीख","तपशील","प्रकार","रक्कम"],saved.cashbook.map(r=>[r.date,r.note,r.type,money(r.amount)]));
+          const sum = saved.summary || {};
+          const recs = Array.isArray(saved.records) ? saved.records : [];
+          const uds = Array.isArray(saved.udhaari) ? saved.udhaari : [];
+          const cbs = Array.isArray(saved.cashbook) ? saved.cashbook : [];
+          const report=`<h3>${esc(ym)} · बंद स्टेटमेंट</h3><p>बंद केल्याची वेळ ${esc(saved.archivedAt)} · मुद्दल ${money(sum.totalPrincipal || 0)} · एकूण बाकी ${money(sum.totalPending || 0)}</p>`+
+            table(["ग्राहक","मुद्दल","व्याज","जमा","बाकी"],recs.map(r=>[r.name,money(r.principal),money(r.monthlyInterest),money(r.collectedInMonth),money(r.totalPayable)]))+
+            "<h4>उधारी</h4>"+table(["नाव","रक्कम","परत","बाकी"],uds.map(r=>[r.name,money(r.amount),money(r.paid),money(r.remaining)]))+
+            "<h4>कॅशबुक</h4>"+table(["तारीख","तपशील","प्रकार","रक्कम"],cbs.map(r=>[r.date,r.note,r.type,money(r.amount)]));
           out.innerHTML=report+button("msPrint","प्रिंट / PDF");
           out.querySelector("#msPrint").onclick=()=>printPureWhiteA4(report);
         } else {
@@ -110,7 +122,9 @@ export function openMonthStatement(ym = getState().activeYm) {
             try{await closeMonth(uid,ym);openMonthStatement(ym);}catch(err){e.target.disabled=false;showToast(err.message,"err");}
           };
         }
-      } catch(err){out.textContent=err.message;}
+      } catch(err){
+        if (reqSeq === statementReqSeq) out.textContent=err.message;
+      }
     }
   });
 }
@@ -130,6 +144,7 @@ export function inspectTrial(payload,ym) {
 
 export function openRestoreTrial() {
   const {user,activeYm}=getState();
+  if (!user?.uid) return;
   const snaps=getLocalSnapshots();
   openModal("restoreTrial",header("बॅकअपची सराव पुनर्प्राप्ती","trialClose")+
     `<p>प्रत तात्पुरत्या वहीत उघडून चालू वहीशी तुलना करा.</p><label>प्रत <select id="trialSource"><option value="file">फाइल</option><option value="cloud">ताजा Cloud बॅकअप</option>${snaps.map((s,i)=>`<option value="${i}">स्थानिक प्रत ${i+1} · ${esc(new Date(s.ts).toLocaleDateString())}</option>`).join("")}</select></label>
