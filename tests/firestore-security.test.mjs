@@ -1,5 +1,5 @@
 import { test, before, after, beforeEach } from 'node:test';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { initializeTestEnvironment, assertSucceeds, assertFails } from '@firebase/rules-unit-testing';
 import { doc, getDoc, setDoc, updateDoc, deleteDoc, serverTimestamp, writeBatch, arrayUnion } from 'firebase/firestore';
 
@@ -19,7 +19,17 @@ before(async()=>{
   other=env.authenticatedContext('other').firestore();
   guest=env.unauthenticatedContext().firestore();
 });
-after(async()=>{if(env) await env.cleanup();});
+after(async()=>{
+  try {
+    if(env && process.env.VYAJ_RULE_COVERAGE_FILE) {
+      // Emulator अजून चालू असतानाच प्रत्यक्ष rule evaluations जतन करा.
+      const response=await fetch('http://127.0.0.1:8788/emulator/v1/projects/'+projectId+':ruleCoverage',{signal:AbortSignal.timeout(15000)});
+      if(!response.ok) throw new Error('Rule coverage endpoint failed: '+response.status);
+      const report=await response.json();
+      writeFileSync(process.env.VYAJ_RULE_COVERAGE_FILE,JSON.stringify(report,null,2));
+    }
+  } finally { if(env) await env.cleanup(); }
+});
 beforeEach(async()=>{
   await env.clearFirestore();
   await env.withSecurityRulesDisabled(async ctx=>{
@@ -455,4 +465,42 @@ test('large legacy history keeps consecutive valid payments and rejects a repeat
     tx.set(doc(own,b+'/payments/'+id),{id,ym:'2026-02',amount:1});
     if(total===153) await assertFails(tx.commit()); else await assertSucceeds(tx.commit());
   }
+});
+
+test('payment-ID map cannot remove or alter a prior key while appending a new receipt',async()=>{
+  const old={id:'prior',ym:'2026-02',amount:100};
+  await env.withSecurityRulesDisabled(async ctx=>setDoc(doc(ctx.firestore(),b),{
+    name:'receipt guard',principal:10000,rate:2,paymentHistory:[old],
+    paymentIds:{prior:true},partialPayments:{'2026-02':100},touchedYms:['2026-02']
+  }));
+  for(const paymentIds of [{next:true},{prior:false,next:true},{prior:true,next:true,injected:true},{prior:true,next:true}]){
+    const tx=writeBatch(own);
+    tx.update(doc(own,b),{'partialPayments.2026-02':125,paymentHistory:arrayUnion({id:'next',ym:'2026-02',amount:25}),
+      paymentIds,touchedYms:['2026-02']});
+    tx.set(doc(own,b+'/payments/next'),{id:'next',ym:'2026-02',amount:25});
+    if(Object.keys(paymentIds).length===2 && paymentIds.prior===true) await assertSucceeds(tx.commit());
+    else await assertFails(tx.commit());
+  }
+});
+
+test('udhaari payment-ID map cannot remove or alter prior keys during append',async()=>{
+  const prior={id:'prior',ym:'2026-02',amount:100};
+  await env.withSecurityRulesDisabled(async ctx=>setDoc(doc(ctx.firestore(),u),{
+    amount:1000,paidAmount:100,givenYm:'2026-02',payments:[prior],paymentIds:{prior:true}
+  }));
+  for(const paymentIds of [{next:true},{prior:false,next:true},{prior:true,next:true,injected:true},{prior:true,next:true}]){
+    const write=updateDoc(doc(own,u),{
+      paidAmount:125,payments:[prior,{id:'next',ym:'2026-02',amount:25}],paymentIds
+    });
+    if(Object.keys(paymentIds).length===2 && paymentIds.prior===true) await assertSucceeds(write);
+    else await assertFails(write);
+  }
+});
+
+test('common borrower guards preserve metadata and migration authorization',async()=>{
+  await assertFails(updateDoc(doc(own,b),{name:''}));
+  await assertFails(updateDoc(doc(own,b),{migratedAt:'2026-02-01',v17OpeningPrincipal:-1}));
+  await assertFails(updateDoc(doc(own,b),{originalPrincipal:1}));
+  await assertSucceeds(updateDoc(doc(own,b),{name:'updated sample'}));
+  await assertSucceeds(updateDoc(doc(own,b),{migratedAt:'2026-02-01',v17OpeningPrincipal:10000}));
 });
