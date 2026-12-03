@@ -2,6 +2,7 @@
 const DB_NAME = "vyaj_device_backup_v1";
 const STORE = "settings";
 const TICK_MS = 30 * 60 * 1000;
+const MAX_FOLDER_ENTRIES = 4096;
 let session = null;
 let timer = null;
 let runningSession = null;
@@ -126,6 +127,49 @@ async function fileFrom(folder,path) {
   for (const name of path.slice(0,-1)) dir = await dir.getDirectoryHandle(name);
   return dir.getFileHandle(path.at(-1));
 }
+// Filename मध्ये आर्थिक डेटाचा hash उघडा ठेवू नये; account + passkey वर आधारित HMAC वापरा.
+async function contentTag(uid,password,hash) {
+  const base = await crypto.subtle.importKey("raw",enc.encode(password),"PBKDF2",false,["deriveKey"]);
+  const key = await crypto.subtle.deriveKey({
+    name:"PBKDF2",salt:enc.encode("vyaj-phone-file-tag-v1:"+uid),iterations:150000,hash:"SHA-256"
+  },base,{name:"HMAC",hash:"SHA-256",length:256},false,["sign"]);
+  const bytes = new Uint8Array(await crypto.subtle.sign("HMAC",key,enc.encode(hash)));
+  return Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("");
+}
+
+// IndexedDB सेटिंग्ज नष्ट झाल्या तरी आपल्या स्वतंत्र folder मधील प्रत शोधून पडताळा.
+async function findMatchingCopy(folder,account,tag,hash,verify,assertActive) {
+  const prefix = ["Vyaj_Hishob_Backup","account-"+account];
+  let root = folder;
+  try {
+    for (const p of prefix) root = await root.getDirectoryHandle(p);
+  } catch (err) { if (err.name === "NotFoundError") return null; throw err; }
+  let seen = 0;
+  function bound() {
+    assertActive();
+    if (++seen > MAX_FOLDER_ENTRIES) throw new Error("मोबाइल Backup Folder मध्ये खूप नोंदी आहेत; स्वतंत्र Folder निवडा.");
+  }
+  for await (const [year,yDir] of root.entries()) {
+    bound();
+    if (yDir.kind !== "directory" || !/^\d{4}$/.test(year)) continue;
+    for await (const [month,mDir] of yDir.entries()) {
+      bound();
+      if (mDir.kind !== "directory" || !/^(0[1-9]|1[0-2])$/.test(month)) continue;
+      for await (const [name,file] of mDir.entries()) {
+        bound();
+        if (file.kind !== "file") continue;
+        const match = /^(\d{4}-\d{2}-\d{2})_(\d{13})_([0-9a-f]{64})_([0-9a-f-]{36})\.enc\.json$/.exec(name);
+        if (!match || match[3] !== tag) continue;
+        try {
+          await verify(await (await file.getFile()).text());
+          assertActive();
+          return {hash,path:[...prefix,year,month,name],capturedAt:new Date(Number(match[2])).toISOString()};
+        } catch (err) { assertActive(); if (err.name === "NotAllowedError") throw err; }
+      }
+    }
+  }
+  return null;
+}
 export async function writeVerifiedPhoneFile(folder,path,raw,verify,assertActive) {
   let dir = folder;
   for (const name of path.slice(0,-1)) {
@@ -199,12 +243,22 @@ export async function runDeviceBackup(uid,{force=false}={}) {
           return {status:"unchanged"};
         }
       }
-      const raw = (await s.encrypt(image,password)).jsonString;
       const account = (await s.hash(uid)).slice(0,24);
-      const path = ["Vyaj_Hishob_Backup","account-"+account,date.slice(0,4),date.slice(5,7),
-        date+"_"+crypto.randomUUID()+".enc.json"];
+      const tag = await contentTag(uid,password,hash);
+      const recovered = await findMatchingCopy(c.folder,account,tag,hash,verify,()=>check(s));
+      if (recovered) {
+        check(s);
+        await putConfig(uid,{...c,error:"",copies:{...c.copies,[hash]:recovered},
+          last:{...recovered,slot,checkedAt:Date.now()}});
+        return {status:"unchanged"};
+      }
+      const raw = (await s.encrypt(image,password)).jsonString;
+      const capturedAt = new Date();
+      const captureDate = latestPhoneBackupSlot(capturedAt).date;
+      const path = ["Vyaj_Hishob_Backup","account-"+account,captureDate.slice(0,4),captureDate.slice(5,7),
+        captureDate+"_"+capturedAt.getTime()+"_"+tag+"_"+crypto.randomUUID()+".enc.json"];
       // File write आणि IDB commit मधे App बंद पडला तरी पुनर्प्रयत्नात हीच प्रत तपासा.
-      const record = {hash,path,capturedAt:new Date().toISOString()};
+      const record = {hash,path,capturedAt:capturedAt.toISOString()};
       check(s);
       const reserved = {...c,copies:{...c.copies,[hash]:record}};
       await putConfig(uid,reserved);
