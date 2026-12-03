@@ -429,3 +429,30 @@ test('legacy transactional principal edit preserves originalPrincipal and requir
   okEdit.set(doc(own,root+'meta/ledgerRevision'),{version:'rev_ok_1'});
   await assertSucceeds(okEdit.commit());
 });
+
+test('invalid scalar and malformed month list are denied without exhausting rules budget',async()=>{
+  for (const touchedYms of [[],null,'2026-02',['2026-13'],['2026-01'],['2026-02','2026-03','2026-04','2026-05','2026-06','2026-07']]) {
+    const batch=writeBatch(own);
+    batch.update(doc(own,b),{principal:4500,touchedYms});
+    batch.set(doc(own,root+'meta/ledgerRevision'),{version:'invalid'});
+    await assertFails(batch.commit());
+  }
+  await assertFails(updateDoc(doc(own,b),{principal:-1,touchedYms:['2026-02']}));
+  await assertFails(updateDoc(doc(own,b),{rate:201,touchedYms:['2026-02']}));
+});
+
+test('large legacy history keeps consecutive valid payments and rejects a repeated id',async()=>{
+  const old=Array.from({length:150},(_,i)=>({id:'old_'+i,ym:'2026-02',amount:1}));
+  await env.withSecurityRulesDisabled(async ctx=>setDoc(doc(ctx.firestore(),b),{
+    name:'large history',principal:10000,rate:2,paymentHistory:old,
+    paymentIds:Object.fromEntries(old.map(p=>[p.id,true])),
+    partialPayments:{'2026-02':150},touchedYms:['2026-02']
+  }));
+  for(const [id,total] of [['new_1',151],['new_2',152],['new_2',153]]){
+    const tx=writeBatch(own);
+    tx.update(doc(own,b),{'partialPayments.2026-02':total,paymentHistory:arrayUnion({id,ym:'2026-02',amount:1}),
+      ['paymentIds.'+id]:true,touchedYms:['2026-02']});
+    tx.set(doc(own,b+'/payments/'+id),{id,ym:'2026-02',amount:1});
+    if(total===153) await assertFails(tx.commit()); else await assertSucceeds(tx.commit());
+  }
+});
