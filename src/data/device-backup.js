@@ -6,6 +6,7 @@ const MAX_FOLDER_ENTRIES = 4096;
 let session = null;
 let timer = null;
 let runningSession = null;
+let lastWarning = '';
 
 export function deviceBackupSupported() {
   return typeof globalThis.showDirectoryPicker === "function" &&
@@ -112,13 +113,15 @@ export async function configureDeviceBackup(uid,password) {
     } catch { /* नव्या Folder/Passkey साठी स्वतंत्र प्रत तयार होईल. */ }
     await putConfig(uid,{folder,...wrapped,last,copies,error:""});
   });
-  return runDeviceBackup(uid,{force:true});
+  try { return await runDeviceBackup(uid,{force:true}); }
+  finally { wakeDeviceBackup(); }
 }
 export async function disableDeviceBackup(uid) {
   const s = session;
   check(s,{allowPaused:true});
   if (s.uid !== uid) throw new Error("खाते बदलले आहे.");
   await lock(uid,async () => { check(s,{allowPaused:true}); await removeConfig(uid); });
+  if (session === s && timer !== null) { clearTimeout(timer); timer = null; }
   // पूर्वीच्या फाईल्स हटवू नका.
 }
 
@@ -268,7 +271,9 @@ export async function runDeviceBackup(uid,{force=false}={}) {
       await putConfig(uid,{...c,error:"",last:{...record,slot,checkedAt:Date.now()}});
       return {status:"saved",path};
     } catch (err) {
-      if (session === s && s.canRun()) await putConfig(uid,{...c,error:String(err.message || err)});
+      if (session === s && s.canRun()) {
+        try { await putConfig(uid,{...c,error:String(err.message || err)}); } catch { /* मूळ त्रुटी जतन करा. */ }
+      }
       throw err;
     }
   });
@@ -278,20 +283,28 @@ export function wakeDeviceBackup() {
   timer = null;
   const s = session;
   if (!s || !deviceBackupSupported() || document.visibilityState !== "visible" ||
-      s.enabled?.() === false || runningSession === s) return;
+      !s.canRun() || s.enabled?.() === false || runningSession === s) return;
   timer = setTimeout(async () => {
     timer = null;
     if (session !== s || runningSession === s) return;
     runningSession = s;
+    let retry = true;
     try {
       const result = await runDeviceBackup(s.uid);
-      if (session === s && result.status === "saved") s.notify?.(result);
+      retry = !["disabled","inactive"].includes(result.status);
+      if (session === s) {
+        if (["saved","unchanged"].includes(result.status)) lastWarning = "";
+        if (result.status === "saved") s.notify?.(result);
+      }
     } catch (err) {
-      // Backup ची त्रुटी मुख्य App च्या Crash Recovery मध्ये पाठवू नका.
-      if (session === s) { try { s.onError?.(err); } catch { /* स्वतंत्र Backup त्रुटी */ } }
+      // सामान्य Backup त्रुटी मुख्य App च्या Crash Recovery मध्ये पाठवू नका.
+      if (session === s && lastWarning !== String(err.message || err)) {
+        lastWarning = String(err.message || err);
+        try { s.onError?.(err); } catch { /* स्वतंत्र Backup त्रुटी */ }
+      }
     } finally {
       if (runningSession === s) runningSession = null;
-      if (session === s && timer === null && s.enabled?.() !== false &&
+      if (retry && session === s && timer === null && s.canRun() && s.enabled?.() !== false &&
           document.visibilityState === "visible") timer = setTimeout(wakeDeviceBackup,TICK_MS);
     }
   },1000);
@@ -306,6 +319,7 @@ export function startDeviceBackupScheduler(options) {
 }
 export function stopDeviceBackupScheduler() {
   session = null;
+  lastWarning = '';
   if (timer !== null) clearTimeout(timer);
   timer = null;
   if (typeof window !== "undefined") window.removeEventListener("online",wakeDeviceBackup);
