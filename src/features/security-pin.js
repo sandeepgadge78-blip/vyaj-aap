@@ -934,6 +934,9 @@ export function openBackupVaultModal() {
       <div class="meta-box" style="margin-bottom:10px;">
         <strong>📱 मोबाइल Auto Backup — १५ तारीख व महिनाअखेर</strong>
         <p class="muted" style="font-size:0.75rem;">App उघडे व अनलॉक असताना, इंटरनेट आणि Folder Permission असल्यास. वरील Passkey (किमान १२ अक्षरे) वापरून या डिव्हाइसवर encrypted स्वरूपात लक्षात ठेवली जाईल. ती स्वतंत्रपणे सुरक्षित ठेवा. महिन्याच्या शेवटच्या दिवशी डेटा बदलल्यास अतिरिक्त सुरक्षित प्रत होऊ शकते. App बंद असल्यास पुढच्या वेळी चालू डेटाची प्रत घेतली जाईल; जुनी तारीख लावली जाणार नाही. ही संपूर्ण Firestore Disaster Recovery प्रत नाही.</p>
+        <label class="muted" style="display:block;margin:6px 0;font-size:0.75rem;">
+          <input type="checkbox" id="bvPhoneRemember"> या डिव्हाइसवर Backup Passkey encrypted स्वरूपात लक्षात ठेवण्यास माझी परवानगी आहे.
+        </label>
         <div class="row" style="gap:6px; flex-wrap:wrap;">
           <button type="button" class="primary sm" id="bvPhoneEnable">Folder निवडा / सुरू करा</button>
           <button type="button" class="success sm" id="bvPhoneNow">मोबाइल प्रत आता</button>
@@ -974,7 +977,18 @@ export function openBackupVaultModal() {
           } catch (err) { showToast(err.message, "err"); }
           finally { await refreshPhone(); }
         };
-        phoneButtons[0].onclick = () => phoneAction(() => configureDeviceBackup(st.user.uid, card.querySelector("#bvPass").value));
+        phoneButtons[0].onclick = () => {
+          if (!card.querySelector("#bvPhoneRemember").checked) {
+            showToast("Auto Backup साठी Passkey लक्षात ठेवण्यास स्पष्ट परवानगी द्या.", "err");
+            return;
+          }
+          phoneAction(async () => {
+            const input = card.querySelector("#bvPass");
+            const password = input.value;
+            input.value = "";
+            return configureDeviceBackup(st.user.uid,password);
+          });
+        };
         phoneButtons[1].onclick = () => phoneAction(() => runDeviceBackup(st.user.uid,{force:true}));
         phoneButtons[2].onclick = () => phoneAction(() => disableDeviceBackup(st.user.uid));
         refreshPhone();
