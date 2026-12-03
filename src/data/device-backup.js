@@ -4,6 +4,7 @@ const STORE = "settings";
 const TICK_MS = 30 * 60 * 1000;
 let session = null;
 let timer = null;
+let runningSession = null;
 
 export function deviceBackupSupported() {
   return typeof globalThis.showDirectoryPicker === "function" &&
@@ -67,8 +68,9 @@ const getConfig = uid => storage(uid,"readonly",(s,k) => s.get(k));
 const putConfig = (uid,c) => storage(uid,"readwrite",(s,k) => s.put(c,k));
 const removeConfig = uid => storage(uid,"readwrite",(s,k) => s.delete(k));
 const lock = (uid,fn) => navigator.locks.request("vyaj-phone-backup:"+uid,fn);
-function check(s) {
+function check(s, {allowPaused=false}={}) {
   if (!s || session !== s || !s.canRun()) throw new Error("खाते लॉक किंवा बदलले आहे.");
+  if (!allowPaused && s.enabled?.() === false) throw new Error("मोबाइल Auto Backup थांबवला आहे.");
 }
 const enc = new TextEncoder();
 async function wrapPassword(uid, password) {
@@ -85,7 +87,7 @@ async function unwrapPassword(uid,c) {
 export async function getDeviceBackupStatus(uid) {
   if (!deviceBackupSupported()) return {supported:false,enabled:false};
   const c = await getConfig(uid);
-  return {supported:true,enabled:Boolean(c),folder:c?.folder?.name,last:c?.last || null,error:c?.error || ""};
+  return {supported:true,enabled:Boolean(c),paused:session?.enabled?.() === false,folder:c?.folder?.name,last:c?.last || null,error:c?.error || ""};
 }
 
 // प्रथम वापरकर्त्याची स्पष्ट परवानगी; Password साध्या मजकुरात साठवत नाही.
@@ -113,9 +115,9 @@ export async function configureDeviceBackup(uid,password) {
 }
 export async function disableDeviceBackup(uid) {
   const s = session;
-  check(s);
+  check(s,{allowPaused:true});
   if (s.uid !== uid) throw new Error("खाते बदलले आहे.");
-  await lock(uid,async () => { check(s); await removeConfig(uid); });
+  await lock(uid,async () => { check(s,{allowPaused:true}); await removeConfig(uid); });
   // पूर्वीच्या फाईल्स हटवू नका.
 }
 
@@ -155,13 +157,16 @@ export async function writeVerifiedPhoneFile(folder,path,raw,verify,assertActive
 
 export async function runDeviceBackup(uid,{force=false}={}) {
   const s = session;
-  if (!deviceBackupSupported() || !s || s.uid !== uid || !s.canRun()) return {status:"inactive"};
+  if (!deviceBackupSupported() || !s || s.uid !== uid || !s.canRun() || s.enabled?.() === false) return {status:"inactive"};
   return lock(uid,async () => {
     check(s);
     let c = await getConfig(uid);
     if (!c) return {status:"disabled"};
     const {date,slot} = latestPhoneBackupSlot();
-    if (!force && c.last?.slot === slot) return {status:"not_due"};
+    // महिन्याची शेवटची तारीख: दिवसभरातील नवीन बदल पुढच्या मर्यादित तपासणीत पकडा.
+    const monthEnd = date === slot && !slot.endsWith("-15");
+    const followUpDue = monthEnd && Date.now() - (c.last?.checkedAt || 0) >= TICK_MS;
+    if (!force && c.last?.slot === slot && !followUpDue) return {status:"not_due"};
     try {
       if (await c.folder.queryPermission({mode:"readwrite"}) !== "granted") {
         throw new Error("Folder ची परवानगी पुन्हा द्या. Backup Vault मधून Folder निवडा.");
@@ -214,21 +219,26 @@ export async function runDeviceBackup(uid,{force=false}={}) {
     }
   });
 }
-function wake() {
+export function wakeDeviceBackup() {
   if (timer !== null) clearTimeout(timer);
   timer = null;
   const s = session;
-  if (!s || !deviceBackupSupported() || document.visibilityState !== "visible") return;
-  // महागडी Firestore तपासणी फक्त नियोजित तारीख बाकी असेल तेव्हाच.
+  if (!s || !deviceBackupSupported() || document.visibilityState !== "visible" ||
+      s.enabled?.() === false || runningSession === s) return;
   timer = setTimeout(async () => {
     timer = null;
-    if (session !== s) return;
+    if (session !== s || runningSession === s) return;
+    runningSession = s;
     try {
       const result = await runDeviceBackup(s.uid);
       if (session === s && result.status === "saved") s.notify?.(result);
-    } catch (err) { if (session === s) s.onError?.(err); }
-    if (session === s && document.visibilityState === "visible") {
-      timer = setTimeout(wake,TICK_MS);
+    } catch (err) {
+      // Backup ची त्रुटी मुख्य App च्या Crash Recovery मध्ये पाठवू नका.
+      if (session === s) { try { s.onError?.(err); } catch { /* स्वतंत्र Backup त्रुटी */ } }
+    } finally {
+      if (runningSession === s) runningSession = null;
+      if (session === s && timer === null && s.enabled?.() !== false &&
+          document.visibilityState === "visible") timer = setTimeout(wakeDeviceBackup,TICK_MS);
     }
   },1000);
 }
@@ -236,14 +246,14 @@ export function startDeviceBackupScheduler(options) {
   stopDeviceBackupScheduler();
   if (!deviceBackupSupported()) return;
   session = options;
-  window.addEventListener("online",wake);
-  document.addEventListener("visibilitychange",wake);
-  wake();
+  window.addEventListener("online",wakeDeviceBackup);
+  document.addEventListener("visibilitychange",wakeDeviceBackup);
+  wakeDeviceBackup();
 }
 export function stopDeviceBackupScheduler() {
   session = null;
   if (timer !== null) clearTimeout(timer);
   timer = null;
-  if (typeof window !== "undefined") window.removeEventListener("online",wake);
-  if (typeof document !== "undefined") document.removeEventListener("visibilitychange",wake);
+  if (typeof window !== "undefined") window.removeEventListener("online",wakeDeviceBackup);
+  if (typeof document !== "undefined") document.removeEventListener("visibilitychange",wakeDeviceBackup);
 }
