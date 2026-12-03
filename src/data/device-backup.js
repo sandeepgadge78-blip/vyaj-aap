@@ -99,7 +99,12 @@ export async function configureDeviceBackup(uid,password) {
   const wrapped = await wrapPassword(uid,password);
   await lock(uid,async () => {
     check(s);
-    await putConfig(uid,{folder,...wrapped,last:null,error:""});
+    const old = await getConfig(uid);
+    let last = null;
+    if (old && await folder.isSameEntry(old.folder)) {
+      try { if (await unwrapPassword(uid,old) === password) last = old.last; } catch { /* पुन्हा पडताळलेली प्रत तयार होईल. */ }
+    }
+    await putConfig(uid,{folder,...wrapped,last,error:""});
   });
   return runDeviceBackup(uid,{force:true});
 }
