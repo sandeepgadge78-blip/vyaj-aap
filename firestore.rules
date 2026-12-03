@@ -196,7 +196,7 @@ service cloud.firestore {
         && (!('name' in changed) || (n.get('name', null) is string && n.get('name', '').size() > 0));
     }
 
-    function borrowerBasicUpdate(n, changed) {
+    function borrowerBasicUpdate(changed) {
       return changed.hasOnly([
           'name', 'mobile', 'note', 'guarantor', 'extraGuarantors', 'loanLabel',
           'jobType', 'companyDept', 'retirementDate', 'isDeleted', 'deletedAt',
@@ -214,13 +214,15 @@ service cloud.firestore {
           'paymentHistory', 'extraPrincipals', 'principalReductions',
           'customPastDues', 'customCashPaid', 'accountStatus', 'isDeleted', 'migratedAt'
         ])
-        && (!('schemaVersion' in changed) || (!('schemaVersion' in o) || o.schemaVersion < n.schemaVersion))
-        && (!('docVersion' in changed) || !('docVersion' in o))
-        && (!('processedTxIds' in changed) || !('processedTxIds' in o))
-        && (!('paymentIds' in changed) || !('paymentIds' in o))
-        && (!('paidMonths' in changed) || (!('paidMonths' in o) && n.paidMonths == {}))
-        && (!('partialPayments' in changed) || (!('partialPayments' in o) && n.partialPayments == {}))
-        && (!('paymentHistory' in changed) || (!('paymentHistory' in o) && n.paymentHistory == []));
+        && (!('schemaVersion' in changed) || !('schemaVersion' in o)
+            || ('schemaVersion' in n && o.get('schemaVersion', null) < n.get('schemaVersion', null)))
+        // Exactly the same six existing-field restrictions, checked as one set.
+        && !changed.intersection(o.keys().toSet()).hasAny([
+          'docVersion', 'processedTxIds', 'paymentIds', 'paidMonths', 'partialPayments', 'paymentHistory'
+        ])
+        && (!('paidMonths' in changed) || n.get('paidMonths', null) == {})
+        && (!('partialPayments' in changed) || n.get('partialPayments', null) == {})
+        && (!('paymentHistory' in changed) || n.get('paymentHistory', null) == []);
     }
 
     function validCorrectionTail(n, nCorr, oCorr) {
@@ -268,7 +270,7 @@ service cloud.firestore {
               'promiseList', 'promiseDate1', 'promiseDate2', 'promiseDate3', 'followUps', 'updatedAt', 'docVersion'
             ]) && n.get('docVersion', 0) in [o.get('docVersion', 0), o.get('docVersion', 0) + 1])
           || (legacy(uid) && (
-              borrowerBasicUpdate(n, changed)
+              borrowerBasicUpdate(changed)
               || borrowerMigrationUpdate(n, o, changed)
               || borrowerLedgerUpdate(uid, id, n, o, changed)
             )));
@@ -298,16 +300,20 @@ service cloud.firestore {
     }
 
     function validUdhaariPaymentAppend(uid, n, o) {
-      return validUdhaariPaymentAppendCheck(uid, n, o, o.get('payments', []), n.payments);
+      return validUdhaariPaymentAppendCheck(uid, n, o, o.get('payments', []), n.get('payments', []));
+    }
+
+    function optionalOpenMonth(uid, ym) {
+      return ym == '' || isOpenMonth(uid, ym);
     }
 
     function udhaariUpdateChanged(uid, n, o, changed) {
       return (!changed.hasAny(['amount']) || nonnegative(n.amount))
         && (!changed.hasAny(['paidAmount']) || nonnegative(n.paidAmount))
         && (!changed.hasAny(['amount', 'paidAmount']) || balance(n))
-        && (!('givenYm' in changed) || ((!('givenYm' in o) || o.givenYm == '' || isOpenMonth(uid, o.givenYm)) && (n.givenYm == '' || isOpenMonth(uid, n.givenYm))))
-        && (!('returnedYm' in changed) || n.returnedYm == '' || isOpenMonth(uid, n.returnedYm))
-        && (!('isDeleted' in changed) || !('givenYm' in o) || o.givenYm == '' || isOpenMonth(uid, o.givenYm))
+        && (!('givenYm' in changed) || (optionalOpenMonth(uid, o.get('givenYm', '')) && optionalOpenMonth(uid, n.get('givenYm', 'invalid'))))
+        && (!('returnedYm' in changed) || optionalOpenMonth(uid, n.get('returnedYm', 'invalid')))
+        && (!('isDeleted' in changed) || optionalOpenMonth(uid, o.get('givenYm', '')))
         && (!('paidAmount' in changed) || 'payments' in changed || !('payments' in o))
         && (!('payments' in changed) || (validUdhaariPaymentAppend(uid, n, o)
             && n.paidAmount >= o.get('paidAmount', 0) + n.payments[n.payments.size() - 1].amount - 0.01
