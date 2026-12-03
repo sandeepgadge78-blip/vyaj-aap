@@ -1,0 +1,234 @@
+// मोबाइलवरील स्वतंत्र Encrypted Backup — मूळ Ledger/Cloud Backup मध्ये बदल नाही.
+const DB_NAME = "vyaj_device_backup_v1";
+const STORE = "settings";
+const TICK_MS = 30 * 60 * 1000;
+let session = null;
+let timer = null;
+
+export function deviceBackupSupported() {
+  return typeof globalThis.showDirectoryPicker === "function" &&
+    Boolean(globalThis.indexedDB && globalThis.crypto?.subtle && globalThis.navigator?.locks);
+}
+
+export function latestPhoneBackupSlot(now = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit"
+  }).formatToParts(now);
+  const part = type => Number(parts.find(p => p.type === type).value);
+  const year = part("year"), month = part("month"), day = part("day");
+  const fmt = (y,m,d) => [String(y).padStart(4,"0"),String(m).padStart(2,"0"),String(d).padStart(2,"0")].join("-");
+  const last = new Date(Date.UTC(year,month,0)).getUTCDate();
+  const date = fmt(year,month,day);
+  if (day === last) return { date, slot: date };
+  if (day >= 15) return { date, slot: fmt(year,month,15) };
+  const prev = new Date(Date.UTC(year,month-1,0));
+  return { date, slot: fmt(prev.getUTCFullYear(),prev.getUTCMonth()+1,prev.getUTCDate()) };
+}
+
+// तारीख/वेळ बदलली म्हणून डेटा बदलल्याचे समजू नये. व्यवहारांच्या याद्यांचा क्रम कायम.
+export function canonicalPhoneImage(image, serialize) {
+  const byId = (a,b) => String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0;
+  const out = { ...image };
+  for (const k of ["borrowers","udhaari","statements"]) {
+    if (!Array.isArray(out[k])) throw new Error("बॅकअप डेटा अपूर्ण आहे: " + k);
+    out[k] = [...out[k]].sort(byId);
+  }
+  if (!Array.isArray(out.documents)) throw new Error("कागदपत्रांचा डेटा अपूर्ण आहे.");
+  out.documents = [...out.documents].sort((a,b) => byId(
+    {id: JSON.stringify([a.borrowerId,a.doc.id])}, {id: JSON.stringify([b.borrowerId,b.doc.id])}
+  ));
+  return serialize(out);
+}
+
+function openDb() {
+  return new Promise((resolve,reject) => {
+    const req = indexedDB.open(DB_NAME,1);
+    req.onupgradeneeded = () => {
+      if (!req.result.objectStoreNames.contains(STORE)) req.result.createObjectStore(STORE);
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+    req.onblocked = () => reject(new Error("मोबाइल बॅकअप सेटिंग्ज व्यस्त आहेत."));
+  });
+}
+async function storage(uid, mode, action) {
+  const db = await openDb();
+  try {
+    return await new Promise((resolve,reject) => {
+      const tx = db.transaction(STORE,mode);
+      const req = action(tx.objectStore(STORE),uid);
+      tx.oncomplete = () => resolve(req.result);
+      tx.onerror = () => reject(tx.error || req.error);
+      tx.onabort = () => reject(tx.error || new Error("स्थानिक सेटिंग्ज सेव्ह झाल्या नाहीत."));
+    });
+  } finally { db.close(); }
+}
+const getConfig = uid => storage(uid,"readonly",(s,k) => s.get(k));
+const putConfig = (uid,c) => storage(uid,"readwrite",(s,k) => s.put(c,k));
+const removeConfig = uid => storage(uid,"readwrite",(s,k) => s.delete(k));
+const lock = (uid,fn) => navigator.locks.request("vyaj-phone-backup:"+uid,fn);
+function check(s) {
+  if (!s || session !== s || !s.canRun()) throw new Error("खाते लॉक किंवा बदलले आहे.");
+}
+const enc = new TextEncoder();
+async function wrapPassword(uid, password) {
+  const key = await crypto.subtle.generateKey({name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const wrapped = await crypto.subtle.encrypt({name:"AES-GCM",iv,additionalData:enc.encode(uid)},key,enc.encode(password));
+  return {key,iv,wrapped};
+}
+async function unwrapPassword(uid,c) {
+  const raw = await crypto.subtle.decrypt({name:"AES-GCM",iv:c.iv,additionalData:enc.encode(uid)},c.key,c.wrapped);
+  return new TextDecoder().decode(raw);
+}
+
+export async function getDeviceBackupStatus(uid) {
+  if (!deviceBackupSupported()) return {supported:false,enabled:false};
+  const c = await getConfig(uid);
+  return {supported:true,enabled:Boolean(c),folder:c?.folder?.name,last:c?.last || null,error:c?.error || ""};
+}
+
+// प्रथम वापरकर्त्याची स्पष्ट परवानगी; Password साध्या मजकुरात साठवत नाही.
+export async function configureDeviceBackup(uid,password) {
+  const s = session;
+  check(s);
+  if (s.uid !== uid || !deviceBackupSupported()) throw new Error("या Browser मध्ये Folder Auto Backup उपलब्ध नाही.");
+  if (typeof password !== "string" || password.trim().length < 12) throw new Error("किमान १२ अक्षरांची स्वतंत्र Backup Passkey द्या.");
+  const folder = await globalThis.showDirectoryPicker({mode:"readwrite"});
+  check(s);
+  const wrapped = await wrapPassword(uid,password);
+  await lock(uid,async () => {
+    check(s);
+    await putConfig(uid,{folder,...wrapped,last:null,error:""});
+  });
+  return runDeviceBackup(uid,{force:true});
+}
+export async function disableDeviceBackup(uid) {
+  const s = session;
+  check(s);
+  if (s.uid !== uid) throw new Error("खाते बदलले आहे.");
+  await lock(uid,async () => { check(s); await removeConfig(uid); });
+  // पूर्वीच्या फाईल्स हटवू नका.
+}
+
+async function fileFrom(folder,path) {
+  let dir = folder;
+  for (const name of path.slice(0,-1)) dir = await dir.getDirectoryHandle(name);
+  return dir.getFileHandle(path.at(-1));
+}
+export async function writeVerifiedPhoneFile(folder,path,raw,verify,assertActive) {
+  let dir = folder;
+  for (const name of path.slice(0,-1)) {
+    assertActive();
+    dir = await dir.getDirectoryHandle(name,{create:true});
+  }
+  assertActive();
+  const name = path.at(-1);
+  try {
+    await dir.getFileHandle(name);
+    throw new Error("अशी बॅकअप फाईल आधीच आहे; ओव्हरराइट केले नाही.");
+  } catch (err) { if (err.name !== "NotFoundError") throw err; }
+  const handle = await dir.getFileHandle(name,{create:true});
+  const writable = await handle.createWritable();
+  try {
+    assertActive();
+    await writable.write(raw);
+    assertActive();
+    await writable.close();
+  } catch (err) {
+    try { await writable.abort(); } catch { /* जुनी प्रत सुरक्षित आहे. */ }
+    throw err;
+  }
+  const saved = await (await handle.getFile()).text();
+  if (saved !== raw) throw new Error("फाईल पुन्हा वाचताना डेटा जुळला नाही.");
+  await verify(saved);
+  assertActive();
+}
+
+export async function runDeviceBackup(uid,{force=false}={}) {
+  const s = session;
+  if (!deviceBackupSupported() || !s || s.uid !== uid || !s.canRun()) return {status:"inactive"};
+  return lock(uid,async () => {
+    check(s);
+    const c = await getConfig(uid);
+    if (!c) return {status:"disabled"};
+    const {date,slot} = latestPhoneBackupSlot();
+    if (!force && c.last?.slot === slot) return {status:"not_due"};
+    try {
+      if (await c.folder.queryPermission({mode:"readwrite"}) !== "granted") {
+        throw new Error("Folder ची परवानगी पुन्हा द्या. Backup Vault मधून Folder निवडा.");
+      }
+      if (!navigator.onLine) throw new Error("पूर्ण Backup साठी इंटरनेट व Sync आवश्यक आहे.");
+      if ((await s.pending(uid,{strict:true})).length) throw new Error("ऑफलाइन व्यवहार आधी Sync करा.");
+      check(s);
+      const image = await s.readImage(uid);
+      if (image.ownerUid !== uid || image.partial || image.format !== 3 || !s.validate(image).valid) throw new Error("पूर्ण सुरक्षित प्रत पडताळता आली नाही.");
+      if ((await s.pending(uid,{strict:true})).length) throw new Error("नवीन ऑफलाइन व्यवहार आहेत. पुन्हा तपासा.");
+      check(s);
+      const canonical = canonicalPhoneImage(image,s.serialize);
+      const hash = await s.hash(canonical);
+      const password = await unwrapPassword(uid,c);
+      const verify = async text => {
+        const copy = await s.decrypt(text,password);
+        if (copy.ownerUid !== uid || canonicalPhoneImage(copy,s.serialize) !== canonical) throw new Error("मोबाइल Backup पडताळणी अयशस्वी.");
+      };
+      if (c.last?.hash === hash) {
+        let matches = false;
+        try {
+          const old = await fileFrom(c.folder,c.last.path);
+          await verify(await (await old.getFile()).text());
+          matches = true;
+        } catch { /* हरवलेली/खराब प्रत नव्याने तयार करा. */ }
+        if (matches) {
+          check(s);
+          await putConfig(uid,{...c,error:"",last:{...c.last,slot,checkedAt:Date.now()}});
+          return {status:"unchanged"};
+        }
+      }
+      const raw = (await s.encrypt(image,password)).jsonString;
+      const account = (await s.hash(uid)).slice(0,24);
+      const path = ["Vyaj_Hishob_Backup","account-"+account,date.slice(0,4),date.slice(5,7),
+        date+"_"+crypto.randomUUID()+".enc.json"];
+      await writeVerifiedPhoneFile(c.folder,path,raw,verify,()=>check(s));
+      check(s);
+      await putConfig(uid,{...c,error:"",last:{hash,path,slot,capturedAt:new Date().toISOString(),checkedAt:Date.now()}});
+      return {status:"saved",path};
+    } catch (err) {
+      if (session === s && s.canRun()) await putConfig(uid,{...c,error:String(err.message || err)});
+      throw err;
+    }
+  });
+}
+function wake() {
+  if (timer !== null) clearTimeout(timer);
+  timer = null;
+  const s = session;
+  if (!s || !deviceBackupSupported() || document.visibilityState !== "visible") return;
+  // महागडी Firestore तपासणी फक्त नियोजित तारीख बाकी असेल तेव्हाच.
+  timer = setTimeout(async () => {
+    timer = null;
+    if (session !== s) return;
+    try {
+      const result = await runDeviceBackup(s.uid);
+      if (session === s && result.status === "saved") s.notify?.(result);
+    } catch (err) { if (session === s) s.onError?.(err); }
+    if (session === s && document.visibilityState === "visible") {
+      timer = setTimeout(wake,TICK_MS);
+    }
+  },1000);
+}
+export function startDeviceBackupScheduler(options) {
+  stopDeviceBackupScheduler();
+  if (!deviceBackupSupported()) return;
+  session = options;
+  window.addEventListener("online",wake);
+  document.addEventListener("visibilitychange",wake);
+  wake();
+}
+export function stopDeviceBackupScheduler() {
+  session = null;
+  if (timer !== null) clearTimeout(timer);
+  timer = null;
+  if (typeof window !== "undefined") window.removeEventListener("online",wake);
+  if (typeof document !== "undefined") document.removeEventListener("visibilitychange",wake);
+}
