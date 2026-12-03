@@ -427,6 +427,16 @@ test("security invariants: paymentIds + /payments subdoc + touchedYms + server a
   assert.equal(restoredDoc.paymentIds.mp_2, true);
   assert.equal((await db.collection("users").doc(uid).collection("borrowers").doc("b_restored_multi").collection("payments").doc("mp_2").get()).exists, true);
 
+  // Partial restore omits paymentHistory/paymentIds and must preserve live history without overwriting with []
+  await vaultMod.restoreFromPayload(uid, {
+    borrowers: [{ id: "b_restored_multi", name: "नाव सुधारित ग्राहक", principal: 5000, rate: 2 }]
+  }, "u1@example.com", async () => true);
+  const partialRestoredDoc = (await db.collection("users").doc(uid).collection("borrowers").doc("b_restored_multi").get()).data();
+  assert.equal(partialRestoredDoc.name, "नाव सुधारित ग्राहक");
+  assert.equal(partialRestoredDoc.paymentHistory.length, 2);
+  assert.equal(partialRestoredDoc.paymentIds.mp_1, true);
+  assert.equal(partialRestoredDoc.paymentIds.mp_2, true);
+
   // resetMonthPayment sets reversal paymentIds + /payments subdoc + touchedYms
   await bRepo.resetMonthPayment(uid, { id: "b_sec_1", name: "सिक्युरिटी ग्राहक", docVersion: bData.docVersion }, "2026-04", "u1@example.com", "टेस्ट रीसेट");
   const afterReset = (await db.collection("users").doc(uid).collection("borrowers").doc("b_sec_1").get()).data();

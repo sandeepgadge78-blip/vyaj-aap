@@ -527,29 +527,49 @@ function restoreOperations(paths, payload, current, verifiedCheck = null) {
     seen.add(ref.path);
     if (stableJson(before) !== stableJson(after)) ops.push({ ref, before, after, label, ...extraMeta });
   }
-  function records(items, live, collection, label) {
+  function records(rawItems, cleanItems, live, collection, label, migrateBorrower = false) {
     const existing = new Map(live.map(v => [v.id, v]));
-    for (const row of items) {
-      const id = safeId(row.id);
+    const sourceItems = cleanItems || rawItems || [];
+    sourceItems.forEach((cleanRow, idx) => {
+      const rawRow = rawItems?.[idx] || cleanRow;
+      const id = safeId(cleanRow.id);
       const before = existing.has(id) ? stripId(existing.get(id)) : null;
-      // Preserve fields absent from legacy/partial exports (including documents and versions).
-      add(collection.doc(id), before, { ...before, ...stripId(row) }, label + " " + (row.name || id));
-    }
+      let after;
+      if (!before) {
+        after = stripId(cleanRow);
+      } else {
+        const cleanBody = stripId(cleanRow);
+        const overlay = {};
+        for (const k of Object.keys(stripId(rawRow))) {
+          overlay[k] = k in cleanBody ? cleanBody[k] : rawRow[k];
+        }
+        const merged = { ...before, ...overlay };
+        if (migrateBorrower) {
+          const migPatch = buildBorrowerMigrationPatch({ ...merged, id });
+          const nextSchema = merged.schemaVersion && Number(merged.schemaVersion) >= CURRENT_SCHEMA_VERSION
+            ? merged.schemaVersion : CURRENT_SCHEMA_VERSION;
+          after = { ...merged, ...migPatch, ...(nextSchema !== merged.schemaVersion ? { schemaVersion: nextSchema } : {}) };
+        } else {
+          after = merged;
+        }
+      }
+      add(collection.doc(id), before, after, label + " " + (cleanRow.name || id));
+    });
   }
-  records(check.cleanBorrowers || payload.borrowers || [], current.borrowers, paths.borrowers, "ग्राहक");
-  records(check.cleanUdhaari || payload.udhaari || [], current.udhaari, paths.udhaari, "उधारी");
+  records(payload.borrowers || [], check.cleanBorrowers, current.borrowers, paths.borrowers, "ग्राहक", true);
+  records(payload.udhaari || [], check.cleanUdhaari, current.udhaari, paths.udhaari, "उधारी", false);
   for (const { borrowerId, doc } of payload.documents || []) {
     const owner = safeId(borrowerId);
     if (!current.borrowers.some(b => b.id === owner) && !payload.borrowers?.some(b => b.id === owner))
       throw new Error("कागदपत्राचा ग्राहक सापडला नाही.");
-    records([doc], current.documents.filter(v => v.borrowerId === owner).map(v => v.doc), paths.borrowerDocs(owner), "कागदपत्र");
+    records([doc], null, current.documents.filter(v => v.borrowerId === owner).map(v => v.doc), paths.borrowerDocs(owner), "कागदपत्र", false);
   }
   // Closed statements are immutable, including during restore.
   for (const row of payload.statements || []) {
     const existing = current.statements.find(v => v.id === row.id);
     if (existing?.closed && stableJson(existing) !== stableJson(row)) throw new Error("बंद स्टेटमेंटवर दुसरी प्रत लिहिता येत नाही.");
   }
-  records(payload.statements || [], current.statements, paths.monthlyArchives, "स्टेटमेंट");
+  records(payload.statements || [], null, current.statements, paths.monthlyArchives, "स्टेटमेंट", false);
   return ops;
 }
 
