@@ -22,11 +22,11 @@ src/main.js        Bootstrap, auth/PIN gate, routing, top-level wiring
 ```
 
 ### Hard Boundaries
-1. **No Firestore Primitives Outside `src/data/` and `src/core/firebase.js`**: `src/features/` and `src/guardian/` MUST NEVER import `db`, `getUserPaths`, or `FieldValue` directly. All Firestore reads/writes go through repository functions in `src/data/`.
+1. **No Firestore Primitives Outside `src/data/` and `src/core/firebase.js`**: `src/features/` and `src/guardian/` MUST NEVER import `db`, `getUserPaths`, or `FieldValue` directly. All Firestore reads/writes and server callables (`src/data/trusted.js`, `functions/*`) go through repository functions in `src/data/`.
 2. **No Circular Imports**: Zero ESM cycles across `src/`.
-3. **Service Worker Completeness**: Every `.js` module created under `src/` MUST be added to `CORE_ASSETS` in `sw.js`, and `CACHE_NAME` MUST be bumped on asset/behavior updates.
+3. **Service Worker & Packaging Completeness**: Every `.js` module created under `src/` MUST be added to `CORE_ASSETS` in `sw.js`, and `CACHE_NAME` MUST be bumped on asset/behavior updates. Keep `scripts/build.mjs` (`dist/`) packaging in sync.
 4. **Icon Safety**: Every `svgIcon("<key>")` call MUST reference an existing key in `src/ui/icons.js`.
-5. **CommonJS Compatibility**: `scripts/send-reminders.js` is CommonJS (`require("firebase-admin")`) executed by `.github/workflows/promise-reminders.yml`. Do NOT add `"type": "module"` to `package.json`.
+5. **CommonJS Compatibility**: `scripts/send-reminders.js` and `scripts/ledger-cutover.cjs` / `functions/*.js` are CommonJS (`require("firebase-admin")`) executed in Node / Cloud Functions / `.github/workflows/promise-reminders.yml`. Do NOT add `"type": "module"` to `package.json`.
 
 ---
 
@@ -64,7 +64,7 @@ src/main.js        Bootstrap, auth/PIN gate, routing, top-level wiring
 
 Run all applicable local checks cleanly:
 ```bash
-node scripts/check-architecture.mjs --syntax
-npm test
+npm run verify
 ```
-For changes touching `firestore.rules`, `firebase.json`, `src/data/*`, or `tests/firestore-security.test.mjs`, run the Firebase Emulator security suite (`tests/firestore-security.test.mjs`) as well.
+(`npm run verify` runs `node scripts/check-architecture.mjs --syntax`, `eslint .`, `node scripts/build.mjs`, and `node --test tests/ledger.test.mjs tests/advanced.test.mjs tests/remediation.test.mjs tests/finance.test.mjs`.)
+For changes touching `firestore.rules`, `firebase.json`, `functions/*`, `src/data/*`, or `tests/firestore-security.test.mjs`, run the Firebase Emulator security suite (`tests/firestore-security.test.mjs`) as well.

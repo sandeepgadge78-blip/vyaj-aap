@@ -1,3 +1,4 @@
+import { protectedOperation } from "./trusted.js";
 import { guardMonths } from "./month-control.js";
 // व्याज Infinity X - १००% स्वतंत्र उधारी Repository (Repeat Top-Up, Edit, Passbook, Conversion) (src/data/udhaari-repo.js)
 
@@ -5,8 +6,9 @@ import { db, getUserPaths } from "../core/firebase.js";
 import { getState, setState } from "../core/store.js";
 import { toPaise, paiseToRupees, getIstTodayIso, getIstParts, getIstCurrentYm, parseStrictDate, extractYm } from "../core/ledger-v16.js";
 import { validateBorrowerCreateInput, assertSafeFirestorePayload, assertNoVersionConflict } from "../core/financial-validator.js";
-import { createTxId, isDuplicateTx, markTxProcessed, enqueueOfflineTx, registerOfflineHandler, getPendingTxList } from "./offline-queue.js";
-import { appendAuditLog, normalizeMobile } from "./borrowers-repo.js";
+import { writeAtomicAuditLog } from "./account-image.js";
+import { createTxId, markTxProcessed, enqueueOfflineTx, registerOfflineHandler, getPendingTxList } from "./offline-queue.js";
+import { normalizeMobile } from "./borrowers-repo.js";
 import { maybeAutoPostCashbook } from "./cashbook-repo.js";
 
 const VALID_YM_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
@@ -27,14 +29,15 @@ export function startUdhaariSync(uid) {
   unsubUdhaari = paths.udhaari.onSnapshot(
     (snap) => {
       if (getState().user?.uid !== uid) return;
-      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      const list = snap.docs.map((d) => ({ ...d.data(), id: d.id }));
       setState({ udhaari: list });
     },
     (err) => console.warn("Udhaari Sync Warning:", err)
   );
 }
 
-export async function addUdhaari(uid, data, userEmail = "") {
+export const addUdhaari = protectedOperation("addUdhaari", addUdhaariLocal);
+async function addUdhaariLocal(uid, data, userEmail = "") {
   const name = String(data.name || "").trim();
   const amtP = toPaise(data.amount || 0);
   if (!name || amtP <= 0n) throw new Error("कृपया व्यक्तीचे नाव आणि वैध उधारी रक्कम (₹) टाका.");
@@ -101,14 +104,13 @@ export async function addUdhaari(uid, data, userEmail = "") {
   }
 
   const ref = data?._offlineDocId ? getUserPaths(uid).udhaari.doc(data._offlineDocId) : getUserPaths(uid).udhaari.doc();
-  let created = false;
   try {
     await db.runTransaction(async tx => {
       const existing = await tx.get(ref);
       if (existing.exists) return;
       await guardMonths(tx, uid, [docData.givenYm]);
       tx.set(ref, docData);
-      created = true;
+      writeAtomicAuditLog(tx, uid, "UDHAARI_ADDED", `${name} (₹${docData.amount})`, userEmail);
     });
   } catch (err) {
     if (!data?._fromOfflineQueue && (err?.code === "unavailable" || err?.code === "failed-precondition")) {
@@ -116,18 +118,17 @@ export async function addUdhaari(uid, data, userEmail = "") {
     }
     throw err;
   }
-  if (created) {
-    await appendAuditLog(uid, "UDHAARI_ADDED", `${name} (₹${docData.amount})`, userEmail);
-  }
   return ref.id;
 }
 
-export async function topUpUdhaari(uid, u, addAmount, {
+export const topUpUdhaari = protectedOperation("topUpUdhaari", topUpUdhaariLocal);
+async function topUpUdhaariLocal(uid, u, addAmount, {
   date = getIstTodayIso(),
   mode = "Cash",
   note = "",
   promiseDate = undefined,
   autoCashbook = false,
+  postCashbook,
   txId,
   userEmail = "",
   _fromOfflineQueue = false
@@ -170,6 +171,7 @@ export async function topUpUdhaari(uid, u, addAmount, {
         mode: cleanMode,
         note: cleanNote,
         promiseDate: cleanPromiseDate,
+        postCashbook: postCashbook ?? null,
         autoCashbook: Boolean(autoCashbook),
         userEmail
       }
@@ -209,7 +211,7 @@ export async function topUpUdhaari(uid, u, addAmount, {
         ? toPaise(live.originalAmount)
         : (prevTotalP > prevAdditionsP ? prevTotalP - prevAdditionsP : prevTotalP);
       const nextTotalP = prevTotalP + addP;
-      const paidP = toPaise(live.paidAmount || 0);
+      const paidP = toPaise(live.paidAmount ?? (live.status === "paid" ? live.amount : 0));
       const nextStatus = paidP >= nextTotalP ? "paid" : (paidP > 0n ? "partial" : "pending");
       const ts = new Date().toISOString();
       const entry = {
@@ -239,10 +241,13 @@ export async function topUpUdhaari(uid, u, addAmount, {
 
       assertSafeFirestorePayload(patch);
       tx.update(ref, patch);
+      const uName = live.name || u.name || "";
+      const nextTotal = paiseToRupees(nextTotalP);
+      writeAtomicAuditLog(tx, uid, "UDHAARI_TOPUP", `${uName} +₹${paiseToRupees(addP)} (एकूण ₹${nextTotal})`, userEmail);
       return {
         status: "committed",
-        name: live.name || u.name || "",
-        nextTotal: paiseToRupees(nextTotalP)
+        name: uName,
+        nextTotal
       };
     });
   } catch (err) {
@@ -254,16 +259,11 @@ export async function topUpUdhaari(uid, u, addAmount, {
 
   if (result.status === "duplicate") return { status: "duplicate", txId: safeTxId };
   markTxProcessed(safeTxId);
-  await appendAuditLog(
-    uid,
-    "UDHAARI_TOPUP",
-    `${result.name} +₹${paiseToRupees(addP)} (एकूण ₹${result.nextTotal})`,
-    userEmail
-  );
   return { status: "committed", txId: safeTxId, amount: result.nextTotal, name: result.name };
 }
 
-export async function updateUdhaari(uid, u, patchData = {}, userEmail = "") {
+export const updateUdhaari = protectedOperation("updateUdhaari", updateUdhaariLocal);
+async function updateUdhaariLocal(uid, u, patchData = {}, userEmail = "") {
   if (!u?.id) throw new Error("उधारी नोंद सापडली नाही.");
 
   const cleanPatch = {};
@@ -300,7 +300,7 @@ export async function updateUdhaari(uid, u, patchData = {}, userEmail = "") {
   }
 
   const ref = getUserPaths(uid).udhaariDoc(u.id);
-  const updatedName = await db.runTransaction(async (tx) => {
+  await db.runTransaction(async (tx) => {
     const snap = await tx.get(ref);
     if (!snap.exists || snap.data().isDeleted) throw new Error("उधारी सापडली नाही. नोंद तपासा.");
     const live = snap.data();
@@ -333,22 +333,21 @@ export async function updateUdhaari(uid, u, patchData = {}, userEmail = "") {
     };
     assertSafeFirestorePayload(payload);
     tx.update(ref, payload);
-    return cleanPatch.name || live.name || u.name || "";
+    const updatedName = cleanPatch.name || live.name || u.name || "";
+    writeAtomicAuditLog(tx, uid, "UDHAARI_UPDATED", `${updatedName} (माहिती अपडेट)`, userEmail);
   });
 
-  await appendAuditLog(uid, "UDHAARI_UPDATED", `${updatedName} (माहिती अपडेट)`, userEmail);
   return { status: "committed" };
 }
 
-export async function collectUdhaariReturn(uid, u, payAmount, activeYm, { txId, userEmail = "", _fromOfflineQueue = false, mode = "Cash", autoCashbook = false, recordedAt = new Date().toISOString() } = {}) {
+export const collectUdhaariReturn = protectedOperation("collectUdhaariReturn", collectUdhaariReturnLocal);
+async function collectUdhaariReturnLocal(uid, u, payAmount, activeYm, { txId, userEmail = "", _fromOfflineQueue = false, mode = "Cash", autoCashbook = false, recordedAt = new Date().toISOString() } = {}) {
   const payP = toPaise(payAmount);
   if (payP <= 0n) throw new Error("कृपया शून्यापेक्षा जास्त रक्कम टाका.");
   if (!u?.id) throw new Error("उधारी नोंद सापडली नाही.");
 
   const safeTxId = txId || createTxId("udpay");
-  if (!_fromOfflineQueue && isDuplicateTx(safeTxId)) {
-    return { status: "duplicate", txId: safeTxId };
-  }
+  const cleanMode = String(mode || "Cash").trim() || "Cash";
 
   const enqueueReturn = async () => {
     const res = await enqueueOfflineTx({
@@ -360,7 +359,7 @@ export async function collectUdhaariReturn(uid, u, payAmount, activeYm, { txId, 
         udhaariName: u.name || "",
         payAmount: paiseToRupees(payP),
         activeYm: activeYm || getIstCurrentYm(),
-        mode,
+        mode: cleanMode,
         autoCashbook: Boolean(autoCashbook),
         recordedAt,
         userEmail
@@ -388,10 +387,16 @@ export async function collectUdhaariReturn(uid, u, payAmount, activeYm, { txId, 
         throw new Error("ही उधारी आधीच व्याज खात्यात वर्ग केली आहे. कृपया व्याज खात्यातून वसुली नोंदवा.");
       }
       const payments = live.payments || [];
-      if (Object.hasOwn(live.paymentIds || {}, safeTxId) || payments.some(p => p.id === safeTxId)) return "duplicate";
+      if (Object.hasOwn(live.paymentIds || {}, safeTxId) || payments.some(p => p?.id === safeTxId)) {
+        const prior = payments.find(p => p?.id === safeTxId);
+        if (!prior || toPaise(prior.amount) !== payP || prior.ym !== ym || (prior.mode || "Cash") !== cleanMode) {
+          throw new Error("हा ID वेगळ्या परतफेडीसाठी वापरला आहे.");
+        }
+        return "duplicate";
+      }
       if (!VALID_YM_RE.test(ym) || ym < (live.givenYm || "")) throw new Error("परतफेडीचा महिना तपासा.");
       const total = toPaise(live.amount);
-      const next = toPaise(live.paidAmount || 0) + payP;
+      const next = toPaise(live.paidAmount ?? (live.status === "paid" ? live.amount : 0)) + payP;
       if (next > total) throw new Error("परतफेड सध्याच्या बाकीपेक्षा जास्त आहे.");
       const full = next === total;
       const ts = recordedAt;
@@ -406,9 +411,10 @@ export async function collectUdhaariReturn(uid, u, payAmount, activeYm, { txId, 
         [`paymentIds.${safeTxId}`]: true,
         touchedYms: [ym],
         docVersion: Number(live.docVersion || 0) + 1,
-        payments: [...payments, { id: safeTxId, amount: paiseToRupees(payP), date, ym, ts, mode, balanceAfter: paiseToRupees(total - next) }],
+        payments: [...payments, { id: safeTxId, amount: paiseToRupees(payP), date, ym, ts, mode: cleanMode, balanceAfter: paiseToRupees(total - next) }],
         updatedAt: ts
       });
+      writeAtomicAuditLog(tx, uid, "UDHAARI_RETURNED", `${liveName} परत ₹${paiseToRupees(payP)}`, userEmail);
       return "committed";
     });
   } catch (err) {
@@ -419,18 +425,20 @@ export async function collectUdhaariReturn(uid, u, payAmount, activeYm, { txId, 
   }
   if (result === "duplicate") return { status: result, txId: safeTxId };
   markTxProcessed(safeTxId);
-  await appendAuditLog(uid, "UDHAARI_RETURNED", `${liveName} परत ₹${paiseToRupees(payP)}`, userEmail);
   return { status: "committed", txId: safeTxId, date: retDate, name: liveName };
 }
 
-export async function convertUdhaariToBorrower(uid, u, loanInput = {}, userEmail = "") {
+export const convertUdhaariToBorrower = protectedOperation("convertUdhaariToBorrower", convertUdhaariToBorrowerLocal);
+async function convertUdhaariToBorrowerLocal(uid, u, loanInput = {}, userEmail = "") {
   if (!u?.id) throw new Error("उधारी नोंद सापडली नाही.");
   if (isOfflineEnv()) {
     throw new Error("उधारी व्याज खात्यात वर्ग करण्यासाठी इंटरनेट (Online) आवश्यक आहे.");
   }
-  const pending = await getPendingTxList(uid, { strict: false });
-  if (pending.some((tx) => tx?.payload?.udhaariId === u.id)) {
-    throw new Error("या उधारी खात्याची ऑफलाइन नोंद सिंक होणे बाकी आहे. कृपया आधी Sync पूर्ण करा.");
+  if (!globalThis.__vyajServer) {
+    const pending = await getPendingTxList(uid, { strict: false });
+    if (pending.some((tx) => tx?.payload?.udhaariId === u.id)) {
+      throw new Error("या उधारी खात्याची ऑफलाइन नोंद सिंक होणे बाकी आहे. कृपया आधी Sync पूर्ण करा.");
+    }
   }
 
   const parsedLoanDate = parseStrictDate(String(loanInput.loanDate || getIstTodayIso()).trim());
@@ -464,7 +472,7 @@ export async function convertUdhaariToBorrower(uid, u, loanInput = {}, userEmail
     }
 
     const totalP = toPaise(live.amount || 0);
-    const paidP = toPaise(live.paidAmount || 0);
+    const paidP = toPaise(live.paidAmount ?? (live.status === "paid" ? live.amount : 0));
     const remP = totalP - paidP;
     if (remP <= 0n) {
       throw new Error("उधारीची बाकी शून्य आहे. व्याज खात्यात वर्ग करता येणार नाही.");
@@ -561,19 +569,15 @@ export async function convertUdhaariToBorrower(uid, u, loanInput = {}, userEmail
 
     tx.set(bRef, borrowerDoc);
     tx.update(uRef, udhaariPatch);
+    writeAtomicAuditLog(tx, uid, "UDHAARI_CONVERTED_TO_LOAN", `${name} बाकी ₹${principal} व्याज खात्यात वर्ग (ID: ${bRef.id})`, userEmail);
     return { borrowerId: bRef.id, name, principal, startYm };
   });
 
-  await appendAuditLog(
-    uid,
-    "UDHAARI_CONVERTED_TO_LOAN",
-    `${res.name} बाकी ₹${res.principal} व्याज खात्यात वर्ग (ID: ${res.borrowerId})`,
-    userEmail
-  );
   return { status: "committed", borrowerId: res.borrowerId, principal: res.principal, startYm: res.startYm };
 }
 
-export async function deleteUdhaari(uid, u, userEmail = "") {
+export const deleteUdhaari = protectedOperation("deleteUdhaari", deleteUdhaariLocal);
+async function deleteUdhaariLocal(uid, u, userEmail = "") {
   if (!u?.id) return;
   const ref = getUserPaths(uid).udhaariDoc(u.id);
   await db.runTransaction(async tx => {
@@ -590,8 +594,8 @@ export async function deleteUdhaari(uid, u, userEmail = "") {
     ].filter((m) => VALID_YM_RE.test(String(m || "")))));
     await guardMonths(tx, uid, touched);
     tx.update(ref, { isDeleted: true, ...(touched.length ? { touchedYms: touched } : {}), deletedAt: new Date().toISOString() });
+    writeAtomicAuditLog(tx, uid, "UDHAARI_DELETED", `${row.name || u.name || ""} (₹${row.amount ?? u.amount ?? 0}) डिलीट`, userEmail);
   });
-  await appendAuditLog(uid, "UDHAARI_DELETED", `${u.name} (₹${u.amount}) डिलीट`, userEmail);
 }
 
 registerOfflineHandler("UDHAARI_RETURN", async (payload) => {
@@ -626,6 +630,7 @@ registerOfflineHandler("UDHAARI_TOPUP", async (payload) => {
     mode: payload.mode || "Cash",
     note: payload.note || "",
     promiseDate: payload.promiseDate,
+    postCashbook: payload.postCashbook,
     txId: payload.txId,
     userEmail: payload.userEmail,
     _fromOfflineQueue: true
@@ -641,7 +646,7 @@ registerOfflineHandler("UDHAARI_TOPUP", async (payload) => {
       amount: payload.addAmount,
       mode: payload.mode || "Cash",
       date: payload.date || getIstTodayIso(),
-      force: Boolean(payload.autoCashbook),
+      force: Boolean(payload.postCashbook ?? payload.autoCashbook),
       label: "उधारी वाढवली"
     }).catch(() => {});
   }

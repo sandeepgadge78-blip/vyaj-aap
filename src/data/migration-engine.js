@@ -1,3 +1,4 @@
+import { protectedOperation } from "./trusted.js";
 import { stableJson } from "./account-image.js";
 // व्याज Infinity X - सुरक्षित Database Migration Engine (Pre-Migration Local Snapshot + जुना डेटा न बदलता नवीन Schema अपग्रेड) (src/data/migration-engine.js)
 
@@ -57,6 +58,15 @@ export function needsBorrowerMigration(b) {
 // जुन्या खात्यातून फक्त कमी असलेली सुरक्षित फील्ड्स तयार करा (मुद्दल/व्याज/इतिहास कधीही बदलू नका)
 export function buildBorrowerMigrationPatch(b) {
   const patch = {};
+  // Preserve malformed legacy history for manual reconciliation instead of replacing it.
+  for (const k of ["processedTxIds", "promiseList", "paymentHistory", "extraPrincipals", "principalReductions"]) {
+    if (b[k] != null && !Array.isArray(b[k])) throw new Error("जुन्या नोंदीची रचना तपासा: " + k);
+  }
+  for (const k of ["paidMonths", "partialPayments", "customPastDues", "customCashPaid"]) {
+    if (b[k] != null && (typeof b[k] !== "object" || Array.isArray(b[k]))) {
+      throw new Error("जुन्या नोंदीची रचना तपासा: " + k);
+    }
+  }
 
   if (Number(b.schemaVersion || 0) < CURRENT_SCHEMA_VERSION) {
     patch.schemaVersion = CURRENT_SCHEMA_VERSION;
@@ -128,7 +138,12 @@ export function buildBorrowerMigrationPatch(b) {
   if (!b.customPastDues || typeof b.customPastDues !== "object" || Array.isArray(b.customPastDues)) patch.customPastDues = {};
   if (!b.customCashPaid || typeof b.customCashPaid !== "object" || Array.isArray(b.customCashPaid)) patch.customCashPaid = {};
   if (!b.accountStatus) patch.accountStatus = "active";
-  if (typeof b.isDeleted !== "boolean") patch.isDeleted = Boolean(b.isDeleted);
+  if (typeof b.isDeleted !== "boolean") {
+    if (![undefined, null, 0, 1, "true", "false"].includes(b.isDeleted)) {
+      throw new Error("Recycle Bin स्थिती तपासा.");
+    }
+    patch.isDeleted = [1, "true"].includes(b.isDeleted);
+  }
 
   return patch;
 }
@@ -158,24 +173,10 @@ export async function runAutoMigrationIfNeeded(uid, borrowers, userEmail = "") {
       console.warn("Pre-migration snapshot skipped due to localStorage quota.");
     }
 
-    const paths = getUserPaths(uid);
-    const nowIso = new Date().toISOString();
-
     // पायरी २: सुरक्षित ट्रान्झॅक्शनमध्ये फक्त कमी असलेली default फील्ड्स जोडा
     for (const target of targets) {
-      const ref = paths.borrowerDoc(target.id);
-      const outcome = await db.runTransaction(async tx => {
-        const snap = await tx.get(ref);
-        if (!snap.exists) return "missing";
-        const live = { ...snap.data(), id: snap.id };
-        if (!needsBorrowerMigration(live)) return "up_to_date";
-        if (stableJson(live) !== stableJson(target)) return "stale";
-        const patch = buildBorrowerMigrationPatch(live);
-        assertSafeFirestorePayload(patch);
-        tx.update(ref, { ...patch, migratedAt: nowIso });
-        return "migrated";
-      });
-      if (outcome === "migrated") migratedCount++;
+      const outcome = await migrateBorrower(uid, target);
+      if (outcome === "migrated" || outcome === true) migratedCount++;
       else if (outcome === "stale") skippedCount++;
     }
 
@@ -203,3 +204,18 @@ export function resetMigrationSession() {
   migratedSessionUids.clear();
   migrationInProgress = false;
 }
+
+export const migrateBorrower = protectedOperation("migrateBorrower", async (uid, target) => {
+  const ref = getUserPaths(uid).borrowerDoc(target.id);
+  return db.runTransaction(async tx => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) return globalThis.__vyajServer ? false : "missing";
+    const live = { ...snap.data(), id: snap.id };
+    if (!needsBorrowerMigration(live)) return globalThis.__vyajServer ? false : "up_to_date";
+    if (stableJson(live) !== stableJson(target)) return globalThis.__vyajServer ? false : "stale";
+    const patch = buildBorrowerMigrationPatch(live);
+    assertSafeFirestorePayload(patch);
+    tx.update(ref, { ...patch, migratedAt: new Date().toISOString() });
+    return globalThis.__vyajServer ? true : "migrated";
+  });
+});

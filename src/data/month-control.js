@@ -1,8 +1,9 @@
+import { protectedOperation } from "./trusted.js";
 import { db, getUserPaths } from "../core/firebase.js";
 import { getIstCurrentYm } from "../core/ledger-v16.js";
 import { buildMonthReport } from "../core/store.js";
 import { getPendingTxList } from "./offline-queue.js";
-import { requireAccount } from "./account-image.js";
+import { requireAccount, writeAtomicAuditLog } from "./account-image.js";
 
 const validMonth = /^\d{4}-(0[1-9]|1[0-2])$/;
 export const revisionRef = uid => getUserPaths(uid).root.collection("meta").doc("ledgerRevision");
@@ -25,10 +26,11 @@ export async function guardMonths(tx, uid, months) {
   tx.set(revisionRef(uid), { version: crypto.randomUUID() }, { merge: true });
 }
 
-export async function closeMonth(uid, ym) {
+export const closeMonth = protectedOperation("closeMonth", closeMonthLocal);
+async function closeMonthLocal(uid, ym) {
   requireAccount(uid);
   if (!validMonth.test(ym) || ym > getIstCurrentYm()) throw new Error("योग्य महिना निवडा.");
-  if ((await getPendingTxList(uid, { strict: true })).length) throw new Error("आधी या डिव्हाइसवरील ऑफलाइन नोंदी Sync करा.");
+  if (!globalThis.__vyajServer && (await getPendingTxList(uid, { strict: true })).length) throw new Error("आधी या डिव्हाइसवरील ऑफलाइन नोंदी Sync करा.");
   const paths = getUserPaths(uid);
   const ref = paths.monthlyArchives.doc(ym);
   const source = { source: "server" };
@@ -50,6 +52,7 @@ export async function closeMonth(uid, ym) {
     if ((await tx.get(revisionRef(uid))).data()?.version !== revision) throw new Error("नोंदी बदलल्या. स्टेटमेंट पुन्हा तपासा.");
     tx.set(ref, statement);
     tx.set(revisionRef(uid), { version: crypto.randomUUID() }, { merge: true });
+    writeAtomicAuditLog(tx, uid, "MONTH_CLOSED", ym + " महिना बंद केला");
     return statement;
   });
 }

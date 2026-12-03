@@ -204,7 +204,7 @@ export function validatePaymentInput(borrower, { ym, amount, mode, allowInternal
 
   const numAmt = Number(amount);
   if (!Number.isFinite(numAmt)) throw new Error("कृपया वैध रक्कम (₹) टाका.");
-  const amtPaise = toPaise(numAmt);
+  const amtPaise = toPaise(amount);
   if (amtPaise <= 0n) throw new Error("कृपया शून्यापेक्षा जास्त रक्कम (₹) टाका.");
 
   const targetYm = String(ym || "").trim();
@@ -233,7 +233,7 @@ export function validatePrincipalChange(borrower, amount, direction = "add") {
 
   const numAmt = Number(amount);
   if (!Number.isFinite(numAmt)) throw new Error("कृपया वैध रक्कम (₹) टाका.");
-  const amtP = toPaise(numAmt);
+  const amtP = toPaise(amount);
   if (amtP <= 0n) throw new Error("कृपया शून्यापेक्षा जास्त रक्कम (₹) टाका.");
 
   const curP = toPaise(borrower.principal || 0);

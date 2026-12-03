@@ -1,8 +1,10 @@
+import { protectedOperation } from "./trusted.js";
 import { db, getUserPaths } from "../core/firebase.js";
 import { toPaise, paiseToRupees, getIstParts, getIstTodayIso, getIstCurrentYm, computeBorrowerLedger } from "../core/ledger-v16.js";
 import { hasServerDuplicateTx, assertSafeFirestorePayload } from "../core/financial-validator.js";
+import { writeAtomicAuditLog } from "./account-image.js";
 import { guardMonths } from "./month-control.js";
-import { buildPaymentAllocationPayload, computeTouchedMonths, appendAuditLog } from "./borrowers-repo.js";
+import { buildPaymentAllocationPayload, computeTouchedMonths } from "./borrowers-repo.js";
 
 function entryDay(raw) {
   if (typeof raw === "string" && /^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
@@ -60,7 +62,8 @@ export function reconcileDay(data, date) {
   return { totals, receipts, entries };
 }
 
-export async function correctReceipt(uid, receipt, revised, reason, userEmail = "") {
+export const correctReceipt = protectedOperation("correctReceipt", correctReceiptLocal);
+async function correctReceiptLocal(uid, receipt, revised, reason, userEmail = "") {
   const reasonText = String(reason || "").trim();
   if (!reasonText || revised === "" || revised === null || !Number.isFinite(Number(revised)) || Number(revised) < 0)
     throw new Error("योग्य रक्कम आणि दुरुस्तीचे कारण लिहा.");
@@ -125,7 +128,7 @@ export async function correctReceipt(uid, receipt, revised, reason, userEmail = 
         : 0n;
       correction.balanceAfter = paiseToRupees(netBalP);
     } else {
-      const paid = toPaise(live.paidAmount) + delta, total = toPaise(live.amount);
+      const paid = toPaise(live.paidAmount ?? (live.status === "paid" ? live.amount : 0)) + delta, total = toPaise(live.amount);
       if (paid < 0n || paid > total) throw new Error("दुरुस्तीमुळे शिल्लक मर्यादेबाहेर जाते.");
       correction.balanceAfter = paiseToRupees(total - paid);
       patch = { paidAmount:paiseToRupees(paid), status:paid === total ? "paid" : paid ? "partial" : "pending",
@@ -139,13 +142,9 @@ export async function correctReceipt(uid, receipt, revised, reason, userEmail = 
     await guardMonths(tx, uid, guardList);
     tx.update(ref, fullUpdate);
     if (allocPayRecord && payRef) tx.set(payRef, allocPayRecord);
-    return { correction, accountName: live.name || receipt.name || "" };
+    const accName = live.name || receipt.name || "";
+    writeAtomicAuditLog(tx, uid, "RECEIPT_CORRECTED", `${accName} पावती दुरुस्ती ₹${correction.previousAmount} → ₹${correction.newAmount} (${reasonText})`, userEmail);
+    return { correction, accountName: accName };
   });
-  await appendAuditLog(
-    uid,
-    "RECEIPT_CORRECTED",
-    `${res.accountName} पावती दुरुस्ती ₹${res.correction.previousAmount} → ₹${res.correction.newAmount} (${reasonText})`,
-    userEmail
-  );
   return res.correction;
 }

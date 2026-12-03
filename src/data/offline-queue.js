@@ -174,7 +174,13 @@ export async function getPendingTxList(uid, { strict = false } = {}) {
 }
 
 export async function refreshPendingCount(uid) {
-  const list = await getPendingTxList(uid);
+  let list;
+  try {
+    list = await getPendingTxList(uid, { strict: true });
+  } catch (err) {
+    if (getState().user?.uid === uid) updateUi({ syncStatus: "Sync अपूर्ण", syncError: err.message });
+    return null;
+  }
   if (getState().user?.uid === uid) updateUi({ pendingOfflineCount: list.length });
   return list.length;
 }
@@ -185,38 +191,53 @@ export async function enqueueOfflineTx({ uid, action, payload, txId }) {
 
   const encrypted = await encryptObj(uid, payload);
   const db = await openQueueDb();
-  let duplicate = false;
-  await new Promise((resolve, reject) => {
+  const prior = await new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, "readwrite");
     const store = tx.objectStore(STORE_NAME);
     const checkReq = store.get(id);
+    let existing;
     checkReq.onsuccess = () => {
-      if (checkReq.result) {
-        duplicate = true;
-        return;
+      existing = checkReq.result;
+      if (!existing) {
+        store.add({
+          txId: id,
+          uid,
+          action,
+          encrypted,
+          retries: 0,
+          createdAt: Date.now()
+        });
       }
-      store.add({
-        txId: id,
-        uid,
-        action,
-        encrypted,
-        retries: 0,
-        createdAt: Date.now()
-      });
     };
-    tx.oncomplete = () => resolve();
+    tx.oncomplete = () => resolve(existing);
+    tx.onabort = () => reject(tx.error);
     tx.onerror = () => reject(tx.error);
   });
 
+  if (prior) {
+    if (prior.uid !== uid || prior.action !== action) throw new Error("दुबार व्यवहार ID.");
+    const previous = await decryptObj(uid, prior.encrypted);
+    const { stableJson } = await import("./account-image.js");
+    // The first queued receipt date is authoritative for replay.
+    const intent = ({ recordedAt, userEmail, ...fields }) => fields;
+    if (stableJson(intent(previous)) !== stableJson(intent(payload))) {
+      throw new Error("दुबार ID ची रक्कम किंवा खाते वेगळे आहे.");
+    }
+  }
+
   await refreshPendingCount(uid);
-  return { queued: true, duplicate, txId: id };
+  return { queued: true, duplicate: !!prior, txId: id };
 }
 
 export async function removePendingTx(txId, uid) {
   const db = await openQueueDb();
   await new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, "readwrite");
-    tx.objectStore(STORE_NAME).delete(txId);
+    const store = tx.objectStore(STORE_NAME);
+    const req = store.get(txId);
+    req.onsuccess = () => {
+      if (uid && req.result?.uid === uid) store.delete(txId);
+    };
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
@@ -254,7 +275,7 @@ async function rememberFailure(item, message) {
     const store = tx.objectStore(STORE_NAME);
     const read = store.get(item.txId);
     read.onsuccess = () => {
-      if (read.result) {
+      if (read.result?.uid === item.uid) {
         store.put({
           ...read.result,
           retries: (read.result.retries || 0) + 1,
@@ -275,7 +296,7 @@ export async function syncPendingQueue(uid) {
   let failed = 0;
 
   try {
-    const items = await getPendingTxList(uid);
+    const items = await getPendingTxList(uid, { strict: true });
     if (!items.length) return { synced: 0, failed: 0 };
 
     updateUi({ syncStatus: "Syncing..." });
@@ -297,6 +318,9 @@ export async function syncPendingQueue(uid) {
       }
     }
     if (getState().user?.uid === uid) updateUi({ syncStatus: failed ? "Sync अपूर्ण" : "Synced", ...(failed ? {} : { syncError: "" }) });
+  } catch (err) {
+    failed += 1;
+    if (getState().user?.uid === uid) updateUi({ syncStatus: "Sync अपूर्ण", syncError: err.message });
   } finally {
     syncRunning = false;
     await refreshPendingCount(uid);

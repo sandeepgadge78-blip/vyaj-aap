@@ -1,3 +1,4 @@
+import { protectedOperation, isServerManagedAccount } from "./trusted.js";
 import { guardMonths } from "./month-control.js";
 // व्याज Infinity X - कॅशबुक, बिझनेस प्रोफाईल व सेटिंग्ज क्लाउड सिंक व रिस्टोर Repository (src/data/cashbook-repo.js)
 
@@ -89,7 +90,8 @@ export async function pullUserMetaAndCashbook(uid) {
 
 }
 
-async function mutateCashbook({ uid, entry, removeId }) {
+const mutateCashbook = ({ uid, entry, removeId }) => writeCashbook(uid, { entry, removeId });
+export const writeCashbook = protectedOperation("writeCashbook", async (uid, { entry, removeId }) => {
   const ref = getUserPaths(uid).cashbook;
   await db.runTransaction(async tx => {
     const snap = await tx.get(ref);
@@ -102,7 +104,7 @@ async function mutateCashbook({ uid, entry, removeId }) {
     tx.set(ref, { entries, updatedAt: Date.now() }, { merge: true });
   });
   return { status: "committed" };
-}
+});
 
 registerOfflineHandler("CASHBOOK_CHANGE", mutateCashbook);
 
@@ -149,7 +151,8 @@ export async function addCashbookEntry(uid, { date, type, amount, mode, note, re
 // वसुली किंवा सेटलमेंट झाल्यावर सेटिंग चालू असल्यास कॅशबुकमध्ये आपोआप नोंदवा (Duplicate Safe)
 export async function maybeAutoPostCashbook({ uid, txId, kind = "borrower", type = "", accountId = "", name = "", amount = 0, mode = "Cash", date = getIstTodayIso(), force = false, label = "व्याज जमा" }) {
   const st = getState();
-  if (!uid || (!force && !st.settings?.autoCashbookLink)) return null;
+  if (!uid || globalThis.__vyajServer || (!force && !st.settings?.autoCashbookLink)) return null;
+  if (await isServerManagedAccount(uid)) return null;
   const m = String(mode || "Cash").trim();
   if (m.toLowerCase() === "advance wallet" || m.toLowerCase() === "reversal") return null;
   const amtP = toPaise(amount || 0);

@@ -4,8 +4,29 @@
   "private": true,
   "description": "Vyaj Hishob Vahi Enterprise 360 PWA",
   "scripts": {
-    "test": "node --test tests/ledger.test.mjs tests/advanced.test.mjs tests/remediation.test.mjs",
+    "test": "node --test tests/ledger.test.mjs tests/advanced.test.mjs tests/remediation.test.mjs tests/finance.test.mjs",
     "check:arch": "node scripts/check-architecture.mjs --syntax",
-    "verify": "node scripts/check-architecture.mjs --syntax && node --test tests/ledger.test.mjs tests/advanced.test.mjs tests/remediation.test.mjs"
+    "lint": "eslint .",
+    "build": "node scripts/build.mjs",
+    "verify": "node scripts/check-architecture.mjs --syntax && npm run lint && npm run build && npm test"
+  },
+  "main": "functions/index.js",
+  "engines": {
+    "node": "22"
+  },
+  "dependencies": {
+    "firebase-admin": "14.5.1",
+    "firebase-functions": "7.4.0"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "6.0.0",
+    "eslint": "9.39.5",
+    "firebase": "13.4.0",
+    "globals": "16.5.0"
+  },
+  "overrides": {
+    "@firebase/firestore": {
+      "@grpc/grpc-js": "1.14.7"
+    }
   }
 }

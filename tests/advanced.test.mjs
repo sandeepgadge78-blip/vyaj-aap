@@ -633,3 +633,48 @@ test("convertUdhaariToBorrower atomically creates borrower, prevents double-coun
   await assert.rejects(() => uRepo.convertUdhaariToBorrower(uid, { id: convUdId }, { rate: 2, loanDate: "2026-04-12" }));
   await assert.rejects(() => uRepo.deleteUdhaari(uid, { id: convUdId, name: "सुरेश" }));
 });
+
+test("effective principal edit agrees across ledger, portfolio, passbook, historical lookup and foreclosure", async () => {
+  const { buildMonthReport, setState } = await import("../src/core/store.js");
+  const { buildPassbookData } = await import("../src/features/borrowers.js");
+  const month = "2026-04", uid = "U1";
+  setState({ user: { uid }, activeYm: month });
+  for (const type of ["flat", "reducing"]) {
+    const id = "principal_" + type, ref = db.collection("users").doc(uid).collection("borrowers").doc(id);
+    const b = {
+      id, name: "fixture", startYm: "2026-01", loanDate: "2026-01-01", interestType: type,
+      principal: 50000, originalPrincipal: 50000, v17OpeningPrincipal: 50000, rate: 10, docVersion: 1,
+      paymentHistory: [{ id: "old", ym: "2026-02", date: "2026-02-01", amount: 100 }],
+      v16InterestLocks: { "2026-02": { interest: 5000 }, "2026-04": { interest: 5000 }, "2026-09": { interest: 4900 } },
+      v16Terms: [{ effectiveYm: "2026-08", principal: 49000, rate: 8 }]
+    };
+    await ref.set(b);
+    await bRepo.updateBorrower(uid, b, { principal: 45000 });
+    const edited = (await ref.get()).data();
+    assert.equal(edited.originalPrincipal, 50000);
+    assert.equal(edited.v17OpeningPrincipal, 50000);
+    assert.deepEqual(edited.paymentHistory, b.paymentHistory);
+    assert.deepEqual(edited.v16InterestLocks, { "2026-02": { interest: 5000 }, "2026-09": { interest: 4900 } });
+    assert.equal(ledgerMod.resolveTermsForMonth(edited, "2026-08").rate, 8);
+    for (const [ym, principal, interest] of [["2026-03", 50000, 5000], ["2026-04", 45000, 4500]]) {
+      const l = ledgerMod.computeBorrowerLedger(edited, ym);
+      assert.equal(l.principal, principal);
+      assert.equal(l.monthlyInterest, interest);
+      assert.equal(buildMonthReport({ borrowers: [edited], udhaari: [] }, ym).summary.expectedInterest, interest);
+      assert.equal(tmMod.inspectBorrowerAtDate(edited, ym + "-15").principal, principal);
+      assert.equal(tmMod.inspectBorrowerAtDate(edited, ym + "-15").monthlyInterest, interest);
+      assert.equal(ledgerMod.computeProRataForeclosurePaise(edited, ym + "-15").currentMonthInterestPaise, BigInt(interest) * 100n);
+      assert.equal(buildPassbookData(edited, ym).ledger.monthlyInterest, interest);
+    }
+    assert.equal(buildPassbookData(edited, month).totals.finalPrincipalP, 4500000n);
+  }
+});
+
+test("first dated edit on a borrower without terms preserves the prior monthly accrual", () => {
+  const b = { startYm: "2026-01", principal: 50000, rate: 10 };
+  const patch = ledgerMod.syncTermsAfterPrincipalOrEdit(b, { effectiveYm: "2026-04", nextPrincipal: 45000 });
+  const after = { ...b, ...patch, principal: 45000 };
+  assert.equal(ledgerMod.computeMonthInterestDetails(after, "2026-03").interestRupees, 5000);
+  assert.equal(ledgerMod.computeMonthInterestDetails(after, "2026-04").interestRupees, 4500);
+  assert.equal(after.v17OpeningPrincipal, 50000);
+});

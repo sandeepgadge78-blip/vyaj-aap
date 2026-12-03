@@ -226,7 +226,9 @@ export function openForeclosureModal(b) {
             await closeAccount(uid, latestB, settleAmt, note, curSt.user.email, {
               date: fc.iso,
               clearWallet: true,
-              txId: closeTxId
+              txId: closeTxId,
+              postCashbook: postCb,
+              mode
             });
             if (postCb && settleAmt > 0) {
               await maybeAutoPostCashbook({

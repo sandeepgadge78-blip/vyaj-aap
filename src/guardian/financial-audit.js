@@ -108,7 +108,10 @@ export function runFinancialReconciliationAudit(targetYm) {
         else extraP += absP;
       }
     });
-    const expectedPrincipalP = openingP + extraP - reducedP;
+    const adjP = (Array.isArray(b.principalAdjustments) ? b.principalAdjustments : [])
+      .filter((a) => a && (!a.ym || String(a.ym).slice(0, 7) <= ym))
+      .reduce((sum, a) => sum + toPaise(a.amount || 0), 0n);
+    const expectedPrincipalP = openingP + extraP - reducedP + adjP;
     if (expectedPrincipalP !== ledger.principalPaise) {
       principalDiscrepancies.push({
         id: b.id,

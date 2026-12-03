@@ -912,3 +912,81 @@ test("fmtDateShort formats UTC ISO timestamps in IST and matchesSmartSearch reso
   assert.equal(domMod.matchesSmartSearch({ name: "अक्षय पाटील" }, "akshay"), true);
   assert.equal(domMod.matchesSmartSearch({ name: "ज्ञानदेव शिंदे" }, "dnyandev"), true);
 });
+
+test("consolidated Rs 50,000 -> Rs 45,000 principal edit at 10% holds across all screens, audit, and closed history", async () => {
+  const { buildPassbookData } = await import("../src/features/borrowers.js");
+  resetEnv("U1");
+
+  for (const interestType of ["reducing", "flat"]) {
+    const uid = "U1";
+    const id = `b_50_45_${interestType}`;
+    storeMod.setState({ user: mockUser, activeYm: "2026-04" });
+
+    // Archive closed 2026-01..2026-03 to ensure open-month edit is NOT blocked by closed startYm
+    for (const closedYm of ["2026-01", "2026-02", "2026-03"]) {
+      await docs.set(`users/${uid}/monthlyArchives/${closedYm}`, { ym: closedYm, closed: true });
+    }
+
+    const baseDoc = {
+      id,
+      name: `चाचणी_${interestType}`,
+      startYm: "2026-01",
+      loanDate: "2026-01-01",
+      interestType,
+      ratePeriod: "monthly",
+      principal: 50000,
+      originalPrincipal: 50000,
+      v17OpeningPrincipal: 50000,
+      rate: 10,
+      docVersion: 1,
+      paymentHistory: [{ id: "p_feb", ym: "2026-02", date: "2026-02-05", amount: 5000 }]
+    };
+    await docs.set(`users/${uid}/borrowers/${id}`, baseDoc);
+
+    await bRepo.updateBorrower(uid, baseDoc, { principal: 45000 }, { userEmail: "u1@example.com" });
+    const edited = { ...docs.get(`users/${uid}/borrowers/${id}`), id };
+
+    // Attempt to tamper originalPrincipal is rejected
+    await assert.rejects(
+      () => bRepo.updateBorrower(uid, edited, { originalPrincipal: 40000 }),
+      /मूळ मुद्दल/
+    );
+
+    assert.equal(edited.originalPrincipal, 50000);
+    assert.equal(edited.v17OpeningPrincipal, 50000);
+
+    // Closed historical month (2026-03) retains 50,000 principal and 5,000 monthly interest
+    for (const [ym, expPrincipal, expInt] of [["2026-03", 50000, 5000], ["2026-04", 45000, 4500]]) {
+      const ledger = ledgerMod.computeBorrowerLedger(edited, ym);
+      assert.equal(ledger.principal, expPrincipal);
+      assert.equal(ledger.monthlyInterest, expInt);
+      assert.equal(ledger.effectivePrincipal, expPrincipal);
+
+      const rep = storeMod.buildMonthReport({ borrowers: [edited], udhaari: [] }, ym);
+      assert.equal(rep.summary.expectedInterest, expInt);
+
+      const pb = buildPassbookData(edited, ym);
+      assert.equal(pb.ledger.monthlyInterest, expInt);
+
+      const fc = ledgerMod.computeProRataForeclosurePaise(edited, `${ym}-15`);
+      assert.equal(fc.currentMonthInterestPaise, BigInt(expInt) * 100n);
+
+      const tm = tmMod.inspectBorrowerAtDate(edited, `${ym}-15`);
+      assert.equal(tm.principal, expPrincipal);
+      assert.equal(tm.monthlyInterest, expInt);
+
+      storeMod.setState({ borrowers: [edited], udhaari: [], activeYm: ym });
+      const audit = auditMod.runFinancialReconciliationAudit(ym);
+      assert.equal(audit.principalDiscrepancies.length, 0);
+      assert.equal(audit.collectionDiscrepancies.length, 0);
+      assert.equal(audit.allClean, true);
+      assert.equal(audit.totals.expectedInterest, expInt);
+    }
+
+    assert.equal(buildPassbookData(edited, "2026-04").totals.finalPrincipalP, 4500000n);
+  }
+
+  // Atomic audit log entry written alongside BORROWER_UPDATED with server timestamp marker
+  const auditEntries = [...docs.entries()].filter(([k]) => k.startsWith("users/U1/auditLogs/")).map(([, v]) => v);
+  assert.equal(auditEntries.some((e) => e.action === "BORROWER_UPDATED" && e.recordedAt === "TS" && e.by === "U1"), true);
+});

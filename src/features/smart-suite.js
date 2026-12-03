@@ -108,7 +108,6 @@ export function openCustomDashboardModal(onLayoutChanged) {
       </div>
     `, {
       maxWidth: "480px",
-      onClose: stopMic,
       onAfterRender: (card) => {
         card.querySelector("#cdCloseBtn")?.addEventListener("click", () => closeModal("customDashboardModal"));
 

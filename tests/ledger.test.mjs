@@ -40,7 +40,7 @@ const db = {
   }
 };
 const user = { uid: "A" };
-const firestore = Object.assign(() => db, { Timestamp: class {}, FieldValue: {} });
+const firestore = Object.assign(() => db, { Timestamp: class {}, FieldValue: { serverTimestamp: () => new Date() } });
 globalThis.window = { addEventListener() {}, firebase: { apps: [1], app: () => ({}), auth: () => ({ currentUser: user }), firestore } };
 // This suite uses an empty device queue. The Chromium suite exercises real IndexedDB.
 function request(result) {

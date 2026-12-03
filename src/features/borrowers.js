@@ -5,7 +5,7 @@ import { isFeatureEnabled } from "../core/feature-flags.js";
 import {
   formatRupeesInr, formatPaiseInr, fmtYmMr, fmtYmShortMr, getIstTodayIso, getIstCurrentYm,
   getIstParts, parseStrictDate, nextYm, prevYm, MONTHS_MR, evaluateCompound, toPaise, paiseToRupees,
-  computeBorrowerLedger, calcInterestPaise, daysInMonth
+  computeBorrowerLedger, calcInterestPaise, daysInMonth, getOpeningPrincipalPaise
 } from "../core/ledger-v16.js";
 import {
   addBorrower, updateBorrower, syncInterestToCurrentRate, softDeleteBorrower, closeAccount, reopenAccount,
@@ -52,10 +52,10 @@ function jobLabelMr(jobType) {
 function calcExpectedRateInterestPaise(b, ledger, activeYm) {
   const [yStr, mStr] = String(activeYm || getIstCurrentYm()).split("-");
   const mDays = daysInMonth(parseInt(yStr, 10) || getIstParts().year, parseInt(mStr, 10) || getIstParts().month);
-  const baseP = ledger.interestType === "flat" ? ledger.openingPrincipalPaise : ledger.principalPaise;
+  const baseP = ledger.effectivePrincipalPaise;
   return calcInterestPaise({
     principalPaise: baseP,
-    rate: Number(ledger.effectiveRate ?? b.rate ?? 0),
+    rate: ledger.effectiveRate,
     ratePeriod: ledger.ratePeriod || b.ratePeriod || "monthly",
     days: mDays,
     months: 1
@@ -1662,7 +1662,7 @@ export function openEditBorrowerModal(b) {
       <div class="field"><label>नाव *</label><input type="text" id="ebName" value="${esc(b.name || "")}" /></div>
       <div class="field"><label>मोबाईल</label><input type="tel" id="ebMob" value="${esc(b.mobile || "")}" /></div>
       <div class="field"><label>सध्याचे मुद्दल (₹)</label><input type="number" min="0" step="0.01" id="ebPrin" value="${esc(b.principal || 0)}" /></div>
-      <div class="field"><label>मूळ मुद्दल (₹)</label><input type="number" min="0" step="0.01" id="ebOrig" value="${esc(openingBaseline)}" /></div>
+      <div class="field"><label>मूळ मुद्दल (₹)</label><input type="number" readonly min="0" step="0.01" id="ebOrig" value="${esc(openingBaseline)}" /></div>
       <div class="field"><label>व्याज दर (%)</label><input type="number" min="0" step="0.01" id="ebRate" value="${esc(b.rate || 0)}" /></div>
       <div class="field"><label>दर कालावधी</label><select id="ebPer"><option value="monthly" ${(b.ratePeriod || "monthly") === "monthly" ? "selected" : ""}>मासिक</option><option value="daily" ${b.ratePeriod === "daily" ? "selected" : ""}>दैनिक</option><option value="yearly" ${b.ratePeriod === "yearly" ? "selected" : ""}>वार्षिक (365)</option></select></div>
       <div class="field"><label>व्याज पद्धत</label><select id="ebType"><option value="reducing" ${(b.interestType || "reducing") === "reducing" ? "selected" : ""}>Reducing</option><option value="flat" ${b.interestType === "flat" ? "selected" : ""}>Flat</option></select></div>
@@ -1691,15 +1691,9 @@ export function openEditBorrowerModal(b) {
         const liveB = (curSt.borrowers || []).find((x) => x && x.id === b.id) || b;
 
         const rawPrin = card.querySelector("#ebPrin").value.trim();
-        const rawOrig = card.querySelector("#ebOrig").value.trim();
         const nextPrin = rawPrin === "" ? NaN : Number(rawPrin);
-        const nextOrig = rawOrig === "" ? Number(openingBaseline || 0) : Number(rawOrig);
         if (!Number.isFinite(nextPrin) || nextPrin < 0) {
           showToast("सध्याचे मुद्दल वैध (>= 0) असणे आवश्यक आहे.", "err");
-          return;
-        }
-        if (!Number.isFinite(nextOrig) || nextOrig < 0) {
-          showToast("मूळ मुद्दल वैध (>= 0) असणे आवश्यक आहे.", "err");
           return;
         }
 
@@ -1707,7 +1701,6 @@ export function openEditBorrowerModal(b) {
           name: card.querySelector("#ebName").value.trim(),
           mobile: cleanMobile(card.querySelector("#ebMob").value),
           principal: nextPrin,
-          originalPrincipal: nextOrig,
           rate: Number(card.querySelector("#ebRate").value || 0),
           ratePeriod: card.querySelector("#ebPer").value || "monthly",
           interestType: card.querySelector("#ebType").value || "reducing",
@@ -1722,9 +1715,6 @@ export function openEditBorrowerModal(b) {
           lateFeePerDay: Math.max(0, Number(card.querySelector("#ebLate").value || 0)),
           note: card.querySelector("#ebNote").value.trim()
         };
-        if (nextOrig !== Number(openingBaseline || 0)) {
-          patch.v17OpeningPrincipal = nextOrig;
-        }
 
         if (saveBtn) saveBtn.disabled = true;
         try {
@@ -1764,7 +1754,7 @@ function pbToIstIso(val) {
 }
 
 // Passbook साठी सर्व नोंदी, Auto-Fix सुरुवातीचे मुद्दल आणि BigInt बेरीज तयार करा (Read-Only + Reversal सपोर्ट)
-function buildPassbookData(b, activeYm) {
+export function buildPassbookData(b, activeYm) {
   const ledger = computeBorrowerLedger(b, activeYm);
   const events = [];
 
@@ -1917,29 +1907,24 @@ function buildPassbookData(b, activeYm) {
     });
   });
 
-  const curPrinP = toPaise(b.principal || 0);
-  const totalExtraP = extraCashP + compoundP;
-  const v17P = (b.v17OpeningPrincipal !== undefined && b.v17OpeningPrincipal !== null && b.v17OpeningPrincipal !== "")
-    ? toPaise(b.v17OpeningPrincipal)
-    : null;
-  const origP = (b.originalPrincipal !== undefined && b.originalPrincipal !== null && b.originalPrincipal !== "")
-    ? toPaise(b.originalPrincipal)
-    : null;
-
-  let openingP = curPrinP;
-  let autoFixed = false;
-
-  if (v17P !== null && v17P >= 0n && (v17P + totalExtraP - totalRedP === curPrinP)) {
-    openingP = v17P;
-    if (origP !== null && origP !== v17P) autoFixed = true;
-  } else if (origP !== null && origP >= 0n && (origP + totalExtraP - totalRedP === curPrinP)) {
-    openingP = origP;
-  } else if (!ledger.isClosed && (curPrinP - totalExtraP + totalRedP > 0n)) {
-    openingP = curPrinP - totalExtraP + totalRedP;
-    if (origP !== null && openingP !== origP) autoFixed = true;
-  } else {
-    openingP = v17P ?? origP ?? curPrinP;
-  }
+  const openingP = getOpeningPrincipalPaise(b);
+  const autoFixed = false;
+  (Array.isArray(b.principalAdjustments) ? b.principalAdjustments : []).forEach((adj) => {
+    if (!adj) return;
+    const adjDt = pbToIstIso(adj.date) || (adj.ym ? `${String(adj.ym).slice(0, 7)}-01` : "");
+    events.push({
+      category: "principal",
+      orderRank: 2,
+      date: adjDt,
+      sortTs: String(adj.date || adjDt),
+      title: "मुद्दल दुरुस्ती",
+      tag: "खाते बदल",
+      subNote: "",
+      isNonCash: true,
+      pDeltaP: toPaise(adj.amount || 0),
+      iColP: 0n
+    });
+  });
 
   if (openingP > 0n || b.loanDate || b.createdAt) {
     events.push({

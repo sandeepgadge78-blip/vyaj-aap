@@ -43,8 +43,12 @@ export function inspectBorrowerAtDate(b, targetIso) {
   const closedDate = toIsoDateOnly(b.settlement?.date || b.settlement?.closedAt);
   const wasClosed = Boolean(b.accountStatus === "closed" && closedDate && closedDate <= cutDate);
 
-  // त्या तारखेपर्यंतचे मुद्दल = मूळ मुद्दल + अतिरिक्त मुद्दल (<= cutDate) - मुद्दल कपात (<= cutDate)
+  // त्या तारखेपर्यंतचे मुद्दल = मूळ मुद्दल + मुद्दल दुरुस्ती (<= cutDate) + अतिरिक्त मुद्दल (<= cutDate) - मुद्दल कपात (<= cutDate)
   let prinP = getOpeningPrincipalPaise(b);
+  for (const adj of b.principalAdjustments || []) {
+    const dt = toIsoDateOnly(adj?.date) || (adj?.ym ? `${String(adj.ym).slice(0, 7)}-01` : "");
+    if (!dt || dt <= cutDate) prinP += toPaise(adj?.amount || 0);
+  }
   const seenPrinKeys = new Set();
   const filteredExtraPrin = [];
   (Array.isArray(b.extraPrincipals) ? b.extraPrincipals : []).forEach((ep) => {

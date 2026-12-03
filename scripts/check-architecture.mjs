@@ -10,7 +10,7 @@ function walkCodeFiles(dir, exts = [".js", ".mjs"]) {
   if (!fs.existsSync(dir)) return [];
   const out = [];
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name === "node_modules" || entry.name === ".git") continue;
+    if (entry.name === "node_modules" || entry.name === ".git" || entry.name === "dist") continue;
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) out.push(...walkCodeFiles(full, exts));
     else if (entry.isFile() && exts.some((e) => entry.name.endsWith(e))) out.push(full);
@@ -144,7 +144,7 @@ for (const f of allFiles) {
 }
 
 if (RUN_SYNTAX) {
-  const syntaxTargets = walkCodeFiles(ROOT, [".js", ".mjs"]);
+  const syntaxTargets = walkCodeFiles(ROOT, [".js", ".mjs", ".cjs"]);
   for (const target of syntaxTargets) {
     try {
       execFileSync(process.execPath, ["--check", target], { stdio: "pipe" });
