@@ -1,5 +1,5 @@
 // Hardened Firestore Security Rules — Candidate for Review & Emulator Gate Verification Only.
-// Bound expensive validation behind explicit guards; verify the expression budget in emulator CI.
+// Borrower update routes are separated; expression budget must be verified in emulator CI.
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -16,8 +16,9 @@ service cloud.firestore {
     }
 
     function isOpenMonth(uid, ym) {
-      let path = /databases/$(database)/documents/users/$(uid)/monthlyArchives/$(ym);
-      return validYm(ym) ? (!exists(path) || get(path).data.get('closed', false) != true) : false;
+      return validYm(ym)
+        && (!exists(/databases/$(database)/documents/users/$(uid)/monthlyArchives/$(ym))
+            || get(/databases/$(database)/documents/users/$(uid)/monthlyArchives/$(ym)).data.get('closed', false) != true);
     }
 
     function legacy(uid) {
@@ -241,14 +242,10 @@ service cloud.firestore {
     }
 
     function borrowerLedgerUpdate(uid, id, n, o, changed) {
-      let yms = n.get('touchedYms', []);
-      return (yms is list && yms.size() > 0 && yms.size() <= 5
-        && !('originalPrincipal' in changed) && borrowerScalarsOk(n, changed))
-        ? borrowerLedgerDetails(uid, id, n, o, changed, yms) : false;
-    }
-
-    function borrowerLedgerDetails(uid, id, n, o, changed, yms) {
-      return (!('v17OpeningPrincipal' in changed) || !('v17OpeningPrincipal' in o))
+      return 'touchedYms' in n && n.touchedYms is list
+        && !('originalPrincipal' in changed)
+        && borrowerScalarsOk(n, changed)
+        && (!('v17OpeningPrincipal' in changed) || !('v17OpeningPrincipal' in o))
         && (!('startYm' in changed) || ((!('startYm' in o) || o.startYm == '' || o.startYm in n.touchedYms) && (n.startYm == '' || n.startYm in n.touchedYms)))
         && (!('accountStatus' in changed) || n.accountStatus in ['active', 'closed'])
         && (!('v16AdvanceWallet' in changed) || (n.v16AdvanceWallet is map && nonnegative(n.v16AdvanceWallet.get('balance', 0))))
@@ -256,28 +253,27 @@ service cloud.firestore {
             || changed.hasAny(['paymentHistory', 'receiptCorrections', 'v18Compound', 'processedTxIds']))
         && (!('v16Terms' in changed) || (n.v16Terms is list && n.v16Terms.size() > 0))
         && (!('receiptCorrections' in changed) || validCorrectionTail(n, n.receiptCorrections, o.get('receiptCorrections', [])))
-        && validBorrowerMonthsUpdate(uid, n, o, changed, yms)
         && ((!changed.hasAny([
             'principal', 'rate', 'startYm', 'loanDate', 'fixedInterest', 'fixedMonthlyInterest',
             'interestType', 'ratePeriod', 'v16TermDefaults', 'v16Terms', 'principalAdjustments',
             'v17OpeningPrincipal'
           ]) && changed.hasAny(['paymentHistory', 'touchedYms'])) || revisionChanged(uid))
+        && validBorrowerMonthsUpdate(uid, n, o, changed, n.touchedYms)
         && (!('paymentHistory' in changed) || validPaymentAppend(uid, id, n, o));
     }
 
-    function borrowerUpdate(uid, id, n, o) {
-      let changed = n.diff(o).affectedKeys();
-      return (changed.hasOnly([
-            'promiseList', 'promiseDate1', 'promiseDate2', 'promiseDate3', 'followUps', 'updatedAt', 'docVersion'
-          ]) && n.get('docVersion', 0) in [o.get('docVersion', 0), o.get('docVersion', 0) + 1])
-        ? true
-        : (legacy(uid) ? borrowerLegacyUpdate(uid, id, n, o, changed) : false);
+    function borrowerFollowUpUpdate(n, o, changed) {
+      return changed.hasOnly([
+        'promiseList', 'promiseDate1', 'promiseDate2', 'promiseDate3', 'followUps', 'updatedAt', 'docVersion'
+      ]) && n.get('docVersion', 0) in [o.get('docVersion', 0), o.get('docVersion', 0) + 1];
     }
 
-    function borrowerLegacyUpdate(uid, id, n, o, changed) {
-      return borrowerBasicUpdate(n, changed) ? true
-        : (('migratedAt' in changed && borrowerMigrationUpdate(n, o, changed)) ? true
-          : borrowerLedgerUpdate(uid, id, n, o, changed));
+    function borrowerLegacyLedgerRoute(uid, id, n, o, changed) {
+      return n.get('touchedYms', []) is list
+        && n.get('touchedYms', []).size() > 0
+        && n.get('touchedYms', []).size() <= 5
+        && !('originalPrincipal' in changed)
+        && borrowerLedgerUpdate(uid, id, n, o, changed);
     }
 
     function balance(d) {
@@ -330,7 +326,15 @@ service cloud.firestore {
       match /borrowers/{id} {
         allow read: if isOwner(uid);
         allow create: if isOwner(uid) && legacy(uid) && borrowerCreate(uid, id, request.resource.data);
-        allow update: if isOwner(uid) ? borrowerUpdate(uid, id, request.resource.data, resource.data) : false;
+        // Independent allow branches retain the original OR authorization policy.
+        allow update: if isOwner(uid) && borrowerFollowUpUpdate(
+          request.resource.data, resource.data, request.resource.data.diff(resource.data).affectedKeys());
+        allow update: if isOwner(uid) && legacy(uid) && borrowerBasicUpdate(
+          request.resource.data, request.resource.data.diff(resource.data).affectedKeys());
+        allow update: if isOwner(uid) && legacy(uid) && borrowerMigrationUpdate(
+          request.resource.data, resource.data, request.resource.data.diff(resource.data).affectedKeys());
+        allow update: if isOwner(uid) && legacy(uid) && borrowerLegacyLedgerRoute(
+          uid, id, request.resource.data, resource.data, request.resource.data.diff(resource.data).affectedKeys());
         allow delete: if isOwner(uid) && legacy(uid) && resource.data.get('isDeleted', false) == true;
 
         match /documents/{docId} {
