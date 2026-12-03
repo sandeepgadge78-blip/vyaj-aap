@@ -73,3 +73,44 @@ jobs:
             firebase-debug.log
           if-no-files-found: warn
           retention-days: 7
+  emulator-comparison:
+    # Diagnostic only: the primary security job remains mandatory.
+    # Compare the identical rules and test suite against the previous emulator.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: npm ci
+      - run: npm install --prefix "$RUNNER_TEMP/vyaj-cli-compare" firebase-tools@15.24.0
+      - name: Compare identical security rules on Firestore emulator 1.21.0
+        env:
+          VYAJ_RULE_COVERAGE_FILE: ${{ runner.temp }}/firestore-comparison-coverage.json
+        run: |
+          set -o pipefail
+          sha256sum firestore.rules tests/firestore-security.test.mjs
+          status=0
+          timeout --signal=TERM --kill-after=15s 5m "$RUNNER_TEMP/vyaj-cli-compare/node_modules/.bin/firebase" emulators:exec --only firestore --project demo-vyaj-security --config firebase.json "node --test --test-timeout=60000 tests/firestore-security.test.mjs" 2>&1 | tee "$RUNNER_TEMP/firestore-comparison.log" || status=$?
+          if grep -iE 'maximum of 1000 expressions|Transaction lock timeout|Application error processing RPC' "$RUNNER_TEMP/firestore-comparison.log"; then
+            echo "::error::Comparison emulator also reports expression or RPC errors."
+            exit 1
+          fi
+          exit "$status"
+      - name: Preserve comparison diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: firestore-emulator-comparison
+          path: |
+            ${{ runner.temp }}/firestore-comparison.log
+            ${{ runner.temp }}/firestore-comparison-coverage.json
+            firestore-debug.log
+          if-no-files-found: warn
+          retention-days: 7
