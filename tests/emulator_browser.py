@@ -185,6 +185,22 @@ with sync_playwright() as p:
             page.evaluate("async()=>{(await import('./src/ui/dom-utils.js')).closeAllModals()}")
         print(f"{len(routes)} drawer destinations opened at {width}px",flush=True)
 
+    # Weekly mobile encrypted backup reminder banner, prompt modal & snooze flow
+    assert page.locator('#dashWeeklyBackupStrip').is_visible() or page.locator('#dashWeeklyBackupStrip').count()==1
+    page.locator('#dashWeeklyEncBtn').dispatch_event('click')
+    assert page.locator('#weeklyBackupPromptModal').is_visible()
+    page.locator('#wkBvCloseBtn').dispatch_event('click')
+    page.locator('#weeklyBackupPromptModal').wait_for(state='hidden')
+    page.locator('#dashWeeklyDismissBtn').dispatch_event('click')
+    assert page.locator('#dashWeeklyBackupStrip').count()==0
+    wk_res=page.evaluate("""async()=>{
+      const bv=await import('./src/data/backup-vault.js');
+      await bv.exportEncryptedBackupFile('pass123456');
+      return bv.getWeeklyBackupReminderState();
+    }""")
+    assert wk_res['due'] is False and wk_res['daysSince']==0, wk_res
+    print("Weekly mobile backup reminder, prompt modal, snooze & encrypted export tracking passed",flush=True)
+
     # 200-borrower UI DOM render & phonetic search benchmark at 390px and 1280px
     for width in [390,1280]:
         page.set_viewport_size({"width":width,"height":844})

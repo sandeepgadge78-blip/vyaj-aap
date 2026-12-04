@@ -29,7 +29,8 @@ import { openOcrScannerModal } from "./features/ocr-scanner.js";
 import {
   isPinEnabled, isUnlockedInSession, markSessionUnlocked, showPinOverlay, dismissPinOverlay,
   initSecurityWatcher, resetAutoLockTimer, secureSignOut,
-  openProfileModal, openSettingsModal, openBackupVaultModal, openRecycleAndAuditModal
+  openProfileModal, openSettingsModal, openBackupVaultModal, openWeeklyEncryptedBackupPrompt,
+  openRecycleAndAuditModal
 } from "./features/security-pin.js";
 import { initAutoPushScheduler, stopAutoPushScheduler, openRemindersModal } from "./features/reminders-fcm.js";
 import { openRecoveryQueueModal } from "./features/recovery-queue.js";
@@ -129,13 +130,15 @@ const appActions = {
   onOpenGuardian: () => openSystemGuardianModal((bId) => jumpToBorrowerCard(document.getElementById("borrowersRoot"), bId)),
   onOpenDrill: (type) => openDrillListModal(type, (bId) => jumpToBorrowerCard(document.getElementById("borrowersRoot"), bId)),
   onJumpBorrower: (bId) => jumpToBorrowerCard(document.getElementById("borrowersRoot"), bId),
-  onOpenBackupSnapshots: () => openBackupVaultModal(),
+  onOpenBackupSnapshots: () => openBackupVaultModal(() => { lastNotifKey = ""; renderAll(true); }),
+  onOpenWeeklyBackup: (opts = {}) => openWeeklyEncryptedBackupPrompt({ ...opts, onComplete: () => { lastNotifKey = ""; renderAll(true); } }),
   onTriggerBackup: async () => {
     const st = getState();
     if (!st.user) return;
     showToast("बॅकअप घेत आहे...", "info", 1500);
     const res = await performLiveBackup(st.user.uid, { reason: "manual", userEmail: st.user.email });
     showToast(res.message, res.ok ? "ok" : "err");
+    lastNotifKey = "";
     renderAll(true);
   }
 };
@@ -293,7 +296,7 @@ function openSideDrawer() {
       else if (k === "dailyLedger") openDailyLedger();
       else if (k === "statement") openMonthStatement();
       else if (k === "trial") openRestoreTrial();
-      else if (k === "backup") openBackupVaultModal();
+      else if (k === "backup") openBackupVaultModal(() => { lastNotifKey = ""; renderAll(true); });
       else if (k === "settings") openSettingsModal();
       else if (k === "recycle") openRecycleAndAuditModal("recycle");
       else if (k === "logout") secureSignOut();

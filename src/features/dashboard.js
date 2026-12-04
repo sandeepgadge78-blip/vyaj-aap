@@ -5,7 +5,9 @@ import { getOperatingMode, setOperatingMode, isFeatureEnabled } from "../core/fe
 import {
   formatRupeesInr, fmtYmMr, getIstTodayIso, getIstParts, parseStrictDate, toPaise, paiseToRupees
 } from "../core/ledger-v16.js";
-import { getLastBackupMeta } from "../data/backup-vault.js";
+import {
+  getLastBackupMeta, getWeeklyBackupReminderState, dismissWeeklyBackupReminder
+} from "../data/backup-vault.js";
 import { saveUnifiedPromises } from "../data/borrowers-repo.js";
 import { computeCustomerRisk } from "./analytics-pro.js";
 import { getDashboardLayout, computeBusinessHealthScore } from "./smart-suite.js";
@@ -832,6 +834,9 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
   const bkMeta = getLastBackupMeta();
   const layout = getDashboardLayout();
   const todayIso = getIstTodayIso(0);
+  const hasPortfolioData = Boolean((st.borrowers?.length || 0) + (st.udhaari?.length || 0) + (st.cashbook?.length || 0));
+  const weeklyBk = getWeeklyBackupReminderState(st.user?.uid, todayIso);
+  const weeklyDue = hasPortfolioData && weeklyBk.due;
 
   const { promises, health, dueUdhaari, dueUdSum, highRiskCount } = getMemoizedDashboardMetrics(st, report, bkMeta, todayIso);
 
@@ -842,7 +847,8 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
     s.currentPending, s.pastPending, s.totalPending, s.collectionPct,
     promises.today.length, promises.tomorrow.length, promises.overdue.length,
     promiseExpanded, promiseTab, report.udhaari.rows.filter((u) => !u.isFull).length,
-    dueUdhaari.length, dueUdSum, highRiskCount, health.score, layoutSig, bkMeta?.ts || 0, bkMeta?.reason || ""
+    dueUdhaari.length, dueUdSum, highRiskCount, health.score, layoutSig, bkMeta?.ts || 0, bkMeta?.reason || "",
+    weeklyDue ? 1 : 0, weeklyBk.daysSince ?? -1, weeklyBk.lastExport?.date || ""
   ].join("|");
 
   if (!forceRender && sig === lastDashSig && containerEl.children.length > 0) return;
@@ -1006,17 +1012,34 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
     `,
 
     backupBar: `
-      <section class="card-box row-between" style="padding:7px 10px;">
-        <div style="min-width:0;">
-          <div style="font-size:0.74rem; font-weight:800; display:flex; align-items:center; gap:5px;">
-            ${svgIcon("cloud", 14, "ok")} <span>${esc(bkLabel)}</span>
+      <section class="card-box" style="padding:7px 10px;">
+        <div class="row-between">
+          <div style="min-width:0;">
+            <div style="font-size:0.74rem; font-weight:800; display:flex; align-items:center; gap:5px;">
+              ${svgIcon("cloud", 14, "ok")} <span>${esc(bkLabel)}</span>
+            </div>
+            <div class="muted" style="font-size:0.65rem;">${s.activeCount} सक्रिय खाती • ${activeUdCount} बाकी उधारी</div>
           </div>
-          <div class="muted" style="font-size:0.65rem;">${s.activeCount} सक्रिय खाती • ${activeUdCount} बाकी उधारी</div>
+          <div class="row" style="gap:5px; flex-shrink:0;">
+            <button type="button" class="primary xs btn-ic-row" id="dashQuickBackupBtn">${svgIcon("zap", 11)} बॅकअप</button>
+            <button type="button" class="xs btn-ic-row" id="dashSnapshotsBtn">${svgIcon("vault", 11)} Vault</button>
+          </div>
         </div>
-        <div class="row" style="gap:5px; flex-shrink:0;">
-          <button type="button" class="primary xs btn-ic-row" id="dashQuickBackupBtn">${svgIcon("zap", 11)} बॅकअप</button>
-          <button type="button" class="xs btn-ic-row" id="dashSnapshotsBtn">${svgIcon("vault", 11)} Vault</button>
-        </div>
+        ${weeklyDue ? `
+          <div class="meta-box row-between" id="dashWeeklyBackupStrip" style="margin-top:7px; padding:6px 8px; gap:6px; border-left:3px solid var(--warn);">
+            <div style="min-width:0;">
+              <div style="font-size:0.71rem; font-weight:800; color:var(--warn); display:flex; align-items:center; gap:4px;">
+                ${svgIcon("shieldCheck", 12)} <span>${weeklyBk.reason === "never" ? "फोनमध्ये Encrypted बॅकअप बाकी आहे" : `फोन बॅकअप ${weeklyBk.daysSince} दिवसांपूर्वीचा आहे`}</span>
+              </div>
+              <div class="muted" style="font-size:0.63rem;">Downloads किंवा Drive / WhatsApp मध्ये प्रत जतन करा</div>
+            </div>
+            <div class="row" style="gap:4px; flex-shrink:0;">
+              <button type="button" class="success xs" id="dashWeeklyEncBtn">⬇️ डाउनलोड</button>
+              <button type="button" class="primary xs" id="dashWeeklyShareBtn">📤</button>
+              <button type="button" class="xs" id="dashWeeklyDismissBtn" title="आज नको">✕</button>
+            </div>
+          </div>
+        ` : ""}
       </section>
     `,
 
@@ -1213,6 +1236,12 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
   containerEl.querySelector("#dashTodaySummaryBtn")?.addEventListener("click", () => openTodaySummaryModal(actions));
   containerEl.querySelector("#dashQuickBackupBtn")?.addEventListener("click", () => actions.onTriggerBackup?.());
   containerEl.querySelector("#dashSnapshotsBtn")?.addEventListener("click", () => actions.onOpenBackupSnapshots?.());
+  containerEl.querySelector("#dashWeeklyEncBtn")?.addEventListener("click", () => actions.onOpenWeeklyBackup?.({ share: false }));
+  containerEl.querySelector("#dashWeeklyShareBtn")?.addEventListener("click", () => actions.onOpenWeeklyBackup?.({ share: true }));
+  containerEl.querySelector("#dashWeeklyDismissBtn")?.addEventListener("click", () => {
+    dismissWeeklyBackupReminder(getState().user?.uid, todayIso);
+    renderDashboard(containerEl, actions, true);
+  });
 
   containerEl.querySelector("#dashAccountsTile")?.addEventListener("click", () => actions.onOpenDrill?.("accounts"));
   containerEl.querySelector("#dashPrincipalTile")?.addEventListener("click", () => actions.onOpenDrill?.("principal"));
