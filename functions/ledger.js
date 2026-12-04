@@ -128,11 +128,11 @@ async function linkedCash(native,root,name,args,kind,id,before,after,modules) {
   const day=row.date?.includes("T") ? modules.finance.getIstParts(new Date(row.date)).isoDate : row.date;
   if (!modules.finance.parseStrictDate(day).valid) fail("Invalid cash movement date");
   const receiptKey=[kind === "borrowers"?"borrower":"udhaari",id,row.id].join("/");
-  const entries=prior.entries || [];
-  if (entries.some(e=>e.receiptKey===receiptKey)) return;
   const entry={id:createHash("sha256").update(receiptKey).digest("hex"),receiptKey,date:day,ym:day.slice(0,7),
     amount:row.amount,type,mode:row.mode || "Cash",note:after.name || name,createdAt:Date.now()};
-  return {kind:"set",ref,data:{entries:[entry,...entries],updatedAt:Date.now()},options:{merge:true}};
+  const change=modules.cash.planCashbookMutation(prior.entries === undefined ? [] : prior.entries,{entry});
+  if (!change) return;
+  return {kind:"set",ref,data:{entries:change.entries,updatedAt:Date.now()},options:{merge:true}};
 }
 
 async function checkedTransaction(fn) {

@@ -750,3 +750,31 @@ test("encrypted device backup uses actual AES-GCM and rejects a wrong password o
   alteredHash.sha256="0".repeat(64);
   await assert.rejects(vaultMod.decryptBackupPayload(JSON.stringify(alteredHash),password),/SHA-256/);
 });
+
+
+// सर्व cashbook write paths वापरत असलेल्या planner ची deterministic पडताळणी.
+test("cashbook planner rejects conflicting receipt replays, bad paise and ambiguous deletion", async () => {
+  const {planCashbookMutation} = await import("../src/data/cashbook-repo.js");
+  const entry={id:"cb_test",receiptKey:"borrower/b1/p1",date:"2026-04-12",ym:"2026-04",type:"in",amount:45000.25,mode:"Cash",note:"चाचणी",createdAt:1};
+  const rows=[structuredClone(entry)];
+  const before=structuredClone(rows);
+  assert.equal(planCashbookMutation(rows,{entry:{...entry,id:"cb_retry",createdAt:2}}),null);
+  assert.equal(planCashbookMutation(rows,{entry:{...entry}}),null);
+  for(const different of [{amount:45000.26},{date:"2026-04-13"},{type:"out"},{mode:"UPI"},{receiptKey:"other"}]){
+    assert.throws(()=>planCashbookMutation(rows,{entry:{...entry,...different}}),{code:"VYAJ_CONFLICT"});
+  }
+  for(const invalid of [{amount:0},{amount:-1},{amount:1.001},{amount:Infinity},{amount:NaN},{amount:"12"},{amount:1e18},{date:"2026-02-30"},{ym:"2026-03"},{type:"unknown"},{id:"bad/path"}]){
+    assert.throws(()=>planCashbookMutation([],{entry:{...entry,...invalid}}));
+  }
+  assert.throws(()=>planCashbookMutation(null,{entry}));
+  assert.throws(()=>planCashbookMutation([null],{entry}));
+  assert.throws(()=>planCashbookMutation(rows,{entry,removeId:entry.id}));
+  assert.throws(()=>planCashbookMutation([entry,{...entry,ym:"2026-03"}],{removeId:entry.id}),{code:"VYAJ_CONFLICT"});
+  assert.throws(()=>planCashbookMutation([{...entry,ym:"2026-03"}],{removeId:entry.id}));
+  assert.deepEqual(planCashbookMutation(rows,{removeId:entry.id}),{entries:[],ym:"2026-04"});
+  assert.deepEqual(planCashbookMutation([{...entry,ym:undefined}],{removeId:entry.id}),{entries:[],ym:"2026-04"});
+  assert.equal(planCashbookMutation(rows,{removeId:"missing"}),null);
+  const second={...entry,id:"cb2",receiptKey:"borrower/b1/p2",amount:0.01};
+  assert.deepEqual(planCashbookMutation(rows,{entry:second}),{entries:[second,...rows],ym:"2026-04"});
+  assert.deepEqual(rows,before);
+});
