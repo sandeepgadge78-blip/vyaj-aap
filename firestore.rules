@@ -15,10 +15,13 @@ service cloud.firestore {
       return ym is string && ym.matches('[0-9]{4}-(0[1-9]|1[0-2])');
     }
 
+    function archiveOpen(path) {
+      return !exists(path) || get(path).data.get('closed', false) != true;
+    }
+
     function isOpenMonth(uid, ym) {
       return validYm(ym)
-        && (!exists(/databases/$(database)/documents/users/$(uid)/monthlyArchives/$(ym))
-            || get(/databases/$(database)/documents/users/$(uid)/monthlyArchives/$(ym)).data.get('closed', false) != true);
+        && archiveOpen(/databases/$(database)/documents/users/$(uid)/monthlyArchives/$(ym));
     }
 
     function legacy(uid) {
@@ -40,10 +43,13 @@ service cloud.firestore {
       let next = get(/databases/$(database)/documents/users/$(uid)/backupSeals/$(newSeal.chunkPrefix));
       return !exists(prior) || next.data.createdAt >= get(prior).data.createdAt;
     }
+    function recoveryCopyOk(uid, d) {
+      return (legacy(uid) && validManifest(uid, d)) || sealed(uid, d, true);
+    }
     function recoveryJob(uid,d) {
       let copy = get(/databases/$(database)/documents/users/$(uid)/cloudBackups/$(d.recoveryId)).data;
       return d.recoveryId.matches('pre_restore_[0-9a-f-]{36}') && d.completed is bool
-        && d.diff(copy).affectedKeys().hasOnly(['completed','recoveryId']) && sealed(uid,copy,true);
+        && d.diff(copy).affectedKeys().hasOnly(['completed','recoveryId']) && recoveryCopyOk(uid, copy);
     }
 
     function checkOpenMonthsList(uid, yms, count) {
@@ -109,9 +115,12 @@ service cloud.firestore {
         && validManifestChunks(uid, d.chunkPrefix, d.chunkCount);
     }
 
+    function subdocCreated(path) {
+      return !exists(path) && existsAfter(path);
+    }
+
     function paymentSubdocCreated(uid, borrowerId, txId) {
-      return !exists(/databases/$(database)/documents/users/$(uid)/borrowers/$(borrowerId)/payments/$(txId))
-        && existsAfter(/databases/$(database)/documents/users/$(uid)/borrowers/$(borrowerId)/payments/$(txId));
+      return subdocCreated(/databases/$(database)/documents/users/$(uid)/borrowers/$(borrowerId)/payments/$(txId));
     }
 
     function pidDiffAddedOnly(pidDiff, txId) {
@@ -135,24 +144,30 @@ service cloud.firestore {
         && (!('v16InterestLocks' in changed) || mapKeysInTouched(n, o, 'v16InterestLocks', yms));
     }
 
-    function validPaymentTail(uid, id, n, o, nHist, oHist) {
-      let last = nHist[nHist.size() - 1];
-      let lastId = last.get('id', '');
-      let oPids = o.get('paymentIds', {});
+    function validPaymentIdsTail(nPids, oPids, oProc, lastId) {
+      return lastId is string && lastId.size() > 0 && lastId.size() <= 128
+        && !(lastId in oPids)
+        && !oProc.hasAny([lastId])
+        && (lastId in nPids)
+        && pidDiffAddedOnly(nPids.diff(oPids), lastId);
+    }
+
+    function validPaymentBody(uid, id, n, oHist, last, lastId) {
       return validYm(last.get('ym', ''))
         && last.ym in n.touchedYms
         && (!('amount' in last) || nonnegative(last.amount))
-        && lastId is string && lastId.size() > 0 && lastId.size() <= 128
-        && !(lastId in oPids)
-        && !o.get('processedTxIds', []).hasAny([lastId])
-        && (lastId in n.paymentIds)
-        && pidDiffAddedOnly(n.paymentIds.diff(oPids), lastId)
         && (oHist.size() == 0
-            || (nHist[0] == oHist[0] && nHist[oHist.size() - 1] == oHist[oHist.size() - 1])
+            || (n.paymentHistory[0] == oHist[0] && n.paymentHistory[oHist.size() - 1] == oHist[oHist.size() - 1])
             || (last.get('type', '') == 'PAYMENT_REVERSAL'
                 && last.get('amount', 0) == 0
-                && (nHist[0] == oHist[0] || isOpenMonth(uid, oHist[0].get('ym', '')))))
+                && (n.paymentHistory[0] == oHist[0] || isOpenMonth(uid, oHist[0].get('ym', '')))))
         && paymentSubdocCreated(uid, id, lastId);
+    }
+
+    function validPaymentTailChecked(uid, id, n, o, oHist, last, lastId) {
+      return last is map
+        && validPaymentIdsTail(n.paymentIds, o.get('paymentIds', {}), o.get('processedTxIds', []), lastId)
+        && validPaymentBody(uid, id, n, oHist, last, lastId);
     }
 
     function validPaymentAppendCheck(uid, id, n, o, oHist, nHist) {
@@ -160,7 +175,7 @@ service cloud.firestore {
         && nHist.size() == oHist.size() + 1
         && 'paymentIds' in n && n.paymentIds is map
         && nHist[nHist.size() - 1] is map
-        && validPaymentTail(uid, id, n, o, nHist, oHist);
+        && validPaymentTailChecked(uid, id, n, o, oHist, nHist[nHist.size() - 1], nHist[nHist.size() - 1].get('id', ''));
     }
 
     function validPaymentAppend(uid, id, n, o) {
@@ -190,22 +205,29 @@ service cloud.firestore {
     }
 
     function borrowerScalarsOk(n, changed) {
-      return (!changed.hasAny(['principal']) || nonnegative(n.principal))
-        && (!changed.hasAny(['originalPrincipal']) || nonnegative(n.originalPrincipal))
-        && (!changed.hasAny(['v17OpeningPrincipal']) || nonnegative(n.v17OpeningPrincipal))
-        && (!changed.hasAny(['fixedMonthlyInterest']) || nonnegative(n.fixedMonthlyInterest))
-        && (!changed.hasAny(['rate']) || (nonnegative(n.rate) && n.rate <= 200))
-        && (!changed.hasAny(['name']) || (n.name is string && n.name.size() > 0));
+      return (!('principal' in changed) || nonnegative(n.principal))
+        && (!('v17OpeningPrincipal' in changed) || nonnegative(n.v17OpeningPrincipal))
+        && (!('fixedMonthlyInterest' in changed) || nonnegative(n.fixedMonthlyInterest))
+        && (!('rate' in changed) || (nonnegative(n.rate) && n.rate <= 200))
+        && (!('name' in changed) || (n.name is string && n.name.size() > 0));
     }
 
-    function borrowerBasicUpdate(n, changed) {
+    function validVersionAppendCheck(nVer, oVer) {
+      return nVer is list
+        && oVer is list
+        && nVer.size() == oVer.size() + 1
+        && (oVer.size() == 0 || nVer[0] == oVer[0]);
+    }
+
+    function borrowerBasicUpdate(n, o, changed) {
       return changed.hasOnly([
           'name', 'mobile', 'note', 'guarantor', 'extraGuarantors', 'loanLabel',
           'jobType', 'companyDept', 'retirementDate', 'isDeleted', 'deletedAt',
           'updatedAt', 'docVersion', 'promiseList', 'promiseDate1', 'promiseDate2',
-          'promiseDate3', 'followUps'
+          'promiseDate3', 'followUps', 'versionHistory'
         ])
-        && (!changed.hasAny(['name']) || (n.name is string && n.name.size() > 0));
+        && (!('name' in changed) || (n.name is string && n.name.size() > 0))
+        && (!('versionHistory' in changed) || validVersionAppendCheck(n.versionHistory, o.get('versionHistory', [])));
     }
 
     // Legacy Schema v1 -> v2 non-destructive field backfill (cannot overwrite existing maps/history).
@@ -227,18 +249,25 @@ service cloud.firestore {
         && (!('v17OpeningPrincipal' in changed) || nonnegative(n.v17OpeningPrincipal));
     }
 
+    function validCorrectionLast(yms, c) {
+      return c is map
+        && validYm(c.get('ym', ''))
+        && c.ym in yms
+        && (!('newAmount' in c) || nonnegative(c.newAmount));
+    }
+
     function validCorrectionTail(n, nCorr, oCorr) {
       return nCorr is list
         && nCorr.size() >= oCorr.size()
-        && (nCorr.size() == 0 || (nCorr[nCorr.size() - 1] is map
-            && validYm(nCorr[nCorr.size() - 1].get('ym', ''))
-            && nCorr[nCorr.size() - 1].ym in n.touchedYms
-            && (!('newAmount' in nCorr[nCorr.size() - 1]) || nonnegative(nCorr[nCorr.size() - 1].newAmount))));
+        && (nCorr.size() == 0 || validCorrectionLast(n.touchedYms, nCorr[nCorr.size() - 1]));
+    }
+
+    function revisionDocChanged(path) {
+      return existsAfter(path) && (!exists(path) || getAfter(path).data != get(path).data);
     }
 
     function revisionChanged(uid) {
-      let path = /databases/$(database)/documents/users/$(uid)/meta/ledgerRevision;
-      return existsAfter(path) && (!exists(path) || getAfter(path).data != get(path).data);
+      return revisionDocChanged(/databases/$(database)/documents/users/$(uid)/meta/ledgerRevision);
     }
 
     function borrowerLedgerUpdate(uid, id, n, o, changed) {
@@ -262,16 +291,11 @@ service cloud.firestore {
         && (!('paymentHistory' in changed) || validPaymentAppend(uid, id, n, o));
     }
 
-    function borrowerUpdate(uid, id, n, o) {
-      let changed = n.diff(o).affectedKeys();
-      return (changed.hasOnly([
-            'promiseList', 'promiseDate1', 'promiseDate2', 'promiseDate3', 'followUps', 'updatedAt', 'docVersion'
-          ]) && n.get('docVersion', 0) in [o.get('docVersion', 0), o.get('docVersion', 0) + 1])
-        || (legacy(uid) && (
-            borrowerBasicUpdate(n, changed)
-            || (('migratedAt' in changed) && borrowerMigrationUpdate(n, o, changed))
-            || borrowerLedgerUpdate(uid, id, n, o, changed)
-          ));
+    function borrowerPromiseUpdate(n, o, changed) {
+      return changed.hasOnly([
+          'promiseList', 'promiseDate1', 'promiseDate2', 'promiseDate3', 'followUps', 'updatedAt', 'docVersion'
+        ])
+        && n.get('docVersion', 0) in [o.get('docVersion', 0), o.get('docVersion', 0) + 1];
     }
 
     function balance(d) {
@@ -301,6 +325,10 @@ service cloud.firestore {
       return validUdhaariPaymentAppendCheck(uid, n, o, o.get('payments', []), n.payments);
     }
 
+    function udhaariPriorPaid(o) {
+      return ('paidAmount' in o) ? o.paidAmount : (o.get('status', '') == 'paid' ? o.get('amount', 0) : 0);
+    }
+
     function udhaariUpdateChanged(uid, n, o, changed) {
       return (!changed.hasAny(['amount']) || nonnegative(n.amount))
         && (!changed.hasAny(['paidAmount']) || nonnegative(n.paidAmount))
@@ -310,8 +338,8 @@ service cloud.firestore {
         && (!('isDeleted' in changed) || !('givenYm' in o) || o.givenYm == '' || isOpenMonth(uid, o.givenYm))
         && (!('paidAmount' in changed) || 'payments' in changed || !('payments' in o))
         && (!('payments' in changed) || (validUdhaariPaymentAppend(uid, n, o)
-            && n.paidAmount >= o.get('paidAmount', 0) + n.payments[n.payments.size() - 1].amount - 0.01
-            && n.paidAmount <= o.get('paidAmount', 0) + n.payments[n.payments.size() - 1].amount + 0.01));
+            && n.paidAmount >= udhaariPriorPaid(o) + n.payments[n.payments.size() - 1].amount - 0.01
+            && n.paidAmount <= udhaariPriorPaid(o) + n.payments[n.payments.size() - 1].amount + 0.01));
     }
 
     function udhaariUpdate(uid, n, o) {
@@ -324,7 +352,10 @@ service cloud.firestore {
       match /borrowers/{id} {
         allow read: if isOwner(uid);
         allow create: if isOwner(uid) && legacy(uid) && borrowerCreate(uid, id, request.resource.data);
-        allow update: if isOwner(uid) && borrowerUpdate(uid, id, request.resource.data, resource.data);
+        allow update: if isOwner(uid) && borrowerPromiseUpdate(request.resource.data, resource.data, request.resource.data.diff(resource.data).affectedKeys());
+        allow update: if isOwner(uid) && legacy(uid) && borrowerBasicUpdate(request.resource.data, resource.data, request.resource.data.diff(resource.data).affectedKeys());
+        allow update: if isOwner(uid) && legacy(uid) && 'migratedAt' in request.resource.data.diff(resource.data).affectedKeys() && borrowerMigrationUpdate(request.resource.data, resource.data, request.resource.data.diff(resource.data).affectedKeys());
+        allow update: if isOwner(uid) && legacy(uid) && borrowerLedgerUpdate(uid, id, request.resource.data, resource.data, request.resource.data.diff(resource.data).affectedKeys());
         allow delete: if isOwner(uid) && legacy(uid) && resource.data.get('isDeleted', false) == true;
 
         match /documents/{docId} {
@@ -377,12 +408,14 @@ service cloud.firestore {
             && request.resource.data.index < request.resource.data.total
             && request.resource.data.data is string && request.resource.data.data.size() > 0)
           || (id.matches('copy_.*') && !id.matches('copy_[0-9a-fA-F-]{36}_[0-9]+'))
-          || (id.matches('pre_restore_[0-9a-f-]{36}') && sealed(uid, request.resource.data, true))
+          || (id.matches('pre_restore_[0-9a-f-]{36}') && recoveryCopyOk(uid, request.resource.data))
           || ((id.matches('restore_[0-9a-f]{64}') || id == 'last_pre_restore')
               && request.resource.data.completed == false && recoveryJob(uid, request.resource.data))
         );
         allow update: if isOwner(uid) && (
-          (id == 'last_pre_restore' && recoveryJob(uid, request.resource.data) && advances(uid, resource.data, request.resource.data))
+          (id == 'last_pre_restore' && recoveryJob(uid, request.resource.data)
+              && ((legacy(uid) && (request.resource.data == resource.data || request.resource.data.chunkPrefix != resource.data.get('chunkPrefix', 'legacy')))
+                  || advances(uid, resource.data, request.resource.data)))
           || (id.matches('restore_[0-9a-f]{64}') && recoveryJob(uid, request.resource.data)
               && ((resource.data.completed == false && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['completed']))
                   || (resource.data.completed == true && request.resource.data.completed == false)))
