@@ -90,18 +90,75 @@ export async function pullUserMetaAndCashbook(uid) {
 
 }
 
+// कॅशबुकच्या कोणत्याही बदलापूर्वी दिनांक आणि महिना एकमेकांशी जुळतात का तपासा.
+function cashbookMonth(row) {
+  const parsed = typeof row?.date === "string" ? parseStrictDate(row.date) : { valid: false };
+  if (!parsed.valid || (row.ym !== undefined && row.ym !== null && row.ym !== "" && row.ym !== parsed.iso.slice(0, 7))) {
+    throw new Error("कॅशबुक नोंदीची तारीख आणि महिना जुळत नाहीत. जुनी नोंद तपासा.");
+  }
+  return parsed.iso.slice(0, 7);
+}
+
+function validCashbookId(id) {
+  return typeof id === "string" && id.trim().length > 0 && id.length <= 256 && !id.includes("/");
+}
+
+// समान ID किंवा receiptKey चा पुनर्प्रयत्न फक्त आर्थिक तपशील समान असतील तेव्हाच सुरक्षित आहे.
+function sameCashMovement(a, b) {
+  return a.date === b.date && cashbookMonth(a) === cashbookMonth(b)
+    && a.type === b.type && (a.receiptKey || "") === (b.receiptKey || "")
+    && typeof a.amount === "number" && Number.isFinite(a.amount)
+    && paiseToRupees(toPaise(a.amount)) === a.amount
+    && toPaise(a.amount) === toPaise(b.amount)
+    && (a.mode || "Cash") === (b.mode || "Cash");
+}
+
+// हा pure planner direct-write, offline replay आणि trusted server cashbook साठी समान आहे.
+// जुन्या नोंदी normalize किंवा delete करू नका; संदिग्ध नोंदी reconciliation साठी जतन करा.
+export function planCashbookMutation(rows, { entry, removeId } = {}) {
+  if (!Array.isArray(rows) || rows.some(r => !r || typeof r !== "object" || Array.isArray(r))) {
+    throw new Error("कॅशबुकची जुनी रचना अवैध आहे. डेटा बदलण्याआधी तपासणी करा.");
+  }
+  const adding = entry !== undefined && entry !== null;
+  const removing = removeId !== undefined && removeId !== null;
+  if (adding === removing) throw new Error("कॅशबुक बदलाचा प्रकार अवैध आहे.");
+  if (adding) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry) || !validCashbookId(entry.id)
+        || !["in", "out"].includes(entry.type) || typeof entry.amount !== "number"
+        || !Number.isFinite(entry.amount) || toPaise(entry.amount) <= 0n
+        || paiseToRupees(toPaise(entry.amount)) !== entry.amount
+        || (entry.receiptKey !== undefined && (typeof entry.receiptKey !== "string" || !entry.receiptKey.trim()))) {
+      throw new Error("कॅशबुक नोंदीची रक्कम किंवा माहिती अवैध आहे.");
+    }
+    const ym = cashbookMonth(entry);
+    if (entry.ym !== ym) throw new Error("नवीन कॅशबुक नोंदीचा महिना आवश्यक आहे.");
+    assertSafeFirestorePayload(entry);
+    const matches = rows.filter(r => r.id === entry.id || (entry.receiptKey && r.receiptKey === entry.receiptKey));
+    if (matches.length > 0) {
+      if (matches.length === 1 && sameCashMovement(matches[0], entry)) return null;
+      throw Object.assign(new Error("कॅशबुक ID किंवा पावतीचा डेटा वेगळा आहे. दुहेरी नोंद तपासा."), { code: "VYAJ_CONFLICT" });
+    }
+    return { entries: [entry, ...rows], ym };
+  }
+  if (!validCashbookId(removeId)) throw new Error("कॅशबुक नोंदीचा ID अवैध आहे.");
+  const matches = rows.filter(r => r.id === removeId);
+  if (!matches.length) return null;
+  if (matches.length !== 1) {
+    throw Object.assign(new Error("समान ID च्या अनेक जुन्या कॅशबुक नोंदी आहेत. एकत्र हटवू नका."), { code: "VYAJ_CONFLICT" });
+  }
+  return { entries: rows.filter(r => r.id !== removeId), ym: cashbookMonth(matches[0]) };
+}
+
 const mutateCashbook = ({ uid, entry, removeId }) => writeCashbook(uid, { entry, removeId });
 export const writeCashbook = protectedOperation("writeCashbook", async (uid, { entry, removeId }) => {
   const ref = getUserPaths(uid).cashbook;
   await db.runTransaction(async tx => {
     const snap = await tx.get(ref);
-    const rows = snap.data()?.entries || [];
-    if (entry && rows.some(r => r.id === entry.id || (entry.receiptKey && r.receiptKey === entry.receiptKey))) return;
-    const target = entry || rows.find(r => r.id === removeId);
-    if (!target) return;
-    await guardMonths(tx, uid, [target.ym || target.date.slice(0,7)]);
-    const entries = entry ? [entry, ...rows] : rows.filter(r => r.id !== removeId);
-    tx.set(ref, { entries, updatedAt: Date.now() }, { merge: true });
+    const stored = snap.data()?.entries;
+    const change = planCashbookMutation(stored === undefined ? [] : stored, { entry, removeId });
+    if (!change) return;
+    await guardMonths(tx, uid, [change.ym]);
+    tx.set(ref, { entries: change.entries, updatedAt: Date.now() }, { merge: true });
   });
   return { status: "committed" };
 });

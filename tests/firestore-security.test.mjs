@@ -1,7 +1,7 @@
 import { test, before, after, beforeEach } from 'node:test';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { initializeTestEnvironment, assertSucceeds, assertFails } from '@firebase/rules-unit-testing';
-import { doc, getDoc, setDoc, updateDoc, deleteDoc, serverTimestamp, writeBatch, arrayUnion } from 'firebase/firestore';
+import { doc, getDoc, setDoc, updateDoc, deleteDoc, serverTimestamp, writeBatch, arrayUnion, deleteField } from 'firebase/firestore';
 
 const projectId = 'demo-vyaj-security';
 if (!['127.0.0.1:8788','localhost:8788'].includes(process.env.FIRESTORE_EMULATOR_HOST))
@@ -19,8 +19,19 @@ before(async()=>{
   other=env.authenticatedContext('other').firestore();
   guest=env.unauthenticatedContext().firestore();
 });
-after(async()=>{if(env) await env.cleanup();});
-beforeEach(async()=>{
+after(async()=>{
+  try {
+    if(env && process.env.VYAJ_RULE_COVERAGE_FILE) {
+      // Emulator अजून चालू असतानाच प्रत्यक्ष rule evaluations जतन करा.
+      const response=await fetch('http://127.0.0.1:8788/emulator/v1/projects/'+projectId+':ruleCoverage',{signal:AbortSignal.timeout(15000)});
+      if(!response.ok) throw new Error('Rule coverage endpoint failed: '+response.status);
+      const report=await response.json();
+      writeFileSync(process.env.VYAJ_RULE_COVERAGE_FILE,JSON.stringify(report,null,2));
+    }
+  } finally { if(env) await env.cleanup(); }
+});
+beforeEach(async(t)=>{
+  console.log('[security-case] '+t.name);
   await env.clearFirestore();
   await env.withSecurityRulesDisabled(async ctx=>{
     const db=ctx.firestore();
@@ -428,4 +439,169 @@ test('legacy transactional principal edit preserves originalPrincipal and requir
   });
   okEdit.set(doc(own,root+'meta/ledgerRevision'),{version:'rev_ok_1'});
   await assertSucceeds(okEdit.commit());
+});
+
+test('invalid scalar and malformed month list are denied without exhausting rules budget',async()=>{
+  for (const touchedYms of [[],null,'2026-02',['2026-13'],['2026-01'],['2026-02','2026-03','2026-04','2026-05','2026-06','2026-07']]) {
+    const batch=writeBatch(own);
+    batch.update(doc(own,b),{principal:4500,touchedYms});
+    batch.set(doc(own,root+'meta/ledgerRevision'),{version:'invalid'});
+    await assertFails(batch.commit());
+  }
+  await assertFails(updateDoc(doc(own,b),{principal:-1,touchedYms:['2026-02']}));
+  await assertFails(updateDoc(doc(own,b),{rate:201,touchedYms:['2026-02']}));
+});
+
+test('large legacy history keeps consecutive valid payments and rejects a repeated id',async()=>{
+  const old=Array.from({length:150},(_,i)=>({id:'old_'+i,ym:'2026-02',amount:1}));
+  await env.withSecurityRulesDisabled(async ctx=>setDoc(doc(ctx.firestore(),b),{
+    name:'large history',principal:10000,rate:2,paymentHistory:old,
+    paymentIds:Object.fromEntries(old.map(p=>[p.id,true])),
+    partialPayments:{'2026-02':150},touchedYms:['2026-02']
+  }));
+  for(const [id,total] of [['new_1',151],['new_2',152],['new_2',153]]){
+    const tx=writeBatch(own);
+    tx.update(doc(own,b),{'partialPayments.2026-02':total,paymentHistory:arrayUnion({id,ym:'2026-02',amount:1}),
+      ['paymentIds.'+id]:true,touchedYms:['2026-02']});
+    tx.set(doc(own,b+'/payments/'+id),{id,ym:'2026-02',amount:1});
+    if(total===153) await assertFails(tx.commit()); else await assertSucceeds(tx.commit());
+  }
+});
+
+test('payment-ID map cannot remove or alter a prior key while appending a new receipt',async()=>{
+  const old={id:'prior',ym:'2026-02',amount:100};
+  await env.withSecurityRulesDisabled(async ctx=>setDoc(doc(ctx.firestore(),b),{
+    name:'receipt guard',principal:10000,rate:2,paymentHistory:[old],
+    paymentIds:{prior:true},partialPayments:{'2026-02':100},touchedYms:['2026-02']
+  }));
+  for(const paymentIds of [{next:true},{prior:false,next:true},{prior:true,next:true,injected:true},{prior:true,next:true}]){
+    const tx=writeBatch(own);
+    tx.update(doc(own,b),{'partialPayments.2026-02':125,paymentHistory:arrayUnion({id:'next',ym:'2026-02',amount:25}),
+      paymentIds,touchedYms:['2026-02']});
+    tx.set(doc(own,b+'/payments/next'),{id:'next',ym:'2026-02',amount:25});
+    if(Object.keys(paymentIds).length===2 && paymentIds.prior===true) await assertSucceeds(tx.commit());
+    else await assertFails(tx.commit());
+  }
+});
+
+test('udhaari payment-ID map cannot remove or alter prior keys during append',async()=>{
+  const prior={id:'prior',ym:'2026-02',amount:100};
+  await env.withSecurityRulesDisabled(async ctx=>setDoc(doc(ctx.firestore(),u),{
+    amount:1000,paidAmount:100,givenYm:'2026-02',payments:[prior],paymentIds:{prior:true}
+  }));
+  for(const paymentIds of [{next:true},{prior:false,next:true},{prior:true,next:true,injected:true},{prior:true,next:true}]){
+    const write=updateDoc(doc(own,u),{
+      paidAmount:125,payments:[prior,{id:'next',ym:'2026-02',amount:25}],paymentIds
+    });
+    if(Object.keys(paymentIds).length===2 && paymentIds.prior===true) await assertSucceeds(write);
+    else await assertFails(write);
+  }
+});
+
+test('common borrower guards preserve metadata and migration authorization',async()=>{
+  await assertFails(updateDoc(doc(own,b),{name:''}));
+  await assertFails(updateDoc(doc(own,b),{migratedAt:'2026-02-01',v17OpeningPrincipal:-1}));
+  await assertFails(updateDoc(doc(own,b),{originalPrincipal:1}));
+  await assertSucceeds(updateDoc(doc(own,b),{name:'updated sample'}));
+  await assertSucceeds(updateDoc(doc(own,b),{migratedAt:'2026-02-01',v17OpeningPrincipal:10000}));
+});
+
+test('legacy migration must not remove existing financial maps or identifiers',async()=>{
+  await env.withSecurityRulesDisabled(async ctx=>setDoc(doc(ctx.firestore(),b),{
+    name:'legacy map guard',principal:10000,rate:2,schemaVersion:1,
+    paidMonths:{'2026-01':{amount:100}},partialPayments:{'2026-01':100},
+    paymentHistory:[{id:'old',ym:'2026-01',amount:100}],paymentIds:{old:true},
+    processedTxIds:['old'],docVersion:1
+  }));
+  for(const field of ['paidMonths','partialPayments','paymentHistory','paymentIds','processedTxIds','docVersion','schemaVersion']){
+    await assertFails(updateDoc(doc(own,b),{[field]:deleteField(),migratedAt:'2026-02-01'}));
+  }
+  await assertSucceeds(updateDoc(doc(own,b),{schemaVersion:2,migratedAt:'2026-02-01'}));
+});
+
+test('legacy Udhaari optional month fields retain validation on creation, edit and removal',async()=>{
+  await setDoc(doc(own,root+'udhaari/optional_months'),{amount:500,paidAmount:0});
+  const ref=doc(own,root+'udhaari/optional_months');
+  await assertSucceeds(updateDoc(ref,{note:'metadata only'}));
+  await assertSucceeds(updateDoc(ref,{givenYm:'2026-02',returnedYm:''}));
+  await assertFails(updateDoc(ref,{givenYm:'2026-01'}));
+  await assertFails(updateDoc(ref,{returnedYm:'2026-01'}));
+  await assertFails(updateDoc(ref,{givenYm:deleteField()}));
+  await assertFails(updateDoc(ref,{returnedYm:deleteField()}));
+  await assertSucceeds(updateDoc(ref,{returnedYm:'2026-02'}));
+});
+
+test('ordinary receipt append preserves every existing history row including interior closed-month rows',async()=>{
+  const old=[
+    {id:'first',ym:'2026-02',amount:100},
+    {id:'middle',ym:'2026-01',amount:200},
+    {id:'last',ym:'2026-02',amount:300}
+  ];
+  await env.withSecurityRulesDisabled(async ctx=>setDoc(doc(ctx.firestore(),b),{
+    name:'immutable history',principal:10000,rate:2,paymentHistory:old,
+    paymentIds:{first:true,middle:true,last:true},partialPayments:{'2026-02':400},touchedYms:['2026-02']
+  }));
+  const receipt={id:'next',ym:'2026-02',amount:25};
+  for(const index of [0,1,2,-1]){
+    const history=old.map((row,i)=>i===index?{...row,amount:row.amount+1}:{...row});
+    const batch=writeBatch(own);
+    batch.update(doc(own,b),{
+      paymentHistory:[...history,receipt],
+      'partialPayments.2026-02':425,'paymentIds.next':true,touchedYms:['2026-02']
+    });
+    batch.set(doc(own,b+'/payments/next'),receipt);
+    if(index===-1) await assertSucceeds(batch.commit());
+    else await assertFails(batch.commit());
+  }
+  const saved=(await getDoc(doc(own,b))).data();
+  if(JSON.stringify(saved.paymentHistory.map(p=>[p.id,p.ym,p.amount]))!==JSON.stringify([...old,receipt].map(p=>[p.id,p.ym,p.amount])))
+    throw new Error('Existing history changed after rejected receipt writes');
+});
+
+test('receipt subdocument must match the payment history month and amount',async()=>{
+  const payment={id:'matching_receipt',ym:'2026-02',amount:25};
+  for(const record of [{...payment,ym:'2026-03'},{...payment,amount:26},payment]){
+    const batch=writeBatch(own);
+    batch.update(doc(own,b),{'partialPayments.2026-02':25,
+      paymentHistory:arrayUnion(payment),'paymentIds.matching_receipt':true,touchedYms:['2026-02']});
+    batch.set(doc(own,b+'/payments/matching_receipt'),record);
+    if(record.ym===payment.ym && record.amount===payment.amount) await assertSucceeds(batch.commit());
+    else await assertFails(batch.commit());
+  }
+  const data=(await getDoc(doc(own,b+'/payments/matching_receipt'))).data();
+  if(data.ym!==payment.ym || data.amount!==payment.amount) throw new Error('Receipt mismatch committed');
+});
+
+test('migration cannot replace existing opening principal and legacy financial histories',async()=>{
+  const fields={v17OpeningPrincipal:10000,extraPrincipals:[{id:'old',amount:25}],
+    principalReductions:[{id:'red',amount:10}],customPastDues:{'2026-01':100},customCashPaid:{'2026-01':50}};
+  await env.withSecurityRulesDisabled(async ctx=>setDoc(doc(ctx.firestore(),b),{
+    name:'legacy history guard',principal:10000,rate:2,schemaVersion:1,...fields
+  }));
+  for(const [key,value] of Object.entries({v17OpeningPrincipal:5000,extraPrincipals:[],principalReductions:[],customPastDues:{},customCashPaid:{}})){
+    await assertFails(updateDoc(doc(own,b),{[key]:value,migratedAt:'2026-02-01'}));
+  }
+  await assertSucceeds(updateDoc(doc(own,b),{schemaVersion:2,migratedAt:'2026-02-01'}));
+});
+
+test('existing receipt corrections cannot be rewritten while appending a new correction',async()=>{
+  const old={id:'cor_1',originalId:'p1',ym:'2026-01',newAmount:100};
+  const next={id:'cor_2',originalId:'p2',ym:'2026-02',newAmount:200};
+  await env.withSecurityRulesDisabled(async ctx=>setDoc(doc(ctx.firestore(),b),{
+    name:'correction guard',principal:10000,rate:2,receiptCorrections:[old],touchedYms:['2026-02']
+  }));
+  for(const first of [{...old,newAmount:1},old]){
+    const batch=writeBatch(own);
+    batch.update(doc(own,b),{receiptCorrections:[first,next],touchedYms:['2026-02']});
+    batch.set(doc(own,root+'meta/ledgerRevision'),{version:'correction_check'});
+    if(first.newAmount===old.newAmount) await assertSucceeds(batch.commit());
+    else await assertFails(batch.commit());
+  }
+});
+
+test('default deny still protects unmatched documents and server-owned collections',async()=>{
+  await assertFails(setDoc(doc(own,'integrity/strictLedger'),{enabled:false}));
+  await assertFails(setDoc(doc(own,root+'unrecognized/id'),{amount:1}));
+  await assertFails(getDoc(doc(own,'unrecognized/id')));
+  await assertFails(updateDoc(doc(other,b),{note:'cross account'}));
 });

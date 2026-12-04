@@ -688,3 +688,93 @@ test("first dated edit on a borrower without terms preserves the prior monthly a
   assert.equal(ledgerMod.computeMonthInterestDetails(after, "2026-04").interestRupees, 4500);
   assert.equal(after.v17OpeningPrincipal, 50000);
 });
+
+
+// Cloud backup च्या प्रत्यक्ष reader ची चाचणी; फक्त Firestore I/O mock आहे.
+test("cloud backup validates every chunk, modern digest, bounds and account ownership", async () => {
+  const uid = "U1", root = "users/" + uid + "/";
+  const latest = root + "proBackups/latest";
+  const prefix = "copy_12345678-1234-4234-8234-123456789abc_";
+  const accountImage = await import("../src/data/account-image.js");
+  const image = {ownerUid:uid,format:3,borrowers:[],udhaari:[],cashbook:[],statements:[],documents:[],profile:{bizName:"मराठी"},settings:null};
+  image.imageDigest = await vaultMod.computeSha256Hex(accountImage.stableJson(image));
+  const raw = accountImage.stableJson(image);
+  const manifest = {isChunked:true,chunkPrefix:prefix,chunkCount:3,sha256:await vaultMod.computeSha256Hex(raw)};
+  const pieces = [raw.slice(0,30),raw.slice(30,60),raw.slice(60)];
+  const write = (key,value) => docs.set(root+"cloudBackups/"+key,value);
+  const seed = () => {
+    docs.set(latest,manifest);
+    pieces.forEach((data,index)=>write(prefix+index,{index,total:3,data}));
+  };
+  const previous = new Map(docs);
+  try {
+    seed();
+    assert.deepEqual(await vaultMod.loadLatestCloudBackup(uid),image);
+    docs.delete(root+"cloudBackups/"+prefix+"1");
+    await assert.rejects(vaultMod.loadLatestCloudBackup(uid),/तुकडा/);
+    seed();write(prefix+"1",{index:0,total:3,data:pieces[1]});
+    await assert.rejects(vaultMod.loadLatestCloudBackup(uid),/तुकडा/);
+    seed();write(prefix+"1",{index:1,total:3,data:""});
+    await assert.rejects(vaultMod.loadLatestCloudBackup(uid),/तुकडा/);
+    seed();write(prefix+"1",{index:1,total:3,data:pieces[1]+" "});
+    await assert.rejects(vaultMod.loadLatestCloudBackup(uid),/SHA-256/);
+    for (const invalid of [
+      {...manifest,chunkCount:501},{...manifest,chunkCount:"3"},{...manifest,chunkCount:Infinity},
+      {...manifest,chunkPrefix:"../foreign/"},{...manifest,sha256:undefined},{...manifest,sha256:"bad"}
+    ]) {
+      docs.set(latest,invalid);
+      await assert.rejects(vaultMod.loadLatestCloudBackup(uid));
+    }
+    docs.set(latest,{borrowers:[],ownerUid:"different"});
+    await assert.rejects(vaultMod.loadLatestCloudBackup(uid),/दुसऱ्या खात्याचा/);
+    // जुना unchunked आणि latest_chunk_ फॉरमॅट वाचता येतो; hash नसल्यास तो legacy आहे.
+    const legacy={borrowers:[],udhaari:[]};
+    docs.set(latest,legacy);
+    assert.deepEqual(await vaultMod.loadLatestCloudBackup(uid),legacy);
+    docs.set(latest,{isChunked:true,chunkCount:1});
+    write("latest_chunk_0",{index:0,total:1,data:JSON.stringify(legacy)});
+    assert.deepEqual(await vaultMod.loadLatestCloudBackup(uid),legacy);
+  } finally { docs.clear(); for(const [k,v] of previous) docs.set(k,v); }
+});
+
+test("encrypted device backup uses actual AES-GCM and rejects a wrong password or modified data", async () => {
+  const data={ownerUid:"U1",format:3,borrowers:[{id:"b1",principal:45000.25,name:"चाचणी"}],udhaari:[],cashbook:[],statements:[],documents:[]};
+  const password="isolated-test-passphrase-2026";
+  const saved=await vaultMod.encryptBackupPayload(data,password);
+  assert.deepEqual(await vaultMod.decryptBackupPayload(saved.jsonString,password),data);
+  await assert.rejects(vaultMod.decryptBackupPayload(saved.jsonString,"wrong-test-passphrase"));
+  const parsed=JSON.parse(saved.jsonString);
+  parsed.data=(parsed.data[0]==="A"?"B":"A")+parsed.data.slice(1);
+  await assert.rejects(vaultMod.decryptBackupPayload(JSON.stringify(parsed),password));
+  const alteredHash=JSON.parse(saved.jsonString);
+  alteredHash.sha256="0".repeat(64);
+  await assert.rejects(vaultMod.decryptBackupPayload(JSON.stringify(alteredHash),password),/SHA-256/);
+});
+
+
+// सर्व cashbook write paths वापरत असलेल्या planner ची deterministic पडताळणी.
+test("cashbook planner rejects conflicting receipt replays, bad paise and ambiguous deletion", async () => {
+  const {planCashbookMutation} = await import("../src/data/cashbook-repo.js");
+  const entry={id:"cb_test",receiptKey:"borrower/b1/p1",date:"2026-04-12",ym:"2026-04",type:"in",amount:45000.25,mode:"Cash",note:"चाचणी",createdAt:1};
+  const rows=[structuredClone(entry)];
+  const before=structuredClone(rows);
+  assert.equal(planCashbookMutation(rows,{entry:{...entry,id:"cb_retry",createdAt:2}}),null);
+  assert.equal(planCashbookMutation(rows,{entry:{...entry}}),null);
+  for(const different of [{amount:45000.26},{date:"2026-04-13"},{type:"out"},{mode:"UPI"},{receiptKey:"other"}]){
+    assert.throws(()=>planCashbookMutation(rows,{entry:{...entry,...different}}),{code:"VYAJ_CONFLICT"});
+  }
+  for(const invalid of [{amount:0},{amount:-1},{amount:1.001},{amount:Infinity},{amount:NaN},{amount:"12"},{amount:1e18},{date:"2026-02-30"},{ym:"2026-03"},{type:"unknown"},{id:"bad/path"}]){
+    assert.throws(()=>planCashbookMutation([],{entry:{...entry,...invalid}}));
+  }
+  assert.throws(()=>planCashbookMutation(null,{entry}));
+  assert.throws(()=>planCashbookMutation([null],{entry}));
+  assert.throws(()=>planCashbookMutation(rows,{entry,removeId:entry.id}));
+  assert.throws(()=>planCashbookMutation([entry,{...entry,ym:"2026-03"}],{removeId:entry.id}),{code:"VYAJ_CONFLICT"});
+  assert.throws(()=>planCashbookMutation([{...entry,ym:"2026-03"}],{removeId:entry.id}));
+  assert.deepEqual(planCashbookMutation(rows,{removeId:entry.id}),{entries:[],ym:"2026-04"});
+  assert.deepEqual(planCashbookMutation([{...entry,ym:undefined}],{removeId:entry.id}),{entries:[],ym:"2026-04"});
+  assert.equal(planCashbookMutation(rows,{removeId:"missing"}),null);
+  const second={...entry,id:"cb2",receiptKey:"borrower/b1/p2",amount:0.01};
+  assert.deepEqual(planCashbookMutation(rows,{entry:second}),{entries:[second,...rows],ym:"2026-04"});
+  assert.deepEqual(rows,before);
+});

@@ -15,7 +15,12 @@ const LAST_META_KEY = "vyaj_aap_settings_live_backup_meta_v2";
 const LOCAL_VAULT_KEY = "hishob_emergency_vault";
 
 // Firestore 1 MiB मर्यादेसाठी सुरक्षित UTF-8 बाइट सीमा (मराठी मजकूर ३ बाइट्स/अक्षर घेतो)
-const CHUNK_CHAR_LIMIT = 140000; // कमाल ~420 KB प्रति तुकडा (१००% सुरक्षित)
+const CHUNK_CHAR_LIMIT = 140000; // मर्यादित UTF-8 तुकडे
+// नवीन client manifest ची Rules मर्यादा आणि server seal ची byte मर्यादा.
+const MAX_GENERATION_CHUNKS = 500;
+const MAX_LEGACY_READ_CHUNKS = 512;
+const MAX_GENERATION_BYTES = 64 * 1024 * 1024;
+const GENERATION_PREFIX = /^copy_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}_$/i;
 
 
 // =========================================================================
@@ -389,23 +394,61 @@ function persistSnapshot(uid, payload) {
   if (localStorage.getItem(key) !== raw) throw new Error("स्थानिक प्रत पडताळता आली नाही.");
 }
 
-async function readChunks(paths, manifest) {
-  if (!manifest?.isChunked) return manifest;
+async function checkedBackupImage(uid, image, modern = false) {
+  requireAccount(uid);
+  if (!image || typeof image !== "object" || Array.isArray(image))
+    throw new Error("बॅकअपचा डेटा अवैध आहे.");
+  if ((image.ownerUid != null && image.ownerUid !== uid) || (modern && image.ownerUid !== uid))
+    throw new Error("हा बॅकअप दुसऱ्या खात्याचा आहे.");
+  if (modern && (image.format !== 3 || image.partial ||
+      !["borrowers", "udhaari", "cashbook", "statements", "documents"].every(k => Array.isArray(image[k])) ||
+      typeof image.imageDigest !== "string" || !/^[0-9a-f]{64}$/.test(image.imageDigest)))
+    throw new Error("पूर्ण Cloud बॅकअपची पडताळणी माहिती अपूर्ण आहे.");
+  await checkImageDigest(image);
+  requireAccount(uid);
+  return image;
+}
+
+async function readChunks(uid, paths, manifest) {
+  requireAccount(uid);
+  if (!manifest || typeof manifest !== "object" || Array.isArray(manifest))
+    throw new Error("बॅकअप अवैध आहे.");
+  if (!manifest.isChunked) return checkedBackupImage(uid, manifest);
+  if (manifest.isChunked !== true) throw new Error("बॅकअप Manifest अवैध आहे.");
+  const prefix = manifest.chunkPrefix ?? "latest_chunk_";
+  const modern = typeof prefix === "string" && GENERATION_PREFIX.test(prefix);
+  if (typeof prefix !== "string" || !/^[a-zA-Z0-9_-]{1,120}$/.test(prefix) ||
+      (prefix.startsWith("copy_") && !modern))
+    throw new Error("बॅकअपचा तुकडा संदर्भ अवैध आहे.");
   const total = Number(manifest.chunkCount);
-  if (!Number.isSafeInteger(total) || total <= 0) throw new Error("बॅकअप अपूर्ण आहे.");
+  if (!Number.isSafeInteger(total) || total <= 0 ||
+      total > (modern ? MAX_GENERATION_CHUNKS : MAX_LEGACY_READ_CHUNKS) ||
+      (modern && typeof manifest.chunkCount !== "number"))
+    throw new Error("बॅकअपची तुकडा संख्या अवैध किंवा मर्यादेबाहेर आहे.");
+  if ((modern || manifest.sha256 != null) &&
+      (typeof manifest.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(manifest.sha256)))
+    throw new Error("बॅकअपची SHA-256 माहिती अवैध किंवा गहाळ आहे.");
   const parts = [];
+  const encoder = new TextEncoder();
+  let bytes = 0;
   for (let i = 0; i < total; i++) {
-    const snap = await paths.cloudBackups.doc((manifest.chunkPrefix || "latest_chunk_") + i).get({ source: "server" });
+    requireAccount(uid);
+    const snap = await paths.cloudBackups.doc(prefix + i).get({ source: "server" });
+    requireAccount(uid);
     const chunk = snap.data();
-    if (!chunk || chunk.index !== i || chunk.total !== total || typeof chunk.data !== "string")
-      throw new Error("बॅकअपचा तुकडा तपासा.");
+    if (!chunk || chunk.index !== i || chunk.total !== total || typeof chunk.data !== "string" || !chunk.data.length)
+      throw new Error("बॅकअपचा तुकडा अपूर्ण किंवा अवैध आहे.");
+    bytes += encoder.encode(chunk.data).byteLength;
+    if (bytes > MAX_GENERATION_BYTES) throw new Error("बॅकअपची आकार मर्यादा ओलांडली.");
     parts.push(chunk.data);
   }
   const raw = parts.join("");
-  if (manifest.sha256 && await computeSha256Hex(raw) !== manifest.sha256) throw new Error("बॅकअपची SHA-256 पडताळणी अयशस्वी.");
-  const parsed = JSON.parse(raw);
-  await checkImageDigest(parsed);
-  return parsed;
+  if (manifest.sha256 && await computeSha256Hex(raw) !== manifest.sha256)
+    throw new Error("बॅकअपची SHA-256 पडताळणी अयशस्वी.");
+  let parsed;
+  try { parsed = JSON.parse(raw); }
+  catch { throw new Error("Cloud बॅकअपचा JSON खराब आहे."); }
+  return checkedBackupImage(uid, parsed, modern);
 }
 
 async function saveGeneration(uid, payload) {
@@ -414,7 +457,10 @@ async function saveGeneration(uid, payload) {
   const stampedPayload = payload?.imageDigest
     ? payload
     : { ...payload, imageDigest: await computeSha256Hex(stableJson(payload)) };
+  await checkedBackupImage(uid, stampedPayload, true);
   const raw = stableJson(stampedPayload);
+  if (new TextEncoder().encode(raw).byteLength > MAX_GENERATION_BYTES)
+    throw new Error("बॅकअपची आकार मर्यादा ओलांडली; मूळ प्रत कायम आहे.");
   const sha256 = await computeSha256Hex(raw);
   const prefix = "copy_" + crypto.randomUUID() + "_";
   const parts = [];
@@ -424,18 +470,24 @@ async function saveGeneration(uid, payload) {
     parts.push(raw.slice(i, end));
     i = end;
   }
-  for (let i = 0; i < parts.length; i++)
+  if (!parts.length || parts.length > MAX_GENERATION_CHUNKS)
+    throw new Error("बॅकअपची तुकडा मर्यादा ओलांडली; मूळ प्रत कायम आहे.");
+  for (let i = 0; i < parts.length; i++) {
+    requireAccount(uid);
     await paths.cloudBackups.doc(prefix + i).set({ index: i, total: parts.length, data: parts[i] });
+  }
   const manifest = { isChunked: true, chunkPrefix: prefix, chunkCount: parts.length, sha256 };
-  await readChunks(paths, manifest);
+  await readChunks(uid, paths, manifest);
   return manifest;
 }
 
-async function publishGeneration(ref, manifest) {
+async function publishGeneration(uid, ref, manifest) {
   const deadline = Date.now() + 60000;
   for (;;) {
+    requireAccount(uid);
     try {
       await ref.set(manifest);
+      requireAccount(uid);
       return;
     } catch (err) {
       if (err?.code !== "permission-denied" || Date.now() >= deadline) throw err;
@@ -456,7 +508,7 @@ export async function performLiveBackup(uid, { reason = "manual" } = {}) {
     try { persistSnapshot(uid, payload); localOk = true; } catch {}
     if (online) {
       manifest = await saveGeneration(uid, payload);
-      await publishGeneration(getUserPaths(uid).latestProBackup, manifest);
+      await publishGeneration(uid, getUserPaths(uid).latestProBackup, manifest);
       cloudOk = true;
     }
   } catch (err) {
@@ -475,7 +527,7 @@ export async function loadLatestCloudBackup(uid) {
   const paths = getUserPaths(uid);
   const snap = await paths.latestProBackup.get({ source: "server" });
   if (!snap.exists) throw new Error("Cloud बॅकअप सापडला नाही.");
-  return readChunks(paths, snap.data());
+  return readChunks(uid, paths, snap.data());
 }
 
 export async function maybeRunDailyAutoBackup(uid) {
@@ -654,7 +706,7 @@ export async function restoreFromPayload(uid, payload, email = "", confirmChange
   if (!job || job.completed) {
     const manifest = await saveGeneration(uid, { ...current, reason: "pre_restore", ts: Date.now() });
     const recoveryId = "pre_restore_" + crypto.randomUUID();
-    await publishGeneration(paths.cloudBackups.doc(recoveryId), manifest);
+    await publishGeneration(uid, paths.cloudBackups.doc(recoveryId), manifest);
     job = { ...manifest, recoveryId, completed: false };
     await recovery.set(job);
   }
@@ -838,7 +890,7 @@ export const restoreFinancialRow = protectedOperation("restoreFinancialRow", asy
   if (globalThis.__vyajServer && ["borrowers", "udhaari", "monthlyArchives"].includes(kind)) {
     const job = (await paths.cloudBackups.doc("restore_" + jobId).get()).data();
     if (!job || job.completed) throw new Error("रिस्टोर संदर्भ तपासा.");
-    const image = await readChunks(paths, job);
+    const image = await readChunks(uid, paths, job);
     if (image.ownerUid !== uid) throw new Error("अवैध पूर्वप्रत.");
     const rows = nested === "documents" ? image.documents.filter(x => x.borrowerId === id).map(x => x.doc)
       : image[kind === "monthlyArchives" ? "statements" : kind];
@@ -889,7 +941,7 @@ export async function loadRecovery(uid) {
   const paths = getUserPaths(uid);
   const snap = await paths.cloudBackups.doc("last_pre_restore").get({ source: "server" });
   if (!snap.exists) throw new Error("पूर्वीची सुरक्षित प्रत सापडली नाही.");
-  return readChunks(paths, snap.data());
+  return readChunks(uid, paths, snap.data());
 }
 
 export async function restoreFromEncryptedText(uid, raw, passkey, email, confirmChanges) {

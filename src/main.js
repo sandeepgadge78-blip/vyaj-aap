@@ -8,7 +8,10 @@ import { startBorrowersSync, stopBorrowersSync, collectMonthlyPayment } from "./
 import { startUdhaariSync, stopUdhaariSync } from "./data/udhaari-repo.js";
 import { stopCashbookSync, accountDefaults, pullUserMetaAndCashbook, maybeAutoPostCashbook } from "./data/cashbook-repo.js";
 import { initOfflineQueueWatcher, refreshPendingCount, syncPendingQueue } from "./data/offline-queue.js";
-import { performLiveBackup, maybeRunDailyAutoBackup } from "./data/backup-vault.js";
+import { performLiveBackup, maybeRunDailyAutoBackup, encryptBackupPayload, decryptBackupPayload, verifyBackupPayload, computeSha256Hex } from "./data/backup-vault.js";
+import { readAccountImage, stableJson } from "./data/account-image.js";
+import { getPendingTxList } from "./data/offline-queue.js";
+import { startDeviceBackupScheduler, stopDeviceBackupScheduler, wakeDeviceBackup } from "./data/device-backup.js";
 import { runAutoMigrationIfNeeded, resetMigrationSession } from "./data/migration-engine.js";
 import { initErrorMonitor, captureAppError, showCrashRecoveryBanner } from "./guardian/error-monitor.js";
 import { openFinancialAuditModal } from "./guardian/financial-audit.js";
@@ -614,7 +617,7 @@ function bootstrap() {
     renderAll(false);
     scheduleBackgroundMaintenance();
   });
-  subscribeFeatureFlags(() => renderAll(true));
+  subscribeFeatureFlags(() => { renderAll(true); wakeDeviceBackup(); });
 
   const authScreen = document.getElementById("authScreen");
   const appShell = document.getElementById("appShell");
@@ -631,11 +634,24 @@ function bootstrap() {
     startUdhaariSync(authUser.uid);
     pullUserMetaAndCashbook(authUser.uid);
     await refreshPendingCount(authUser.uid);
+    if (auth.currentUser?.uid !== authUser.uid) return;
     if (navigator.onLine) syncPendingQueue(authUser.uid);
     initAutoPushScheduler(() => getState().user?.uid);
+    startDeviceBackupScheduler({
+      uid: authUser.uid,
+      enabled: () => isFeatureEnabled("deviceAutoBackup"),
+      canRun: () => auth.currentUser?.uid === authUser.uid && getState().user?.uid === authUser.uid &&
+        !appShell?.classList.contains("hidden") && !document.getElementById("vyajPinOverlay"),
+      readImage: readAccountImage, pending: getPendingTxList,
+      encrypt: encryptBackupPayload, decrypt: decryptBackupPayload,
+      validate: verifyBackupPayload, hash: computeSha256Hex, serialize: stableJson,
+      notify: () => showToast("मोबाइल Encrypted Backup पडताळून सेव्ह झाला.", "ok"),
+      onError: () => showToast("मोबाइल Backup बाकी आहे. Backup Vault मध्ये स्थिती तपासा.", "info")
+    });
   };
 
   auth.onAuthStateChanged(async (user) => {
+    stopDeviceBackupScheduler();
     if (!user) {
       wasLoggedOut = true;
       maintenanceDoneUid = "";

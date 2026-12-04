@@ -17,6 +17,7 @@ export const OPERATING_MODES = Object.freeze({
     descMr: "दैनंदिन स्वच्छ हिशोब (डॅशबोर्ड, ग्राहक, व्याज वसुली, PDF)",
     features: {
       udhaari: true,
+      deviceAutoBackup: true,
       monthActivity: true,
       interestPreview: true,
       emiCalculator: true,
@@ -38,6 +39,7 @@ export const OPERATING_MODES = Object.freeze({
     descMr: "व्यवसाय व्यवस्थापन (कॅशबुक, बँकिंग कंट्रोल्स, Analytics, डॉक्युमेंट्स)",
     features: {
       udhaari: true,
+      deviceAutoBackup: true,
       monthActivity: true,
       interestPreview: true,
       emiCalculator: true,
@@ -59,6 +61,7 @@ export const OPERATING_MODES = Object.freeze({
     descMr: "संपूर्ण बिझनेस कंट्रोल (सर्व Features, Financial Intelligence, Audit, OCR/Voice, Time Machine व System Monitor)",
     features: {
       udhaari: true,
+      deviceAutoBackup: true,
       monthActivity: true,
       interestPreview: true,
       emiCalculator: true,
