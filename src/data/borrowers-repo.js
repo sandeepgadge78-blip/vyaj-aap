@@ -159,7 +159,7 @@ export function buildPaymentSubdoc(txId, { ym, amount, mode, type = "PAYMENT", n
 }
 
 // सर्व ग्राहक बदलांसाठी सुरक्षित Atomic Transaction + Conflict Check + Offline Fallback हँडलर
-async function runAtomicBorrowerMutation(uid, borrower, buildMutationFn, { checkConflict = true, ym = getState().activeYm, extraYms = [], paymentTxId = "" } = {}) {
+async function runAtomicBorrowerMutation(uid, borrower, buildMutationFn, { checkConflict = true, ym = getState().activeYm, extraYms = [], guardOnlyYms = [], paymentTxId = "" } = {}) {
   if (!uid || !borrower?.id) throw new Error("अवैध ग्राहक ID.");
   const paths = getUserPaths(uid);
   const ref = paths.borrowerDoc(borrower.id);
@@ -178,9 +178,9 @@ async function runAtomicBorrowerMutation(uid, borrower, buildMutationFn, { check
     const ledgerKeys = [
       "paymentHistory", "receiptCorrections", "v16Terms",
       "principal", "rate", "fixedMonthlyInterest", "fixedInterest",
-      "originalPrincipal", "v17OpeningPrincipal", "startYm",
-      "extraPrincipals", "principalReductions", "v16AdvanceWallet",
-      "v18Compound", "accountStatus", "settlement"
+      "originalPrincipal", "v17OpeningPrincipal", "startYm", "loanDate",
+      "interestDay", "lateFeePerDay", "extraPrincipals", "principalReductions",
+      "v16AdvanceWallet", "v18Compound", "accountStatus", "settlement"
     ];
     const needsTouchedYms = touched.length > 0 || ledgerKeys.some((k) => k in out.payload);
     const safeTouched = needsTouchedYms
@@ -193,7 +193,12 @@ async function runAtomicBorrowerMutation(uid, borrower, buildMutationFn, { check
       updatedAt: out.payload.updatedAt || new Date().toISOString()
     };
     assertSafeFirestorePayload(payload);
-    await guardMonths(tx, uid, [ym, ...safeTouched]);
+    const allGuardYms = Array.from(new Set([
+      ...(safeTouched.length ? [ym, ...safeTouched] : []),
+      ...(guardOnlyYms || []),
+      ...(out.guardOnlyYms || [])
+    ].filter(Boolean)));
+    await guardMonths(tx, uid, allGuardYms);
     tx.update(ref, payload);
     if (out.paymentRecord && out.paymentRecord.id) {
       tx.set(paths.borrowerPaymentDoc(borrower.id, out.paymentRecord.id), out.paymentRecord);
@@ -329,58 +334,61 @@ async function updateBorrowerLocal(uid, borrower, patch, { saveVersion = true, u
   validateBorrowerPatch(borrower, patch);
 
   const curActiveYm = getState().activeYm || getIstCurrentYm();
-  const hasFinancialFields = (
-    "principal" in patch ||
-    "rate" in patch ||
-    "fixedMonthlyInterest" in patch ||
-    "interestType" in patch ||
-    "ratePeriod" in patch ||
-    "startYm" in patch
-  );
-  const extraYms = hasFinancialFields
-    ? Array.from(new Set([
-        curActiveYm,
-        getIstCurrentYm(),
-        ...("startYm" in patch && patch.startYm !== borrower?.startYm
-          ? [String(patch.startYm || "").slice(0, 7), String(borrower?.startYm || "").slice(0, 7)]
-          : [])
-      ].filter((m) => VALID_YM_RE.test(m))))
-    : [];
 
   await runAtomicBorrowerMutation(uid, borrower, (liveDoc) => {
     if (patch.originalPrincipal != null && toPaise(patch.originalPrincipal) !== getOpeningPrincipalPaise(liveDoc)) {
       throw new Error("मूळ मुद्दल बदलल्याने जुना हिशोब बदलेल. चालू मुद्दल सुधारा.");
     }
-    const nextPayload = { ...patch, updatedAt: new Date().toISOString() };
+
+    // Omit unchanged defaults from modal/legacy patches so pure metadata edits stay in borrowerBasicUpdate.
+    const normalizedPatch = { ...patch };
+    const equalChecks = {
+      principal: (a, b) => toPaise(a ?? 0) === toPaise(b ?? 0),
+      rate: (a, b) => Number(a ?? 0) === Number(b ?? 0),
+      fixedMonthlyInterest: (a, b) => toPaise(a ?? 0) === toPaise(b ?? liveDoc.fixedInterest ?? 0),
+      interestType: (a, b) => String(a || "reducing").toLowerCase() === String(b || "reducing").toLowerCase(),
+      ratePeriod: (a, b) => String(a || "monthly").toLowerCase() === String(b || "monthly").toLowerCase(),
+      startYm: (a, b) => String(a || "") === String(b || ""),
+      loanDate: (a, b) => String(a || "") === String(b || ""),
+      interestDay: (a, b) => Number(a || 0) === Number(b || 0),
+      lateFeePerDay: (a, b) => Number(a || 0) === Number(b || 0)
+    };
+    for (const [k, isEq] of Object.entries(equalChecks)) {
+      if (k in normalizedPatch && isEq(normalizedPatch[k], liveDoc[k])) {
+        delete normalizedPatch[k];
+      }
+    }
+
+    const nextPayload = { ...normalizedPatch, updatedAt: new Date().toISOString() };
 
     // जर fixedMonthlyInterest शून्य केले तर जुने legacy fixedInterest फील्ड कायमचे काढा
-    if ("fixedMonthlyInterest" in patch && Number(patch.fixedMonthlyInterest || 0) === 0) {
+    if ("fixedMonthlyInterest" in normalizedPatch && Number(normalizedPatch.fixedMonthlyInterest || 0) === 0 && "fixedInterest" in liveDoc) {
       nextPayload.fixedInterest = FieldValue.delete();
     }
 
-    const principalChanged = "principal" in patch && toPaise(patch.principal) !== toPaise(liveDoc.principal || 0);
-    const hasFinancialChange = hasFinancialFields && (
+    const principalChanged = "principal" in normalizedPatch && toPaise(normalizedPatch.principal) !== toPaise(liveDoc.principal || 0);
+    const hasTermChange = (
       principalChanged ||
-      ("rate" in patch && Number(patch.rate ?? 0) !== Number(liveDoc.rate ?? 0)) ||
-      ("fixedMonthlyInterest" in patch && toPaise(patch.fixedMonthlyInterest || 0) !== toPaise(liveDoc.fixedMonthlyInterest ?? liveDoc.fixedInterest ?? 0)) ||
-      ("interestType" in patch && String(patch.interestType || "reducing").toLowerCase() !== String(liveDoc.interestType || "reducing").toLowerCase()) ||
-      ("ratePeriod" in patch && String(patch.ratePeriod || "monthly").toLowerCase() !== String(liveDoc.ratePeriod || "monthly").toLowerCase()) ||
-      ("startYm" in patch && patch.startYm !== liveDoc.startYm)
+      "rate" in normalizedPatch ||
+      "fixedMonthlyInterest" in normalizedPatch ||
+      "interestType" in normalizedPatch ||
+      "ratePeriod" in normalizedPatch ||
+      "startYm" in normalizedPatch
     );
 
-    if (hasFinancialChange) {
+    if (hasTermChange) {
       const termSync = syncTermsAfterPrincipalOrEdit(liveDoc, {
         effectiveYm: curActiveYm,
-        nextPrincipal: principalChanged ? paiseToRupees(toPaise(patch.principal)) : undefined,
-        nextRate: "rate" in patch ? Number(patch.rate) : undefined,
-        nextFixedInterest: "fixedMonthlyInterest" in patch ? Number(patch.fixedMonthlyInterest) : undefined,
-        nextInterestType: "interestType" in patch ? patch.interestType : undefined,
-        nextRatePeriod: "ratePeriod" in patch ? patch.ratePeriod : undefined,
+        nextPrincipal: principalChanged ? paiseToRupees(toPaise(normalizedPatch.principal)) : undefined,
+        nextRate: "rate" in normalizedPatch ? Number(normalizedPatch.rate) : undefined,
+        nextFixedInterest: "fixedMonthlyInterest" in normalizedPatch ? Number(normalizedPatch.fixedMonthlyInterest) : undefined,
+        nextInterestType: "interestType" in normalizedPatch ? normalizedPatch.interestType : undefined,
+        nextRatePeriod: "ratePeriod" in normalizedPatch ? normalizedPatch.ratePeriod : undefined,
         propagateTermsToFuture: false
       });
       if (principalChanged) {
         const beforeVal = liveDoc.principal ?? 0;
-        const afterVal = paiseToRupees(toPaise(patch.principal));
+        const afterVal = paiseToRupees(toPaise(normalizedPatch.principal));
         const adjId = typeof globalThis.crypto?.randomUUID === "function"
           ? globalThis.crypto.randomUUID()
           : `adj_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -392,7 +400,7 @@ async function updateBorrowerLocal(uid, borrower, patch, { saveVersion = true, u
             date: curActiveYm + "-01",
             before: beforeVal,
             after: afterVal,
-            amount: paiseToRupees(toPaise(patch.principal) - toPaise(beforeVal))
+            amount: paiseToRupees(toPaise(normalizedPatch.principal) - toPaise(beforeVal))
           }
         ];
       }
@@ -403,11 +411,22 @@ async function updateBorrowerLocal(uid, borrower, patch, { saveVersion = true, u
       const prevVersions = Array.isArray(liveDoc.versionHistory) ? liveDoc.versionHistory : [];
       nextPayload.versionHistory = [...prevVersions, buildVersionSnapshot(liveDoc)];
     }
+
+    const ledgerEdited = hasTermChange || "loanDate" in normalizedPatch || "interestDay" in normalizedPatch || "lateFeePerDay" in normalizedPatch;
+    const touchedYms = ledgerEdited
+      ? Array.from(new Set([
+          curActiveYm,
+          getIstCurrentYm(),
+          ...("startYm" in normalizedPatch ? [String(normalizedPatch.startYm || "").slice(0, 7), String(liveDoc.startYm || "").slice(0, 7)] : [])
+        ].filter((m) => VALID_YM_RE.test(m))))
+      : [];
+
     return {
       payload: nextPayload,
+      ...(touchedYms.length ? { touchedYms } : {}),
       audit: { action: "BORROWER_UPDATED", details: `${patch.name || liveDoc.name} माहिती अपडेट`, userEmail }
     };
-  }, { ym: curActiveYm, extraYms });
+  }, { ym: curActiveYm });
 }
 
 // १-क्लिक सुरक्षित सिंक: निश्चित व्याज व चालू महिन्याचा जुना लॉक साफ करून सध्याच्या मुद्दल व % दराने व्याज लागू करा
@@ -462,10 +481,12 @@ async function softDeleteBorrowerLocal(uid, borrower, userEmail = "") {
     ].map((m) => String(m || "").slice(0, 7)).filter((m) => VALID_YM_RE.test(m))));
     return {
       payload: { isDeleted: true, deletedAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
-      touchedYms: touched,
+      guardOnlyYms: touched,
       audit: { action: "BORROWER_SOFT_DELETE", details: `${liveDoc.name || borrower.name} Recycle Bin मध्ये`, userEmail }
     };
-  }, { extraYms: [getIstCurrentYm()] });
+  }, {
+    ym: getIstCurrentYm()
+  });
 }
 
 export const restoreBorrower = protectedOperation("restoreBorrower", restoreBorrowerLocal);
@@ -1178,9 +1199,6 @@ async function addExtraPrincipalLocal(uid, borrower, amount, note = "अति�
 
     if (liveDoc.v17OpeningPrincipal === undefined || liveDoc.v17OpeningPrincipal === null || liveDoc.v17OpeningPrincipal === "") {
       updatePayload.v17OpeningPrincipal = Number(liveDoc.originalPrincipal ?? liveDoc.principal ?? 0);
-    }
-    if (liveDoc.originalPrincipal === undefined || liveDoc.originalPrincipal === null || liveDoc.originalPrincipal === "") {
-      updatePayload.originalPrincipal = Number(liveDoc.principal || 0);
     }
 
     return {

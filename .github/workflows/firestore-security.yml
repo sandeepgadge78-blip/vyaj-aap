@@ -29,7 +29,7 @@ jobs:
       - run: python -m pip install playwright==1.55.0 && python -m playwright install --with-deps chromium
       - name: Authenticated Firestore rules
         run: |
-          "$RUNNER_TEMP/vyaj-cli/node_modules/.bin/firebase" emulators:exec --only firestore --project demo-vyaj-security --config firebase.json "node --test tests/firestore-security.test.mjs"
+          "$RUNNER_TEMP/vyaj-cli/node_modules/.bin/firebase" emulators:exec --only firestore --project demo-vyaj-security --config firebase.json "node --test tests/firestore-security.test.mjs tests/spark-rules.test.mjs"
       - name: Production ledger operations on isolated emulators
         env:
           VYAJ_TEST_SDK: node_modules/firebase

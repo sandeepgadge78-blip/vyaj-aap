@@ -429,3 +429,64 @@ test('legacy transactional principal edit preserves originalPrincipal and requir
   okEdit.set(doc(own,root+'meta/ledgerRevision'),{version:'rev_ok_1'});
   await assertSucceeds(okEdit.commit());
 });
+
+test('monotonic versionHistory is allowed in metadata updates while truncation or history rewrite is denied',async()=>{
+  await assertSucceeds(updateDoc(doc(own,b),{
+    note:'first note',
+    versionHistory:[{at:'2026-02-01T10:00:00.000Z',field:'note'}]
+  }));
+  await assertSucceeds(updateDoc(doc(own,b),{
+    note:'second note',
+    versionHistory:[
+      {at:'2026-02-01T10:00:00.000Z',field:'note'},
+      {at:'2026-02-02T10:00:00.000Z',field:'note'}
+    ]
+  }));
+  await assertFails(updateDoc(doc(own,b),{
+    note:'wiped',
+    versionHistory:[]
+  }));
+  await assertFails(updateDoc(doc(own,b),{
+    note:'rewritten',
+    versionHistory:[
+      {at:'2026-02-01T10:00:00.000Z',field:'forged'},
+      {at:'2026-02-02T10:00:00.000Z',field:'note'},
+      {at:'2026-02-03T10:00:00.000Z',field:'note'}
+    ]
+  }));
+});
+
+test('Spark pre-restore snapshot and recovery progress succeed under legacy(uid) and require seal after strictLedger cutover',async()=>{
+  const recPrefix='copy_aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee_';
+  const recManifest={isChunked:true,chunkPrefix:recPrefix,chunkCount:1,sha256:'c'.repeat(64)};
+  const recId='pre_restore_11111111-2222-4333-8444-555555555555';
+  await assertSucceeds(setDoc(doc(own,root+'cloudBackups/'+recPrefix+'0'),{index:0,total:1,data:'snap'}));
+  await assertSucceeds(setDoc(doc(own,root+'cloudBackups/'+recId),recManifest));
+  await assertSucceeds(setDoc(doc(own,root+'cloudBackups/last_pre_restore'),{...recManifest,recoveryId:recId,completed:false}));
+  await assertSucceeds(updateDoc(doc(own,root+'cloudBackups/last_pre_restore'),{...recManifest,recoveryId:recId,completed:true}));
+
+  await env.withSecurityRulesDisabled(async ctx=>setDoc(doc(ctx.firestore(),'integrity/strictLedger'),{enabled:true}));
+  const recPrefix2='copy_ffffffff-bbbb-4ccc-8ddd-eeeeeeeeeeee_';
+  await assertSucceeds(setDoc(doc(own,root+'cloudBackups/'+recPrefix2+'0'),{index:0,total:1,data:'snap2'}));
+  await assertFails(setDoc(doc(own,root+'cloudBackups/pre_restore_66666666-2222-4333-8444-555555555555'),{
+    isChunked:true,chunkPrefix:recPrefix2,chunkCount:1,sha256:'d'.repeat(64)
+  }));
+});
+
+test('legacy paid udhaari without paidAmount allows signed receipt correction and rejects mismatch',async()=>{
+  const legacyU=root+'udhaari/legacy_paid';
+  await env.withSecurityRulesDisabled(async ctx=>setDoc(doc(ctx.firestore(),legacyU),{amount:1000,status:'paid',payments:[]}));
+  await assertSucceeds(updateDoc(doc(own,legacyU),{
+    paidAmount:800,
+    payments:[{id:'corr_legacy_1',ym:'2026-02',amount:-200}],
+    'paymentIds.corr_legacy_1':true
+  }));
+  await assertFails(updateDoc(doc(own,legacyU),{
+    paidAmount:950,
+    payments:[
+      {id:'corr_legacy_1',ym:'2026-02',amount:-200},
+      {id:'corr_legacy_bad',ym:'2026-02',amount:-100}
+    ],
+    'paymentIds.corr_legacy_bad':true
+  }));
+});

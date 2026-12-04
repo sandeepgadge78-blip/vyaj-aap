@@ -4,7 +4,7 @@ import { guardMonths } from "./month-control.js";
 
 import { auth, db, getUserPaths, FieldValue } from "../core/firebase.js";
 import { getUnifiedMonthReport, buildMonthReport } from "../core/store.js";
-import { getIstTodayIso, getIstCurrentYm } from "../core/ledger-v16.js";
+import { getIstTodayIso, getIstCurrentYm, toPaise, paiseToRupees } from "../core/ledger-v16.js";
 import { assertSafeFirestorePayload } from "../core/financial-validator.js";
 import { buildBorrowerMigrationPatch, CURRENT_SCHEMA_VERSION } from "./migration-engine.js";
 import { computeTouchedMonths, buildPaymentSubdoc } from "./borrowers-repo.js";
@@ -709,15 +709,31 @@ export async function restoreFromPayload(uid, payload, email = "", confirmChange
     };
 
     let baseAfter;
+    const deferredBorrowerMaps = {};
     if (extraBorrowerPays.length) {
       const prevIds = op.before?.paymentIds ? op.before.paymentIds : filterPidMap(op.after?.paymentIds, extraBIds);
       const prevProcessed = Array.isArray(op.before?.processedTxIds)
         ? op.before.processedTxIds
         : (Array.isArray(op.after?.processedTxIds) ? op.after.processedTxIds.filter((id) => !extraBIds.has(id)) : []);
       baseAfter = { ...op.after, paymentHistory: beforeHist, paymentIds: prevIds, processedTxIds: prevProcessed };
+      for (const mk of ["paidMonths", "partialPayments", "customCashPaid", "extraOut", "extraIn"]) {
+        if (mk in op.after && stableJson(op.after[mk] ?? null) !== stableJson(op.before?.[mk] ?? null)) {
+          deferredBorrowerMaps[mk] = op.after[mk];
+          baseAfter[mk] = op.before?.[mk] ?? {};
+        }
+      }
     } else if (extraUdPays.length) {
       const prevIds = op.before?.paymentIds ? op.before.paymentIds : filterPidMap(op.after?.paymentIds, extraUIds);
-      baseAfter = { ...op.after, payments: beforeUdPays, paymentIds: prevIds };
+      const prevPaid = Number(op.before?.paidAmount ?? (op.before?.status === "paid" ? op.before?.amount : 0) ?? 0);
+      baseAfter = {
+        ...op.after,
+        payments: beforeUdPays,
+        paymentIds: prevIds,
+        paidAmount: prevPaid,
+        status: op.before?.status || (prevPaid > 0 ? "partial" : "pending"),
+        returnedDate: op.before?.returnedDate || "",
+        returnedYm: op.before?.returnedYm || ""
+      };
     } else {
       baseAfter = { ...op.after };
       if (isBorrowerOp && targetHist?.length) {
@@ -737,9 +753,15 @@ export async function restoreFromPayload(uid, payload, email = "", confirmChange
       if (stableJson(existCmp) !== stableJson(stripVolatile(op.before))) throw new Error("दरम्यान नोंद बदलली: " + op.label + ". पूर्वावलोकन पुन्हा तपासा.");
       let writePayload = stripVolatile(baseAfter);
       let guardList = Array.isArray(op.guardYms) ? [...op.guardYms] : [];
-      if (isBorrowerOp) {
+      if (isBorrowerOp && op.before) {
+        if (!("originalPrincipal" in op.before)) delete writePayload.originalPrincipal;
         const touched = computeTouchedMonths(op.before, writePayload);
-        if (touched.length || "v16Terms" in writePayload || "receiptCorrections" in writePayload) {
+        const ledgerKeysChanged = [
+          "v16Terms", "receiptCorrections", "principal", "rate", "fixedMonthlyInterest",
+          "fixedInterest", "interestType", "ratePeriod", "startYm", "loanDate",
+          "accountStatus", "v16AdvanceWallet", "v18Compound", "extraPrincipals", "principalReductions"
+        ].some((k) => k in writePayload && stableJson(writePayload[k] ?? null) !== stableJson(op.before[k] ?? null));
+        if (touched.length || ledgerKeysChanged) {
           const safeTouched = touched.length ? touched : [getIstCurrentYm()];
           guardList = safeTouched;
           writePayload = { ...writePayload, touchedYms: safeTouched };
@@ -752,10 +774,13 @@ export async function restoreFromPayload(uid, payload, email = "", confirmChange
       tx.set(op.ref, unpack(writePayload), { mergeFields: Object.keys(writePayload) });
     });
 
-    for (const p of extraBorrowerPays) {
+    const appliedDeferredMonths = new Set();
+    for (let idx = 0; idx < extraBorrowerPays.length; idx++) {
+      const p = extraBorrowerPays[idx];
       const pid = p.id || p.txId;
       const pYm = String(p.ym || "").slice(0, 7);
       const payRef = paths.borrowerPaymentDoc(op.ref.id, pid);
+      const isLast = idx === extraBorrowerPays.length - 1;
       await db.runTransaction(async tx => {
         requireAccount(uid);
         const [snap, paySnap] = await Promise.all([tx.get(op.ref), tx.get(payRef)]);
@@ -769,11 +794,29 @@ export async function restoreFromPayload(uid, payload, email = "", confirmChange
           paymentHistory: nextHist,
           [`paymentIds.${pid}`]: true,
           processedTxIds: nextProc,
-          docVersion: Number(live.docVersion || 0) + 1,
-          ...(pYm ? { touchedYms: [pYm] } : {})
+          docVersion: Number(live.docVersion || 0) + 1
         };
+        const touchedSet = new Set(pYm ? [pYm] : []);
+        for (const [mk, mv] of Object.entries(deferredBorrowerMaps)) {
+          if (!mv || typeof mv !== "object") continue;
+          if (pYm && Object.hasOwn(mv, pYm) && !appliedDeferredMonths.has(`${mk}:${pYm}`)) {
+            upd[`${mk}.${pYm}`] = mv[pYm];
+            appliedDeferredMonths.add(`${mk}:${pYm}`);
+          }
+          if (isLast) {
+            for (const [ymKey, ymVal] of Object.entries(mv)) {
+              if (!appliedDeferredMonths.has(`${mk}:${ymKey}`) && touchedSet.size < 5) {
+                upd[`${mk}.${ymKey}`] = ymVal;
+                touchedSet.add(ymKey);
+                appliedDeferredMonths.add(`${mk}:${ymKey}`);
+              }
+            }
+          }
+        }
+        const txTouched = [...touchedSet].filter(Boolean);
+        if (txTouched.length) upd.touchedYms = txTouched;
         assertSafeFirestorePayload(upd);
-        await guardMonths(tx, uid, pYm ? [pYm] : []);
+        await guardMonths(tx, uid, txTouched);
         tx.update(op.ref, unpack(upd));
         if (!paySnap.exists) {
           tx.set(payRef, buildPaymentSubdoc(pid, {
@@ -787,15 +830,29 @@ export async function restoreFromPayload(uid, payload, email = "", confirmChange
       });
     }
 
-    for (const p of extraUdPays) {
+    for (let idx = 0; idx < extraUdPays.length; idx++) {
+      const p = extraUdPays[idx];
       const pYm = String(p.ym || "").slice(0, 7);
+      const isLast = idx === extraUdPays.length - 1;
       await db.runTransaction(async tx => {
         requireAccount(uid);
         const live = readBefore(await tx.get(op.ref)) || {};
         if ((live.payments || []).some((x) => x?.id === p.id)) return;
+        const prevPaidP = toPaise(live.paidAmount ?? (live.status === "paid" ? live.amount : 0));
+        const nextPaidP = prevPaidP + toPaise(p.amount || 0);
+        const targetTotalP = toPaise(live.amount || 0);
+        const nextPaid = paiseToRupees(nextPaidP);
+        const nextStatus = nextPaidP >= targetTotalP ? "paid" : (nextPaidP > 0n ? "partial" : "pending");
         const upd = {
           payments: [...(live.payments || []), p],
           [`paymentIds.${p.id}`]: true,
+          paidAmount: nextPaid,
+          status: nextStatus,
+          ...(nextPaidP >= targetTotalP ? {
+            returnedYm: pYm || op.after.returnedYm || getIstCurrentYm(),
+            returnedDate: p.date || op.after.returnedDate || getIstTodayIso()
+          } : {}),
+          ...(isLast && op.after.returnedYm !== undefined ? { returnedYm: op.after.returnedYm, returnedDate: op.after.returnedDate || "" } : {}),
           docVersion: Number(live.docVersion || 0) + 1,
           ...(pYm ? { touchedYms: [pYm] } : {})
         };

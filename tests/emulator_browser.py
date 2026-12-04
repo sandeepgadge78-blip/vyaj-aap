@@ -184,6 +184,45 @@ with sync_playwright() as p:
             page.locator('#'+target).wait_for(state="visible",timeout=6000)
             page.evaluate("async()=>{(await import('./src/ui/dom-utils.js')).closeAllModals()}")
         print(f"{len(routes)} drawer destinations opened at {width}px",flush=True)
+
+    # 200-borrower UI DOM render & phonetic search benchmark at 390px and 1280px
+    for width in [390,1280]:
+        page.set_viewport_size({"width":width,"height":844})
+        bench=page.evaluate("""async()=>{
+          const stat=await import('./src/core/store.js');
+          const {renderBorrowersSection}=await import('./src/features/borrowers.js');
+          const {getIstCurrentYm}=await import('./src/core/ledger-v16.js');
+          const ym=getIstCurrentYm();
+          const list=Array.from({length:200},(_,i)=>({
+            id:'perf_'+i,
+            name:i%2===0?'राजेश पाटील '+i:'अजय देशमुख '+i,
+            mobile:'98765'+String(10000+i),
+            principal:50000+(i%10)*1000,
+            originalPrincipal:50000,
+            rate:2+(i%3),
+            startYm:ym,
+            loanDate:ym+'-01',
+            accountStatus:'active',
+            partialPayments:{},
+            paymentHistory:[]
+          }));
+          stat.setState({borrowers:list,filters:{search:'',status:'all',job:'all',account:'active'},activeYm:ym});
+          const root=document.getElementById('borrowersRoot');
+          const t0=performance.now();
+          renderBorrowersSection(root,true);
+          const renderMs=Math.round((performance.now()-t0)*100)/100;
+          const totalCards=root.querySelectorAll('#vyajBorrowersList > *').length;
+          const inp=root.querySelector('#vyajSearchInput');
+          const t1=performance.now();
+          inp.value='patil';
+          inp.dispatchEvent(new Event('input',{bubbles:true}));
+          const searchMs=Math.round((performance.now()-t1)*100)/100;
+          const filteredCards=root.querySelectorAll('#vyajBorrowersList > *').length;
+          return {renderMs,searchMs,totalCards,filteredCards};
+        }""")
+        print(f"200-borrower UI benchmark @{width}px:",bench,flush=True)
+        assert bench['renderMs']<2500 and bench['searchMs']<1000,bench
+        assert bench['totalCards']>=200 and bench['filteredCards']==100,bench
     assert not errors, errors
     browser.close()
 srv.shutdown()

@@ -35,11 +35,11 @@
   - [time-machine.js](src/guardian/time-machine.js): Historical portfolio reconstruction filtering future payments, corrections, principals, `principalAdjustments`, terms, locks, and late fees via `asOfIso`
   - [version-compare.js](src/guardian/version-compare.js): UID-scoped baseline capture & account-level delta audit
 - **Features (`src/features/`)**:
-  - [dashboard.js](src/features/dashboard.js), [borrowers.js](src/features/borrowers.js), [udhaari.js](src/features/udhaari.js), [foreclosure.js](src/features/foreclosure.js), [month-activity.js](src/features/month-activity.js), [pdf-reports.js](src/features/pdf-reports.js), [ledger-controls.js](src/features/ledger-controls.js), [analytics-pro.js](src/features/analytics-pro.js), [recovery-queue.js](src/features/recovery-queue.js), [reminders-fcm.js](src/features/reminders-fcm.js), [security-pin.js](src/features/security-pin.js), [smart-suite.js](src/features/smart-suite.js), [statement-parser.js](src/features/statement-parser.js), [ocr-scanner.js](src/features/ocr-scanner.js), [tools-suite.js](src/features/tools-suite.js)
+  - [dashboard.js](src/features/dashboard.js), [borrowers.js](src/features/borrowers.js), [borrowers-modals.js](src/features/borrowers-modals.js), [udhaari.js](src/features/udhaari.js), [foreclosure.js](src/features/foreclosure.js), [month-activity.js](src/features/month-activity.js), [pdf-reports.js](src/features/pdf-reports.js), [ledger-controls.js](src/features/ledger-controls.js), [analytics-pro.js](src/features/analytics-pro.js), [recovery-queue.js](src/features/recovery-queue.js), [reminders-fcm.js](src/features/reminders-fcm.js), [security-pin.js](src/features/security-pin.js), [smart-suite.js](src/features/smart-suite.js), [statement-parser.js](src/features/statement-parser.js), [ocr-scanner.js](src/features/ocr-scanner.js), [tools-suite.js](src/features/tools-suite.js)
 - **Security Rules, Automation, Release Docs & Tests**:
-  - [firestore.rules](firestore.rules), [firebase.json](firebase.json), [docs/ledger-release.md](docs/ledger-release.md)
-  - [scripts/check-architecture.mjs](scripts/check-architecture.mjs), [scripts/build.mjs](scripts/build.mjs), [scripts/send-reminders.js](scripts/send-reminders.js), [scripts/ledger-cutover.cjs](scripts/ledger-cutover.cjs)
-  - [tests/ledger.test.mjs](tests/ledger.test.mjs), [tests/advanced.test.mjs](tests/advanced.test.mjs), [tests/remediation.test.mjs](tests/remediation.test.mjs), [tests/finance.test.mjs](tests/finance.test.mjs), [tests/firestore-security.test.mjs](tests/firestore-security.test.mjs), [tests/emulator_browser.py](tests/emulator_browser.py), [tests/authenticated_browser.py](tests/authenticated_browser.py)
+  - [firestore.rules](firestore.rules), [firebase.json](firebase.json), [docs/ledger-release.md](docs/ledger-release.md), [docs/BUG_REGISTER.md](docs/BUG_REGISTER.md)
+  - [scripts/check-architecture.mjs](scripts/check-architecture.mjs), [scripts/build.mjs](scripts/build.mjs), [scripts/benchmark.mjs](scripts/benchmark.mjs), [scripts/send-reminders.js](scripts/send-reminders.js), [scripts/ledger-cutover.cjs](scripts/ledger-cutover.cjs)
+  - [tests/ledger.test.mjs](tests/ledger.test.mjs), [tests/advanced.test.mjs](tests/advanced.test.mjs), [tests/remediation.test.mjs](tests/remediation.test.mjs), [tests/finance.test.mjs](tests/finance.test.mjs), [tests/firestore-security.test.mjs](tests/firestore-security.test.mjs), [tests/spark-rules.test.mjs](tests/spark-rules.test.mjs), [tests/emulator_browser.py](tests/emulator_browser.py), [tests/authenticated_browser.py](tests/authenticated_browser.py)
   - [.github/workflows/checks.yml](.github/workflows/checks.yml), [.github/workflows/firestore-security.yml](.github/workflows/firestore-security.yml), [.github/workflows/promise-reminders.yml](.github/workflows/promise-reminders.yml)
 
 ---
@@ -84,3 +84,89 @@ users/{uid}                           (bizProfile, selfUpiId, fcmTokens[])
 | Convert Udhaari -> Borrower | `udhaari-repo.convertUdhaariToBorrower` | Atomically creates active Borrower + sets `udhaari.status = "converted"` (`convertedToBorrowerId`) | Blocks pending offline txs; excluded from Cashbook new-loan cash-out, notifications, reminders, and active Udhaari pending totals |
 | Close Month & Statement | `month-control.closeMonth` | Snapshots portfolio, Udhaari, cashbook into immutable `monthlyArchives/{ym}` | Fails if offline queue non-empty or `meta/ledgerRevision` changed mid-read |
 | Backup & Restore | `backup-vault.js` | Chunks + SHA-256 manifests (`proBackups/latest`), local pre-restore recovery snapshot, atomic multi-payment restore | Rules verify manifest chunk existence & digest format; client verifies SHA-256 & sanitized schema |
+
+---
+
+## 4. Feature-to-Module Dependency Impact Matrix (Strict DAG)
+
+Enforced automatically by [scripts/check-architecture.mjs](scripts/check-architecture.mjs) (`41` modules, zero cycles, `sw.js` precache completeness):
+
+```
+src/core/*       ──► (zero app imports; pure config, validators, BigInt math, reactive store)
+src/ui/*         ──► src/core/* only
+src/data/*       ──► src/core/* (+ offline/account/month/trusted helpers inside src/data/*)
+src/guardian/*   ──► src/core/*, src/ui/*, readonly src/data/* helpers
+src/features/*   ──► src/core/*, src/ui/*, src/data/* (no direct firebase DB calls in UI/guardian)
+src/main.js      ──► orchestrates src/core/*, src/ui/*, src/data/*, src/features/*, src/guardian/*
+```
+
+| Screen / Feature | Owner UI Module | Data / Core Dependencies | Downstream Recalculation Scope |
+|---|---|---|---|
+| Borrower List, Cards & Loans | [src/features/borrowers.js](src/features/borrowers.js) | `borrowers-repo.js`, `cashbook-repo.js`, `analytics-pro.js`, `foreclosure.js`, `borrowers-modals.js` | Changing any borrower field clears `reportCacheByYm` (`store.js`) and recomputes `dashboard.js`, `month-activity.js`, `financial-audit.js`, `pdf-reports.js`. |
+| Passbook, Receipts, Vachan, Docs, Drill Lists | [src/features/borrowers-modals.js](src/features/borrowers-modals.js) | `store.js`, `ledger-v16.js`, `borrowers-repo.js` (docs), `qr-offline.js`, `dom-utils.js` | Read/print/doc-attachment modal views cleanly decoupled from borrower card event bindings; re-exports `buildPassbookData`, `openDrillListModal` in `borrowers.js`. |
+| Udhaari Portfolio | [src/features/udhaari.js](src/features/udhaari.js) | `udhaari-repo.js`, `store.js`, `ledger-v16.js`, `dom-utils.js` | Mutating Udhaari recomputes `buildMonthReport` Udhaari buckets & cashbook auto-postings. |
+| Daily Receipts & Closed Statements | [src/features/ledger-controls.js](src/features/ledger-controls.js) | `receipt-book.js`, `month-control.js`, `backup-vault.js`, `borrowers-repo.js` | Receipt corrections adjust borrower/Udhaari balances & `ledgerRevision`; closing a month freezes `monthlyArchives/{ym}` against client/server mutations. |
+
+---
+
+## 5. Listeners, Timers & Client Storage Inventory
+
+| Kind | Source (`file:line`) | Scope / Resource | Lifecycle & Cleanup |
+|---|---|---|---|
+| Firestore `onSnapshot` | `src/data/borrowers-repo.js:46` | `users/{uid}/borrowers` | Unsubscribed cleanly via `stopBorrowersSync()` on user switch/logout |
+| Firestore `onSnapshot` | `src/data/borrowers-repo.js:60` | `users/{uid}/auditLogs` (`limit(60)`, ordered by `recordedAt`/`ts`) | Unsubscribed cleanly via `stopBorrowersSync()` |
+| Firestore `onSnapshot` | `src/data/udhaari-repo.js:29` | `users/{uid}/udhaari` | Unsubscribed cleanly via `stopUdhaariSync()` on logout |
+| Firestore `onSnapshot` | `src/data/cashbook-repo.js:41` | `users/{uid}/meta/cashbook` (`root` & `appSettings` fetched once via `.get()`) | Unsubscribed cleanly via `stopCashbookSync()` on logout |
+| Interval Timer | `src/features/reminders-fcm.js:169` | Periodic Ist reminder check (`intervalId`) | Stopped on user sign-out / teardown |
+| Interval Timer | `src/features/security-pin.js:336` | App auto-lock countdown (`lockInterval`) | Cleared and reset on user activity / lock modal close |
+| IndexedDB | `src/data/offline-queue.js:5` | DB `vyaj_infinity_offline_v1` (AES-GCM encrypted offline mutation queue using per-device salt) | Replayed FIFO via `syncPendingQueue(uid)`; cleared per item or `discardPendingTx` |
+| `localStorage` Keys | `feature-flags.js`, `store.js`, `backup-vault.js`, `cashbook-repo.js`, `migration-engine.js`, `offline-queue.js`, `recovery-queue.js`, `reminders-fcm.js`, `security-pin.js`, `smart-suite.js`, `error-monitor.js`, `version-compare.js` | Scoped per `uid` where multi-user sensitive (`vyaj_infinity_modes_v1`, `vyaj_theme`, `vyaj_aap_auto_snapshot_backups_v2`, `vyaj_aap_settings_live_backup_meta_v2`, `vyaj_aap_cashbook_v1`, `vyaj_aap_settings_v1`, `vyaj_pre_migration_safety_snap_v1`, `vyaj_recent_tx_ids_v1`, `vyaj_offline_device_salt_v1`, `vyaj_wa_recovery_sent_v1`, `vyaj_auto_push_sent_slots_v2`, `vyaj_device_fcm_token_v1`, `vyaj_aap_pin_*`, `vyaj_aap_bio_*`, `vyaj_custom_dash_layout_v1`, `vyaj_aap_error_logs_v1`, `vyaj_infinity_version_baseline_v1`) | `resetStoreForUser(user)` + `reloadFeatureFlagsForUser(uid)` isolate runtime state across accounts |
+
+---
+
+## 6. Backup & Recovery Inclusion / Exclusion Contract
+
+- **Included in `readAccountImage` / Encrypted JSON Vault / Chunked `cloudBackups`:**
+  - All `users/{uid}/borrowers/{id}` docs (including active, closed, soft-deleted, payment histories, terms, adjustments, wallets, promises, and `users/{uid}/borrowers/{id}/documents/{docId}` attachments).
+  - All `users/{uid}/udhaari/{id}` docs (active, partial, paid, converted, soft-deleted).
+  - `users/{uid}/meta/cashbook`, `users/{uid}/meta/appSettings`, and `users/{uid}` `bizProfile` (`selfUpiId`, `selfWaNumber`, `webhookUrl`).
+  - Monthly archive snapshots (`monthlyArchives`) and `cloudBackups/pre_restore_*` pre-restore safety copies.
+- **Explicitly Excluded:**
+  - Server-only integrity documents (`integrity/strictLedger`, `users/{uid}/meta/managedLedger`, `users/{uid}/backupSeals/*`, `users/{uid}/transactionIds/*`).
+  - Firebase Authentication accounts/providers, Google OAuth tokens, Cloud Functions IAM/secrets (`FIREBASE_SERVICE_ACCOUNT`).
+  - Ephemeral client device state (`vyaj_infinity_offline_v1` pending unsynced IndexedDB queue — must be drained before restore/month close — and local UI PIN/biometric credentials).
+
+---
+
+## 7. Future Feature Onboarding Contract & PR Checklist
+
+Before adding or editing any feature:
+1. **DAG & SW Precache:** Respect layer direction (`core -> ui/data -> guardian/features -> main.js`), add every new `src/**/*.js` path to `CORE_ASSETS` in [sw.js](sw.js), and bump `CACHE_NAME`.
+2. **Exact Integer Money Math:** Perform all currency arithmetic in `BigInt` paise (`toPaise`, `paiseToRupees`, `calcInterestPaise` in `src/core/ledger-v16.js`); never introduce floating-point rupees into balances or ledgers.
+3. **Spark + Blaze Dual Compatibility:**
+   - Any direct client Firestore write in `src/data/*` must respect `firestore.rules` in `legacy(uid)` mode: check `guardMonths`, keep `touchedYms <= 5` (route >5-month metadata/delete checks via `guardOnlyYms`), preserve immutable `originalPrincipal`, bump `meta/ledgerRevision` on ledger/balance mutations, and avoid unrequested Blaze Cloud Function dependencies.
+   - Any command wrapped in `protectedOperation` must also maintain parity with `functions/ledger.js` and `functions/integrity.js`.
+4. **Validation & Conflict Safety:** Validate payloads with `assertSafeFirestorePayload` (`no undefined / NaN`), enforce `docVersion` checks (`assertNoVersionConflict`), and never forge internal payment modes (`allowInternalMode: false` by default).
+5. **Required Pre-Merge Verification:**
+   - `npm run verify` (`check-architecture.mjs --syntax`, `eslint .`, `npm run build`, `npm test`)
+   - `npm audit --audit-level=moderate`
+   - Firestore Emulator suites (`tests/firestore-security.test.mjs` + `tests/spark-rules.test.mjs`)
+   - Chromium Playwright emulator checks (`tests/emulator_browser.py` + `tests/authenticated_browser.py`)
+
+---
+
+## 8. Performance Benchmark & Verification Summary
+
+Measured locally with `node scripts/benchmark.mjs` on a synthetic **1,000-borrower (12 months history each) + 500-udhaari** portfolio:
+
+| Metric | Baseline (`cf979b4`) | Current (`arch/spark-rules-perf-hardening`) | Notes |
+|---|---|---|---|
+| `computeBorrowerLedger_x1000` | `184.06 ms` | `138.96 ms` | ~`0.14 ms`/account (`BigInt` paise) |
+| `buildMonthReport_cold` | `125.53 ms` | `125.62 ms` | 1,000 borrowers + 500 udhaari |
+| `getUnifiedMonthReport_cold` | `120.11 ms` | `118.51 ms` | Cold report cache fill |
+| `getUnifiedMonthReport_memoized` | `0.25 ms` | `0.23 ms` | ~`515x` faster on warm UI reads |
+| `runFinancialReconciliationAudit` | `5.40 ms` (`auditClean: false` fixture) | `4.78 ms` (`auditClean: true`) | Fixed `principalAdjustments` in synthetic fixture |
+| `timeMachine_inspectPortfolioAtDate` | *(arg fix applied)* | `110.77 ms` (`1000` active) | Fixed single-argument signature (`targetIso`) |
+| `matchesSmartSearch_x1000` | `6.79 ms` (`334` hits) | `6.51 ms` (`334` hits) | Bilingual phonetic Marathi/English match |
+| `heapDeltaMb` | `10.22 MB` | `7.78 MB` | Peak heap delta over full benchmark run |
+

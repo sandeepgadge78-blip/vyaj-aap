@@ -1,5 +1,5 @@
-// व्याज Infinity X - Fast Stale-While-Revalidate Service Worker (v5.1 • Enterprise 360 + Canonical Cache Keys + Strict Audit)
-const CACHE_NAME = "vyaj-infinity-cache-v5-1";
+// व्याज Infinity X - Fast Stale-While-Revalidate Service Worker (v5.2 • Enterprise 360 + Canonical Cache Keys + Strict Audit)
+const CACHE_NAME = "vyaj-infinity-cache-v5-2";
 const SDK_ASSETS = ["app", "auth", "firestore", "messaging"].map(name =>
   "https://www.gstatic.com/firebasejs/13.4.0/firebase-" + name + "-compat.js");
 const CORE_ASSETS = [
@@ -38,6 +38,7 @@ const CORE_ASSETS = [
   "./src/ui/qr-offline.js",
   "./src/features/dashboard.js",
   "./src/features/borrowers.js",
+  "./src/features/borrowers-modals.js",
   "./src/features/udhaari.js",
   "./src/features/month-activity.js",
   "./src/features/pdf-reports.js",
