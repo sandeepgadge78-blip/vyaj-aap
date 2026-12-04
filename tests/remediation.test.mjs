@@ -143,6 +143,7 @@ function makeEl(id = "", initialHidden = true) {
     },
     addEventListener(ev, fn) { listeners.set(ev, fn); },
     removeEventListener() {},
+    click() {},
     querySelector(sel) {
       if (sel.startsWith("#")) return domNodes.get(sel.slice(1)) || null;
       return null;
@@ -328,6 +329,7 @@ const tmMod = await import("../src/guardian/time-machine.js");
 const vcMod = await import("../src/guardian/version-compare.js");
 const monthActMod = await import("../src/features/month-activity.js");
 const ocrMod = await import("../src/features/ocr-scanner.js");
+const bvMod = await import("../src/data/backup-vault.js");
 
 function resetEnv(uid = "U1") {
   docs.clear();
@@ -989,4 +991,79 @@ test("consolidated Rs 50,000 -> Rs 45,000 principal edit at 10% holds across all
   // Atomic audit log entry written alongside BORROWER_UPDATED with server timestamp marker
   const auditEntries = [...docs.entries()].filter(([k]) => k.startsWith("users/U1/auditLogs/")).map(([, v]) => v);
   assert.equal(auditEntries.some((e) => e.action === "BORROWER_UPDATED" && e.recordedAt === "TS" && e.by === "U1"), true);
+});
+
+test("weekly encrypted mobile backup tracks 7-day cadence, snooze, Web Share fallback & AbortError guard", async () => {
+  resetEnv("U1");
+  await docs.set("users/U1/borrowers/b_wk", { name: "रमेश", principal: 5000, rate: 2, startYm: "2026-03" });
+
+  // Initially never downloaded -> due right away
+  let wk = bvMod.getWeeklyBackupReminderState("U1", "2026-12-04");
+  assert.equal(wk.due, true);
+  assert.equal(wk.reason, "never");
+  assert.equal(wk.daysSince, null);
+
+  // Snooze hides only for today, wakes up tomorrow
+  bvMod.dismissWeeklyBackupReminder("U1", "2026-12-04");
+  assert.equal(bvMod.getWeeklyBackupReminderState("U1", "2026-12-04").due, false);
+  assert.equal(bvMod.getWeeklyBackupReminderState("U1", "2026-12-05").due, true);
+
+  // Web Share cancellation (AbortError) must NOT mark weekly backup completed
+  const prevShare = globalThis.navigator.share;
+  const prevCanShare = globalThis.navigator.canShare;
+  const prevCreateEl = globalThis.document.createElement;
+  const downloads = [];
+  globalThis.document.createElement = () => {
+    const a = makeEl("", false);
+    a.click = () => downloads.push(a.download);
+    return a;
+  };
+  try {
+    Object.defineProperty(globalThis.navigator, "canShare", { value: () => true, configurable: true });
+    Object.defineProperty(globalThis.navigator, "share", {
+      value: async () => { throw Object.assign(new Error("cancelled"), { name: "AbortError" }); },
+      configurable: true
+    });
+    await assert.rejects(
+      () => bvMod.exportEncryptedBackupFile("pass1234", { share: true }),
+      /रद्द/
+    );
+    assert.equal(bvMod.getWeeklyBackupReminderState("U1", "2026-12-05").due, true);
+
+    // Successful Web Share records completion without double-downloading
+    Object.defineProperty(globalThis.navigator, "share", {
+      value: async (data) => {
+        assert.equal(Array.isArray(data.files) && data.files.length === 1, true);
+        assert.match(data.files[0].name, /^vyaj-.*\.enc\.json$/);
+      },
+      configurable: true
+    });
+    const sharedRes = await bvMod.exportEncryptedBackupFile("pass1234", { share: true });
+    assert.equal(sharedRes.shared, true);
+    assert.equal(downloads.length, 0);
+
+    // Download fallback when share not supported works and sets export date
+    Object.defineProperty(globalThis.navigator, "canShare", { value: () => false, configurable: true });
+    const dlRes = await bvMod.exportEncryptedBackupFile("pass1234", { share: true });
+    assert.equal(dlRes.shared, false);
+    assert.equal(downloads.length, 1);
+    assert.match(downloads[0], /^vyaj-.*\.enc\.json$/);
+
+    // Immediately fresh, still fresh at +6 days, overdue again at +7 days
+    const todayIso = ledgerMod.getIstTodayIso(0);
+    const plus6 = new Date(Date.parse(todayIso + "T00:00:00Z") + 6 * 86400000).toISOString().slice(0, 10);
+    const plus7 = new Date(Date.parse(todayIso + "T00:00:00Z") + 7 * 86400000).toISOString().slice(0, 10);
+    assert.equal(bvMod.getWeeklyBackupReminderState("U1", todayIso).due, false);
+    assert.equal(bvMod.getWeeklyBackupReminderState("U1", plus6).due, false);
+    const due7 = bvMod.getWeeklyBackupReminderState("U1", plus7);
+    assert.equal(due7.due, true);
+    assert.equal(due7.reason, "overdue");
+    assert.equal(due7.daysSince, 7);
+  } finally {
+    globalThis.document.createElement = prevCreateEl;
+    if (prevShare === undefined) delete globalThis.navigator.share;
+    else Object.defineProperty(globalThis.navigator, "share", { value: prevShare, configurable: true });
+    if (prevCanShare === undefined) delete globalThis.navigator.canShare;
+    else Object.defineProperty(globalThis.navigator, "canShare", { value: prevCanShare, configurable: true });
+  }
 });

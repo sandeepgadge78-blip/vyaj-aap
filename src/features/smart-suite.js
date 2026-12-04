@@ -4,7 +4,7 @@ import { getState, getUnifiedMonthReport } from "../core/store.js";
 import {
   formatRupeesInr, fmtYmMr, getIstTodayIso, getIstCurrentYm, getIstParts, parseStrictDate, toPaise, paiseToRupees
 } from "../core/ledger-v16.js";
-import { getLastBackupMeta } from "../data/backup-vault.js";
+import { getLastBackupMeta, getWeeklyBackupReminderState } from "../data/backup-vault.js";
 import { collectMonthlyPayment } from "../data/borrowers-repo.js";
 import { maybeAutoPostCashbook } from "../data/cashbook-repo.js";
 import { computeCustomerRisk } from "./analytics-pro.js";
@@ -512,6 +512,19 @@ export function buildSmartNotifications(st = getState(), report = getUnifiedMont
     });
   }
 
+  const hasData = Boolean((st.borrowers?.length || 0) + (st.udhaari?.length || 0) + (st.cashbook?.length || 0));
+  const weeklyBk = getWeeklyBackupReminderState(st.user?.uid, todayIso);
+  if (hasData && weeklyBk.due) {
+    system.push({
+      id: "sys_weekly_enc",
+      level: "warn",
+      title: weeklyBk.reason === "never" ? "मोबाईलवर Encrypted बॅकअप डाउनलोड बाकी" : `मोबाईल Encrypted बॅकअप ${weeklyBk.daysSince} दिवसांपूर्वी`,
+      sub: "Downloads किंवा Google Drive / WhatsApp वर सुरक्षित प्रत सेव्ह करा.",
+      act: "weekly_backup",
+      actLabel: "⬇️ डाउनलोड"
+    });
+  }
+
   const delCnt = (st.borrowers || []).filter((b) => b && b.isDeleted).length;
   if (delCnt > 0) {
     system.push({
@@ -665,6 +678,7 @@ export function openSmartNotificationCenterModal(actions = {}, initialTab = "urg
             const act = btn.getAttribute("data-sn-sys");
             closeModal("smartNotifModal");
             if (act === "backup") await actions.onTriggerBackup?.();
+            else if (act === "weekly_backup") actions.onOpenWeeklyBackup?.({ share: false });
             else if (act === "vault") actions.onOpenBackupSnapshots?.();
             else if (act === "guardian") actions.onOpenGuardian?.();
             else if (act === "recycle") actions.onOpenRecycle?.();

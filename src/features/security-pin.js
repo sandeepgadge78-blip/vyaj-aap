@@ -6,7 +6,8 @@ import { getFeatureState, setFeatureOverride } from "../core/feature-flags.js";
 import { saveBusinessProfile, saveAppSettings } from "../data/cashbook-repo.js";
 import {
   loadRecovery, performLiveBackup, loadLatestCloudBackup, getLocalSnapshots, exportEncryptedBackupFile,
-  restoreFromEncryptedText, restoreFromPayload, saveEmergencyLocalVault, saveMonthlyArchive
+  restoreFromEncryptedText, restoreFromPayload, saveEmergencyLocalVault, saveMonthlyArchive,
+  getWeeklyBackupReminderState
 } from "../data/backup-vault.js";
 import { restoreBorrower, permanentDeleteBorrower } from "../data/borrowers-repo.js";
 import { esc, fmtDateShort, openModal, closeModal, openConfirmDialog, showToast } from "../ui/dom-utils.js";
@@ -867,7 +868,78 @@ export function openSettingsModal() {
 // =========================================================================
 // ५. Encrypted Backup, Cloud Restore व Local 3-Snapshot Vault Modal
 // =========================================================================
-export function openBackupVaultModal() {
+async function runEncryptedExportAction({ btn, passInput, share = false, shaOutEl = null, onDone = null }) {
+  if (btn?.disabled) return;
+  btn.disabled = true;
+  try {
+    const r = await exportEncryptedBackupFile(passInput?.value || "", { share });
+    if (shaOutEl) shaOutEl.textContent = `SHA-256: ${r.sha256}`;
+    showToast(
+      r.shared
+        ? "📤 Encrypted बॅकअप शेअरसाठी तयार झाला!"
+        : (r.partial ? "⬇️ ऑफलाइन स्थानिक बॅकअप डाउनलोड झाला (ऑनलाइन पूर्ण प्रत घ्या)." : "🔐 पूर्ण Encrypted बॅकअप Downloads मध्ये सेव्ह झाला!"),
+      "ok"
+    );
+    onDone?.(r);
+  } catch (err) {
+    showToast("❌ " + err.message, "err");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function formatWeeklyStatusLine(wk) {
+  if (!wk || wk.reason === "never") return "मोबाईल फाइल बॅकअप: अजून एकदाही डाउनलोड केलेला नाही";
+  if (wk.daysSince === 0) return `शेवटचा मोबाईल डाउनलोड: आज (${fmtDateShort(wk.lastExport.date)})`;
+  return `शेवटचा मोबाईल डाउनलोड: ${wk.daysSince} दिवसांपूर्वी (${fmtDateShort(wk.lastExport.date)})`;
+}
+
+export function openWeeklyEncryptedBackupPrompt({ share = false, onComplete = null } = {}) {
+  const st = getState();
+  const wk = getWeeklyBackupReminderState(st.user?.uid);
+  const onlineHint = navigator.onLine
+    ? "तुम्ही ऑनलाइन आहात — कागदपत्रांसह १००% पूर्ण Encrypted फाईल तयार होईल."
+    : "तुम्ही ऑफलाइन आहात — सध्या फक्त स्थानिक नोंदी डाउनलोड होतील.";
+
+  openModal("weeklyBackupPromptModal", `
+    <div class="modal-head">
+      <div>
+        <h3>${share ? "📤 Drive / WhatsApp साप्ताहिक बॅकअप" : "⬇️ साप्ताहिक मोबाईल Encrypted बॅकअप"}</h3>
+        <div class="muted" style="font-size:0.7rem;">${esc(formatWeeklyStatusLine(wk))}</div>
+      </div>
+      <button type="button" class="sm" id="wkBvCloseBtn">✕ बंद</button>
+    </div>
+    <div class="meta-box" style="margin-bottom:9px; font-size:0.74rem; line-height:1.45;">
+      <div>${esc(onlineHint)}</div>
+      <div class="muted" style="margin-top:4px;">ही पासकी कुठेही सेव्ह होत नाही — रिस्टोर करताना तीच पासकी लागेल.</div>
+    </div>
+    <input type="password" id="wkBvPass" placeholder="Passkey टाका (किमान ६ अक्षरे)" style="width:100%; margin-bottom:8px;" />
+    <div class="row" style="gap:6px;">
+      <button type="button" class="success sm" style="flex:1;" id="wkBvDlBtn">⬇️ Downloads मध्ये सेव्ह करा</button>
+      <button type="button" class="primary sm" style="flex:1;" id="wkBvShareBtn">📤 Drive / WhatsApp पाठवा</button>
+    </div>
+    <div id="wkBvShaOut" class="muted" style="font-size:0.68rem; margin-top:7px; word-break:break-all;"></div>
+  `, {
+    maxWidth: "460px",
+    onAfterRender: (card) => {
+      const passInp = card.querySelector("#wkBvPass");
+      const shaOutEl = card.querySelector("#wkBvShaOut");
+      card.querySelector("#wkBvCloseBtn")?.addEventListener("click", () => closeModal("weeklyBackupPromptModal"));
+      const doneCb = (res) => {
+        onComplete?.(res);
+        setTimeout(() => closeModal("weeklyBackupPromptModal"), 350);
+      };
+      card.querySelector("#wkBvDlBtn")?.addEventListener("click", (ev) =>
+        runEncryptedExportAction({ btn: ev.currentTarget, passInput: passInp, share: false, shaOutEl, onDone: doneCb }));
+      card.querySelector("#wkBvShareBtn")?.addEventListener("click", (ev) =>
+        runEncryptedExportAction({ btn: ev.currentTarget, passInput: passInp, share: true, shaOutEl, onDone: doneCb }));
+      if (share) card.querySelector("#wkBvShareBtn")?.focus();
+      else passInp?.focus();
+    }
+  });
+}
+
+export function openBackupVaultModal(onVaultUpdated = null) {
   const confirmChanges = (labels, payload) => openConfirmDialog({
     title: "बॅकअप रिस्टोर खात्री",
     message: (payload.partial ? "अपूर्ण स्थानिक प्रत.\n" : "") + `बदलणाऱ्या नोंदी (${labels.length}):\n${labels.slice(0, 12).join("\n")}${labels.length > 12 ? `\n...आणखी ${labels.length - 12}` : ""}\nपूर्ण सुरक्षित प्रत पडताळून रिस्टोर करायची का?`,
@@ -915,11 +987,13 @@ export function openBackupVaultModal() {
       </div>
 
       <div class="meta-box" style="margin-bottom:10px;">
-        <strong style="font-size:0.78rem; display:block; margin-bottom:6px;">🔐 AES-256-GCM + SHA-256 Encrypted Backup</strong>
+        <strong style="font-size:0.78rem; display:block; margin-bottom:2px;">🔐 AES-256-GCM + SHA-256 Encrypted Backup</strong>
+        <div class="muted" style="font-size:0.68rem; margin-bottom:6px;">${esc(formatWeeklyStatusLine(getWeeklyBackupReminderState(st.user?.uid)))}</div>
         <input type="password" id="bvPass" placeholder="Passkey (किमान ६ अक्षरे)" style="width:100%; margin-bottom:7px;" />
         <div class="row" style="gap:6px; margin-bottom:7px;">
-          <button type="button" class="success xs" style="flex:1;" id="bvExpEncBtn">🔐 Encrypted डाउनलोड</button>
-          <button type="button" class="warn xs" style="flex:1;" id="bvVaultSaveBtn">🛡️ Local Vault</button>
+          <button type="button" class="success xs" style="flex:1;" id="bvExpEncBtn">🔐 डाउनलोड</button>
+          <button type="button" class="primary xs" style="flex:1;" id="bvShareEncBtn">📤 Drive / WA</button>
+          <button type="button" class="warn xs" style="flex:1;" id="bvVaultSaveBtn">🛡️ Vault</button>
         </div>
         <div class="row" style="gap:6px;">
           <input type="file" id="bvFileInp" accept=".json,.txt" style="flex:1; font-size:0.72rem;" />
@@ -985,17 +1059,22 @@ export function openBackupVaultModal() {
             btn.disabled = false;
           }
         });
-        card.querySelector("#bvExpEncBtn")?.addEventListener("click", async (ev) => {
-          const btn = ev.currentTarget;
-          if (btn?.disabled) return;
-          btn.disabled = true;
-          try {
-            const r = await exportEncryptedBackupFile(card.querySelector("#bvPass").value);
-            card.querySelector("#bvShaOut").textContent = `SHA-256: ${r.sha256}`;
-            showToast("🔐 Encrypted बॅकअप डाउनलोड झाला!", "ok");
-          } catch (err) { showToast("❌ " + err.message, "err"); }
-          finally { btn.disabled = false; }
-        });
+        card.querySelector("#bvExpEncBtn")?.addEventListener("click", (ev) =>
+          runEncryptedExportAction({
+            btn: ev.currentTarget,
+            passInput: card.querySelector("#bvPass"),
+            share: false,
+            shaOutEl: card.querySelector("#bvShaOut"),
+            onDone: () => { onVaultUpdated?.(); renderInner(); }
+          }));
+        card.querySelector("#bvShareEncBtn")?.addEventListener("click", (ev) =>
+          runEncryptedExportAction({
+            btn: ev.currentTarget,
+            passInput: card.querySelector("#bvPass"),
+            share: true,
+            shaOutEl: card.querySelector("#bvShaOut"),
+            onDone: () => { onVaultUpdated?.(); renderInner(); }
+          }));
         card.querySelector("#bvVaultSaveBtn")?.addEventListener("click", async (ev) => {
           const btn = ev.currentTarget;
           if (btn?.disabled) return;

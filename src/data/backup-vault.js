@@ -13,6 +13,9 @@ import { readAccountImage, localAccountImage, requireAccount, stableJson, portab
 const SNAPSHOTS_KEY = "vyaj_aap_auto_snapshot_backups_v2";
 const LAST_META_KEY = "vyaj_aap_settings_live_backup_meta_v2";
 const LOCAL_VAULT_KEY = "hishob_emergency_vault";
+const WEEKLY_EXPORT_META_KEY = "vyaj_aap_weekly_enc_export_v1";
+const WEEKLY_DISMISS_DATE_KEY = "vyaj_aap_weekly_enc_dismiss_v1";
+const WEEKLY_BACKUP_INTERVAL_DAYS = 7;
 
 // Firestore 1 MiB मर्यादेसाठी सुरक्षित UTF-8 बाइट सीमा (मराठी मजकूर ३ बाइट्स/अक्षर घेतो)
 const CHUNK_CHAR_LIMIT = 140000; // कमाल ~420 KB प्रति तुकडा (१००% सुरक्षित)
@@ -369,6 +372,47 @@ function readLocal(key, fallback) {
 
 export function getLocalSnapshots(uid = auth.currentUser?.uid) { return readLocal(scopedKey(SNAPSHOTS_KEY, uid), []); }
 export function getLastBackupMeta(uid = auth.currentUser?.uid) { return readLocal(scopedKey(LAST_META_KEY, uid), null); }
+export function getLastEncryptedExportMeta(uid = auth.currentUser?.uid) {
+  return uid ? readLocal(scopedKey(WEEKLY_EXPORT_META_KEY, uid), null) : null;
+}
+
+function isoToUtcDayMs(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || "").trim());
+  if (!m) return NaN;
+  return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+}
+
+export function getWeeklyBackupReminderState(uid = auth.currentUser?.uid, todayIso = getIstTodayIso()) {
+  if (!uid) {
+    return { due: false, reason: "fresh", daysSince: null, lastExport: null, snoozedToday: false, intervalDays: WEEKLY_BACKUP_INTERVAL_DAYS };
+  }
+  const lastExport = getLastEncryptedExportMeta(uid);
+  const dismissedDate = readLocal(scopedKey(WEEKLY_DISMISS_DATE_KEY, uid), "");
+  const snoozedToday = dismissedDate === todayIso;
+  if (!lastExport?.date) {
+    return { due: !snoozedToday, reason: "never", daysSince: null, lastExport: null, snoozedToday, intervalDays: WEEKLY_BACKUP_INTERVAL_DAYS };
+  }
+  const fromMs = isoToUtcDayMs(lastExport.date);
+  const toMs = isoToUtcDayMs(todayIso);
+  if (!Number.isFinite(fromMs) || !Number.isFinite(toMs)) {
+    return { due: !snoozedToday, reason: "never", daysSince: null, lastExport, snoozedToday, intervalDays: WEEKLY_BACKUP_INTERVAL_DAYS };
+  }
+  const daysSince = Math.max(0, Math.floor((toMs - fromMs) / 86400000));
+  const overdue = daysSince >= WEEKLY_BACKUP_INTERVAL_DAYS;
+  return {
+    due: overdue && !snoozedToday,
+    reason: overdue ? "overdue" : "fresh",
+    daysSince,
+    lastExport,
+    snoozedToday,
+    intervalDays: WEEKLY_BACKUP_INTERVAL_DAYS
+  };
+}
+
+export function dismissWeeklyBackupReminder(uid = auth.currentUser?.uid, todayIso = getIstTodayIso()) {
+  if (!uid) return;
+  try { localStorage.setItem(scopedKey(WEEKLY_DISMISS_DATE_KEY, uid), JSON.stringify(todayIso)); } catch {}
+}
 
 export async function checkImageDigest(payload) {
   if (!payload?.imageDigest) {
@@ -489,16 +533,53 @@ async function currentExport() {
   return navigator.onLine ? readAccountImage(uid) : localAccountImage(uid);
 }
 
-export async function exportEncryptedBackupFile(passkey) {
+export async function exportEncryptedBackupFile(passkey, { share = false } = {}) {
   const payload = await currentExport();
   const res = await encryptBackupPayload(payload, passkey);
-  const url = URL.createObjectURL(new Blob([res.jsonString], { type: "application/json" }));
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = "vyaj-" + (payload.partial ? "partial-" : "") + getIstTodayIso() + ".enc.json";
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-  return res;
+  const todayIso = getIstTodayIso();
+  const fileName = "vyaj-" + (payload.partial ? "partial-" : "") + todayIso + ".enc.json";
+  let shared = false;
+
+  if (share && typeof navigator !== "undefined" && typeof navigator.share === "function" && typeof File === "function") {
+    const file = new File([res.jsonString], fileName, { type: "application/json" });
+    const shareData = {
+      title: "व्याज हिशोब वही - Encrypted Backup",
+      text: `Vyaj Encrypted Backup (${todayIso}) • SHA-256: ${res.sha256}`,
+      files: [file]
+    };
+    const canShareFile = typeof navigator.canShare === "function" ? navigator.canShare({ files: [file] }) : true;
+    if (canShareFile) {
+      try {
+        await navigator.share(shareData);
+        shared = true;
+      } catch (err) {
+        if (err?.name === "AbortError") throw new Error("बॅकअप शेअर रद्द केले.");
+        // Web Share अपयशी झाल्यास सुरक्षितपणे थेट डाउनलोड Fallback घ्या
+      }
+    }
+  }
+
+  if (!shared) {
+    const url = URL.createObjectURL(new Blob([res.jsonString], { type: "application/json" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = fileName;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  try {
+    const ownerUid = payload.ownerUid || auth.currentUser?.uid;
+    if (ownerUid) {
+      localStorage.setItem(
+        scopedKey(WEEKLY_EXPORT_META_KEY, ownerUid),
+        JSON.stringify({ date: todayIso, ts: Date.now(), partial: Boolean(payload.partial), sha256: res.sha256, fileName, shared })
+      );
+      localStorage.removeItem(scopedKey(WEEKLY_DISMISS_DATE_KEY, ownerUid));
+    }
+  } catch {}
+
+  return { ...res, fileName, shared, partial: Boolean(payload.partial) };
 }
 
 export async function saveEmergencyLocalVault(passkey) {
