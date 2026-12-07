@@ -1,0 +1,109 @@
+// Vyaj Hishob Vahi v4.0 - Unified Firebase, Google Drive, Google Cloud, Payment Gateway & Comms Config Repo
+// Layer: data (stores non-secret client config in meta/cloudIntegrations + localStorage cache)
+
+import { db, FIREBASE_CONFIG, getUserPaths } from "../core/firebase.js";
+import { assertSafeFirestorePayload } from "../core/financial-validator.js";
+import { requireAccount, writeAtomicAuditLog } from "./account-image.js";
+
+const CLOUD_CFG_CACHE = "vyaj_aap_cloud_integrations_v1";
+
+export function defaultCloudConfig() {
+  const projectId = FIREBASE_CONFIG?.projectId || "hishob-4b548";
+  return {
+    firebaseProjectId: projectId,
+    gcpRegion: "us-central1",
+    gcpFunctionsBaseUrl: `https://us-central1-${projectId}.cloudfunctions.net`,
+    googleDriveClientId: "",
+    autoMonthlyDriveExcel: false,
+    firebaseAppCheckSiteKey: "",
+    paymentGateway: "upi_direct", // upi_direct | razorpay | cashfree
+    paymentGatewayKeyId: "",
+    paymentWebhookUrl: `https://us-central1-${projectId}.cloudfunctions.net/paymentWebhook`,
+    upiAutoPayEnabled: false,
+    whatsappCloudPhoneId: "",
+    whatsappDefaultTemplate: "vyaj_due_reminder_mr",
+    smsDltPeId: "",
+    smsDltSenderId: "",
+    smsDltTemplateId: "",
+    saasPlan: "enterprise_360", // free | pro | enterprise_360 | multi_branch
+    maxBranches: 10,
+    maxTeamMembers: 25,
+    updatedAt: ""
+  };
+}
+
+function configRef(uid) {
+  return getUserPaths(uid).root.collection("meta").doc("cloudIntegrations");
+}
+
+export function readCachedCloudConfig(uid) {
+  const base = defaultCloudConfig();
+  if (!uid) return base;
+  try {
+    const raw = JSON.parse(localStorage.getItem(`${CLOUD_CFG_CACHE}:${uid}`) || "null");
+    return raw && typeof raw === "object" ? { ...base, ...raw } : base;
+  } catch (_) {
+    return base;
+  }
+}
+
+export async function fetchCloudConfig(uid) {
+  requireAccount(uid);
+  const base = defaultCloudConfig();
+  try {
+    const snap = await configRef(uid).get();
+    const merged = snap.exists ? { ...base, ...(snap.data() || {}) } : base;
+    try {
+      localStorage.setItem(`${CLOUD_CFG_CACHE}:${uid}`, JSON.stringify(merged));
+    } catch (_) {}
+    return merged;
+  } catch (err) {
+    console.warn("Cloud Config Fetch Warning:", err?.message || err);
+    return readCachedCloudConfig(uid);
+  }
+}
+
+export async function saveCloudConfig(uid, patch, userEmail = "") {
+  requireAccount(uid);
+  const cur = readCachedCloudConfig(uid);
+  const next = {
+    ...cur,
+    ...patch,
+    updatedAt: new Date().toISOString()
+  };
+  assertSafeFirestorePayload(next);
+  const ref = configRef(uid);
+  await db.runTransaction(async (tx) => {
+    tx.set(ref, next, { merge: true });
+    writeAtomicAuditLog(tx, uid, "CLOUD_CONFIG_UPDATED", "Firebase / Google Drive / Cloud सेटअप अपडेट केला", userEmail);
+  });
+  try {
+    localStorage.setItem(`${CLOUD_CFG_CACHE}:${uid}`, JSON.stringify(next));
+  } catch (_) {}
+  return next;
+}
+
+export async function probeGoogleCloudHealth(baseUrl) {
+  const clean = String(baseUrl || "").replace(/\/+$/, "");
+  if (!clean) return { ok: false, message: "Cloud Functions Base URL रिकामी आहे." };
+  try {
+    const res = await fetch(`${clean}/enterpriseHealthCheck`, { method: "GET" });
+    if (!res.ok) return { ok: false, message: `HTTP ${res.status} — Functions डिप्लॉय तपासा.` };
+    const data = await res.json().catch(() => ({}));
+    return { ok: true, message: `Google Cloud Functions सक्रिय (${data.projectId || "Connected"})`, data };
+  } catch (err) {
+    return { ok: false, message: `कनेक्ट झाले नाही: ${err?.message || "Deploy pending"}` };
+  }
+}
+
+export async function fetchWebhookEvents(uid) {
+  requireAccount(uid);
+  try {
+    const snap = await getUserPaths(uid).root.collection("webhookEvents").get();
+    return snap.docs
+      .map((d) => ({ ...d.data(), id: d.id }))
+      .sort((a, b) => String(b.receivedAt || "").localeCompare(String(a.receivedAt || "")));
+  } catch (_) {
+    return [];
+  }
+}

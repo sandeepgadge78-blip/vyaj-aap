@@ -1,0 +1,199 @@
+// Vyaj Hishob Vahi v4.0 - Google Drive GIS OAuth 2.0 + 3-Tier Encrypted Backup + Auto Monthly Excel Upload
+// Layer: data (reuses readAccountImage + encryptBackupPayload + SHA-256 verification; zero boot load)
+
+import { readAccountImage } from "./account-image.js";
+import { encryptBackupPayload, decryptBackupPayload, computeSha256Hex } from "./backup-vault.js";
+import { getIstTodayIso } from "../core/ledger-v16.js";
+
+const DRIVE_API = "https://www.googleapis.com/drive/v3";
+const DRIVE_UPLOAD = "https://www.googleapis.com/upload/drive/v3";
+const GIS_SCRIPT_URL = "https://accounts.google.com/gsi/client";
+const FOLDER_NAME = "Vyaj-Hishob-Encrypted-Backups";
+const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file";
+
+let gisLoadPromise = null;
+let cachedToken = "";
+let cachedTokenExp = 0;
+
+export function getCachedDriveToken() {
+  return cachedToken && Date.now() < cachedTokenExp ? cachedToken : "";
+}
+
+export function clearCachedDriveToken() {
+  cachedToken = "";
+  cachedTokenExp = 0;
+}
+
+export function loadGoogleIdentityServices() {
+  if (globalThis.google?.accounts?.oauth2) return Promise.resolve(globalThis.google);
+  if (gisLoadPromise) return gisLoadPromise;
+  gisLoadPromise = new Promise((resolve, reject) => {
+    if (typeof document === "undefined") {
+      reject(new Error("Browser DOM उपलब्ध नाही."));
+      return;
+    }
+    const script = document.createElement("script");
+    script.src = GIS_SCRIPT_URL;
+    script.async = true;
+    script.defer = true;
+    script.onload = () => {
+      if (globalThis.google?.accounts?.oauth2) resolve(globalThis.google);
+      else reject(new Error("Google Identity Services लोड झाले नाही."));
+    };
+    script.onerror = () => {
+      gisLoadPromise = null;
+      reject(new Error("Google Identity Services स्क्रिप्ट लोड करण्यात अडचण."));
+    };
+    document.head.appendChild(script);
+  });
+  return gisLoadPromise;
+}
+
+export async function requestGoogleDriveAccessToken(clientId, { prompt = "consent" } = {}) {
+  const cleanId = String(clientId || "").trim();
+  if (!cleanId) {
+    throw new Error("Google Cloud OAuth 2.0 Client ID सेटिंगमध्ये सेव्ह करा.");
+  }
+  const existing = getCachedDriveToken();
+  if (existing && prompt === "") return existing;
+
+  const googleSdk = await loadGoogleIdentityServices();
+  return new Promise((resolve, reject) => {
+    try {
+      const tokenClient = googleSdk.accounts.oauth2.initTokenClient({
+        client_id: cleanId,
+        scope: DRIVE_SCOPE,
+        callback: (resp) => {
+          if (resp?.error) {
+            reject(new Error(`Google Drive OAuth त्रुटी: ${resp.error}`));
+            return;
+          }
+          if (!resp?.access_token) {
+            reject(new Error("Google Drive Access Token मिळाला नाही."));
+            return;
+          }
+          cachedToken = resp.access_token;
+          cachedTokenExp = Date.now() + Math.max(60, Number(resp.expires_in || 3500) - 60) * 1000;
+          resolve(cachedToken);
+        }
+      });
+      tokenClient.requestAccessToken({ prompt });
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
+async function driveFetch(url, accessToken, options = {}) {
+  if (!accessToken) throw new Error("Google Drive Access Token आवश्यक आहे.");
+  const res = await fetch(url, {
+    ...options,
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      ...(options.headers || {})
+    }
+  });
+  if (!res.ok) {
+    const txt = await res.text().catch(() => "");
+    throw new Error(`Google Drive त्रुटी (${res.status}): ${txt.slice(0, 160)}`);
+  }
+  return res;
+}
+
+export async function ensureBackupFolder(accessToken) {
+  const q = encodeURIComponent(`name='${FOLDER_NAME}' and mimeType='application/vnd.google-apps.folder' and trashed=false`);
+  const listRes = await driveFetch(`${DRIVE_API}/files?q=${q}&fields=files(id,name)&spaces=drive`, accessToken);
+  const data = await listRes.json();
+  if (Array.isArray(data.files) && data.files.length > 0) {
+    return data.files[0].id;
+  }
+  const createRes = await driveFetch(`${DRIVE_API}/files`, accessToken, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: FOLDER_NAME,
+      mimeType: "application/vnd.google-apps.folder"
+    })
+  });
+  const created = await createRes.json();
+  return created.id;
+}
+
+export async function uploadEncryptedBackupToDrive({ uid, accessToken, passphrase, tier = "daily" }) {
+  if (!passphrase || String(passphrase).trim().length < 6) {
+    throw new Error("एन्क्रिप्शनसाठी किमान ६ अक्षरांचा पासवर्ड आवश्यक आहे.");
+  }
+  const cleanTier = ["daily", "weekly", "monthly"].includes(tier) ? tier : "daily";
+  const image = await readAccountImage(uid);
+  const encrypted = await encryptBackupPayload(image, passphrase);
+  const sha256 = await computeSha256Hex(encrypted.jsonString);
+  const folderId = await ensureBackupFolder(accessToken);
+
+  const fileName = `vyaj-${cleanTier}-${getIstTodayIso()}.vyajbkp.json`;
+  const metadata = {
+    name: fileName,
+    parents: [folderId],
+    description: `Vyaj Hishob Vahi Encrypted Backup | tier=${cleanTier} | sha256=${sha256}`
+  };
+
+  const boundary = `vyaj_bkp_${Date.now()}`;
+  const multipartBody = [
+    `--${boundary}`,
+    "Content-Type: application/json; charset=UTF-8",
+    "",
+    JSON.stringify(metadata),
+    `--${boundary}`,
+    "Content-Type: application/json",
+    "",
+    encrypted.jsonString,
+    `--${boundary}--`
+  ].join("\r\n");
+
+  const uploadRes = await driveFetch(`${DRIVE_UPLOAD}/files?uploadType=multipart&fields=id,name,size,createdTime`, accessToken, {
+    method: "POST",
+    headers: { "Content-Type": `multipart/related; boundary=${boundary}` },
+    body: multipartBody
+  });
+  const fileInfo = await uploadRes.json();
+  return { ...fileInfo, tier: cleanTier, sha256 };
+}
+
+export async function uploadBinaryReportToDrive({ accessToken, fileName, mimeType, bytes }) {
+  const folderId = await ensureBackupFolder(accessToken);
+  const metadata = { name: fileName, parents: [folderId] };
+  const boundary = `vyaj_bin_${Date.now()}`;
+  const enc = new TextEncoder();
+  const part1 = enc.encode(
+    `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n`
+    + `--${boundary}\r\nContent-Type: ${mimeType}\r\n\r\n`
+  );
+  const part3 = enc.encode(`\r\n--${boundary}--`);
+  const body = new Uint8Array(part1.length + bytes.length + part3.length);
+  body.set(part1, 0);
+  body.set(bytes, part1.length);
+  body.set(part3, part1.length + bytes.length);
+
+  const res = await driveFetch(`${DRIVE_UPLOAD}/files?uploadType=multipart&fields=id,name,size,createdTime`, accessToken, {
+    method: "POST",
+    headers: { "Content-Type": `multipart/related; boundary=${boundary}` },
+    body
+  });
+  return res.json();
+}
+
+export async function listDriveBackups(accessToken) {
+  const folderId = await ensureBackupFolder(accessToken);
+  const q = encodeURIComponent(`'${folderId}' in parents and trashed=false`);
+  const res = await driveFetch(
+    `${DRIVE_API}/files?q=${q}&orderBy=createdTime desc&pageSize=30&fields=files(id,name,size,createdTime,description)`,
+    accessToken
+  );
+  const data = await res.json();
+  return Array.isArray(data.files) ? data.files : [];
+}
+
+export async function downloadAndDecryptDriveBackup({ fileId, accessToken, passphrase }) {
+  const res = await driveFetch(`${DRIVE_API}/files/${encodeURIComponent(fileId)}?alt=media`, accessToken);
+  const rawJson = await res.text();
+  return decryptBackupPayload(rawJson, passphrase);
+}
