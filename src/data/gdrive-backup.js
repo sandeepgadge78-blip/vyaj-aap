@@ -48,7 +48,15 @@ export function loadGoogleIdentityServices() {
         reject(new Error("Google Identity Services ऑब्जेक्ट लोड झाले नाही."));
       }
     };
+    const timer = setTimeout(() => {
+      gisLoadPromise = null;
+      script.remove();
+      reject(new Error("Google Identity Services लोड होण्यास खूप वेळ लागला. नेटवर्क किंवा AdBlocker तपासा."));
+    }, 12000);
+    const origLoad = script.onload;
+    script.onload = () => { clearTimeout(timer); origLoad(); };
     script.onerror = () => {
+      clearTimeout(timer);
       gisLoadPromise = null;
       script.remove();
       reject(new Error("Google Identity Services स्क्रिप्ट लोड करण्यात अडचण (CSP किंवा AdBlocker तपासा)."));
