@@ -467,11 +467,108 @@ service cloud.firestore {
         );
         allow delete: if isOwner(uid) && legacy(uid) && id != 'cashbook';
       }
+      // Enterprise v4.0 RBAC Helper (Multi-User Team Roles)
+      function isTeamMemberWithRole(allowedRoles) {
+        return request.auth != null
+          && exists(/databases/$(database)/documents/users/$(uid)/teamMembers/$(request.auth.uid))
+          && get(/databases/$(database)/documents/users/$(uid)/teamMembers/$(request.auth.uid)).data.active == true
+          && get(/databases/$(database)/documents/users/$(uid)/teamMembers/$(request.auth.uid)).data.role in allowedRoles;
+      }
+
+      // Monthly Sharded Cashbook (Solves 1 MiB Cap, Spark + Blaze safe)
+      match /cashbookChunks/{ym} {
+        allow read: if isOwner(uid) || isTeamMemberWithRole(['manager', 'accountant', 'viewer']);
+        allow create, update: if (isOwner(uid) || isTeamMemberWithRole(['manager', 'accountant']))
+          && validYm(ym)
+          && isOpenMonth(uid, ym)
+          && request.resource.data.ym == ym
+          && request.resource.data.entries is list;
+        allow delete: if false;
+      }
+
+      // Owner Capital, Multi-Device Lease & Unified Cloud/Drive/Payment Config
+      match /meta/capitalLedger {
+        allow read: if isOwner(uid) || isTeamMemberWithRole(['manager', 'accountant', 'viewer']);
+        allow create, update: if isOwner(uid) && request.resource.data.entries is list;
+        allow delete: if false;
+      }
+      match /meta/deviceLease {
+        allow read, create, update: if isOwner(uid)
+          && request.resource.data.deviceId is string
+          && request.resource.data.expiresAt is int;
+        allow delete: if false;
+      }
+      match /meta/cloudIntegrations {
+        allow read: if isOwner(uid) || isTeamMemberWithRole(['manager']);
+        allow create, update: if isOwner(uid);
+        allow delete: if false;
+      }
+
+      // Team, Roles, Branches, Sessions, Maker-Checker & Field Agent Collections
+      match /teamMembers/{id} {
+        allow read: if isOwner(uid) || (request.auth != null && request.auth.uid == id);
+        allow create, update, delete: if isOwner(uid);
+      }
+      match /branches/{id} {
+        allow read: if isOwner(uid) || isTeamMemberWithRole(['manager', 'accountant', 'agent', 'viewer']);
+        allow create, update: if isOwner(uid);
+        allow delete: if false;
+      }
+      match /sessions/{deviceId} {
+        allow read, create, update: if isOwner(uid);
+        allow delete: if false;
+      }
+      match /approvalQueue/{id} {
+        allow read: if isOwner(uid) || isTeamMemberWithRole(['manager', 'agent', 'accountant']);
+        allow create: if isOwner(uid) || isTeamMemberWithRole(['manager', 'agent']);
+        allow update: if isOwner(uid) || isTeamMemberWithRole(['manager']);
+        allow delete: if false;
+      }
+      match /agentCollections/{id} {
+        allow read: if isOwner(uid) || isTeamMemberWithRole(['manager', 'agent', 'accountant']);
+        allow create: if isOwner(uid) || isTeamMemberWithRole(['manager', 'agent']);
+        allow update: if isOwner(uid) || isTeamMemberWithRole(['manager']);
+        allow delete: if false;
+      }
+
+      // Enterprise Loan Products (EMI, Gold Collateral, Pigmy/Group, Origination)
+      match /loanProducts/{id} {
+        allow read: if isOwner(uid) || isTeamMemberWithRole(['manager', 'accountant', 'agent', 'viewer']);
+        allow create, update: if isOwner(uid) || isTeamMemberWithRole(['manager']);
+        allow delete: if false;
+      }
+
+      // Privacy-Strict KYC Profiles & Standalone Guarantors
+      match /kycProfiles/{id} {
+        allow read: if isOwner(uid) || isTeamMemberWithRole(['manager', 'accountant', 'agent']);
+        allow create, update: if isOwner(uid) || isTeamMemberWithRole(['manager', 'agent']);
+        allow delete: if false;
+      }
+      match /guarantors/{id} {
+        allow read: if isOwner(uid) || isTeamMemberWithRole(['manager', 'accountant', 'agent', 'viewer']);
+        allow create, update: if isOwner(uid) || isTeamMemberWithRole(['manager']);
+        allow delete: if false;
+      }
+
+      // Double-Entry Sharded Accounting Ledger & Automated Payment Webhooks
+      match /accountingLedger/{ym} {
+        allow read: if isOwner(uid) || isTeamMemberWithRole(['manager', 'accountant', 'viewer']);
+        allow create, update: if (isOwner(uid) || isTeamMemberWithRole(['accountant']))
+          && validYm(ym)
+          && request.resource.data.entries is list;
+        allow delete: if false;
+      }
+      match /webhookEvents/{id} {
+        allow read: if isOwner(uid) || isTeamMemberWithRole(['manager', 'accountant']);
+        allow create, update, delete: if false;
+      }
+
+
 
       // Preserve unknown legacy collections pending inventory and migration.
       match /{otherCol}/{docPath=**} {
         allow read: if isOwner(uid) && !(otherCol in [
-          'borrowers', 'udhaari', 'auditLogs', 'cloudBackups', 'monthlyArchives', 'proBackups', 'meta'
+          'borrowers', 'udhaari', 'auditLogs', 'cloudBackups', 'monthlyArchives', 'proBackups', 'cashbookChunks', 'teamMembers', 'branches', 'sessions', 'approvalQueue', 'agentCollections', 'loanProducts', 'kycProfiles', 'guarantors', 'accountingLedger', 'webhookEvents', 'meta'
         ]);
       }
     }

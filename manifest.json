@@ -27,5 +27,24 @@
       "type": "image/png",
       "purpose": "maskable"
     }
+  ],
+  "id": "./",
+  "lang": "mr-IN",
+  "categories": [
+    "finance",
+    "business",
+    "productivity"
+  ],
+  "shortcuts": [
+    {
+      "name": "नवीन ग्राहक",
+      "short_name": "नवीन",
+      "url": "./index.html?action=new"
+    },
+    {
+      "name": "फास्ट वसुली",
+      "short_name": "वसुली",
+      "url": "./index.html?action=collect"
+    }
   ]
 }

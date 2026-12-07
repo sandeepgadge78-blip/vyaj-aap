@@ -25,3 +25,10 @@ exports.stampLegacyAudit = onDocumentCreated({
 const {onCall} = require("firebase-functions/v2/https");
 const {execute} = require("./ledger");
 exports.ledgerOperation = onCall({timeoutSeconds:120},execute);
+
+// Enterprise v4.0 Google Cloud Functions (Webhooks, WhatsApp Cloud API, DLT SMS, Health Check)
+const enterpriseWebhooks = require("./enterprise-webhooks");
+exports.enterpriseHealthCheck = enterpriseWebhooks.enterpriseHealthCheck;
+exports.paymentWebhook = enterpriseWebhooks.paymentWebhook;
+exports.sendWhatsAppTemplate = enterpriseWebhooks.sendWhatsAppTemplate;
+exports.sendDltSms = enterpriseWebhooks.sendDltSms;

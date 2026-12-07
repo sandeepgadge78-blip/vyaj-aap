@@ -1,5 +1,5 @@
 // व्याज Infinity X - Fast Stale-While-Revalidate Service Worker (v5.3 • Enterprise 360 + Canonical Cache Keys + Weekly Backup Reminder)
-const CACHE_NAME = "vyaj-infinity-cache-v5-3";
+const CACHE_NAME = "vyaj-infinity-cache-v6-0";
 const SDK_ASSETS = ["app", "auth", "firestore", "messaging"].map(name =>
   "https://www.gstatic.com/firebasejs/13.4.0/firebase-" + name + "-compat.js");
 const CORE_ASSETS = [
@@ -50,7 +50,33 @@ const CORE_ASSETS = [
   "./src/features/reminders-fcm.js",
   "./src/features/foreclosure.js",
   "./src/features/recovery-queue.js",
-  "./src/features/statement-parser.js"
+  "./src/features/statement-parser.js",
+  "./css/themes-enterprise.css",
+  "./src/core/event-chain.js",
+  "./src/core/capital-math.js",
+  "./src/core/rbac-engine.js",
+  "./src/core/loan-products.js",
+  "./src/core/kyc-engine.js",
+  "./src/core/accounting-engine.js",
+  "./src/core/i18n.js",
+  "./src/data/capital-repo.js",
+  "./src/data/cashbook-sharded.js",
+  "./src/data/owner-lease.js",
+  "./src/data/gdrive-backup.js",
+  "./src/data/cloud-config-repo.js",
+  "./src/data/team-workflow-repo.js",
+  "./src/data/enterprise-products-repo.js",
+  "./src/features/capital-center.js",
+  "./src/features/demo-sandbox.js",
+  "./src/features/smart-notes.js",
+  "./src/features/bulk-interest.js",
+  "./src/features/xlsx-exporter.js",
+  "./src/features/team-security-center.js",
+  "./src/features/loan-products-center.js",
+  "./src/features/kyc-crm-center.js",
+  "./src/features/payments-comms-center.js",
+  "./src/features/accounting-npa-center.js",
+  "./src/features/cloud-platform-center.js"
 ];
 
 // नवीन फाईल्स ताज्या कॅश करून लगेच आपोआप सक्रिय (Auto-Activate) करा

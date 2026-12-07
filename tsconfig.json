@@ -1,0 +1,50 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ES2022",
+    "moduleResolution": "bundler",
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "strict": false,
+    "noImplicitAny": false,
+    "skipLibCheck": true,
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable"
+    ]
+  },
+  "include": [
+    "src/core/event-chain.js",
+    "src/core/capital-math.js",
+    "src/core/rbac-engine.js",
+    "src/core/loan-products.js",
+    "src/core/kyc-engine.js",
+    "src/core/accounting-engine.js",
+    "src/core/i18n.js",
+    "src/data/capital-repo.js",
+    "src/data/cashbook-sharded.js",
+    "src/data/owner-lease.js",
+    "src/data/gdrive-backup.js",
+    "src/data/cloud-config-repo.js",
+    "src/data/team-workflow-repo.js",
+    "src/data/enterprise-products-repo.js",
+    "src/features/capital-center.js",
+    "src/features/demo-sandbox.js",
+    "src/features/smart-notes.js",
+    "src/features/bulk-interest.js",
+    "src/features/xlsx-exporter.js",
+    "src/features/team-security-center.js",
+    "src/features/loan-products-center.js",
+    "src/features/kyc-crm-center.js",
+    "src/features/payments-comms-center.js",
+    "src/features/accounting-npa-center.js",
+    "src/features/cloud-platform-center.js"
+  ],
+  "exclude": [
+    "node_modules",
+    "dist",
+    "functions"
+  ]
+}

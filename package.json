@@ -4,7 +4,7 @@
   "private": true,
   "description": "Vyaj Hishob Vahi Enterprise 360 PWA",
   "scripts": {
-    "test": "node --test tests/ledger.test.mjs tests/advanced.test.mjs tests/remediation.test.mjs tests/finance.test.mjs",
+    "test": "node --test tests/ledger.test.mjs tests/advanced.test.mjs tests/remediation.test.mjs tests/finance.test.mjs tests/enterprise-upgrade.test.mjs",
     "check:arch": "node scripts/check-architecture.mjs --syntax",
     "lint": "eslint .",
     "build": "node scripts/build.mjs",
