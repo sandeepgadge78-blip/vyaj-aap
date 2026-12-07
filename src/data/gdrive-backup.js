@@ -1,6 +1,7 @@
-// Vyaj Hishob Vahi v4.0 - Google Drive GIS OAuth 2.0 + 3-Tier Encrypted Backup + Auto Monthly Excel Upload
+// Vyaj Hishob Vahi v4.0.1 - Google Drive GIS OAuth 2.0 + Firebase Google Fallback + 3-Tier Encrypted Backup
 // Layer: data (reuses readAccountImage + encryptBackupPayload + SHA-256 verification; zero boot load)
 
+import { auth } from "../core/firebase.js";
 import { readAccountImage } from "./account-image.js";
 import { encryptBackupPayload, decryptBackupPayload, computeSha256Hex } from "./backup-vault.js";
 import { getIstTodayIso } from "../core/ledger-v16.js";
@@ -32,21 +33,49 @@ export function loadGoogleIdentityServices() {
       reject(new Error("Browser DOM उपलब्ध नाही."));
       return;
     }
+    const existing = document.querySelector(`script[src="${GIS_SCRIPT_URL}"]`);
+    if (existing) existing.remove();
+
     const script = document.createElement("script");
     script.src = GIS_SCRIPT_URL;
     script.async = true;
     script.defer = true;
     script.onload = () => {
-      if (globalThis.google?.accounts?.oauth2) resolve(globalThis.google);
-      else reject(new Error("Google Identity Services लोड झाले नाही."));
+      if (globalThis.google?.accounts?.oauth2) {
+        resolve(globalThis.google);
+      } else {
+        gisLoadPromise = null;
+        reject(new Error("Google Identity Services ऑब्जेक्ट लोड झाले नाही."));
+      }
     };
     script.onerror = () => {
       gisLoadPromise = null;
-      reject(new Error("Google Identity Services स्क्रिप्ट लोड करण्यात अडचण."));
+      script.remove();
+      reject(new Error("Google Identity Services स्क्रिप्ट लोड करण्यात अडचण (CSP किंवा AdBlocker तपासा)."));
     };
     document.head.appendChild(script);
   });
   return gisLoadPromise;
+}
+
+async function tryFirebaseGoogleDriveFallback() {
+  const fb = globalThis.window?.firebase;
+  const user = auth?.currentUser;
+  if (!fb?.auth?.GoogleAuthProvider || !user) return "";
+  const hasGoogle = Array.isArray(user.providerData)
+    && user.providerData.some((p) => p?.providerId === "google.com");
+  if (!hasGoogle || typeof user.reauthenticateWithPopup !== "function") return "";
+
+  const provider = new fb.auth.GoogleAuthProvider();
+  provider.addScope(DRIVE_SCOPE);
+  provider.setCustomParameters({ prompt: "consent" });
+  const res = await user.reauthenticateWithPopup(provider);
+  const token = res?.credential?.accessToken || "";
+  if (token) {
+    cachedToken = token;
+    cachedTokenExp = Date.now() + 50 * 60 * 1000;
+  }
+  return token;
 }
 
 export async function requestGoogleDriveAccessToken(clientId, { prompt = "consent" } = {}) {
@@ -57,7 +86,16 @@ export async function requestGoogleDriveAccessToken(clientId, { prompt = "consen
   const existing = getCachedDriveToken();
   if (existing && prompt === "") return existing;
 
-  const googleSdk = await loadGoogleIdentityServices();
+  let googleSdk = null;
+  try {
+    googleSdk = await loadGoogleIdentityServices();
+  } catch (gisErr) {
+    // Safe fallback for Google Sign-In users if AdBlocker/firewall blocks accounts.google.com/gsi/client
+    const fbToken = await tryFirebaseGoogleDriveFallback().catch(() => "");
+    if (fbToken) return fbToken;
+    throw gisErr;
+  }
+
   return new Promise((resolve, reject) => {
     try {
       const tokenClient = googleSdk.accounts.oauth2.initTokenClient({
