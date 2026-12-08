@@ -1,7 +1,8 @@
-// व्याज Infinity X - Fast Stale-While-Revalidate Service Worker (v5.3 • Enterprise 360 + Canonical Cache Keys + Weekly Backup Reminder)
-const CACHE_NAME = "vyaj-infinity-cache-v6-2";
-const SDK_ASSETS = ["app", "auth", "firestore", "messaging"].map(name =>
-  "https://www.gstatic.com/firebasejs/13.4.0/firebase-" + name + "-compat.js");
+// व्याज Infinity X - Anti-Loop Network-First Service Worker (v6.3 • Always-Fresh Enterprise 360 + Zero Reload Loop)
+const CACHE_NAME = "vyaj-infinity-cache-v6-3";
+const SDK_ASSETS = ["app", "auth", "firestore", "messaging"].map(
+  (name) => "https://www.gstatic.com/firebasejs/13.4.0/firebase-" + name + "-compat.js"
+);
 const CORE_ASSETS = [
   ...SDK_ASSETS,
   "./",
@@ -79,78 +80,126 @@ const CORE_ASSETS = [
   "./src/features/cloud-platform-center.js"
 ];
 
-// नवीन फाईल्स ताज्या कॅश करून लगेच आपोआप सक्रिय (Auto-Activate) करा
-self.addEventListener("install", (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME)
-      .then((cache) => cache.addAll(CORE_ASSETS.map(url => new Request(url, { cache: "reload" }))))
-      .then(() => self.skipWaiting())
+async function precacheResilient() {
+  const cache = await caches.open(CACHE_NAME);
+  await Promise.allSettled(
+    CORE_ASSETS.map(async (url) => {
+      try {
+        const res = await fetch(new Request(url, { cache: "no-cache" }));
+        if (res && (res.ok || res.type === "opaque")) {
+          await cache.put(url, res);
+        }
+      } catch (_) {
+        // Ignore single transient asset failure so install never gets stuck in a retry loop
+      }
+    })
   );
+}
+
+self.addEventListener("install", (event) => {
+  event.waitUntil(precacheResilient().then(() => self.skipWaiting()));
 });
 
-// जुन्या व्हर्जनचा कॅश आपोआप साफ करून तात्काळ नियंत्रण घ्या
+// Wipe ALL older caches (including legacy vyaj-hishob-cache-* & older vyaj-infinity-cache-*)
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.map((k) => (k.startsWith("vyaj-infinity-cache-") && k !== CACHE_NAME ? caches.delete(k) : null))))
+      .then((keys) => Promise.all(keys.map((k) => (k !== CACHE_NAME ? caches.delete(k) : null))))
       .then(() => self.clients.claim())
   );
 });
 
 self.addEventListener("message", (event) => {
-  if (event.data && event.data.type === "SKIP_WAITING") {
+  if (!event.data) return;
+  if (event.data.type === "SKIP_WAITING") {
     self.skipWaiting();
+  } else if (event.data.type === "CLEAR_ALL_CACHES") {
+    event.waitUntil(
+      caches.keys().then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+    );
   }
 });
 
-// जलद लोडिंगसाठी Stale-While-Revalidate (० लोडिंग प्रतीक्षा + बॅकग्राउंड अपडेट)
+async function networkFirst(request, fallbackUrl = null) {
+  const cache = await caches.open(CACHE_NAME);
+  const url = new URL(request.url);
+  const canonicalUrl = new URL(url.href);
+  canonicalUrl.search = "";
+  const cacheKey = new Request(canonicalUrl.href);
+
+  try {
+    const netRes = await fetch(new Request(request, { cache: "no-cache" }));
+    if (netRes && netRes.status === 200) {
+      cache.put(cacheKey, netRes.clone()).catch(() => {});
+    }
+    return netRes;
+  } catch (_) {
+    const cached = await cache.match(cacheKey, { ignoreSearch: true })
+      || await caches.match(request, { ignoreSearch: true });
+    if (cached) return cached;
+    if (fallbackUrl) {
+      const fb = await caches.match(fallbackUrl);
+      if (fb) return fb;
+    }
+    throw new Error("Offline and not cached");
+  }
+}
+
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
   const url = new URL(event.request.url);
+
+  // Versioned Firebase SDK CDN files: Cache-First
   if (SDK_ASSETS.includes(url.href)) {
-    event.respondWith(caches.open(CACHE_NAME).then(async cache =>
-      (await cache.match(event.request)) || fetch(event.request)));
-    return;
-  }
-  if (url.origin !== self.location.origin) return;
-
-  const isHtmlNav = event.request.mode === "navigate" || url.pathname.endsWith("/") || url.pathname.endsWith(".html");
-
-  if (isHtmlNav) {
     event.respondWith(
-      fetch(new Request(event.request, { cache: "no-cache" }))
-        .then((netRes) => {
-          if (netRes && netRes.status === 200) {
-            const clone = netRes.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
-          }
-          return netRes;
-        })
-        .catch(() => caches.match(event.request).then((c) => c || caches.match("./index.html")))
+      caches.open(CACHE_NAME).then(async (cache) => {
+        const hit = await cache.match(event.request);
+        if (hit) return hit;
+        const net = await fetch(event.request);
+        if (net && net.ok) cache.put(event.request, net.clone()).catch(() => {});
+        return net;
+      })
     );
     return;
   }
 
+  if (url.origin !== self.location.origin) return;
+
+  const isHtmlNav = event.request.mode === "navigate"
+    || url.pathname.endsWith("/")
+    || url.pathname.endsWith(".html");
+
+  if (isHtmlNav) {
+    event.respondWith(networkFirst(event.request, "./index.html"));
+    return;
+  }
+
+  // Always prefer fresh JS / CSS / JSON so updates appear immediately without stale old features
+  const isCodeAsset = url.pathname.endsWith(".js")
+    || url.pathname.endsWith(".css")
+    || url.pathname.endsWith(".json");
+
+  if (isCodeAsset) {
+    event.respondWith(networkFirst(event.request));
+    return;
+  }
+
+  // Static images/icons: Cache-First with background refresh
   event.respondWith(
     caches.match(event.request, { ignoreSearch: true }).then((cached) => {
-      const canonicalUrl = new URL(url.href);
-      canonicalUrl.search = "";
-      const canonicalReq = new Request(canonicalUrl.href);
-      const networkFetch = fetch(new Request(event.request, { cache: "no-cache" }))
-        .then((netRes) => {
-          if (netRes && netRes.status === 200) {
-            const clone = netRes.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(canonicalReq, clone));
+      const netFetch = fetch(event.request)
+        .then((res) => {
+          if (res && res.status === 200) {
+            caches.open(CACHE_NAME).then((c) => c.put(event.request, res.clone())).catch(() => {});
           }
-          return netRes;
+          return res;
         })
         .catch(() => null);
-
       if (cached) {
-        event.waitUntil(networkFetch);
+        event.waitUntil(netFetch);
         return cached;
       }
-      return networkFetch.then((netRes) => netRes || caches.match(event.request, { ignoreSearch: true }));
+      return netFetch;
     })
   );
 });

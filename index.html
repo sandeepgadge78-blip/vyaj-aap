@@ -118,5 +118,17 @@
 
   <!-- आधुनिक ES Module एंट्री पॉईंट (v3.0) -->
   <script type="module" src="./src/main.js?v=3.0"></script>
+  <script>
+window.__vyajSafeReloadOnce = function() {
+  try {
+    var k = "vyaj_safe_reload_ts_v6_3";
+    var last = Number(sessionStorage.getItem(k) || 0);
+    if (Date.now() - last < 60000) return false;
+    sessionStorage.setItem(k, String(Date.now()));
+  } catch (_) {}
+  window.location.reload();
+  return true;
+};
+  </script>
 </body>
 </html>
