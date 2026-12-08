@@ -38,8 +38,32 @@ jobs:
           distribution: "temurin"
           java-version: "17"
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Configure pre-installed Android SDK & build tools
+        run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK_ROOT" ]; then
+            echo "::error::Android SDK directory not found at $SDK_ROOT"
+            exit 1
+          fi
+          if [ ! -d "$SDK_ROOT/tools" ] && [ ! -d "$SDK_ROOT/bin" ] && [ -d "$SDK_ROOT/cmdline-tools/latest/bin" ]; then
+            ln -sfn "$SDK_ROOT/cmdline-tools/latest/bin" "$SDK_ROOT/bin"
+          fi
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          fi
+          {
+            echo "ANDROID_SDK_ROOT=$SDK_ROOT"
+            echo "ANDROID_HOME=$SDK_ROOT"
+          } >> "$GITHUB_ENV"
+          {
+            echo "$SDK_ROOT/cmdline-tools/latest/bin"
+            echo "$SDK_ROOT/platform-tools"
+          } >> "$GITHUB_PATH"
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null 2>&1 || true
+          set -o pipefail
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-36" "build-tools;36.1.0" > /dev/null
 
       - name: Install Bubblewrap CLI
         run: npm install -g @bubblewrap/cli
@@ -136,13 +160,8 @@ jobs:
             console.log(`Configured TWA ${manifest.packageId} v${manifest.appVersion} (code ${manifest.appVersionCode})`);
           '
 
-      - name: Accept Android SDK licenses & install build tools
-        run: |
-          set +o pipefail
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          set -o pipefail
-          sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.1.0" > /dev/null
-          bubblewrap doctor || true
+      - name: Verify Bubblewrap environment
+        run: bubblewrap doctor || true
 
       - name: Generate Android project & build signed APK + AAB
         run: |
