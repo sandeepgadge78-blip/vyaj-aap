@@ -92,6 +92,9 @@ export interface Borrower {
   name?: string;
   mobile?: string;
   jobType?: string;
+  guarantor?: string;
+  extraGuarantors?: string;
+  note?: string;
   principal?: number;
   originalPrincipal?: number;
   v17OpeningPrincipal?: number;
@@ -109,8 +112,8 @@ export interface Borrower {
   isDeleted?: boolean;
   docVersion?: number;
   updatedAt?: string;
-  settlement?: { date?: string; closedAt?: string };
-  paidMonths?: Record<Ym, boolean | { fromCompound?: boolean; fromExtra?: string }>;
+  settlement?: { date?: string; closedAt?: string; note?: string };
+  paidMonths?: Record<Ym, boolean | { fromCompound?: boolean; fromExtra?: string; amount?: number; date?: string; mode?: string }>;
   partialPayments?: Record<Ym, number>;
   customPastDues?: Record<Ym, number>;
   customCashPaid?: Record<Ym, number>;
@@ -137,7 +140,7 @@ export interface Borrower {
   promiseDate1?: string;
   promiseDate2?: string;
   promiseDate3?: string;
-  promiseList?: Array<{ date?: string; status?: string }>;
+  promiseList?: Array<{ id?: string; date?: string; amount?: number; note?: string; status?: string }>;
   [key: string]: unknown;
 }
 
@@ -162,6 +165,7 @@ export interface UdhaariRecord {
   givenDate?: string;
   givenYm?: Ym;
   status?: string;
+  note?: string;
   convertedToBorrowerId?: string;
   isDeleted?: boolean;
   payments?: UdhaariPayment[];
@@ -254,7 +258,14 @@ export interface AppState {
   udhaari: UdhaariRecord[];
   cashbook: Array<Record<string, unknown>>;
   auditLogs: Array<Record<string, unknown>>;
-  profile: Record<string, unknown>;
+  profile: {
+    bizName?: string;
+    ownerName?: string;
+    upiId?: string;
+    selfWaNumber?: string;
+    webhookUrl?: string;
+    [key: string]: any;
+  };
   settings: { autoLockMs: number; defaultRate: number; [key: string]: unknown };
   filters: AppFilters;
   ui: AppUiState;

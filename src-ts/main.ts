@@ -56,9 +56,40 @@ let cachedBellBadgeCount = 0;
 // =========================================================================
 initErrorMonitor();
 
+/* VYAJ_ENT_THEMES_INIT */
+const VYAJ_ENTERPRISE_THEMES = ["midnight", "royal-gold", "pro-light", "emerald"] as const;
+const VYAJ_THEME_LABELS: Record<string, string> = {
+  midnight: "Midnight Enterprise",
+  "royal-gold": "Royal Black & Gold",
+  "pro-light": "Professional Light",
+  emerald: "Emerald Business"
+};
+function applyEnterpriseTheme(themeId: string): string {
+  const clean = (VYAJ_ENTERPRISE_THEMES as readonly string[]).includes(themeId) ? themeId : "midnight";
+  document.body.classList.remove("light-mode", "theme-midnight", "theme-royal-gold", "theme-pro-light", "theme-emerald");
+  document.body.classList.add("theme-" + clean);
+  if (clean === "pro-light") document.body.classList.add("light-mode");
+  try {
+    localStorage.setItem("vyaj_theme_ent", clean);
+    localStorage.setItem("vyaj_theme", clean === "pro-light" ? "light" : "dark");
+  } catch {}
+  return clean;
+}
+function cycleEnterpriseTheme(): void {
+  const cur = localStorage.getItem("vyaj_theme_ent") || (localStorage.getItem("vyaj_theme") === "light" ? "pro-light" : "midnight");
+  const idx = (VYAJ_ENTERPRISE_THEMES as readonly string[]).indexOf(cur);
+  const next = VYAJ_ENTERPRISE_THEMES[(idx + 1) % VYAJ_ENTERPRISE_THEMES.length];
+  applyEnterpriseTheme(next);
+  showToast("Theme: " + VYAJ_THEME_LABELS[next], "ok", 1800);
+}
 function applySavedTheme(): void {
+  const savedEnt = localStorage.getItem("vyaj_theme_ent");
+  if (savedEnt && (VYAJ_ENTERPRISE_THEMES as readonly string[]).includes(savedEnt)) {
+    applyEnterpriseTheme(savedEnt);
+    return;
+  }
   const theme = localStorage.getItem("vyaj_theme") || "dark";
-  document.body.classList.toggle("light-mode", theme === "light");
+  applyEnterpriseTheme(theme === "light" ? "pro-light" : "midnight");
 }
 
 function hideSplashScreen(): void {
@@ -253,6 +284,18 @@ function openSideDrawer(): void {
       ${allowMonthAct ? `<button type="button" class="sm btn-ic-left" data-dr="mact">${svgIcon("list", 14)} महिना नोंदी (नवीन / मुद्दल / व्याज)</button>` : ""}
       <button type="button" class="sm btn-ic-left" data-dr="pdf">${svgIcon("printer", 14)} Master A4 Portrait PDF</button>
       <button type="button" class="sm btn-ic-left" data-dr="excel">${svgIcon("spreadsheet", 14)} महिन्याची Excel / CSV</button>
+      <button type="button" class="sm btn-ic-left" data-dr="xlsx">${svgIcon("spreadsheet", 14)} मल्टी-शीट Excel (.xlsx)</button>
+      <button type="button" class="sm btn-ic-left" data-dr="capital">${svgIcon("wallet", 14)} भांडवल व्यवस्थापन (Capital)</button>
+      <button type="button" class="sm btn-ic-left" data-dr="teamSecurity">${svgIcon("users", 14)} टीम, रोल्स, ब्रांच व एजंट GPS</button>
+      <button type="button" class="sm btn-ic-left" data-dr="loanProducts">${svgIcon("crown", 14)} EMI, सोने गहाण, पिग्मी व गट कर्ज</button>
+      <button type="button" class="sm btn-ic-left" data-dr="kycCrm">${svgIcon("shieldCheck", 14)} KYC, जामीनदार व ग्राहक पोर्टल</button>
+      <button type="button" class="sm btn-ic-left" data-dr="paymentsComms">${svgIcon("whatsapp", 14)} UPI/AutoPay, बँक CSV, WA/SMS व नोटीस</button>
+      <button type="button" class="sm btn-ic-left" data-dr="accountingNpa">${svgIcon("barChart", 14)} डबल-एंट्री GL, P&L, Tally, NPA व ITR</button>
+      <button type="button" class="sm btn-ic-left" data-dr="cloudPlatform">${svgIcon("cloud", 14)} Firebase, Google Drive, Cloud व भाषा</button>
+      <button type="button" class="sm btn-ic-left" data-dr="bulkint">${svgIcon("calculator", 14)} मासिक व्याज आकारणी (Bulk)</button>
+      <button type="button" class="sm btn-ic-left" data-dr="smartnotes">${svgIcon("list", 14)} स्मार्ट नोंदी व करार</button>
+      <button type="button" class="sm btn-ic-left" data-dr="themeCycle">${svgIcon("sliders", 14)} थीम बदला (4 Enterprise Themes)</button>
+      <button type="button" class="sm btn-ic-left" data-dr="sandbox">${svgIcon("zap", 14)} Demo Sandbox Mode</button>
       ${allowCashbook ? `<button type="button" class="sm btn-ic-left" data-dr="cashbook">${svgIcon("book", 14)} रोजचा कॅशबुक</button>` : ""}
       ${allowEmi ? `<button type="button" class="sm btn-ic-left" data-dr="emi">${svgIcon("calculator", 14)} EMI कॅल्क्युलेटर</button>` : ""}
       <button type="button" class="sm btn-ic-left" data-dr="reminders">${svgIcon("bell", 14)} 10/4/6 Push व WhatsApp रिमाइंडर</button>
@@ -296,6 +339,18 @@ function openSideDrawer(): void {
         else if (k === "mact") openMonthActivityModal();
         else if (k === "pdf") generateMasterMonthlyPdf();
         else if (k === "excel") exportMonthlyExcelCsv();
+        else if (k === "xlsx") return import("./features/xlsx-exporter.js").then((m) => m.exportEnterpriseWorkbookXlsx());
+        else if (k === "capital") return import("./features/capital-center.js").then((m) => m.openCapitalCenterModal());
+        else if (k === "teamSecurity") return import("./features/team-security-center.js").then((m) => m.openTeamSecurityCenterModal("team"));
+        else if (k === "loanProducts") return import("./features/loan-products-center.js").then((m) => m.openLoanProductsCenterModal("emi"));
+        else if (k === "kycCrm") return import("./features/kyc-crm-center.js").then((m) => m.openKycCrmCenterModal("kyc"));
+        else if (k === "paymentsComms") return import("./features/payments-comms-center.js").then((m) => m.openPaymentsCommsCenterModal("paylinks"));
+        else if (k === "accountingNpa") return import("./features/accounting-npa-center.js").then((m) => m.openAccountingNpaCenterModal("gl"));
+        else if (k === "cloudPlatform") return import("./features/cloud-platform-center.js").then((m) => m.openCloudPlatformCenterModal("cloud"));
+        else if (k === "bulkint") return import("./features/bulk-interest.js").then((m) => m.openBulkInterestModal(appActions));
+        else if (k === "smartnotes") return import("./features/smart-notes.js").then((m) => m.openSmartNotesModal(appActions));
+        else if (k === "themeCycle") cycleEnterpriseTheme();
+        else if (k === "sandbox") return import("./features/demo-sandbox.js").then((m) => (m.isDemoSandboxActive() ? m.exitDemoSandbox() : m.enterDemoSandbox()));
         else if (k === "cashbook") openCashbookModal();
         else if (k === "emi") openEmiModal();
         else if (k === "reminders") openRemindersModal();
@@ -738,3 +793,15 @@ function bootstrap(): void {
 }
 
 bootstrap();
+
+/* VYAJ_DOUBLE_BACK_GUARD */
+let vyajLastBackTs = 0;
+window.addEventListener("popstate", () => {
+  const anyModalOpen = Boolean(document.querySelector(".modal-backdrop:not(.hidden)"));
+  if (anyModalOpen) return;
+  const now = Date.now();
+  if (now - vyajLastBackTs < 2000) return;
+  vyajLastBackTs = now;
+  try { history.pushState({ vyajHomeGuard: true }, ""); } catch {}
+  showToast("अ‍ॅप बंद करण्यासाठी पुन्हा Back दाबा.", "info", 1800);
+});

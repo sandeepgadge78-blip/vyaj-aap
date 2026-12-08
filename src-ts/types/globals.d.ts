@@ -7,4 +7,5 @@ interface Window {
   SpeechRecognition?: new () => any;
   lucide?: { createIcons?: () => void };
   appActions?: Record<string, (...args: any[]) => any>;
+  google?: any;
 }

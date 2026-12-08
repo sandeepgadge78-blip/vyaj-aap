@@ -18,5 +18,5 @@
     "sourceMap": false
   },
   "include": ["src-ts/**/*.ts"],
-  "exclude": ["node_modules", "dist", "crates"]
+  "exclude": ["node_modules", "dist", "crates", "functions"]
 }

@@ -4,7 +4,7 @@
   "private": true,
   "description": "Vyaj Hishob Vahi Enterprise 360 PWA",
   "scripts": {
-    "test": "node --test tests/ledger.test.mjs tests/advanced.test.mjs tests/remediation.test.mjs tests/finance.test.mjs tests/wasm-selfheal.test.mjs",
+    "test": "node --test tests/ledger.test.mjs tests/advanced.test.mjs tests/remediation.test.mjs tests/finance.test.mjs tests/enterprise-upgrade.test.mjs tests/wasm-selfheal.test.mjs",
     "typecheck": "tsc --noEmit",
     "build:ts": "tsc",
     "check:arch": "node scripts/check-architecture.mjs --syntax",

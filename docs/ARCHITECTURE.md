@@ -44,7 +44,7 @@
 - **Security Rules, Automation, Release Docs & Tests**:
   - [firestore.rules](firestore.rules), [firebase.json](firebase.json), [docs/ledger-release.md](docs/ledger-release.md), [docs/BUG_REGISTER.md](docs/BUG_REGISTER.md)
   - [scripts/check-architecture.mjs](scripts/check-architecture.mjs), [scripts/build.mjs](scripts/build.mjs), [scripts/benchmark.mjs](scripts/benchmark.mjs), [scripts/perf-budget.mjs](scripts/perf-budget.mjs), [scripts/send-reminders.js](scripts/send-reminders.js), [scripts/ledger-cutover.cjs](scripts/ledger-cutover.cjs)
-  - [tests/ledger.test.mjs](tests/ledger.test.mjs), [tests/advanced.test.mjs](tests/advanced.test.mjs), [tests/remediation.test.mjs](tests/remediation.test.mjs), [tests/finance.test.mjs](tests/finance.test.mjs), [tests/wasm-selfheal.test.mjs](tests/wasm-selfheal.test.mjs), [tests/firestore-security.test.mjs](tests/firestore-security.test.mjs), [tests/spark-rules.test.mjs](tests/spark-rules.test.mjs), [tests/emulator_browser.py](tests/emulator_browser.py), [tests/authenticated_browser.py](tests/authenticated_browser.py)
+  - [tests/ledger.test.mjs](tests/ledger.test.mjs), [tests/advanced.test.mjs](tests/advanced.test.mjs), [tests/remediation.test.mjs](tests/remediation.test.mjs), [tests/finance.test.mjs](tests/finance.test.mjs), [tests/enterprise-upgrade.test.mjs](tests/enterprise-upgrade.test.mjs), [tests/wasm-selfheal.test.mjs](tests/wasm-selfheal.test.mjs), [tests/firestore-security.test.mjs](tests/firestore-security.test.mjs), [tests/spark-rules.test.mjs](tests/spark-rules.test.mjs), [tests/emulator_browser.py](tests/emulator_browser.py), [tests/authenticated_browser.py](tests/authenticated_browser.py)
   - [.github/workflows/checks.yml](.github/workflows/checks.yml), [.github/workflows/firestore-security.yml](.github/workflows/firestore-security.yml), [.github/workflows/promise-reminders.yml](.github/workflows/promise-reminders.yml), [.github/workflows/ai-selfheal-triage.yml](.github/workflows/ai-selfheal-triage.yml)
 
 ---
@@ -94,7 +94,7 @@ users/{uid}                           (bizProfile, selfUpiId, fcmTokens[])
 
 ## 4. Feature-to-Module Dependency Impact Matrix (Strict DAG)
 
-Enforced automatically by [scripts/check-architecture.mjs](scripts/check-architecture.mjs) (`47` modules, zero cycles, `sw.js` precache completeness):
+Enforced automatically by [scripts/check-architecture.mjs](scripts/check-architecture.mjs) (`72` modules compiled from `src-ts/`, zero cycles, `sw.js` precache completeness):
 
 ```
 src/core/*       ──► (zero app imports; pure config, validators, BigInt math, reactive store)
