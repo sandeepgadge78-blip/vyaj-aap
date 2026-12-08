@@ -1,0 +1,182 @@
+name: Build Android APK & AAB
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: "Optional versionName override (leave blank to use twa-manifest.json)"
+        required: false
+        default: ""
+      version_code:
+        description: "Optional numeric versionCode override (0 = auto increment from run number)"
+        required: false
+        default: "0"
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build_android:
+    name: Build TWA Release APK & AAB
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Java JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Bubblewrap CLI
+        run: npm install -g @bubblewrap/cli
+
+      - name: Prepare TWA build directory & signing keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          BUILD_DIR="$RUNNER_TEMP/twa-build"
+          mkdir -p "$BUILD_DIR"
+          cp "$GITHUB_WORKSPACE/twa-manifest.json" "$BUILD_DIR/twa-manifest.json"
+
+          HAS_B64=0; [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && HAS_B64=1
+          HAS_ALIAS=0; [ -n "${ANDROID_KEY_ALIAS:-}" ] && HAS_ALIAS=1
+          HAS_KSPASS=0; [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ] && HAS_KSPASS=1
+          HAS_KEYPASS=0; [ -n "${ANDROID_KEY_PASSWORD:-}" ] && HAS_KEYPASS=1
+          SECRET_COUNT=$((HAS_B64 + HAS_ALIAS + HAS_KSPASS + HAS_KEYPASS))
+
+          if [ "$SECRET_COUNT" -eq 4 ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n\t ' | base64 --decode > "$BUILD_DIR/android.keystore"
+            SIGNING_MODE="release"
+            KEY_ALIAS="$ANDROID_KEY_ALIAS"
+            KS_PASS="$ANDROID_KEYSTORE_PASSWORD"
+            KEY_PASS="$ANDROID_KEY_PASSWORD"
+          elif [ "$SECRET_COUNT" -eq 0 ]; then
+            echo "::notice::Release keystore secrets are not set yet. Generating an ephemeral preview keystore. Add ANDROID_KEYSTORE_BASE64, ANDROID_KEY_ALIAS, ANDROID_KEYSTORE_PASSWORD, and ANDROID_KEY_PASSWORD secrets for permanent Play Store signing."
+            SIGNING_MODE="preview"
+            KEY_ALIAS="android"
+            KS_PASS="android_preview_build"
+            KEY_PASS="android_preview_build"
+            keytool -J-Duser.language=en -genkeypair -noprompt \
+              -keystore "$BUILD_DIR/android.keystore" \
+              -alias "$KEY_ALIAS" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$KS_PASS" \
+              -keypass "$KEY_PASS" \
+              -dname "CN=Vyaj Hishob Preview, OU=PWA, O=Hishob, L=Pune, ST=MH, C=IN"
+          else
+            echo "::error::Partial Android signing secrets detected ($SECRET_COUNT/4 configured). Set ALL four secrets: ANDROID_KEYSTORE_BASE64, ANDROID_KEY_ALIAS, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_PASSWORD."
+            exit 1
+          fi
+
+          SHA256=$(keytool -J-Duser.language=en -list -v -keystore "$BUILD_DIR/android.keystore" -alias "$KEY_ALIAS" -storepass "$KS_PASS" \
+            | awk -F': ' '/SHA-?256:/ {print $2; exit}' | tr -d '[:space:]')
+
+          echo "::add-mask::$KS_PASS"
+          echo "::add-mask::$KEY_PASS"
+          {
+            echo "BUILD_DIR=$BUILD_DIR"
+            echo "SIGNING_MODE=$SIGNING_MODE"
+            echo "KEY_ALIAS=$KEY_ALIAS"
+            echo "SHA256_FINGERPRINT=$SHA256"
+            echo "BUBBLEWRAP_KEYSTORE_PASSWORD<<__KS_EOF__"
+            printf '%s\n' "$KS_PASS"
+            echo "__KS_EOF__"
+            echo "BUBBLEWRAP_KEY_PASSWORD<<__KEY_EOF__"
+            printf '%s\n' "$KEY_PASS"
+            echo "__KEY_EOF__"
+          } >> "$GITHUB_ENV"
+
+      - name: Configure TWA manifest & Bubblewrap CLI
+        env:
+          INPUT_VERSION_NAME: ${{ github.event.inputs.version_name }}
+          INPUT_VERSION_CODE: ${{ github.event.inputs.version_code }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const os = require("node:os");
+            const path = require("node:path");
+
+            const manifestPath = path.join(process.env.BUILD_DIR, "twa-manifest.json");
+            const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+            manifest.signingKey = { path: "./android.keystore", alias: process.env.KEY_ALIAS };
+            const vName = (process.env.INPUT_VERSION_NAME || "").trim();
+            if (vName) manifest.appVersion = vName;
+            const explicitCode = Number(process.env.INPUT_VERSION_CODE || 0);
+            const runNumber = Number(process.env.RUN_NUMBER || 1);
+            manifest.appVersionCode = explicitCode > 0 ? explicitCode : Math.max(Number(manifest.appVersionCode || 1), runNumber);
+            fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
+
+            const cfgDir = path.join(os.homedir(), ".bubblewrap");
+            fs.mkdirSync(cfgDir, { recursive: true });
+            fs.writeFileSync(
+              path.join(cfgDir, "config.json"),
+              JSON.stringify({
+                jdkPath: process.env.JAVA_HOME,
+                androidSdkPath: process.env.ANDROID_SDK_ROOT
+              }, null, 2) + "\n"
+            );
+            console.log(`Configured TWA ${manifest.packageId} v${manifest.appVersion} (code ${manifest.appVersionCode})`);
+          '
+
+      - name: Accept Android SDK licenses & install build tools
+        run: |
+          set +o pipefail
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          set -o pipefail
+          sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.1.0" > /dev/null
+          bubblewrap doctor || true
+
+      - name: Generate Android project & build signed APK + AAB
+        run: |
+          cd "$BUILD_DIR"
+          bubblewrap update --skipVersionUpgrade --manifest=./twa-manifest.json
+          bubblewrap build --skipPwaValidation --signingKeyPath=./android.keystore --signingKeyAlias="$KEY_ALIAS"
+          ls -lh app-release-signed.apk app-release-bundle.aab
+
+      - name: Write signing summary for assetlinks.json
+        run: |
+          {
+            echo "## Android TWA Build Summary"
+            echo ""
+            echo "- **Signing mode:** \`${SIGNING_MODE}\`"
+            echo "- **Package ID:** \`io.github.sandeepgadge78_blip.twa\`"
+            echo "- **Key Alias:** \`${KEY_ALIAS}\`"
+            echo "- **Certificate SHA-256:** \`${SHA256_FINGERPRINT}\`"
+            echo ""
+            if [ "$SIGNING_MODE" = "preview" ]; then
+              echo "> **Note:** Built with an ephemeral preview keystore for testing only. To publish updates cleanly and remove the browser URL bar permanently, configure the 4 repository secrets documented in \`docs/ANDROID_APK.md\`."
+              echo ""
+            fi
+            echo "Update \`.well-known/assetlinks.json\` with this SHA-256 fingerprint (or your Play App Signing SHA-256 from Google Play Console) so the installed app opens full-screen without a Chrome address bar:"
+            echo ""
+            echo '```json'
+            echo '[{ "relation": ["delegate_permission/common.handle_all_urls"], "target": { "namespace": "android_app", "package_name": "io.github.sandeepgadge78_blip.twa", "sha256_cert_fingerprints": ["'"${SHA256_FINGERPRINT}"'"] } }]'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload signed APK & AAB artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: vyaj-hishob-android-${{ env.SIGNING_MODE }}
+          path: |
+            ${{ runner.temp }}/twa-build/app-release-signed.apk
+            ${{ runner.temp }}/twa-build/app-release-bundle.aab
+          retention-days: 30

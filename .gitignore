@@ -4,3 +4,21 @@ node_modules/
 __pycache__/
 dist/
 crates/**/target/
+
+# Android / Bubblewrap TWA build & signing artifacts
+/app/
+/android/
+/gradle/
+/build/
+/gradlew
+/gradlew.bat
+/build.gradle
+/settings.gradle
+/gradle.properties
+/twa-build/
+/assetlinks.json
+*.apk
+*.aab
+*.idsig
+*.keystore
+*.jks

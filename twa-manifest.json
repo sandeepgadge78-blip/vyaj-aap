@@ -1,0 +1,53 @@
+{
+  "packageId": "io.github.sandeepgadge78_blip.twa",
+  "host": "sandeepgadge78-blip.github.io",
+  "name": "व्याज हिशोब वही (Hishob)",
+  "launcherName": "हिशोब वही",
+  "display": "standalone",
+  "themeColor": "#090a0d",
+  "themeColorDark": "#090a0d",
+  "navigationColor": "#090a0d",
+  "navigationColorDark": "#090a0d",
+  "navigationDividerColor": "#090a0d",
+  "navigationDividerColorDark": "#090a0d",
+  "backgroundColor": "#090a0d",
+  "enableNotifications": true,
+  "startUrl": "/vyaj-aap/index.html",
+  "iconUrl": "https://sandeepgadge78-blip.github.io/vyaj-aap/icon.png?v=14.44",
+  "maskableIconUrl": "https://sandeepgadge78-blip.github.io/vyaj-aap/icon.png?v=14.44",
+  "splashScreenFadeOutDuration": 300,
+  "signingKey": {
+    "path": "./android.keystore",
+    "alias": "android"
+  },
+  "appVersion": "3.1.0",
+  "appVersionCode": 1,
+  "shortcuts": [
+    {
+      "name": "नवीन ग्राहक",
+      "shortName": "नवीन",
+      "url": "https://sandeepgadge78-blip.github.io/vyaj-aap/index.html?action=new",
+      "chosenIconUrl": "https://sandeepgadge78-blip.github.io/vyaj-aap/icon.png?v=14.44"
+    },
+    {
+      "name": "फास्ट वसुली",
+      "shortName": "वसुली",
+      "url": "https://sandeepgadge78-blip.github.io/vyaj-aap/index.html?action=collect",
+      "chosenIconUrl": "https://sandeepgadge78-blip.github.io/vyaj-aap/icon.png?v=14.44"
+    }
+  ],
+  "generatorApp": "bubblewrap-cli",
+  "webManifestUrl": "https://sandeepgadge78-blip.github.io/vyaj-aap/manifest.json",
+  "fallbackType": "customtabs",
+  "features": {},
+  "alphaDependencies": {
+    "enabled": false
+  },
+  "enableSiteSettingsShortcut": true,
+  "isChromeOSOnly": false,
+  "isMetaQuest": false,
+  "fullScopeUrl": "https://sandeepgadge78-blip.github.io/vyaj-aap/",
+  "minSdkVersion": 24,
+  "orientation": "portrait",
+  "fingerprints": []
+}
