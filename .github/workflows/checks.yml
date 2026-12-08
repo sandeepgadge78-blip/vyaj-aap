@@ -3,6 +3,15 @@ on: [push, pull_request]
 permissions:
   contents: read
 jobs:
+  rust_wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - run: cargo test --manifest-path crates/vyaj-engine/Cargo.toml
+      - run: cargo build --manifest-path crates/vyaj-engine/Cargo.toml --target wasm32-unknown-unknown --release
   verify:
     runs-on: ubuntu-latest
     steps:
@@ -11,13 +20,9 @@ jobs:
         with:
           node-version: '22'
           cache: npm
-      - run: git ls-files -z '*.js' '*.mjs' '*.cjs' | xargs -0 -n1 node --check
-      - run: node scripts/check-architecture.mjs --syntax
       - run: npm ci
-      - run: npm run lint
+      - run: npm run verify
       - run: npm audit --audit-level=moderate
-      - run: npm run build
-      - run: npm test
   browser:
     runs-on: ubuntu-24.04
     steps:

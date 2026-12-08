@@ -1,0 +1,80 @@
+// Automated CI Performance & Bundle Budget Gate (scripts/perf-budget.mjs)
+// Fails CI if WASM size, dist bundle size, or financial computation latency regresses beyond budget.
+
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+
+const ROOT = process.cwd();
+const BUDGETS = {
+  maxWasmBytes: 80 * 1024,          // 80 KB max WASM binary
+  maxDistTotalBytes: 2500 * 1024,   // 2.5 MB max total PWA dist payload
+  maxWasmBatch1000Ms: 150,          // < 150 ms for 1,000 borrowers in Rust WASM
+  maxMemoizedReportMs: 5            // < 5 ms for memoized month report
+};
+
+function walkSize(dir) {
+  let total = 0;
+  if (!fs.existsSync(dir)) return 0;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) total += walkSize(full);
+    else if (entry.isFile()) total += fs.statSync(full).size;
+  }
+  return total;
+}
+
+const wasmPath = path.join(ROOT, "src/core/wasm/vyaj_engine.wasm");
+if (!fs.existsSync(wasmPath)) {
+  console.error(`[PERF_BUDGET_FAIL] Missing WASM binary at ${wasmPath}`);
+  process.exit(1);
+}
+const wasmBytes = fs.statSync(wasmPath).size;
+
+const distDir = path.join(ROOT, "dist");
+if (!fs.existsSync(distDir)) {
+  console.error("[PERF_BUDGET_FAIL] dist/ directory missing. Run npm run build first.");
+  process.exit(1);
+}
+const distBytes = walkSize(distDir);
+
+const rawBench = execFileSync(process.execPath, [path.join(ROOT, "scripts/benchmark.mjs")], {
+  cwd: ROOT,
+  encoding: "utf8"
+});
+const bench = JSON.parse(rawBench);
+
+const failures = [];
+if (wasmBytes > BUDGETS.maxWasmBytes) {
+  failures.push(`WASM binary ${wasmBytes}B exceeds budget ${BUDGETS.maxWasmBytes}B`);
+}
+if (distBytes > BUDGETS.maxDistTotalBytes) {
+  failures.push(`dist/ total size ${distBytes}B exceeds budget ${BUDGETS.maxDistTotalBytes}B`);
+}
+if (bench?.counts?.wasmEngine !== "rust-wasm" || bench?.counts?.wasmParityOk !== true) {
+  failures.push(`Rust WASM parity check failed (engine=${bench?.counts?.wasmEngine}, parity=${bench?.counts?.wasmParityOk})`);
+}
+if (Number(bench?.timingsMs?.computeBorrowerLedger_x1000_RustWASM ?? Infinity) > BUDGETS.maxWasmBatch1000Ms) {
+  failures.push(`Rust WASM x1000 latency ${bench?.timingsMs?.computeBorrowerLedger_x1000_RustWASM}ms > ${BUDGETS.maxWasmBatch1000Ms}ms`);
+}
+if (Number(bench?.timingsMs?.getUnifiedMonthReport_memoized ?? Infinity) > BUDGETS.maxMemoizedReportMs) {
+  failures.push(`Memoized report ${bench?.timingsMs?.getUnifiedMonthReport_memoized}ms > ${BUDGETS.maxMemoizedReportMs}ms`);
+}
+
+const summary = {
+  wasmBytes,
+  distBytes,
+  wasmBatch1000Ms: bench.timingsMs.computeBorrowerLedger_x1000_RustWASM,
+  jsBatch1000Ms: bench.timingsMs.computeBorrowerLedger_x1000_JS,
+  wasmSpeedupX: bench.timingsMs.wasmSpeedupX,
+  memoizedReportMs: bench.timingsMs.getUnifiedMonthReport_memoized,
+  wasmParityOk: bench.counts.wasmParityOk
+};
+
+if (failures.length > 0) {
+  console.error("Performance Budget FAILED:\n" + failures.map((f) => "  - " + f).join("\n"));
+  console.error(JSON.stringify(summary, null, 2));
+  process.exit(1);
+}
+
+console.log("Performance Budget PASSED:\n" + JSON.stringify(summary, null, 2));

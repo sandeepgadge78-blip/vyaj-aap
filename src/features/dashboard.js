@@ -1,545 +1,562 @@
-// व्याज Infinity X - Compact Enterprise 360 Dashboard (Lucide Vector Icons + Zero-Load Memoization + Custom Layout + Business Health Score + Dual-Ring Split + Day Summary) (src/features/dashboard.js)
-
+// व्याज Infinity X - Compact Enterprise 360 Dashboard (Lucide Vector Icons + Zero-Load Memoization + Custom Layout + Business Health Score + Dual-Ring Split + Day Summary) (src-ts/features/dashboard.ts)
 import { getState, setState, getUnifiedMonthReport } from "../core/store.js";
 import { getOperatingMode, setOperatingMode, isFeatureEnabled } from "../core/feature-flags.js";
-import {
-  formatRupeesInr, fmtYmMr, getIstTodayIso, getIstParts, parseStrictDate, toPaise, paiseToRupees
-} from "../core/ledger-v16.js";
-import {
-  getLastBackupMeta, getWeeklyBackupReminderState, dismissWeeklyBackupReminder
-} from "../data/backup-vault.js";
+import { formatRupeesInr, fmtYmMr, getIstTodayIso, getIstParts, parseStrictDate, toPaise, paiseToRupees } from "../core/ledger-v16.js";
+import { getLastBackupMeta, getWeeklyBackupReminderState, dismissWeeklyBackupReminder } from "../data/backup-vault.js";
 import { saveUnifiedPromises } from "../data/borrowers-repo.js";
 import { computeCustomerRisk } from "./analytics-pro.js";
 import { getDashboardLayout, computeBusinessHealthScore } from "./smart-suite.js";
-import {
-  esc, fmtDateShort, cleanMobile, triggerCall, openWhatsApp, openModal, closeModal, buildRingSvg, showToast, openPromptDialog, printPureWhiteA4
-} from "../ui/dom-utils.js";
+import { esc, fmtDateShort, cleanMobile, triggerCall, openWhatsApp, openModal, closeModal, buildRingSvg, showToast, openPromptDialog, printPureWhiteA4 } from "../ui/dom-utils.js";
 import { svgIcon } from "../ui/icons.js";
-
 let promiseExpanded = false;
-let promiseTab = "today"; // today | tomorrow | overdue
+let promiseTab = "today";
 let lastDashSig = "";
-let pendingModalTab = "current"; // current | past
+let pendingModalTab = "current";
 let pendingSearch = "";
 let daySummaryDateIso = "";
-let dayModalTab = "all"; // all | in | out
+let dayModalTab = "all";
 let daySearch = "";
-
 // Zero-Load Memoization Cache (सर्च टाइप करताना Risk / Health / Promises पुन्हा मोजू नका)
 let derivedCacheReportRef = null;
 let derivedCacheMetaKey = "";
 let derivedCacheVal = null;
-
 function getMemoizedDashboardMetrics(st, report, bkMeta, todayIso) {
-  const metaKey = `${todayIso}|${st.ui.pendingOfflineCount}|${bkMeta?.ts || 0}`;
-  if (derivedCacheReportRef === report && derivedCacheMetaKey === metaKey && derivedCacheVal) {
+    const metaKey = `${todayIso}|${st.ui.pendingOfflineCount}|${bkMeta?.ts || 0}`;
+    if (derivedCacheReportRef === report && derivedCacheMetaKey === metaKey && derivedCacheVal) {
+        return derivedCacheVal;
+    }
+    const promises = collectPromiseBuckets(report);
+    const health = computeBusinessHealthScore(st, report);
+    const dueUdhaari = report.udhaari.rows.filter((u) => !u.isFull && !u.isConverted && u.promiseDate && u.promiseDate <= todayIso);
+    const dueUdSum = dueUdhaari.reduce((acc, u) => acc + Number(u.remP) / 100, 0);
+    let highRiskCount = 0;
+    (report.rows || []).forEach(({ b, ledger }) => {
+        if (ledger.isClosed)
+            return;
+        if (computeCustomerRisk(b, ledger, todayIso).level === "high")
+            highRiskCount += 1;
+    });
+    derivedCacheReportRef = report;
+    derivedCacheMetaKey = metaKey;
+    derivedCacheVal = { promises, health, dueUdhaari, dueUdSum, highRiskCount };
     return derivedCacheVal;
-  }
-
-  const promises = collectPromiseBuckets(report);
-  const health = computeBusinessHealthScore(st, report);
-  const dueUdhaari = report.udhaari.rows.filter((u) => !u.isFull && !u.isConverted && u.promiseDate && u.promiseDate <= todayIso);
-  const dueUdSum = dueUdhaari.reduce((acc, u) => acc + Number(u.remP) / 100, 0);
-
-  let highRiskCount = 0;
-  (report.rows || []).forEach(({ b, ledger }) => {
-    if (ledger.isClosed) return;
-    if (computeCustomerRisk(b, ledger, todayIso).level === "high") highRiskCount += 1;
-  });
-
-  derivedCacheReportRef = report;
-  derivedCacheMetaKey = metaKey;
-  derivedCacheVal = { promises, health, dueUdhaari, dueUdSum, highRiskCount };
-  return derivedCacheVal;
 }
-
 // कोणतीही तारीख किंवा UTC Timestamp अचूक IST तारखेत (YYYY-MM-DD) रूपांतरित करा
 function toIstDateIso(val) {
-  if (!val) return "";
-  try {
-    if (typeof val === "object") {
-      if (typeof val.toDate === "function") return getIstParts(val.toDate()).isoDate;
-      if (typeof val.seconds === "number") return getIstParts(new Date(val.seconds * 1000)).isoDate;
+    if (!val)
+        return "";
+    try {
+        if (typeof val === "object" && val !== null) {
+            const rec = val;
+            if (typeof rec.toDate === "function")
+                return getIstParts(rec.toDate()).isoDate;
+            if (typeof rec.seconds === "number")
+                return getIstParts(new Date(rec.seconds * 1000)).isoDate;
+        }
+        if (typeof val === "number" && val > 100000000000) {
+            return getIstParts(new Date(val)).isoDate;
+        }
+        const s = String(val).trim();
+        if (!s)
+            return "";
+        const strict = parseStrictDate(s);
+        if (strict.valid)
+            return strict.iso;
+        if (s.includes("T") || s.endsWith("Z")) {
+            const d = new Date(s);
+            if (!Number.isNaN(d.getTime()))
+                return getIstParts(d).isoDate;
+        }
     }
-    if (typeof val === "number" && val > 100000000000) {
-      return getIstParts(new Date(val)).isoDate;
-    }
-    const s = String(val).trim();
-    if (!s) return "";
-    const strict = parseStrictDate(s);
-    if (strict.valid) return strict.iso;
-    if (s.includes("T") || s.endsWith("Z")) {
-      const d = new Date(s);
-      if (!Number.isNaN(d.getTime())) return getIstParts(d).isoDate;
-    }
-  } catch (_) {}
-  return "";
+    catch { /* ignore */ }
+    return "";
 }
-
 // दिलेल्या तारखेत दिवस मागे किंवा पुढे करा
 function shiftIsoDate(iso, deltaDays) {
-  const p = parseStrictDate(iso);
-  if (!p.valid) return getIstTodayIso(0);
-  const d = new Date(p.utcMs + deltaDays * 86400000);
-  const y = d.getUTCFullYear();
-  const m = String(d.getUTCMonth() + 1).padStart(2, "0");
-  const day = String(d.getUTCDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
+    const p = parseStrictDate(iso);
+    if (!p.valid)
+        return getIstTodayIso(0);
+    const d = new Date(p.utcMs + deltaDays * 86400000);
+    const y = d.getUTCFullYear();
+    const m = String(d.getUTCMonth() + 1).padStart(2, "0");
+    const day = String(d.getUTCDate()).padStart(2, "0");
+    return `${y}-${m}-${day}`;
 }
-
 function formatIstTimeShort(val) {
-  if (!val) return "";
-  try {
-    const isObj = typeof val === "object";
-    const s = isObj ? "" : String(val).trim();
-    if (!isObj && typeof val !== "number" && !s.includes("T") && !s.endsWith("Z")) return "";
-    const d = isObj && typeof val.toDate === "function"
-      ? val.toDate()
-      : (isObj && typeof val.seconds === "number" ? new Date(val.seconds * 1000) : new Date(val));
-    if (Number.isNaN(d.getTime())) return "";
-    return d.toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hour12: true });
-  } catch (_) {
-    return "";
-  }
+    if (!val)
+        return "";
+    try {
+        const isObj = typeof val === "object" && val !== null;
+        const s = isObj ? "" : String(val).trim();
+        if (!isObj && typeof val !== "number" && !s.includes("T") && !s.endsWith("Z"))
+            return "";
+        const rec = val;
+        const d = isObj && typeof rec.toDate === "function"
+            ? rec.toDate()
+            : (isObj && typeof rec.seconds === "number" ? new Date(rec.seconds * 1000) : new Date(val));
+        if (Number.isNaN(d.getTime()))
+            return "";
+        return d.toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hour12: true });
+    }
+    catch {
+        return "";
+    }
 }
-
 function pickFirstDefined(...vals) {
-  for (const v of vals) {
-    if (v !== undefined && v !== null && String(v).trim() !== "") return v;
-  }
-  return 0;
+    for (const v of vals) {
+        if (v !== undefined && v !== null && String(v).trim() !== "")
+            return v;
+    }
+    return 0;
 }
-
 // निवडलेल्या तारखेच्या सर्व नोंदी गोळा करा (Read-Only, Reversal वगळून)
 function collectDaySummary(st, requestedIso) {
-  const chk = parseStrictDate(requestedIso);
-  const targetIso = chk.valid ? chk.iso : getIstTodayIso(0);
-  const items = [];
-
-  let inCashP = 0n, outCashP = 0n, interestInP = 0n, prinRedInP = 0n, udRetInP = 0n;
-  let otherInP = 0n, newAccOutP = 0n, extraPrinOutP = 0n, udGivenOutP = 0n, nonCashP = 0n;
-
-  try {
-    const borrowers = (st.borrowers || []).filter((b) => b && !b.isDeleted);
-
-    const bulkBuckets = new Map();
-    borrowers.forEach((b) => {
-      const slot = String(b.createdAt || "").slice(0, 15);
-      if (slot) bulkBuckets.set(slot, (bulkBuckets.get(slot) || 0) + 1);
-    });
-
-    borrowers.forEach((b) => {
-      const bName = b.name || "ग्राहक";
-      const bId = b.id || "";
-
-      // १. नवीन खाते (उधारीमधून वर्ग केलेले खाते रोख खर्च म्हणून दुहेरी मोजू नका)
-      const loanIso = toIstDateIso(b.loanDate);
-      const createdIso = toIstDateIso(b.createdAt);
-      const slot = String(b.createdAt || "").slice(0, 15);
-      const isBulk = Boolean(slot && (bulkBuckets.get(slot) || 0) >= 6);
-      const isNewOnDate = loanIso
-        ? (loanIso === targetIso && (!isBulk || b.isManualNew || loanIso !== createdIso))
-        : (createdIso === targetIso && !isBulk);
-
-      if (isNewOnDate) {
-        const initP = toPaise(pickFirstDefined(b.v17OpeningPrincipal, b.originalPrincipal, b.principal));
-        if (initP > 0n) {
-          if (b.convertedFromUdhaariId) {
-            nonCashP += initP;
-            items.push({
-              dir: "noncash",
-              tag: "उधारी वर्ग (रोख नाही)",
-              borrowerId: bId,
-              name: bName,
-              amount: paiseToRupees(initP),
-              time: createdIso === targetIso ? formatIstTimeShort(b.createdAt) : "",
-              sortKey: String(createdIso === targetIso ? (b.createdAt || b.loanDate || "") : (b.loanDate || "")),
-              note: `उधारीमधून व्याज खात्यात वर्ग • दर: ${b.rate || 0}%`
+    const chk = parseStrictDate(requestedIso);
+    const targetIso = chk.valid ? chk.iso : getIstTodayIso(0);
+    const items = [];
+    let inCashP = 0n;
+    let outCashP = 0n;
+    let interestInP = 0n;
+    let prinRedInP = 0n;
+    let udRetInP = 0n;
+    let otherInP = 0n;
+    let newAccOutP = 0n;
+    let extraPrinOutP = 0n;
+    let udGivenOutP = 0n;
+    let nonCashP = 0n;
+    try {
+        const borrowers = (st.borrowers || []).filter((b) => b && !b.isDeleted);
+        const bulkBuckets = new Map();
+        borrowers.forEach((b) => {
+            const slot = String(b.createdAt || "").slice(0, 15);
+            if (slot)
+                bulkBuckets.set(slot, (bulkBuckets.get(slot) || 0) + 1);
+        });
+        borrowers.forEach((b) => {
+            const bName = b.name || "ग्राहक";
+            const bId = b.id || "";
+            // १. नवीन खाते (उधारीमधून वर्ग केलेले खाते रोख खर्च म्हणून दुहेरी मोजू नका)
+            const loanIso = toIstDateIso(b.loanDate);
+            const createdIso = toIstDateIso(b.createdAt);
+            const slot = String(b.createdAt || "").slice(0, 15);
+            const isBulk = Boolean(slot && (bulkBuckets.get(slot) || 0) >= 6);
+            const isNewOnDate = loanIso
+                ? (loanIso === targetIso && (!isBulk || Boolean(b.isManualNew) || loanIso !== createdIso))
+                : (createdIso === targetIso && !isBulk);
+            if (isNewOnDate) {
+                const initP = toPaise(pickFirstDefined(b.v17OpeningPrincipal, b.originalPrincipal, b.principal));
+                if (initP > 0n) {
+                    if (b.convertedFromUdhaariId) {
+                        nonCashP += initP;
+                        items.push({
+                            dir: "noncash",
+                            tag: "उधारी वर्ग (रोख नाही)",
+                            borrowerId: bId,
+                            name: bName,
+                            amount: paiseToRupees(initP),
+                            time: createdIso === targetIso ? formatIstTimeShort(b.createdAt) : "",
+                            sortKey: String(createdIso === targetIso ? (b.createdAt || b.loanDate || "") : (b.loanDate || "")),
+                            note: `उधारीमधून व्याज खात्यात वर्ग • दर: ${b.rate || 0}%`
+                        });
+                    }
+                    else {
+                        outCashP += initP;
+                        newAccOutP += initP;
+                        items.push({
+                            dir: "out",
+                            tag: "नवीन खाते",
+                            borrowerId: bId,
+                            name: bName,
+                            amount: paiseToRupees(initP),
+                            time: createdIso === targetIso ? formatIstTimeShort(b.createdAt) : "",
+                            sortKey: String(createdIso === targetIso ? (b.createdAt || b.loanDate || "") : (b.loanDate || "")),
+                            note: `दर: ${b.rate || 0}%${b.guarantor ? ` • ${b.guarantor}` : ""}`
+                        });
+                    }
+                }
+            }
+            // २. व्याज जमा (रद्द Reset नोंदी वगळून) + पावती दुरुस्ती
+            (Array.isArray(b.paymentHistory) ? b.paymentHistory : []).forEach((p) => {
+                if (!p || p.isReversed || p.type === "PAYMENT_REVERSAL" || toIstDateIso(p.date) !== targetIso)
+                    return;
+                const amtP = toPaise(p.amount || 0);
+                if (amtP <= 0n)
+                    return;
+                const isWalletApply = String(p.mode || "").toLowerCase() === "advance wallet";
+                if (isWalletApply) {
+                    nonCashP += amtP;
+                    items.push({
+                        dir: "noncash",
+                        tag: "वॉलेट लागू (रोख नाही)",
+                        borrowerId: bId,
+                        name: bName,
+                        amount: paiseToRupees(amtP),
+                        time: formatIstTimeShort(p.date),
+                        sortKey: String(p.date || ""),
+                        note: p.note || `${p.ym || ""} वॉलेटमधून व्याज जमा`
+                    });
+                }
+                else {
+                    inCashP += amtP;
+                    interestInP += amtP;
+                    items.push({
+                        dir: "in",
+                        tag: "व्याज जमा",
+                        borrowerId: bId,
+                        name: bName,
+                        amount: paiseToRupees(amtP),
+                        time: formatIstTimeShort(p.date),
+                        sortKey: String(p.date || ""),
+                        note: `${p.mode ? `[${p.mode}] ` : ""}${p.note || ""}`.trim()
+                    });
+                }
             });
-          } else {
-            outCashP += initP;
-            newAccOutP += initP;
-            items.push({
-              dir: "out",
-              tag: "नवीन खाते",
-              borrowerId: bId,
-              name: bName,
-              amount: paiseToRupees(initP),
-              time: createdIso === targetIso ? formatIstTimeShort(b.createdAt) : "",
-              sortKey: String(createdIso === targetIso ? (b.createdAt || b.loanDate || "") : (b.loanDate || "")),
-              note: `दर: ${b.rate || 0}%${b.guarantor ? ` • ${b.guarantor}` : ""}`
+            (Array.isArray(b.receiptCorrections) ? b.receiptCorrections : []).forEach((c) => {
+                if (!c || c.isReversed || toIstDateIso(c.correctedAt || c.date) !== targetIso)
+                    return;
+                const dNum = Number(c.delta || 0);
+                if (!Number.isFinite(dNum) || dNum === 0)
+                    return;
+                const absP = toPaise(Math.abs(dNum));
+                if (absP <= 0n)
+                    return;
+                if (dNum > 0) {
+                    inCashP += absP;
+                    interestInP += absP;
+                    items.push({
+                        dir: "in",
+                        tag: "पावती दुरुस्ती (+)",
+                        borrowerId: bId,
+                        name: bName,
+                        amount: paiseToRupees(absP),
+                        time: formatIstTimeShort(c.correctedAt || c.date),
+                        sortKey: String(c.correctedAt || c.date || ""),
+                        note: c.reason || "पावती वाढ दुरुस्ती"
+                    });
+                }
+                else {
+                    inCashP = inCashP >= absP ? inCashP - absP : 0n;
+                    interestInP = interestInP >= absP ? interestInP - absP : 0n;
+                    items.push({
+                        dir: "out",
+                        tag: "पावती दुरुस्ती (-)",
+                        borrowerId: bId,
+                        name: bName,
+                        amount: paiseToRupees(absP),
+                        time: formatIstTimeShort(c.correctedAt || c.date),
+                        sortKey: String(c.correctedAt || c.date || ""),
+                        note: c.reason || "पावती कपात दुरुस्ती"
+                    });
+                }
             });
-          }
-        }
-      }
-
-      // २. व्याज जमा (रद्द Reset नोंदी वगळून) + पावती दुरुस्ती
-      (Array.isArray(b.paymentHistory) ? b.paymentHistory : []).forEach((p) => {
-        if (!p || p.isReversed || p.type === "PAYMENT_REVERSAL" || toIstDateIso(p.date) !== targetIso) return;
-        const amtP = toPaise(p.amount || 0);
-        if (amtP <= 0n) return;
-        const isWalletApply = String(p.mode || "").toLowerCase() === "advance wallet";
-
-        if (isWalletApply) {
-          nonCashP += amtP;
-          items.push({
-            dir: "noncash",
-            tag: "वॉलेट लागू (रोख नाही)",
-            borrowerId: bId,
-            name: bName,
-            amount: paiseToRupees(amtP),
-            time: formatIstTimeShort(p.date),
-            sortKey: String(p.date || ""),
-            note: p.note || `${p.ym || ""} वॉलेटमधून व्याज जमा`
-          });
-        } else {
-          inCashP += amtP;
-          interestInP += amtP;
-          items.push({
-            dir: "in",
-            tag: "व्याज जमा",
-            borrowerId: bId,
-            name: bName,
-            amount: paiseToRupees(amtP),
-            time: formatIstTimeShort(p.date),
-            sortKey: String(p.date || ""),
-            note: `${p.mode ? `[${p.mode}] ` : ""}${p.note || ""}`.trim()
-          });
-        }
-      });
-
-      (Array.isArray(b.receiptCorrections) ? b.receiptCorrections : []).forEach((c) => {
-        if (!c || c.isReversed || toIstDateIso(c.correctedAt || c.date) !== targetIso) return;
-        const dNum = Number(c.delta || 0);
-        if (!Number.isFinite(dNum) || dNum === 0) return;
-        const absP = toPaise(Math.abs(dNum));
-        if (absP <= 0n) return;
-        if (dNum > 0) {
-          inCashP += absP;
-          interestInP += absP;
-          items.push({
-            dir: "in",
-            tag: "पावती दुरुस्ती (+)",
-            borrowerId: bId,
-            name: bName,
-            amount: paiseToRupees(absP),
-            time: formatIstTimeShort(c.correctedAt || c.date),
-            sortKey: String(c.correctedAt || c.date || ""),
-            note: c.reason || "पावती वाढ दुरुस्ती"
-          });
-        } else {
-          inCashP = inCashP >= absP ? inCashP - absP : 0n;
-          interestInP = interestInP >= absP ? interestInP - absP : 0n;
-          items.push({
-            dir: "out",
-            tag: "पावती दुरुस्ती (-)",
-            borrowerId: bId,
-            name: bName,
-            amount: paiseToRupees(absP),
-            time: formatIstTimeShort(c.correctedAt || c.date),
-            sortKey: String(c.correctedAt || c.date || ""),
-            note: c.reason || "पावती कपात दुरुस्ती"
-          });
-        }
-      });
-
-      // ३. अतिरिक्त मुद्दल / चक्रवाढ / मुद्दल परत (principalHistory सह सिंक)
-      const seenPrinKeys = new Set();
-      (Array.isArray(b.extraPrincipals) ? b.extraPrincipals : []).forEach((ev) => {
-        if (!ev) return;
-        const evIso = toIstDateIso(ev.date);
-        const amtP = toPaise(ev.amount || 0);
-        if (amtP <= 0n) return;
-        seenPrinKeys.add(`ADD|${evIso}|${amtP}`);
-        if (evIso !== targetIso) return;
-        const isComp = Boolean(ev.isCompound || String(ev.note || "").includes("चक्रवाढ"));
-
-        if (isComp) {
-          nonCashP += amtP;
-          items.push({
-            dir: "noncash",
-            tag: "चक्रवाढ (रोख नाही)",
-            borrowerId: bId,
-            name: bName,
-            amount: paiseToRupees(amtP),
-            time: formatIstTimeShort(ev.date),
-            sortKey: String(ev.date || ""),
-            note: ev.note || "थकीत व्याज मुद्दलात जोडले"
-          });
-        } else {
-          outCashP += amtP;
-          extraPrinOutP += amtP;
-          items.push({
-            dir: "out",
-            tag: "अतिरिक्त मुद्दल",
-            borrowerId: bId,
-            name: bName,
-            amount: paiseToRupees(amtP),
-            time: formatIstTimeShort(ev.date),
-            sortKey: String(ev.date || ""),
-            note: ev.note || "अतिरिक्त मुद्दल दिले"
-          });
-        }
-      });
-
-      // ४. मुद्दल परत
-      (Array.isArray(b.principalReductions) ? b.principalReductions : []).forEach((ev) => {
-        if (!ev) return;
-        const evIso = toIstDateIso(ev.date);
-        const amtP = toPaise(ev.amount || 0);
-        if (amtP <= 0n) return;
-        seenPrinKeys.add(`SUB|${evIso}|${amtP}`);
-        if (evIso !== targetIso) return;
-        inCashP += amtP;
-        prinRedInP += amtP;
-        items.push({
-          dir: "in",
-          tag: "मुद्दल परत",
-          borrowerId: bId,
-          name: bName,
-          amount: paiseToRupees(amtP),
-          time: formatIstTimeShort(ev.date),
-          sortKey: String(ev.date || ""),
-          note: ev.note || "मुद्दल परत जमा"
-        });
-      });
-
-      (Array.isArray(b.principalHistory) ? b.principalHistory : []).forEach((ev) => {
-        if (!ev) return;
-        const rawAmt = Number(ev.delta ?? ev.amount ?? 0);
-        if (!Number.isFinite(rawAmt) || rawAmt === 0) return;
-        const evIso = toIstDateIso(ev.date);
-        const absP = toPaise(Math.abs(rawAmt));
-        if (absP <= 0n) return;
-        const isRed = ev.type === "SUB" || ev.type === "RED" || ev.type === "REDUCTION" || rawAmt < 0;
-        const sig = `${isRed ? "SUB" : "ADD"}|${evIso}|${absP}`;
-        if (seenPrinKeys.has(sig) || evIso !== targetIso) return;
-        seenPrinKeys.add(sig);
-        if (isRed) {
-          inCashP += absP;
-          prinRedInP += absP;
-          items.push({
-            dir: "in",
-            tag: "मुद्दल परत",
-            borrowerId: bId,
-            name: bName,
-            amount: paiseToRupees(absP),
-            time: formatIstTimeShort(ev.date),
-            sortKey: String(ev.date || ""),
-            note: ev.note || "मुद्दल परत जमा"
-          });
-        } else {
-          outCashP += absP;
-          extraPrinOutP += absP;
-          items.push({
-            dir: "out",
-            tag: "अतिरिक्त मुद्दल",
-            borrowerId: bId,
-            name: bName,
-            amount: paiseToRupees(absP),
-            time: formatIstTimeShort(ev.date),
-            sortKey: String(ev.date || ""),
-            note: ev.note || "अतिरिक्त मुद्दल दिले"
-          });
-        }
-      });
-
-      // ५. खाते बंद सेटलमेंट
-      if (b.accountStatus === "closed" && b.settlement) {
-        const setIso = toIstDateIso(b.settlement.closedAt || b.settlement.date);
-        const amtP = toPaise(b.settlement.amount || 0);
-        if (setIso === targetIso && amtP > 0n) {
-          inCashP += amtP;
-          otherInP += amtP;
-          items.push({
-            dir: "in",
-            tag: "खाते बंद सेटलमेंट",
-            borrowerId: bId,
-            name: bName,
-            amount: paiseToRupees(amtP),
-            time: formatIstTimeShort(b.settlement.closedAt),
-            sortKey: String(b.settlement.closedAt || b.settlement.date || ""),
-            note: b.settlement.note || "खाते बंद रक्कम जमा"
-          });
-        }
-      }
-
-      // ६. थेट अ‍ॅडव्हान्स वॉलेट जमा
-      const wTxs = Array.isArray(b.v16AdvanceWallet?.transactions) ? b.v16AdvanceWallet.transactions : [];
-      wTxs.forEach((tx) => {
-        if (!tx || tx.type !== "credit") return;
-        if (String(tx.note || "").includes("मधून एक्स्ट्रा अ‍ॅडव्हान्स वॉलेटमध्ये जमा")) return;
-        if (toIstDateIso(tx.ts || tx.date) !== targetIso) return;
-        const amtP = toPaise(tx.amount || 0);
-        if (amtP <= 0n) return;
-        inCashP += amtP;
-        otherInP += amtP;
-        items.push({
-          dir: "in",
-          tag: "अ‍ॅडव्हान्स वॉलेट जमा",
-          borrowerId: bId,
-          name: bName,
-          amount: paiseToRupees(amtP),
-          time: formatIstTimeShort(tx.ts),
-          sortKey: String(tx.ts || tx.date || ""),
-          note: tx.note || "वॉलेट जमा"
-        });
-      });
-    });
-
-    // ७. स्वतंत्र उधारी नोंदी (सुरुवातीची रक्कम, Top-up वाढ व पावती दुरुस्तीसह)
-    (st.udhaari || []).forEach((u) => {
-      if (!u || u.isDeleted) return;
-      const uName = u.name || "व्यक्ती";
-      const adds = Array.isArray(u.additions) ? u.additions : [];
-      const addSumP = adds.reduce((s, a) => s + toPaise(a?.amount || 0), 0n);
-
-      if (toIstDateIso(u.givenDate) === targetIso) {
-        const totalP = toPaise(u.amount || 0);
-        const origP = u.originalAmount !== undefined && u.originalAmount !== null && String(u.originalAmount).trim() !== ""
-          ? toPaise(u.originalAmount)
-          : (totalP >= addSumP ? totalP - addSumP : totalP);
-        if (origP > 0n) {
-          outCashP += origP;
-          udGivenOutP += origP;
-          items.push({
-            dir: "out",
-            tag: "उधारी दिली",
-            borrowerId: "",
-            name: uName,
-            amount: paiseToRupees(origP),
-            time: formatIstTimeShort(u.createdAt),
-            sortKey: String(u.createdAt || u.givenDate || ""),
-            note: u.promiseDate ? `वायदा: ${fmtDateShort(u.promiseDate)}` : (u.note || "")
-          });
-        }
-      }
-
-      adds.forEach((a) => {
-        if (!a || toIstDateIso(a.date || a.ts) !== targetIso) return;
-        const aP = toPaise(a.amount || 0);
-        if (aP <= 0n) return;
-        outCashP += aP;
-        udGivenOutP += aP;
-        items.push({
-          dir: "out",
-          tag: "उधारी वाढ (Top-Up)",
-          borrowerId: "",
-          name: uName,
-          amount: paiseToRupees(aP),
-          time: formatIstTimeShort(a.ts || a.date),
-          sortKey: String(a.ts || a.date || ""),
-          note: a.note || "दुसऱ्यांदा उधारी दिले"
-        });
-      });
-
-      const pays = Array.isArray(u.payments) ? u.payments : [];
-      if (pays.length) {
-        pays.forEach((p) => {
-          if (!p || toIstDateIso(p.date || p.ts) !== targetIso) return;
-          const rawNum = Number(p.amount || 0);
-          if (!Number.isFinite(rawNum) || rawNum === 0) return;
-          if (rawNum < 0) {
-            const absP = toPaise(-rawNum);
-            inCashP = inCashP >= absP ? inCashP - absP : 0n;
-            udRetInP = udRetInP >= absP ? udRetInP - absP : 0n;
-            items.push({
-              dir: "out",
-              tag: "उधारी पावती दुरुस्ती (-)",
-              borrowerId: "",
-              name: uName,
-              amount: paiseToRupees(absP),
-              time: formatIstTimeShort(p.ts || p.date),
-              sortKey: String(p.ts || p.date || ""),
-              note: p.note || "पावती दुरुस्ती कपात"
+            // ३. अतिरिक्त मुद्दल / चक्रवाढ / मुद्दल परत (principalHistory सह सिंक)
+            const seenPrinKeys = new Set();
+            (Array.isArray(b.extraPrincipals) ? b.extraPrincipals : []).forEach((ev) => {
+                if (!ev)
+                    return;
+                const evIso = toIstDateIso(ev.date);
+                const amtP = toPaise(ev.amount || 0);
+                if (amtP <= 0n)
+                    return;
+                seenPrinKeys.add(`ADD|${evIso}|${amtP}`);
+                if (evIso !== targetIso)
+                    return;
+                const isComp = Boolean(ev.isCompound || String(ev.note || "").includes("चक्रवाढ"));
+                if (isComp) {
+                    nonCashP += amtP;
+                    items.push({
+                        dir: "noncash",
+                        tag: "चक्रवाढ (रोख नाही)",
+                        borrowerId: bId,
+                        name: bName,
+                        amount: paiseToRupees(amtP),
+                        time: formatIstTimeShort(ev.date),
+                        sortKey: String(ev.date || ""),
+                        note: ev.note || "थकीत व्याज मुद्दलात जोडले"
+                    });
+                }
+                else {
+                    outCashP += amtP;
+                    extraPrinOutP += amtP;
+                    items.push({
+                        dir: "out",
+                        tag: "अतिरिक्त मुद्दल",
+                        borrowerId: bId,
+                        name: bName,
+                        amount: paiseToRupees(amtP),
+                        time: formatIstTimeShort(ev.date),
+                        sortKey: String(ev.date || ""),
+                        note: ev.note || "अतिरिक्त मुद्दल दिले"
+                    });
+                }
             });
-            return;
-          }
-          const pP = toPaise(rawNum);
-          if (pP <= 0n) return;
-          inCashP += pP;
-          udRetInP += pP;
-          items.push({
-            dir: "in",
-            tag: "उधारी परत",
-            borrowerId: "",
-            name: uName,
-            amount: paiseToRupees(pP),
-            time: formatIstTimeShort(p.ts || p.date),
-            sortKey: String(p.ts || p.date || ""),
-            note: p.note || "उधारी परत जमा"
-          });
+            // ४. मुद्दल परत
+            (Array.isArray(b.principalReductions) ? b.principalReductions : []).forEach((ev) => {
+                if (!ev)
+                    return;
+                const evIso = toIstDateIso(ev.date);
+                const amtP = toPaise(ev.amount || 0);
+                if (amtP <= 0n)
+                    return;
+                seenPrinKeys.add(`SUB|${evIso}|${amtP}`);
+                if (evIso !== targetIso)
+                    return;
+                inCashP += amtP;
+                prinRedInP += amtP;
+                items.push({
+                    dir: "in",
+                    tag: "मुद्दल परत",
+                    borrowerId: bId,
+                    name: bName,
+                    amount: paiseToRupees(amtP),
+                    time: formatIstTimeShort(ev.date),
+                    sortKey: String(ev.date || ""),
+                    note: ev.note || "मुद्दल परत जमा"
+                });
+            });
+            (Array.isArray(b.principalHistory) ? b.principalHistory : []).forEach((ev) => {
+                if (!ev)
+                    return;
+                const rawAmt = Number(ev.delta ?? ev.amount ?? 0);
+                if (!Number.isFinite(rawAmt) || rawAmt === 0)
+                    return;
+                const evIso = toIstDateIso(ev.date);
+                const absP = toPaise(Math.abs(rawAmt));
+                if (absP <= 0n)
+                    return;
+                const isRed = ev.type === "SUB" || ev.type === "RED" || ev.type === "REDUCTION" || rawAmt < 0;
+                const sig = `${isRed ? "SUB" : "ADD"}|${evIso}|${absP}`;
+                if (seenPrinKeys.has(sig) || evIso !== targetIso)
+                    return;
+                seenPrinKeys.add(sig);
+                if (isRed) {
+                    inCashP += absP;
+                    prinRedInP += absP;
+                    items.push({
+                        dir: "in",
+                        tag: "मुद्दल परत",
+                        borrowerId: bId,
+                        name: bName,
+                        amount: paiseToRupees(absP),
+                        time: formatIstTimeShort(ev.date),
+                        sortKey: String(ev.date || ""),
+                        note: ev.note || "मुद्दल परत जमा"
+                    });
+                }
+                else {
+                    outCashP += absP;
+                    extraPrinOutP += absP;
+                    items.push({
+                        dir: "out",
+                        tag: "अतिरिक्त मुद्दल",
+                        borrowerId: bId,
+                        name: bName,
+                        amount: paiseToRupees(absP),
+                        time: formatIstTimeShort(ev.date),
+                        sortKey: String(ev.date || ""),
+                        note: ev.note || "अतिरिक्त मुद्दल दिले"
+                    });
+                }
+            });
+            // ५. खाते बंद सेटलमेंट
+            if (b.accountStatus === "closed" && b.settlement) {
+                const settle = b.settlement;
+                const setIso = toIstDateIso(settle.closedAt || settle.date);
+                const amtP = toPaise(settle.amount || 0);
+                if (setIso === targetIso && amtP > 0n) {
+                    inCashP += amtP;
+                    otherInP += amtP;
+                    items.push({
+                        dir: "in",
+                        tag: "खाते बंद सेटलमेंट",
+                        borrowerId: bId,
+                        name: bName,
+                        amount: paiseToRupees(amtP),
+                        time: formatIstTimeShort(settle.closedAt),
+                        sortKey: String(settle.closedAt || settle.date || ""),
+                        note: settle.note || "खाते बंद रक्कम जमा"
+                    });
+                }
+            }
+            // ६. थेट अ‍ॅडव्हान्स वॉलेट जमा
+            const wTxs = Array.isArray(b.v16AdvanceWallet?.transactions) ? b.v16AdvanceWallet.transactions : [];
+            wTxs.forEach((tx) => {
+                if (!tx || tx.type !== "credit")
+                    return;
+                if (String(tx.note || "").includes("मधून एक्स्ट्रा अ‍ॅडव्हान्स वॉलेटमध्ये जमा"))
+                    return;
+                if (toIstDateIso(tx.ts || tx.date) !== targetIso)
+                    return;
+                const amtP = toPaise(tx.amount || 0);
+                if (amtP <= 0n)
+                    return;
+                inCashP += amtP;
+                otherInP += amtP;
+                items.push({
+                    dir: "in",
+                    tag: "अ‍ॅडव्हान्स वॉलेट जमा",
+                    borrowerId: bId,
+                    name: bName,
+                    amount: paiseToRupees(amtP),
+                    time: formatIstTimeShort(tx.ts),
+                    sortKey: String(tx.ts || tx.date || ""),
+                    note: tx.note || "वॉलेट जमा"
+                });
+            });
         });
-      } else if (toIstDateIso(u.returnedDate) === targetIso) {
-        const pP = toPaise(u.paidAmount || 0);
-        if (pP > 0n) {
-          inCashP += pP;
-          udRetInP += pP;
-          items.push({
-            dir: "in",
-            tag: "उधारी परत",
-            borrowerId: "",
-            name: uName,
-            amount: paiseToRupees(pP),
-            time: formatIstTimeShort(u.updatedAt),
-            sortKey: String(u.updatedAt || u.returnedDate || ""),
-            note: u.note || "उधारी परत जमा"
-          });
-        }
-      }
-    });
-
-    items.sort((a, b) => String(b.sortKey).localeCompare(String(a.sortKey)));
-  } catch (err) {
-    console.warn("Day Summary Error:", err);
-  }
-
-  return {
-    targetIso,
-    items,
-    totals: {
-      inCash: paiseToRupees(inCashP),
-      outCash: paiseToRupees(outCashP),
-      interestIn: paiseToRupees(interestInP),
-      prinRedIn: paiseToRupees(prinRedInP),
-      udRetIn: paiseToRupees(udRetInP),
-      otherIn: paiseToRupees(otherInP),
-      newAccOut: paiseToRupees(newAccOutP),
-      extraPrinOut: paiseToRupees(extraPrinOutP),
-      udGivenOut: paiseToRupees(udGivenOutP),
-      nonCash: paiseToRupees(nonCashP)
+        // ७. स्वतंत्र उधारी नोंदी (सुरुवातीची रक्कम, Top-up वाढ व पावती दुरुस्तीसह)
+        (st.udhaari || []).forEach((u) => {
+            if (!u || u.isDeleted)
+                return;
+            const uName = u.name || "व्यक्ती";
+            const adds = Array.isArray(u.additions) ? u.additions : [];
+            const addSumP = adds.reduce((s, a) => s + toPaise(a?.amount || 0), 0n);
+            if (toIstDateIso(u.givenDate) === targetIso) {
+                const totalP = toPaise(u.amount || 0);
+                const origP = u.originalAmount !== undefined && u.originalAmount !== null && String(u.originalAmount).trim() !== ""
+                    ? toPaise(u.originalAmount)
+                    : (totalP >= addSumP ? totalP - addSumP : totalP);
+                if (origP > 0n) {
+                    outCashP += origP;
+                    udGivenOutP += origP;
+                    items.push({
+                        dir: "out",
+                        tag: "उधारी दिली",
+                        borrowerId: "",
+                        name: uName,
+                        amount: paiseToRupees(origP),
+                        time: formatIstTimeShort(u.createdAt),
+                        sortKey: String(u.createdAt || u.givenDate || ""),
+                        note: u.promiseDate ? `वायदा: ${fmtDateShort(u.promiseDate)}` : String(u.note || "")
+                    });
+                }
+            }
+            adds.forEach((a) => {
+                if (!a || toIstDateIso(a.date || a.ts) !== targetIso)
+                    return;
+                const aP = toPaise(a.amount || 0);
+                if (aP <= 0n)
+                    return;
+                outCashP += aP;
+                udGivenOutP += aP;
+                items.push({
+                    dir: "out",
+                    tag: "उधारी वाढ (Top-Up)",
+                    borrowerId: "",
+                    name: uName,
+                    amount: paiseToRupees(aP),
+                    time: formatIstTimeShort(a.ts || a.date),
+                    sortKey: String(a.ts || a.date || ""),
+                    note: a.note || "दुसऱ्यांदा उधारी दिले"
+                });
+            });
+            const pays = Array.isArray(u.payments) ? u.payments : [];
+            if (pays.length) {
+                pays.forEach((p) => {
+                    if (!p || toIstDateIso(p.date || p.ts) !== targetIso)
+                        return;
+                    const rawNum = Number(p.amount || 0);
+                    if (!Number.isFinite(rawNum) || rawNum === 0)
+                        return;
+                    if (rawNum < 0) {
+                        const absP = toPaise(-rawNum);
+                        inCashP = inCashP >= absP ? inCashP - absP : 0n;
+                        udRetInP = udRetInP >= absP ? udRetInP - absP : 0n;
+                        items.push({
+                            dir: "out",
+                            tag: "उधारी पावती दुरुस्ती (-)",
+                            borrowerId: "",
+                            name: uName,
+                            amount: paiseToRupees(absP),
+                            time: formatIstTimeShort(p.ts || p.date),
+                            sortKey: String(p.ts || p.date || ""),
+                            note: p.note || "पावती दुरुस्ती कपात"
+                        });
+                        return;
+                    }
+                    const pP = toPaise(rawNum);
+                    if (pP <= 0n)
+                        return;
+                    inCashP += pP;
+                    udRetInP += pP;
+                    items.push({
+                        dir: "in",
+                        tag: "उधारी परत",
+                        borrowerId: "",
+                        name: uName,
+                        amount: paiseToRupees(pP),
+                        time: formatIstTimeShort(p.ts || p.date),
+                        sortKey: String(p.ts || p.date || ""),
+                        note: p.note || "उधारी परत जमा"
+                    });
+                });
+            }
+            else if (toIstDateIso(u.returnedDate) === targetIso) {
+                const pP = toPaise(u.paidAmount || 0);
+                if (pP > 0n) {
+                    inCashP += pP;
+                    udRetInP += pP;
+                    items.push({
+                        dir: "in",
+                        tag: "उधारी परत",
+                        borrowerId: "",
+                        name: uName,
+                        amount: paiseToRupees(pP),
+                        time: formatIstTimeShort(u.updatedAt),
+                        sortKey: String(u.updatedAt || u.returnedDate || ""),
+                        note: String(u.note || "उधारी परत जमा")
+                    });
+                }
+            }
+        });
+        items.sort((a, b) => String(b.sortKey).localeCompare(String(a.sortKey)));
     }
-  };
+    catch (err) {
+        console.warn("Day Summary Error:", err);
+    }
+    return {
+        targetIso,
+        items,
+        totals: {
+            inCash: paiseToRupees(inCashP),
+            outCash: paiseToRupees(outCashP),
+            interestIn: paiseToRupees(interestInP),
+            prinRedIn: paiseToRupees(prinRedInP),
+            udRetIn: paiseToRupees(udRetInP),
+            otherIn: paiseToRupees(otherInP),
+            newAccOut: paiseToRupees(newAccOutP),
+            extraPrinOut: paiseToRupees(extraPrinOutP),
+            udGivenOut: paiseToRupees(udGivenOutP),
+            nonCash: paiseToRupees(nonCashP)
+        }
+    };
 }
-
 // दिवसाचा सारांश मोडल
 export function openTodaySummaryModal(actions = {}, initialDateIso = "") {
-  daySummaryDateIso = parseStrictDate(initialDateIso).valid ? parseStrictDate(initialDateIso).iso : getIstTodayIso(0);
-  dayModalTab = "all";
-  daySearch = "";
-
-  const renderInner = () => {
-    const st = getState();
-    const hide = st.ui.hideAmounts;
-    const todayIso = getIstTodayIso(0);
-    const data = collectDaySummary(st, daySummaryDateIso);
-    const t = data.totals;
-    const isToday = data.targetIso === todayIso;
-    const q = daySearch.trim().toLowerCase();
-
-    const inList = data.items.filter((x) => x.dir === "in");
-    const outList = data.items.filter((x) => x.dir === "out");
-    const base = dayModalTab === "in" ? inList : dayModalTab === "out" ? outList : data.items;
-    const filtered = base.filter((x) => !q || `${x.name} ${x.tag} ${x.note}`.toLowerCase().includes(q));
-
-    const rowsHtml = filtered.length
-      ? filtered.map((x) => {
-          const isOut = x.dir === "out";
-          const isNonCash = x.dir === "noncash";
-          const borderCol = isNonCash ? "var(--warn)" : isOut ? "var(--gold)" : "var(--accent-2)";
-          const amtCol = isNonCash ? "var(--warn)" : isOut ? "var(--gold)" : "var(--accent-2)";
-          const flowPrefix = isNonCash ? "" : isOut ? "दिले " : "आले ";
-          return `
+    const initChk = parseStrictDate(initialDateIso);
+    daySummaryDateIso = initChk.valid ? initChk.iso : getIstTodayIso(0);
+    dayModalTab = "all";
+    daySearch = "";
+    const renderInner = () => {
+        const st = getState();
+        const hide = st.ui.hideAmounts;
+        const todayIso = getIstTodayIso(0);
+        const data = collectDaySummary(st, daySummaryDateIso);
+        const t = data.totals;
+        const isToday = data.targetIso === todayIso;
+        const q = daySearch.trim().toLowerCase();
+        const inList = data.items.filter((x) => x.dir === "in");
+        const outList = data.items.filter((x) => x.dir === "out");
+        const base = dayModalTab === "in" ? inList : dayModalTab === "out" ? outList : data.items;
+        const filtered = base.filter((x) => !q || `${x.name} ${x.tag} ${x.note}`.toLowerCase().includes(q));
+        const rowsHtml = filtered.length
+            ? filtered.map((x) => {
+                const isOut = x.dir === "out";
+                const isNonCash = x.dir === "noncash";
+                const borderCol = isNonCash ? "var(--warn)" : isOut ? "var(--gold)" : "var(--accent-2)";
+                const amtCol = isNonCash ? "var(--warn)" : isOut ? "var(--gold)" : "var(--accent-2)";
+                const flowPrefix = isNonCash ? "" : isOut ? "दिले " : "आले ";
+                return `
             <div class="meta-box" style="margin-bottom:6px; border-left:3px solid ${borderCol};">
               <div class="row-between">
                 <div style="min-width:0;">
@@ -558,10 +575,9 @@ export function openTodaySummaryModal(actions = {}, initialDateIso = "") {
               ` : ""}
             </div>
           `;
-        }).join("")
-      : `<div class="muted" style="text-align:center; padding:18px;">${esc(fmtDateShort(data.targetIso))} रोजी या विभागात कोणतीही नोंद नाही.</div>`;
-
-    const html = `
+            }).join("")
+            : `<div class="muted" style="text-align:center; padding:18px;">${esc(fmtDateShort(data.targetIso))} रोजी या विभागात कोणतीही नोंद नाही.</div>`;
+        const html = `
       <div class="modal-head">
         <div>
           <h3>${svgIcon("calendar", 16)} दिवसाचा सारांश (${esc(fmtDateShort(data.targetIso))})${isToday ? ` <span class="badge paid">आज</span>` : ""}</h3>
@@ -606,48 +622,58 @@ export function openTodaySummaryModal(actions = {}, initialDateIso = "") {
       <input type="text" id="tsSearchInp" class="search-input" value="${esc(daySearch)}" placeholder="नाव किंवा प्रकार शोधा..." />
       <div style="max-height:42vh; overflow-y:auto;">${rowsHtml}</div>
     `;
-
-    openModal("todaySummaryModal", html, {
-      onAfterRender: (card) => {
-        card.querySelector("#tsCloseBtn")?.addEventListener("click", () => closeModal("todaySummaryModal"));
-        card.querySelector("#tsPrevDayBtn")?.addEventListener("click", () => { daySummaryDateIso = shiftIsoDate(data.targetIso, -1); renderInner(); });
-        card.querySelector("#tsNextDayBtn")?.addEventListener("click", () => {
-          const nextIso = shiftIsoDate(data.targetIso, 1);
-          if (nextIso <= todayIso) { daySummaryDateIso = nextIso; renderInner(); }
-        });
-        card.querySelector("#tsTodayBtn")?.addEventListener("click", () => { daySummaryDateIso = todayIso; renderInner(); });
-        card.querySelector("#tsDateInp")?.addEventListener("change", (ev) => {
-          const picked = parseStrictDate(ev.target.value);
-          if (picked.valid) {
-            daySummaryDateIso = picked.iso > todayIso ? todayIso : picked.iso;
-            renderInner();
-          }
-        });
-        card.querySelectorAll("[data-tstab]").forEach((btn) => {
-          btn.addEventListener("click", () => { dayModalTab = btn.getAttribute("data-tstab"); renderInner(); });
-        });
-        const inp = card.querySelector("#tsSearchInp");
-        inp?.addEventListener("input", () => {
-          daySearch = inp.value;
-          const pos = inp.selectionStart || daySearch.length;
-          renderInner();
-          const next = document.getElementById("tsSearchInp");
-          if (next) { next.focus(); next.setSelectionRange(pos, pos); }
-        });
-        card.querySelectorAll("[data-ts-jump]").forEach((btn) => {
-          btn.addEventListener("click", () => {
-            const id = btn.getAttribute("data-ts-jump");
-            closeModal("todaySummaryModal");
-            actions.onJumpBorrower?.(id);
-          });
-        });
-        card.querySelector("#tsPdfBtn")?.addEventListener("click", () => {
-          const biz = st.profile?.bizName || "व्याज हिशोब वही";
-          const tblRows = data.items.map((x, i) => {
-            const pdfFlow = x.dir === "out" ? "दिले " : x.dir === "in" ? "आले " : "";
-            return `<tr><td>${i + 1}</td><td>${esc(x.name)}</td><td>${esc(x.tag)}${x.time ? ` (${esc(x.time)})` : ""}</td><td>${esc(x.note || "-")}</td><td class="pw-num">${pdfFlow}${formatRupeesInr(x.amount)}</td></tr>`;
-          }).join("") || `<tr><td colspan="5" style="text-align:center;">या तारखेला कोणतीही नोंद नाही</td></tr>`;
-          printPureWhiteA4(`
+        openModal("todaySummaryModal", html, {
+            onAfterRender: (card) => {
+                if (!card)
+                    return;
+                card.querySelector("#tsCloseBtn")?.addEventListener("click", () => closeModal("todaySummaryModal"));
+                card.querySelector("#tsPrevDayBtn")?.addEventListener("click", () => { daySummaryDateIso = shiftIsoDate(data.targetIso, -1); renderInner(); });
+                card.querySelector("#tsNextDayBtn")?.addEventListener("click", () => {
+                    const nextIso = shiftIsoDate(data.targetIso, 1);
+                    if (nextIso <= todayIso) {
+                        daySummaryDateIso = nextIso;
+                        renderInner();
+                    }
+                });
+                card.querySelector("#tsTodayBtn")?.addEventListener("click", () => { daySummaryDateIso = todayIso; renderInner(); });
+                card.querySelector("#tsDateInp")?.addEventListener("change", (ev) => {
+                    const picked = parseStrictDate(ev.target.value);
+                    if (picked.valid) {
+                        daySummaryDateIso = picked.iso > todayIso ? todayIso : picked.iso;
+                        renderInner();
+                    }
+                });
+                card.querySelectorAll("[data-tstab]").forEach((btn) => {
+                    btn.addEventListener("click", () => {
+                        dayModalTab = btn.getAttribute("data-tstab");
+                        renderInner();
+                    });
+                });
+                const inp = card.querySelector("#tsSearchInp");
+                inp?.addEventListener("input", () => {
+                    daySearch = inp.value;
+                    const pos = inp.selectionStart || daySearch.length;
+                    renderInner();
+                    const next = document.getElementById("tsSearchInp");
+                    if (next) {
+                        next.focus();
+                        next.setSelectionRange(pos, pos);
+                    }
+                });
+                card.querySelectorAll("[data-ts-jump]").forEach((btn) => {
+                    btn.addEventListener("click", () => {
+                        const id = btn.getAttribute("data-ts-jump") || undefined;
+                        closeModal("todaySummaryModal");
+                        actions.onJumpBorrower?.(id);
+                    });
+                });
+                card.querySelector("#tsPdfBtn")?.addEventListener("click", () => {
+                    const biz = String(st.profile?.bizName || "व्याज हिशोब वही");
+                    const tblRows = data.items.map((x, i) => {
+                        const pdfFlow = x.dir === "out" ? "दिले " : x.dir === "in" ? "आले " : "";
+                        return `<tr><td>${i + 1}</td><td>${esc(x.name)}</td><td>${esc(x.tag)}${x.time ? ` (${esc(x.time)})` : ""}</td><td>${esc(x.note || "-")}</td><td class="pw-num">${pdfFlow}${formatRupeesInr(x.amount)}</td></tr>`;
+                    }).join("") || `<tr><td colspan="5" style="text-align:center;">या तारखेला कोणतीही नोंद नाही</td></tr>`;
+                    printPureWhiteA4(`
             <div class="pw-head">
               <div><h2 class="pw-title">${esc(biz)} — दिवसाचा सारांश (${esc(fmtDateShort(data.targetIso))})</h2></div>
               <div class="pw-sub">रोख आले: ${formatRupeesInr(t.inCash)} | रोख दिले: ${formatRupeesInr(t.outCash)}</div>
@@ -657,96 +683,93 @@ export function openTodaySummaryModal(actions = {}, initialDateIso = "") {
               <tbody>${tblRows}</tbody>
             </table>
           `);
+                });
+            }
         });
-      }
-    });
-  };
-
-  renderInner();
+    };
+    renderInner();
 }
-
 // आज, उद्या आणि थकीत वायदे काढा
 function collectPromiseBuckets(report) {
-  const todayStr = getIstTodayIso(0);
-  const tmrStr = getIstTodayIso(1);
-  const out = { today: [], tomorrow: [], overdue: [] };
-
-  (report.rows || []).forEach(({ b, ledger }) => {
-    if (ledger.isClosed || ledger.totalPayable <= 0) return;
-
-    const doneDates = new Set();
-    const pendingMap = new Map();
-
-    if (Array.isArray(b.promiseList)) {
-      b.promiseList.forEach((p) => {
-        if (!p || !p.date) return;
-        const chk = parseStrictDate(p.date);
-        if (!chk.valid) return;
-        if (p.status === "done") doneDates.add(chk.iso);
-        else if (!pendingMap.has(chk.iso)) pendingMap.set(chk.iso, { iso: chk.iso, field: "promiseDate1" });
-      });
-    }
-
-    [
-      { field: "promiseDate1", val: b.promiseDate1 },
-      { field: "promiseDate2", val: b.promiseDate2 },
-      { field: "promiseDate3", val: b.promiseDate3 }
-    ].forEach((x) => {
-      const chk = parseStrictDate(x.val);
-      if (chk.valid && !doneDates.has(chk.iso) && !pendingMap.has(chk.iso)) {
-        pendingMap.set(chk.iso, { iso: chk.iso, field: x.field });
-      }
+    const todayStr = getIstTodayIso(0);
+    const tmrStr = getIstTodayIso(1);
+    const out = {
+        today: [], tomorrow: [], overdue: []
+    };
+    (report.rows || []).forEach(({ b, ledger }) => {
+        if (ledger.isClosed || ledger.totalPayable <= 0)
+            return;
+        const doneDates = new Set();
+        const pendingMap = new Map();
+        if (Array.isArray(b.promiseList)) {
+            b.promiseList.forEach((p) => {
+                if (!p || !p.date)
+                    return;
+                const chk = parseStrictDate(p.date);
+                if (!chk.valid)
+                    return;
+                if (p.status === "done")
+                    doneDates.add(chk.iso);
+                else if (!pendingMap.has(chk.iso))
+                    pendingMap.set(chk.iso, { iso: chk.iso, field: "promiseDate1" });
+            });
+        }
+        [
+            { field: "promiseDate1", val: b.promiseDate1 },
+            { field: "promiseDate2", val: b.promiseDate2 },
+            { field: "promiseDate3", val: b.promiseDate3 }
+        ].forEach((x) => {
+            const chk = parseStrictDate(x.val);
+            if (chk.valid && !doneDates.has(chk.iso) && !pendingMap.has(chk.iso)) {
+                pendingMap.set(chk.iso, { iso: chk.iso, field: x.field });
+            }
+        });
+        const valid = Array.from(pendingMap.values());
+        if (!valid.length)
+            return;
+        const hitToday = valid.find((x) => x.iso === todayStr);
+        const hitTmr = valid.find((x) => x.iso === tmrStr);
+        const hitFuture = valid.filter((x) => x.iso > tmrStr).sort((a, c) => a.iso.localeCompare(c.iso));
+        const hitPast = valid.filter((x) => x.iso < todayStr).sort((a, c) => c.iso.localeCompare(a.iso));
+        if (hitToday)
+            out.today.push({ b, ledger, date: hitToday.iso, field: hitToday.field });
+        else if (hitTmr)
+            out.tomorrow.push({ b, ledger, date: hitTmr.iso, field: hitTmr.field });
+        else if (hitFuture.length)
+            return;
+        else if (hitPast.length)
+            out.overdue.push({ b, ledger, date: hitPast[0].iso, field: hitPast[0].field });
     });
-
-    const valid = Array.from(pendingMap.values());
-    if (!valid.length) return;
-
-    const hitToday = valid.find((x) => x.iso === todayStr);
-    const hitTmr = valid.find((x) => x.iso === tmrStr);
-    const hitFuture = valid.filter((x) => x.iso > tmrStr).sort((a, c) => a.iso.localeCompare(c.iso));
-    const hitPast = valid.filter((x) => x.iso < todayStr).sort((a, c) => c.iso.localeCompare(a.iso));
-
-    if (hitToday) out.today.push({ b, ledger, date: hitToday.iso, field: hitToday.field });
-    else if (hitTmr) out.tomorrow.push({ b, ledger, date: hitTmr.iso, field: hitTmr.field });
-    else if (hitFuture.length) return;
-    else if (hitPast.length) out.overdue.push({ b, ledger, date: hitPast[0].iso, field: hitPast[0].field });
-  });
-
-  out.today.sort((a, c) => c.ledger.totalPayable - a.ledger.totalPayable);
-  out.tomorrow.sort((a, c) => c.ledger.totalPayable - a.ledger.totalPayable);
-  out.overdue.sort((a, c) => c.date.localeCompare(a.date));
-  return out;
+    out.today.sort((a, c) => c.ledger.totalPayable - a.ledger.totalPayable);
+    out.tomorrow.sort((a, c) => c.ledger.totalPayable - a.ledger.totalPayable);
+    out.overdue.sort((a, c) => a.date.localeCompare(c.date));
+    return out;
 }
-
 // बाकी व्याज विभागणी तपशील मोडल
 export function openPendingSplitModal(initialTab = "current", actions = {}) {
-  pendingModalTab = initialTab;
-
-  const renderInner = () => {
-    const { ui, profile } = getState();
-    const report = getUnifiedMonthReport();
-    const s = report.summary;
-    const isPast = pendingModalTab === "past";
-
-    const curList = report.rows
-      .filter(({ ledger }) => !ledger.isClosed && ledger.remainingThisMonth > 0)
-      .sort((a, c) => c.ledger.remainingThisMonth - a.ledger.remainingThisMonth);
-    const pastList = report.rows
-      .filter(({ ledger }) => !ledger.isClosed && ledger.pastDue > 0)
-      .sort((a, c) => c.ledger.pastDue - a.ledger.pastDue);
-
-    const base = isPast ? pastList : curList;
-    const q = pendingSearch.trim().toLowerCase();
-    const filtered = base.filter(({ b }) => !q || `${b.name || ""} ${b.mobile || ""} ${b.guarantor || ""}`.toLowerCase().includes(q));
-
-    const cardsHtml = filtered.length
-      ? filtered.map(({ b, ledger }) => {
-          const amt = isPast ? ledger.pastDue : ledger.remainingThisMonth;
-          const mob = cleanMobile(b.mobile);
-          const sub = isPast
-            ? esc(ledger.pastBreakdownText)
-            : `मासिक: ${formatRupeesInr(ledger.monthlyInterest, ui.hideAmounts)} • जमा: ${formatRupeesInr(ledger.collectedInMonth, ui.hideAmounts)}`;
-          return `
+    pendingModalTab = initialTab;
+    const renderInner = () => {
+        const { ui, profile } = getState();
+        const report = getUnifiedMonthReport();
+        const s = report.summary;
+        const isPast = pendingModalTab === "past";
+        const curList = report.rows
+            .filter(({ ledger }) => !ledger.isClosed && ledger.remainingThisMonth > 0)
+            .sort((a, c) => c.ledger.remainingThisMonth - a.ledger.remainingThisMonth);
+        const pastList = report.rows
+            .filter(({ ledger }) => !ledger.isClosed && ledger.pastDue > 0)
+            .sort((a, c) => c.ledger.pastDue - a.ledger.pastDue);
+        const base = isPast ? pastList : curList;
+        const q = pendingSearch.trim().toLowerCase();
+        const filtered = base.filter(({ b }) => !q || `${b.name || ""} ${b.mobile || ""} ${b.guarantor || ""}`.toLowerCase().includes(q));
+        const cardsHtml = filtered.length
+            ? filtered.map(({ b, ledger }) => {
+                const amt = isPast ? ledger.pastDue : ledger.remainingThisMonth;
+                const mob = cleanMobile(b.mobile);
+                const sub = isPast
+                    ? esc(ledger.pastBreakdownText)
+                    : `मासिक: ${formatRupeesInr(ledger.monthlyInterest, ui.hideAmounts)} • जमा: ${formatRupeesInr(ledger.collectedInMonth, ui.hideAmounts)}`;
+                return `
             <div class="meta-box" style="margin-bottom:7px; border-left:3px solid ${isPast ? "var(--warn)" : "var(--danger)"};">
               <div class="row-between">
                 <div style="min-width:0;">
@@ -765,10 +788,9 @@ export function openPendingSplitModal(initialTab = "current", actions = {}) {
               </div>
             </div>
           `;
-        }).join("")
-      : `<div class="muted" style="text-align:center; padding:18px;">या विभागात सध्या कोणतीही बाकी नाही.</div>`;
-
-    const html = `
+            }).join("")
+            : `<div class="muted" style="text-align:center; padding:18px;">या विभागात सध्या कोणतीही बाकी नाही.</div>`;
+        const html = `
       <div class="modal-head">
         <div>
           <h3>${svgIcon("barChart", 16)} बाकी व्याज विभागणी (${esc(fmtYmMr(report.ym))})</h3>
@@ -783,113 +805,116 @@ export function openPendingSplitModal(initialTab = "current", actions = {}) {
       <input type="text" id="psSearchInp" class="search-input" value="${esc(pendingSearch)}" placeholder="नाव किंवा मोबाईल शोधा..." />
       <div style="max-height:56vh; overflow-y:auto;">${cardsHtml}</div>
     `;
-
-    openModal("pendingSplitModal", html, {
-      onAfterRender: (card) => {
-        card.querySelector("#psCloseBtn")?.addEventListener("click", () => closeModal("pendingSplitModal"));
-        card.querySelectorAll("[data-pstab]").forEach((btn) => {
-          btn.addEventListener("click", () => { pendingModalTab = btn.getAttribute("data-pstab"); renderInner(); });
+        openModal("pendingSplitModal", html, {
+            onAfterRender: (card) => {
+                if (!card)
+                    return;
+                card.querySelector("#psCloseBtn")?.addEventListener("click", () => closeModal("pendingSplitModal"));
+                card.querySelectorAll("[data-pstab]").forEach((btn) => {
+                    btn.addEventListener("click", () => {
+                        pendingModalTab = btn.getAttribute("data-pstab");
+                        renderInner();
+                    });
+                });
+                const inp = card.querySelector("#psSearchInp");
+                inp?.addEventListener("input", () => {
+                    pendingSearch = inp.value;
+                    const pos = inp.selectionStart || pendingSearch.length;
+                    renderInner();
+                    const next = document.getElementById("psSearchInp");
+                    if (next) {
+                        next.focus();
+                        next.setSelectionRange(pos, pos);
+                    }
+                });
+                card.querySelectorAll("[data-ps-call]").forEach((btn) => btn.addEventListener("click", () => triggerCall(btn.getAttribute("data-ps-call"))));
+                card.querySelectorAll("[data-ps-wa]").forEach((btn) => {
+                    btn.addEventListener("click", () => {
+                        const found = filtered.find((x) => x.b.id === btn.getAttribute("data-ps-wa"));
+                        if (!found)
+                            return;
+                        const biz = String(profile?.bizName || "व्याज हिशोब वही");
+                        openWhatsApp(found.b.mobile, `नमस्कार *${found.b.name}*,\nआपले ${fmtYmMr(report.ym)} चे एकूण बाकी व्याज *₹${found.ledger.totalPayable.toLocaleString("en-IN")}* आहे.\nकृपया वेळेवर जमा करावे. धन्यवाद!\n— *${biz}*`);
+                    });
+                });
+                card.querySelectorAll("[data-ps-jump]").forEach((btn) => {
+                    btn.addEventListener("click", () => {
+                        const id = btn.getAttribute("data-ps-jump") || undefined;
+                        closeModal("pendingSplitModal");
+                        actions.onJumpBorrower?.(id);
+                    });
+                });
+            }
         });
-        const inp = card.querySelector("#psSearchInp");
-        inp?.addEventListener("input", () => {
-          pendingSearch = inp.value;
-          const pos = inp.selectionStart || pendingSearch.length;
-          renderInner();
-          const next = document.getElementById("psSearchInp");
-          if (next) { next.focus(); next.setSelectionRange(pos, pos); }
-        });
-        card.querySelectorAll("[data-ps-call]").forEach((btn) => btn.addEventListener("click", () => triggerCall(btn.getAttribute("data-ps-call"))));
-        card.querySelectorAll("[data-ps-wa]").forEach((btn) => {
-          btn.addEventListener("click", () => {
-            const found = filtered.find((x) => x.b.id === btn.getAttribute("data-ps-wa"));
-            if (!found) return;
-            const biz = profile?.bizName || "व्याज हिशोब वही";
-            openWhatsApp(found.b.mobile, `नमस्कार *${found.b.name}*,\nआपले ${fmtYmMr(report.ym)} चे एकूण बाकी व्याज *₹${found.ledger.totalPayable.toLocaleString("en-IN")}* आहे.\nकृपया वेळेवर जमा करावे. धन्यवाद!\n— *${biz}*`);
-          });
-        });
-        card.querySelectorAll("[data-ps-jump]").forEach((btn) => {
-          btn.addEventListener("click", () => {
-            const id = btn.getAttribute("data-ps-jump");
-            closeModal("pendingSplitModal");
-            actions.onJumpBorrower?.(id);
-          });
-        });
-      }
-    });
-  };
-
-  renderInner();
+    };
+    renderInner();
 }
-
 // =========================================================================
 // मुख्य Compact Enterprise 360 डॅशबोर्ड रेंडर (Zero-Load Memoized + Lucide SVG Icons)
 // =========================================================================
 export function renderDashboard(containerEl, actions = {}, forceRender = false) {
-  if (!containerEl) return;
-  const st = getState();
-  const report = getUnifiedMonthReport();
-  const s = report.summary;
-  const hide = st.ui.hideAmounts;
-  const mode = getOperatingMode();
-  const bkMeta = getLastBackupMeta();
-  const layout = getDashboardLayout();
-  const todayIso = getIstTodayIso(0);
-  const hasPortfolioData = Boolean((st.borrowers?.length || 0) + (st.udhaari?.length || 0) + (st.cashbook?.length || 0));
-  const weeklyBk = getWeeklyBackupReminderState(st.user?.uid, todayIso);
-  const weeklyDue = hasPortfolioData && weeklyBk.due;
-
-  const { promises, health, dueUdhaari, dueUdSum, highRiskCount } = getMemoizedDashboardMetrics(st, report, bkMeta, todayIso);
-
-  const layoutSig = layout.map((x) => `${x.id}:${x.visible ? 1 : 0}`).join(",");
-  const sig = [
-    report.ym, mode, hide, st.ui.pendingOfflineCount,
-    s.activeCount, s.zeroInterestCount || 0, s.totalPrincipal, s.expectedInterest, s.collectedInterest,
-    s.currentPending, s.pastPending, s.totalPending, s.collectionPct,
-    promises.today.length, promises.tomorrow.length, promises.overdue.length,
-    promiseExpanded, promiseTab, report.udhaari.rows.filter((u) => !u.isFull).length,
-    dueUdhaari.length, dueUdSum, highRiskCount, health.score, layoutSig, bkMeta?.ts || 0, bkMeta?.reason || "",
-    weeklyDue ? 1 : 0, weeklyBk.daysSince ?? -1, weeklyBk.lastExport?.date || ""
-  ].join("|");
-
-  if (!forceRender && sig === lastDashSig && containerEl.children.length > 0) return;
-  lastDashSig = sig;
-
-  const curPendPct = s.expectedInterest > 0 ? Math.min(100, Math.round((s.currentPending / s.expectedInterest) * 100)) : 0;
-  const pastPendPct = s.expectedInterest > 0 ? Math.min(100, Math.round((s.pastPending / s.expectedInterest) * 100)) : 0;
-  const activeUdCount = report.udhaari.rows.filter((u) => !u.isFull).length;
-
-  const todayCnt = promises.today.length;
-  const tmrCnt = promises.tomorrow.length;
-  const ovCnt = promises.overdue.length;
-  if (promiseTab === "today" && todayCnt === 0) {
-    if (ovCnt > 0) promiseTab = "overdue";
-    else if (tmrCnt > 0) promiseTab = "tomorrow";
-  }
-
-  let promTitle = "आज कोणताही बाकी वायदा नाही";
-  let promSub = tmrCnt || ovCnt ? `उद्या: ${tmrCnt} • थकीत वायदे: ${ovCnt}` : "सर्व वायदे वेळेवर आहेत";
-  let promCls = "calm";
-  let promIcon = svgIcon("checkCircle", 14, "ok");
-
-  if (todayCnt > 0) {
-    const tSum = promises.today.reduce((acc, x) => acc + x.ledger.totalPayable, 0);
-    promTitle = `आजचे ${todayCnt} वायदे • ${formatRupeesInr(tSum, hide)}`;
-    promSub = `उद्या: ${tmrCnt} • थकीत: ${ovCnt} • पाहण्यासाठी टॅप करा`;
-    promCls = "";
-    promIcon = svgIcon("bell", 14, "err");
-  } else if (ovCnt > 0) {
-    const oSum = promises.overdue.reduce((acc, x) => acc + x.ledger.totalPayable, 0);
-    promTitle = `${ovCnt} थकीत वायदे • ${formatRupeesInr(oSum, hide)}`;
-    promSub = `आज: 0 • उद्या: ${tmrCnt} • पाहण्यासाठी टॅप करा`;
-    promCls = "";
-    promIcon = svgIcon("alertTriangle", 14, "warn-text");
-  }
-
-  const activePromItems = promises[promiseTab] || [];
-  const promCardsHtml = activePromItems.length
-    ? activePromItems.map(({ b, ledger, date, field }) => {
-        const mob = cleanMobile(b.mobile);
-        return `
+    if (!containerEl)
+        return;
+    const st = getState();
+    const report = getUnifiedMonthReport();
+    const s = report.summary;
+    const hide = st.ui.hideAmounts;
+    const mode = getOperatingMode();
+    const bkMeta = getLastBackupMeta();
+    const layout = getDashboardLayout();
+    const todayIso = getIstTodayIso(0);
+    const hasPortfolioData = Boolean((st.borrowers?.length || 0) + (st.udhaari?.length || 0) + (st.cashbook?.length || 0));
+    const weeklyBk = getWeeklyBackupReminderState(st.user?.uid, todayIso);
+    const weeklyDue = hasPortfolioData && weeklyBk.due;
+    const { promises, health, dueUdhaari, dueUdSum, highRiskCount } = getMemoizedDashboardMetrics(st, report, bkMeta, todayIso);
+    const layoutSig = layout.map((x) => `${x.id}:${x.visible ? 1 : 0}`).join(",");
+    const sig = [
+        report.ym, mode, hide, st.ui.pendingOfflineCount,
+        s.activeCount, s.zeroInterestCount || 0, s.totalPrincipal, s.expectedInterest, s.collectedInterest,
+        s.currentPending, s.pastPending, s.totalPending, s.collectionPct,
+        promises.today.length, promises.tomorrow.length, promises.overdue.length,
+        promiseExpanded, promiseTab, report.udhaari.rows.filter((u) => !u.isFull).length,
+        dueUdhaari.length, dueUdSum, highRiskCount, health.score, layoutSig, bkMeta?.ts || 0, bkMeta?.reason || "",
+        weeklyDue ? 1 : 0, weeklyBk.daysSince ?? -1, weeklyBk.lastExport?.date || ""
+    ].join("|");
+    if (!forceRender && sig === lastDashSig && containerEl.children.length > 0)
+        return;
+    lastDashSig = sig;
+    const curPendPct = s.expectedInterest > 0 ? Math.min(100, Math.round((s.currentPending / s.expectedInterest) * 100)) : 0;
+    const pastPendPct = s.expectedInterest > 0 ? Math.min(100, Math.round((s.pastPending / s.expectedInterest) * 100)) : 0;
+    const activeUdCount = report.udhaari.rows.filter((u) => !u.isFull).length;
+    const todayCnt = promises.today.length;
+    const tmrCnt = promises.tomorrow.length;
+    const ovCnt = promises.overdue.length;
+    if (promiseTab === "today" && todayCnt === 0) {
+        if (ovCnt > 0)
+            promiseTab = "overdue";
+        else if (tmrCnt > 0)
+            promiseTab = "tomorrow";
+    }
+    let promTitle = "आज कोणताही बाकी वायदा नाही";
+    let promSub = tmrCnt || ovCnt ? `उद्या: ${tmrCnt} • थकीत वायदे: ${ovCnt}` : "सर्व वायदे वेळेवर आहेत";
+    let promCls = "calm";
+    let promIcon = svgIcon("checkCircle", 14, "ok");
+    if (todayCnt > 0) {
+        const tSum = promises.today.reduce((acc, x) => acc + x.ledger.totalPayable, 0);
+        promTitle = `आजचे ${todayCnt} वायदे • ${formatRupeesInr(tSum, hide)}`;
+        promSub = `उद्या: ${tmrCnt} • थकीत: ${ovCnt} • पाहण्यासाठी टॅप करा`;
+        promCls = "";
+        promIcon = svgIcon("bell", 14, "err");
+    }
+    else if (ovCnt > 0) {
+        const oSum = promises.overdue.reduce((acc, x) => acc + x.ledger.totalPayable, 0);
+        promTitle = `${ovCnt} थकीत वायदे • ${formatRupeesInr(oSum, hide)}`;
+        promSub = `आज: 0 • उद्या: ${tmrCnt} • पाहण्यासाठी टॅप करा`;
+        promCls = "";
+        promIcon = svgIcon("alertTriangle", 14, "warn-text");
+    }
+    const activePromItems = promises[promiseTab] || [];
+    const promCardsHtml = activePromItems.length
+        ? activePromItems.map(({ b, ledger, date, field }) => {
+            const mob = cleanMobile(b.mobile);
+            return `
           <div class="meta-box" style="margin-bottom:6px;">
             <div class="row-between">
               <div style="min-width:0;">
@@ -906,20 +931,17 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
             </div>
           </div>
         `;
-      }).join("")
-    : `<div class="muted" style="text-align:center; padding:10px;">या विभागात बाकी वायदा नाही.</div>`;
-
-  const bkTag = bkMeta?.reason === "daily_auto" ? " (ऑटो)" : "";
-  const bkLabel = bkMeta?.ts
-    ? `बॅकअप${bkTag}: ${new Date(bkMeta.ts).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short" })} ${new Date(bkMeta.ts).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit" })}`
-    : "बॅकअप: अजून घेतलेला नाही";
-
-  const zeroHint = (s.zeroInterestCount || 0) > 0
-    ? ` (${s.zeroInterestCount} खाती ₹0 व्याज)`
-    : "";
-
-  const sectionHtmlMap = {
-    modeStrip: `
+        }).join("")
+        : `<div class="muted" style="text-align:center; padding:10px;">या विभागात बाकी वायदा नाही.</div>`;
+    const bkTag = bkMeta?.reason === "daily_auto" ? " (ऑटो)" : "";
+    const bkLabel = bkMeta?.ts
+        ? `बॅकअप${bkTag}: ${new Date(bkMeta.ts).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short" })} ${new Date(bkMeta.ts).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit" })}`
+        : "बॅकअप: अजून घेतलेला नाही";
+    const zeroHint = (s.zeroInterestCount || 0) > 0
+        ? ` (${s.zeroInterestCount} खाती ₹0 व्याज)`
+        : "";
+    const sectionHtmlMap = {
+        modeStrip: `
       <div class="mode-strip">
         <div class="mode-pills">
           <button type="button" class="mode-pill ${mode === "simple" ? "is-active" : ""}" data-setmode="simple">Simple</button>
@@ -932,8 +954,7 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
         </div>
       </div>
     `,
-
-    alerts: `
+        alerts: `
       ${isFeatureEnabled("udhaari") && dueUdhaari.length > 0 ? `
         <div class="alert-bar purple" id="dashUdAlertBtn">
           <div class="alert-bar-head">
@@ -970,8 +991,7 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
         ` : ""}
       </section>
     `,
-
-    monthHero: `
+        monthHero: `
       <section class="month-hero-card">
         <div class="month-hero-sub">चालू खातेवही महिना</div>
         <div class="month-hero-title" id="dashMonthPickerBtn" title="महिना बदलण्यासाठी टॅप करा">
@@ -995,8 +1015,7 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
         </div>
       </section>
     `,
-
-    healthCard: `
+        healthCard: `
       <section class="card-box row-between" id="dashHealthTile" style="padding:8px 10px; cursor:pointer; border-left:3px solid ${health.color};">
         <div style="min-width:0; flex:1; padding-right:8px;">
           <div style="font-size:0.74rem; font-weight:800; display:flex; align-items:center; gap:5px;">
@@ -1010,8 +1029,7 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
         <div style="flex-shrink:0;">${buildRingSvg(health.score, health.color)}</div>
       </section>
     `,
-
-    backupBar: `
+        backupBar: `
       <section class="card-box" style="padding:7px 10px;">
         <div class="row-between">
           <div style="min-width:0;">
@@ -1042,8 +1060,7 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
         ` : ""}
       </section>
     `,
-
-    kpiPair: `
+        kpiPair: `
       <section class="grid-2" style="margin-bottom:8px;">
         <div class="stat-tile" id="dashAccountsTile">
           <div class="stat-tile-lbl"><span>एकूण सक्रिय खाती</span><span class="purple-text">पहा ${svgIcon("chevronRight", 11)}</span></div>
@@ -1055,8 +1072,7 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
         </div>
       </section>
     `,
-
-    interestRing: `
+        interestRing: `
       <section class="split-bar">
         <div class="split-head">
           <span>मासिक व्याज व जमा (${esc(fmtYmMr(report.ym))})</span>
@@ -1082,8 +1098,7 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
         </div>
       </section>
     `,
-
-    pendingRing: `
+        pendingRing: `
       <section class="split-bar">
         <div class="split-head">
           <span>बाकी व्याज विभागणी <span class="badge pending">एकूण ${formatRupeesInr(s.totalPending, hide)}</span></span>
@@ -1109,8 +1124,7 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
         </div>
       </section>
     `,
-
-    toolsStrip: `
+        toolsStrip: `
       <section class="pro-strip-grid ${isFeatureEnabled("systemGuardian") ? "" : "cols-3"}">
         <button type="button" class="purple" id="dashOpenUdhaariBtn">${svgIcon("handshake", 13)}<span>उधारी (${activeUdCount})</span></button>
         <button type="button" class="primary" id="dashOpenCashbookBtn">${svgIcon("book", 13)}<span>कॅशबुक</span></button>
@@ -1125,138 +1139,137 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
         <button type="button" class="warn xs btn-ic-row" id="dashOpenGlobalSearchBtn" style="padding:7px 2px;">${svgIcon("search", 12)} शोध</button>
       </section>
     `
-  };
-
-  containerEl.innerHTML = layout
-    .filter((sec) => sec.visible && sectionHtmlMap[sec.id])
-    .map((sec) => sectionHtmlMap[sec.id])
-    .join("");
-
-  // इव्हेंट बाइंडिंग्स
-  containerEl.querySelectorAll("[data-setmode]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const m = btn.getAttribute("data-setmode");
-      setOperatingMode(m);
-      const lbl = m === "enterprise360" ? "Enterprise 360" : m.toUpperCase();
-      showToast(`${lbl} Mode सक्रिय झाले!`, "ok");
-      renderDashboard(containerEl, actions, true);
-    });
-  });
-
-  containerEl.querySelector("#dashCustomizeBtn")?.addEventListener("click", () => actions.onOpenCustomDash?.());
-  containerEl.querySelector("#dashHealthTile")?.addEventListener("click", () => actions.onOpenHealth?.());
-  containerEl.querySelector("#dashUdAlertBtn")?.addEventListener("click", () => actions.onOpenUdhaari?.("due"));
-
-  containerEl.querySelector("#dashPromiseToggle")?.addEventListener("click", () => {
-    promiseExpanded = !promiseExpanded;
-    renderDashboard(containerEl, actions, true);
-  });
-  containerEl.querySelectorAll("[data-dptab]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      promiseTab = btn.getAttribute("data-dptab");
-      renderDashboard(containerEl, actions, true);
-    });
-  });
-  containerEl.querySelectorAll("[data-dp-call]").forEach((btn) => btn.addEventListener("click", () => triggerCall(btn.getAttribute("data-dp-call"))));
-  containerEl.querySelectorAll("[data-dp-wa]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const hit = activePromItems.find((x) => x.b.id === btn.getAttribute("data-dp-wa"));
-      if (!hit) return;
-      const biz = st.profile?.bizName || "व्याज हिशोब वही";
-      openWhatsApp(hit.b.mobile, `नमस्कार *${hit.b.name}*,\nआपला वायदा दिनांक *${fmtDateShort(hit.date)}* असून एकूण बाकी *₹${hit.ledger.totalPayable.toLocaleString("en-IN")}* आहे.\nकृपया वेळेवर जमा करावे. धन्यवाद!\n— *${biz}*`);
-    });
-  });
-  containerEl.querySelectorAll("[data-dp-jump]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      promiseExpanded = false;
-      actions.onJumpBorrower?.(btn.getAttribute("data-dp-jump"));
-    });
-  });
-  containerEl.querySelectorAll("[data-dp-snooze]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      if (btn.disabled) return;
-      const bId = btn.getAttribute("data-dp-snooze");
-      const hit = activePromItems.find((x) => x.b.id === bId);
-      const curSt = getState();
-      if (!hit || !curSt.user) return;
-      const liveB = (curSt.borrowers || []).find((x) => x && x.id === bId) || hit.b;
-      const nextIso = getIstTodayIso(3);
-      btn.disabled = true;
-      try {
-        const curList = (Array.isArray(liveB.promiseList) ? liveB.promiseList : []).map((p) => {
-          if (!p) return p;
-          return p.date === hit.date ? { ...p, status: "done", note: `${p.note ? p.note + " • " : ""}पुढे ढकलले` } : p;
+    };
+    containerEl.innerHTML = layout
+        .filter((sec) => sec.visible && sectionHtmlMap[sec.id])
+        .map((sec) => sectionHtmlMap[sec.id])
+        .join("");
+    // इव्हेंट बाइंडिंग्स
+    containerEl.querySelectorAll("[data-setmode]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+            const m = btn.getAttribute("data-setmode");
+            setOperatingMode(m);
+            const lbl = m === "enterprise360" ? "Enterprise 360" : m.toUpperCase();
+            showToast(`${lbl} Mode सक्रिय झाले!`, "ok");
+            renderDashboard(containerEl, actions, true);
         });
-        const existingDates = new Set(curList.map((p) => p?.date));
-        [liveB.promiseDate1, liveB.promiseDate2, liveB.promiseDate3].forEach((d, idx) => {
-          const sVal = String(d || "").trim();
-          if (/^\d{4}-\d{2}-\d{2}$/.test(sVal) && !existingDates.has(sVal)) {
-            existingDates.add(sVal);
-            curList.push({
-              id: `leg_${idx + 1}_${sVal}`,
-              date: sVal,
-              amount: 0,
-              note: sVal === hit.date ? "पुढे ढकलले" : "",
-              status: sVal === hit.date ? "done" : "pending"
-            });
-          }
+    });
+    containerEl.querySelector("#dashCustomizeBtn")?.addEventListener("click", () => actions.onOpenCustomDash?.());
+    containerEl.querySelector("#dashHealthTile")?.addEventListener("click", () => actions.onOpenHealth?.());
+    containerEl.querySelector("#dashUdAlertBtn")?.addEventListener("click", () => actions.onOpenUdhaari?.("due"));
+    containerEl.querySelector("#dashPromiseToggle")?.addEventListener("click", () => {
+        promiseExpanded = !promiseExpanded;
+        renderDashboard(containerEl, actions, true);
+    });
+    containerEl.querySelectorAll("[data-dptab]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+            promiseTab = btn.getAttribute("data-dptab");
+            renderDashboard(containerEl, actions, true);
         });
-        if (!existingDates.has(nextIso)) {
-          curList.push({ id: `pr_${Date.now()}`, date: nextIso, amount: hit.ledger.totalPayable, note: "+३ दिन पुढे ढकलले", status: "pending" });
+    });
+    containerEl.querySelectorAll("[data-dp-call]").forEach((btn) => btn.addEventListener("click", () => triggerCall(btn.getAttribute("data-dp-call"))));
+    containerEl.querySelectorAll("[data-dp-wa]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+            const hit = activePromItems.find((x) => x.b.id === btn.getAttribute("data-dp-wa"));
+            if (!hit)
+                return;
+            const biz = String(st.profile?.bizName || "व्याज हिशोब वही");
+            openWhatsApp(hit.b.mobile, `नमस्कार *${hit.b.name}*,\nआपला वायदा दिनांक *${fmtDateShort(hit.date)}* असून एकूण बाकी *₹${hit.ledger.totalPayable.toLocaleString("en-IN")}* आहे.\nकृपया वेळेवर जमा करावे. धन्यवाद!\n— *${biz}*`);
+        });
+    });
+    containerEl.querySelectorAll("[data-dp-jump]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+            promiseExpanded = false;
+            actions.onJumpBorrower?.(btn.getAttribute("data-dp-jump") || undefined);
+        });
+    });
+    containerEl.querySelectorAll("[data-dp-snooze]").forEach((el) => {
+        const btn = el;
+        btn.addEventListener("click", async () => {
+            if (btn.disabled)
+                return;
+            const bId = btn.getAttribute("data-dp-snooze");
+            const hit = activePromItems.find((x) => x.b.id === bId);
+            const curSt = getState();
+            if (!hit || !curSt.user)
+                return;
+            const liveB = (curSt.borrowers || []).find((x) => x && x.id === bId) || hit.b;
+            const nextIso = getIstTodayIso(3);
+            btn.disabled = true;
+            try {
+                const curList = (Array.isArray(liveB.promiseList) ? liveB.promiseList : []).map((p) => {
+                    if (!p)
+                        return p;
+                    return p.date === hit.date ? { ...p, status: "done", note: `${p.note ? p.note + " • " : ""}पुढे ढकलले` } : p;
+                });
+                const existingDates = new Set(curList.map((p) => p?.date));
+                [liveB.promiseDate1, liveB.promiseDate2, liveB.promiseDate3].forEach((d, idx) => {
+                    const sVal = String(d || "").trim();
+                    if (/^\d{4}-\d{2}-\d{2}$/.test(sVal) && !existingDates.has(sVal)) {
+                        existingDates.add(sVal);
+                        curList.push({
+                            id: `leg_${idx + 1}_${sVal}`,
+                            date: sVal,
+                            amount: 0,
+                            note: sVal === hit.date ? "पुढे ढकलले" : "",
+                            status: sVal === hit.date ? "done" : "pending"
+                        });
+                    }
+                });
+                if (!existingDates.has(nextIso)) {
+                    curList.push({ id: `pr_${Date.now()}`, date: nextIso, amount: hit.ledger.totalPayable, note: "+३ दिन पुढे ढकलले", status: "pending" });
+                }
+                await saveUnifiedPromises(curSt.user.uid, liveB, curList, { userEmail: curSt.user.email });
+                showToast(`नवीन वायदा ३ दिवसांनी (${fmtDateShort(nextIso)}) सेव्ह झाला!`, "ok");
+            }
+            catch (err) {
+                btn.disabled = false;
+                showToast("वायदा बदल एरर: " + (err?.message || "अज्ञात एरर"), "err");
+            }
+        });
+    });
+    containerEl.querySelector("#dashMonthPickerBtn")?.addEventListener("click", async () => {
+        if (typeof actions.onOpenMonthsPicker === "function") {
+            actions.onOpenMonthsPicker();
+            return;
         }
-        await saveUnifiedPromises(curSt.user.uid, liveB, curList, { userEmail: curSt.user.email });
-        showToast(`नवीन वायदा ३ दिवसांनी (${fmtDateShort(nextIso)}) सेव्ह झाला!`, "ok");
-      } catch (err) {
-        btn.disabled = false;
-        showToast("वायदा बदल एरर: " + err.message, "err");
-      }
+        const nextM = await openPromptDialog({
+            title: "महिना निवडा",
+            label: "YYYY-MM स्वरूपात महिना (उदा. 2026-12)",
+            defaultValue: report.ym,
+            confirmText: "दाखवा"
+        });
+        const mStr = nextM?.value?.trim() || "";
+        if (/^\d{4}-\d{2}$/.test(mStr))
+            setState({ activeYm: mStr });
+        else if (nextM)
+            showToast("⚠️ YYYY-MM स्वरूपात योग्य महिना टाका.", "err");
     });
-  });
-
-  containerEl.querySelector("#dashMonthPickerBtn")?.addEventListener("click", async () => {
-    if (typeof actions.onOpenMonthsPicker === "function") {
-      actions.onOpenMonthsPicker();
-      return;
-    }
-    const nextM = await openPromptDialog({
-      title: "महिना निवडा",
-      label: "YYYY-MM स्वरूपात महिना (उदा. 2026-12)",
-      defaultValue: report.ym,
-      confirmText: "दाखवा"
+    containerEl.querySelector("#dashPdfBtn")?.addEventListener("click", () => actions.onOpenPdf?.());
+    containerEl.querySelector("#dashExcelBtn")?.addEventListener("click", () => actions.onExportExcel?.());
+    containerEl.querySelector("#dashMonthActBtn")?.addEventListener("click", () => actions.onOpenMonthActivity?.());
+    containerEl.querySelector("#dashPreviewBtn")?.addEventListener("click", () => actions.onOpenInterestPreview?.());
+    containerEl.querySelector("#dashTodaySummaryBtn")?.addEventListener("click", () => openTodaySummaryModal(actions));
+    containerEl.querySelector("#dashQuickBackupBtn")?.addEventListener("click", () => actions.onTriggerBackup?.());
+    containerEl.querySelector("#dashSnapshotsBtn")?.addEventListener("click", () => actions.onOpenBackupSnapshots?.());
+    containerEl.querySelector("#dashWeeklyEncBtn")?.addEventListener("click", () => actions.onOpenWeeklyBackup?.({ share: false }));
+    containerEl.querySelector("#dashWeeklyShareBtn")?.addEventListener("click", () => actions.onOpenWeeklyBackup?.({ share: true }));
+    containerEl.querySelector("#dashWeeklyDismissBtn")?.addEventListener("click", () => {
+        dismissWeeklyBackupReminder(getState().user?.uid, todayIso);
+        renderDashboard(containerEl, actions, true);
     });
-    const mStr = nextM?.value?.trim() || "";
-    if (/^\d{4}-\d{2}$/.test(mStr)) setState({ activeYm: mStr });
-    else if (nextM) showToast("⚠️ YYYY-MM स्वरूपात योग्य महिना टाका.", "err");
-  });
-
-  containerEl.querySelector("#dashPdfBtn")?.addEventListener("click", () => actions.onOpenPdf?.());
-  containerEl.querySelector("#dashExcelBtn")?.addEventListener("click", () => actions.onExportExcel?.());
-  containerEl.querySelector("#dashMonthActBtn")?.addEventListener("click", () => actions.onOpenMonthActivity?.());
-  containerEl.querySelector("#dashPreviewBtn")?.addEventListener("click", () => actions.onOpenInterestPreview?.());
-  containerEl.querySelector("#dashTodaySummaryBtn")?.addEventListener("click", () => openTodaySummaryModal(actions));
-  containerEl.querySelector("#dashQuickBackupBtn")?.addEventListener("click", () => actions.onTriggerBackup?.());
-  containerEl.querySelector("#dashSnapshotsBtn")?.addEventListener("click", () => actions.onOpenBackupSnapshots?.());
-  containerEl.querySelector("#dashWeeklyEncBtn")?.addEventListener("click", () => actions.onOpenWeeklyBackup?.({ share: false }));
-  containerEl.querySelector("#dashWeeklyShareBtn")?.addEventListener("click", () => actions.onOpenWeeklyBackup?.({ share: true }));
-  containerEl.querySelector("#dashWeeklyDismissBtn")?.addEventListener("click", () => {
-    dismissWeeklyBackupReminder(getState().user?.uid, todayIso);
-    renderDashboard(containerEl, actions, true);
-  });
-
-  containerEl.querySelector("#dashAccountsTile")?.addEventListener("click", () => actions.onOpenDrill?.("accounts"));
-  containerEl.querySelector("#dashPrincipalTile")?.addEventListener("click", () => actions.onOpenDrill?.("principal"));
-  containerEl.querySelector("#dashExpectedTile")?.addEventListener("click", () => actions.onOpenDrill?.("interest"));
-  containerEl.querySelector("#dashCollectedTile")?.addEventListener("click", () => actions.onOpenDrill?.("collected"));
-  containerEl.querySelector("#dashCurPendTile")?.addEventListener("click", () => openPendingSplitModal("current", actions));
-  containerEl.querySelector("#dashPastPendTile")?.addEventListener("click", () => openPendingSplitModal("past", actions));
-
-  containerEl.querySelector("#dashOpenUdhaariBtn")?.addEventListener("click", () => actions.onOpenUdhaari?.("pending"));
-  containerEl.querySelector("#dashOpenCashbookBtn")?.addEventListener("click", () => actions.onOpenCashbook?.());
-  containerEl.querySelector("#dashOpenEmiBtn")?.addEventListener("click", () => actions.onOpenEmi?.());
-  containerEl.querySelector("#dashOpenGuardianBtn")?.addEventListener("click", () => actions.onOpenGuardian?.());
-
-  containerEl.querySelector("#dashOpenAnalyticsBtn")?.addEventListener("click", () => actions.onOpenAnalytics?.("yearly"));
-  containerEl.querySelector("#dashOpenRiskBtn")?.addEventListener("click", () => actions.onOpenAnalytics?.("risk"));
-  containerEl.querySelector("#dashOpenAuditBtn")?.addEventListener("click", () => actions.onOpenAudit?.());
-  containerEl.querySelector("#dashOpenGlobalSearchBtn")?.addEventListener("click", () => actions.onOpenUniversalSearch?.());
+    containerEl.querySelector("#dashAccountsTile")?.addEventListener("click", () => actions.onOpenDrill?.("accounts"));
+    containerEl.querySelector("#dashPrincipalTile")?.addEventListener("click", () => actions.onOpenDrill?.("principal"));
+    containerEl.querySelector("#dashExpectedTile")?.addEventListener("click", () => actions.onOpenDrill?.("interest"));
+    containerEl.querySelector("#dashCollectedTile")?.addEventListener("click", () => actions.onOpenDrill?.("collected"));
+    containerEl.querySelector("#dashCurPendTile")?.addEventListener("click", () => openPendingSplitModal("current", actions));
+    containerEl.querySelector("#dashPastPendTile")?.addEventListener("click", () => openPendingSplitModal("past", actions));
+    containerEl.querySelector("#dashOpenUdhaariBtn")?.addEventListener("click", () => actions.onOpenUdhaari?.("pending"));
+    containerEl.querySelector("#dashOpenCashbookBtn")?.addEventListener("click", () => actions.onOpenCashbook?.());
+    containerEl.querySelector("#dashOpenEmiBtn")?.addEventListener("click", () => actions.onOpenEmi?.());
+    containerEl.querySelector("#dashOpenGuardianBtn")?.addEventListener("click", () => actions.onOpenGuardian?.());
+    containerEl.querySelector("#dashOpenAnalyticsBtn")?.addEventListener("click", () => actions.onOpenAnalytics?.("yearly"));
+    containerEl.querySelector("#dashOpenRiskBtn")?.addEventListener("click", () => actions.onOpenAnalytics?.("risk"));
+    containerEl.querySelector("#dashOpenAuditBtn")?.addEventListener("click", () => actions.onOpenAudit?.());
+    containerEl.querySelector("#dashOpenGlobalSearchBtn")?.addEventListener("click", () => actions.onOpenUniversalSearch?.());
 }

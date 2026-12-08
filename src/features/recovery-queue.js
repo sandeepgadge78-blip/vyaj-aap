@@ -1,127 +1,128 @@
-// व्याज Infinity X - आजची WhatsApp वसुली रांग (Batch Recovery Queue + Anti-Spam Cooldown) (src/features/recovery-queue.js)
-
+// व्याज Infinity X - आजची WhatsApp वसुली रांग (Batch Recovery Queue + Anti-Spam Cooldown) (src-ts/features/recovery-queue.ts)
 import { getState, getUnifiedMonthReport } from "../core/store.js";
 import { formatRupeesInr, fmtYmMr, getIstTodayIso, parseStrictDate } from "../core/ledger-v16.js";
 import { computeCustomerRisk } from "./analytics-pro.js";
 import { esc, cleanMobile, fmtDateShort, openWhatsApp, triggerCall, openModal, closeModal, showToast } from "../ui/dom-utils.js";
 import { svgIcon } from "../ui/icons.js";
-
 const SENT_LOG_KEY = "vyaj_wa_recovery_sent_v1";
-
 function getSentStoreKey() {
-  const uid = getState().user?.uid || "local";
-  return `${SENT_LOG_KEY}:${uid}`;
+    const uid = getState().user?.uid || "local";
+    return `${SENT_LOG_KEY}:${uid}`;
 }
-
 function getTodaySentMap() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(getSentStoreKey()) || "{}");
-    const today = getIstTodayIso();
-    return raw?.date === today && raw.items ? raw.items : {};
-  } catch (_) {
-    return {};
-  }
+    try {
+        const raw = JSON.parse(localStorage.getItem(getSentStoreKey()) || "{}");
+        const today = getIstTodayIso();
+        return raw?.date === today && raw.items ? raw.items : {};
+    }
+    catch {
+        return {};
+    }
 }
-
 function markSentToday(itemKey) {
-  const today = getIstTodayIso();
-  const items = getTodaySentMap();
-  items[itemKey] = Date.now();
-  try {
-    localStorage.setItem(getSentStoreKey(), JSON.stringify({ date: today, items }));
-  } catch (_) {}
+    const today = getIstTodayIso();
+    const items = getTodaySentMap();
+    items[itemKey] = Date.now();
+    try {
+        localStorage.setItem(getSentStoreKey(), JSON.stringify({ date: today, items }));
+    }
+    catch { /* ignore quota */ }
 }
-
 function clearSentToday() {
-  try { localStorage.removeItem(getSentStoreKey()); } catch (_) {}
+    try {
+        localStorage.removeItem(getSentStoreKey());
+    }
+    catch { /* ignore */ }
 }
-
 function getBorrowerPriority(b, ledger, todayIso) {
-  const dates = [];
-  if (Array.isArray(b.promiseList)) {
-    b.promiseList.forEach((p) => {
-      if (p && p.status !== "done" && parseStrictDate(p.date).valid) dates.push(parseStrictDate(p.date).iso);
+    const dates = [];
+    if (Array.isArray(b.promiseList)) {
+        b.promiseList.forEach((p) => {
+            if (p && p.status !== "done") {
+                const pd = parseStrictDate(p.date);
+                if (pd.valid)
+                    dates.push(pd.iso);
+            }
+        });
+    }
+    [b.promiseDate1, b.promiseDate2, b.promiseDate3].forEach((d) => {
+        const pd = parseStrictDate(d);
+        if (pd.valid)
+            dates.push(pd.iso);
     });
-  }
-  [b.promiseDate1, b.promiseDate2, b.promiseDate3].forEach((d) => {
-    if (parseStrictDate(d).valid) dates.push(parseStrictDate(d).iso);
-  });
-
-  if (dates.includes(todayIso)) return { rank: 1, tag: "🔴 आजचा वायदा", cls: "pending" };
-  if (dates.some((d) => d < todayIso)) return { rank: 2, tag: "⚠️ थकीत वायदा", cls: "pending" };
-  const risk = computeCustomerRisk(b, ledger, todayIso);
-  if (risk.level === "high") return { rank: 3, tag: "● जास्त जोखीम", cls: "pending" };
-  if (ledger.pastDue > 0) return { rank: 4, tag: "मागील बाकी", cls: "partial" };
-  return { rank: 5, tag: "चालू महिना बाकी", cls: "" };
+    if (dates.includes(todayIso))
+        return { rank: 1, tag: "🔴 आजचा वायदा", cls: "pending" };
+    if (dates.some((d) => d < todayIso))
+        return { rank: 2, tag: "⚠️ थकीत वायदा", cls: "pending" };
+    const risk = computeCustomerRisk(b, ledger, todayIso);
+    if (risk.level === "high")
+        return { rank: 3, tag: "● जास्त जोखीम", cls: "pending" };
+    if (ledger.pastDue > 0)
+        return { rank: 4, tag: "मागील बाकी", cls: "partial" };
+    return { rank: 5, tag: "चालू महिना बाकी", cls: "" };
 }
-
 export function openRecoveryQueueModal(callbacks = {}) {
-  let tab = "vyaj"; // vyaj | udhaari
-  let hideSent = false;
-
-  const renderInner = () => {
-    const st = getState();
-    const report = getUnifiedMonthReport();
-    const hide = Boolean(st.ui?.hideAmounts);
-    const todayIso = getIstTodayIso();
-    const sentMap = getTodaySentMap();
-    const biz = st.profile?.bizName || "व्याज हिशोब वही";
-    const upi = (st.profile?.upiId || "").trim();
-
-    const vyajQueue = (report.rows || [])
-      .filter(({ b, ledger }) => !ledger.isClosed && ledger.totalPayable > 0 && cleanMobile(b.mobile).length >= 10)
-      .map(({ b, ledger }) => {
-        const pri = getBorrowerPriority(b, ledger, todayIso);
-        const key = `b_${b.id}`;
-        return {
-          key,
-          id: b.id,
-          name: b.name || "ग्राहक",
-          mobile: cleanMobile(b.mobile),
-          amount: ledger.totalPayable,
-          pri,
-          sentAt: sentMap[key] || 0,
-          sub: `${ledger.pastDue > 0 ? `मागील: ${formatRupeesInr(ledger.pastDue, hide)} • ` : ""}चालू: ${formatRupeesInr(ledger.remainingThisMonth, hide)}`,
-          msg: [
-            `नमस्कार *${b.name}*,\nआपले ${fmtYmMr(report.ym)} पर्यंतचे एकूण व्याज/बाकी रक्कम *₹${ledger.totalPayable.toLocaleString("en-IN")}* देय आहे.`,
-            upi ? `UPI ID: ${upi}` : "",
-            `कृपया वेळेवर जमा करावे. धन्यवाद!\n— *${biz}*`
-          ].filter(Boolean).join("\n")
-        };
-      })
-      .sort((a, c) => a.pri.rank - c.pri.rank || c.amount - a.amount);
-
-    const udQueue = (report.udhaari?.rows || [])
-      .filter((u) => !u.isFull && !u.isConverted && u.remP > 0n && cleanMobile(u.mobile).length >= 10)
-      .map((u) => {
-        const amt = Number(u.remP) / 100;
-        const key = `u_${u.id}`;
-        const isDue = u.promiseDate && u.promiseDate <= todayIso;
-        return {
-          key,
-          id: u.id,
-          name: u.name || "व्यक्ती",
-          mobile: cleanMobile(u.mobile),
-          amount: amt,
-          pri: { rank: isDue ? 1 : 2, tag: isDue ? "🔔 उधारी वायदा" : "येणे बाकी", cls: isDue ? "pending" : "purple" },
-          sentAt: sentMap[key] || 0,
-          sub: u.promiseDate ? `वायदा: ${fmtDateShort(u.promiseDate)}` : `दिले: ${fmtDateShort(u.givenDate)}`,
-          msg: [
-            `नमस्कार *${u.name}*,\nआपणास *${fmtDateShort(u.givenDate)}* रोजी दिलेली उधारी *₹${amt.toLocaleString("en-IN")}* येणे बाकी आहे.`,
-            upi ? `UPI ID: ${upi}` : "",
-            `कृपया वेळेवर परत करावी. धन्यवाद!\n— *${biz}*`
-          ].filter(Boolean).join("\n")
-        };
-      })
-      .sort((a, c) => a.pri.rank - c.pri.rank || c.amount - a.amount);
-
-    const activeQueue = tab === "vyaj" ? vyajQueue : udQueue;
-    const pendingSend = activeQueue.filter((x) => !x.sentAt);
-    const visibleList = hideSent ? pendingSend : activeQueue;
-    const sentCount = activeQueue.length - pendingSend.length;
-
-    const listHtml = visibleList.length
-      ? visibleList.map((item) => `
+    let tab = "vyaj";
+    let hideSent = false;
+    const renderInner = () => {
+        const st = getState();
+        const report = getUnifiedMonthReport();
+        const hide = Boolean(st.ui?.hideAmounts);
+        const todayIso = getIstTodayIso();
+        const sentMap = getTodaySentMap();
+        const biz = String(st.profile?.bizName || "व्याज हिशोब वही");
+        const upi = String(st.profile?.upiId || "").trim();
+        const vyajQueue = (report.rows || [])
+            .filter(({ b, ledger }) => !ledger.isClosed && ledger.totalPayable > 0 && cleanMobile(b.mobile).length >= 10)
+            .map(({ b, ledger }) => {
+            const pri = getBorrowerPriority(b, ledger, todayIso);
+            const key = `b_${b.id}`;
+            return {
+                key,
+                id: b.id,
+                name: b.name || "ग्राहक",
+                mobile: cleanMobile(b.mobile),
+                amount: ledger.totalPayable,
+                pri,
+                sentAt: sentMap[key] || 0,
+                sub: `${ledger.pastDue > 0 ? `मागील: ${formatRupeesInr(ledger.pastDue, hide)} • ` : ""}चालू: ${formatRupeesInr(ledger.remainingThisMonth, hide)}`,
+                msg: [
+                    `नमस्कार *${b.name}*,\nआपले ${fmtYmMr(report.ym)} पर्यंतचे एकूण व्याज/बाकी रक्कम *₹${ledger.totalPayable.toLocaleString("en-IN")}* देय आहे.`,
+                    upi ? `UPI ID: ${upi}` : "",
+                    `कृपया वेळेवर जमा करावे. धन्यवाद!\n— *${biz}*`
+                ].filter(Boolean).join("\n")
+            };
+        })
+            .sort((a, c) => a.pri.rank - c.pri.rank || c.amount - a.amount);
+        const udQueue = (report.udhaari?.rows || [])
+            .filter((u) => !u.isFull && !u.isConverted && u.remP > 0n && cleanMobile(u.mobile).length >= 10)
+            .map((u) => {
+            const amt = Number(u.remP) / 100;
+            const key = `u_${u.id}`;
+            const isDue = Boolean(u.promiseDate && u.promiseDate <= todayIso);
+            return {
+                key,
+                id: u.id,
+                name: u.name || "व्यक्ती",
+                mobile: cleanMobile(u.mobile),
+                amount: amt,
+                pri: { rank: isDue ? 1 : 2, tag: isDue ? "🔔 उधारी वायदा" : "येणे बाकी", cls: isDue ? "pending" : "purple" },
+                sentAt: sentMap[key] || 0,
+                sub: u.promiseDate ? `वायदा: ${fmtDateShort(u.promiseDate)}` : `दिले: ${fmtDateShort(u.givenDate)}`,
+                msg: [
+                    `नमस्कार *${u.name}*,\nआपणास *${fmtDateShort(u.givenDate)}* रोजी दिलेली उधारी *₹${amt.toLocaleString("en-IN")}* येणे बाकी आहे.`,
+                    upi ? `UPI ID: ${upi}` : "",
+                    `कृपया वेळेवर परत करावी. धन्यवाद!\n— *${biz}*`
+                ].filter(Boolean).join("\n")
+            };
+        })
+            .sort((a, c) => a.pri.rank - c.pri.rank || c.amount - a.amount);
+        const activeQueue = tab === "vyaj" ? vyajQueue : udQueue;
+        const pendingSend = activeQueue.filter((x) => !x.sentAt);
+        const visibleList = hideSent ? pendingSend : activeQueue;
+        const sentCount = activeQueue.length - pendingSend.length;
+        const listHtml = visibleList.length
+            ? visibleList.map((item) => `
           <div class="meta-box" style="margin-bottom:6px; border-left:3px solid ${item.sentAt ? "var(--accent-2)" : "var(--warn)"}; opacity:${item.sentAt ? "0.72" : "1"};">
             <div class="row-between" style="gap:6px;">
               <div style="min-width:0;">
@@ -141,9 +142,8 @@ export function openRecoveryQueueModal(callbacks = {}) {
             </div>
           </div>
         `).join("")
-      : `<div class="meta-box ok" style="text-align:center; padding:18px;">${activeQueue.length ? "आजच्या यादीतील सर्वांना रिमाइंडर पाठवले आहेत!" : "१०-अंकी मोबाईल नंबर असलेले कोणतेही बाकी खाते नाही."}</div>`;
-
-    openModal("recoveryQueueModal", `
+            : `<div class="meta-box ok" style="text-align:center; padding:18px;">${activeQueue.length ? "आजच्या यादीतील सर्वांना रिमाइंडर पाठवले आहेत!" : "१०-अंकी मोबाईल नंबर असलेले कोणतेही बाकी खाते नाही."}</div>`;
+        openModal("recoveryQueueModal", `
       <div class="modal-head">
         <div>
           <h3>📲 आजची WhatsApp वसुली रांग</h3>
@@ -167,46 +167,52 @@ export function openRecoveryQueueModal(callbacks = {}) {
 
       <div style="max-height:52vh; overflow-y:auto;">${listHtml}</div>
     `, {
-      maxWidth: "520px",
-      onAfterRender: (card) => {
-        card.querySelector("#rqCloseBtn")?.addEventListener("click", () => closeModal("recoveryQueueModal"));
-        card.querySelectorAll("[data-rqtab]").forEach((btn) => {
-          btn.addEventListener("click", () => { tab = btn.getAttribute("data-rqtab"); renderInner(); });
+            maxWidth: "520px",
+            onAfterRender: (card) => {
+                if (!card)
+                    return;
+                card.querySelector("#rqCloseBtn")?.addEventListener("click", () => closeModal("recoveryQueueModal"));
+                card.querySelectorAll("[data-rqtab]").forEach((btn) => {
+                    btn.addEventListener("click", () => {
+                        tab = btn.getAttribute("data-rqtab");
+                        renderInner();
+                    });
+                });
+                card.querySelector("#rqToggleHideBtn")?.addEventListener("click", () => { hideSent = !hideSent; renderInner(); });
+                card.querySelector("#rqResetSentBtn")?.addEventListener("click", () => {
+                    clearSentToday();
+                    showToast("आजची पाठवलेली यादी रीसेट झाली.", "ok");
+                    renderInner();
+                });
+                card.querySelector("#rqSendNextBtn")?.addEventListener("click", () => {
+                    const next = pendingSend[0];
+                    if (!next)
+                        return;
+                    markSentToday(next.key);
+                    openWhatsApp(next.mobile, next.msg);
+                    renderInner();
+                });
+                card.querySelectorAll("[data-rq-send]").forEach((btn) => {
+                    btn.addEventListener("click", () => {
+                        const hit = activeQueue.find((x) => x.key === btn.getAttribute("data-rq-send"));
+                        if (!hit)
+                            return;
+                        markSentToday(hit.key);
+                        openWhatsApp(hit.mobile, hit.msg);
+                        renderInner();
+                    });
+                });
+                card.querySelectorAll("[data-rq-call]").forEach((btn) => {
+                    btn.addEventListener("click", () => triggerCall(btn.getAttribute("data-rq-call")));
+                });
+                card.querySelectorAll("[data-rq-jump]").forEach((btn) => {
+                    btn.addEventListener("click", () => {
+                        closeModal("recoveryQueueModal");
+                        callbacks.onJumpBorrower?.(btn.getAttribute("data-rq-jump") || undefined);
+                    });
+                });
+            }
         });
-        card.querySelector("#rqToggleHideBtn")?.addEventListener("click", () => { hideSent = !hideSent; renderInner(); });
-        card.querySelector("#rqResetSentBtn")?.addEventListener("click", () => {
-          clearSentToday();
-          showToast("आजची पाठवलेली यादी रीसेट झाली.", "ok");
-          renderInner();
-        });
-        card.querySelector("#rqSendNextBtn")?.addEventListener("click", () => {
-          const next = pendingSend[0];
-          if (!next) return;
-          markSentToday(next.key);
-          openWhatsApp(next.mobile, next.msg);
-          renderInner();
-        });
-        card.querySelectorAll("[data-rq-send]").forEach((btn) => {
-          btn.addEventListener("click", () => {
-            const hit = activeQueue.find((x) => x.key === btn.getAttribute("data-rq-send"));
-            if (!hit) return;
-            markSentToday(hit.key);
-            openWhatsApp(hit.mobile, hit.msg);
-            renderInner();
-          });
-        });
-        card.querySelectorAll("[data-rq-call]").forEach((btn) => {
-          btn.addEventListener("click", () => triggerCall(btn.getAttribute("data-rq-call")));
-        });
-        card.querySelectorAll("[data-rq-jump]").forEach((btn) => {
-          btn.addEventListener("click", () => {
-            closeModal("recoveryQueueModal");
-            callbacks.onJumpBorrower?.(btn.getAttribute("data-rq-jump"));
-          });
-        });
-      }
-    });
-  };
-
-  renderInner();
+    };
+    renderInner();
 }

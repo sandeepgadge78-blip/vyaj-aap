@@ -1,84 +1,15 @@
-// व्याज Infinity X - Zero-Load सिंगल रिअ‍ॅक्टिव्ह State Store (Reference-Memoized Cache + Account Reconciliation Counts) (src/core/store.js)
-
+// व्याज Infinity X - Zero-Load सिंगल रिअ‍ॅक्टिव्ह State Store (Reference-Memoized Cache + Account Reconciliation Counts) (src-ts/core/store.ts)
 import { computeBorrowerLedger, divRoundHalfUp, getIstCurrentYm, getIstTodayIso, toPaise, paiseToRupees, extractYm } from "./ledger-v16.js";
-
 function getInitialFilters() {
-  return {
-    search: "",
-    account: "active", // active | closed
-    job: "all",        // all | govt | private | business
-    status: "all"      // all | paid | partial | pending
-  };
+    return {
+        search: "",
+        account: "active", // active | closed
+        job: "all", // all | govt | private | business
+        status: "all" // all | paid | partial | pending
+    };
 }
-
 const initialState = {
-  user: null,
-  activeYm: getIstCurrentYm(),
-  borrowers: [],
-  udhaari: [],
-  cashbook: [],
-  auditLogs: [],
-  profile: {},
-  settings: { autoLockMs: 300000, defaultRate: 2 },
-  filters: getInitialFilters(),
-  ui: {
-    hideAmounts: false,
-    theme: globalThis.localStorage?.getItem("vyaj_theme") || "dark",
-    isOnline: typeof navigator === "undefined" || navigator.onLine !== false,
-    syncStatus: "Locked",
-    pendingOfflineCount: 0
-  }
-};
-
-let state = initialState;
-const listeners = new Set();
-
-// Zero-Load Cache: फक्त borrowers किंवा udhaari डेटा बदलल्यासच मासिक रिपोर्ट पुन्हा मोजा
-const reportCacheByYm = new Map();
-let cachedBorrowersRef = null;
-let cachedUdhaariRef = null;
-let cacheDate = "";
-
-export function getState() {
-  return globalThis.__vyajServer?.state() || state;
-}
-
-export function setState(patch) {
-  const prev = state;
-  const next = typeof patch === "function" ? patch(prev) : { ...prev, ...patch };
-  state = next;
-
-  // सर्च किंवा UI बदलांवर कॅश पुसू नका — फक्त प्रत्यक्ष आर्थिक डेटा बदलल्यासच कॅश साफ करा
-  if (prev.borrowers !== next.borrowers || prev.udhaari !== next.udhaari) {
-    reportCacheByYm.clear();
-    cachedBorrowersRef = next.borrowers;
-    cachedUdhaariRef = next.udhaari;
-  }
-
-  listeners.forEach((fn) => {
-    try { fn(state); } catch (err) { console.warn("Store Listener Error:", err); }
-  });
-}
-
-export function updateFilters(filterPatch) {
-  setState((prev) => ({ ...prev, filters: { ...prev.filters, ...filterPatch } }));
-}
-
-export function updateUi(uiPatch) {
-  setState((prev) => ({ ...prev, ui: { ...prev.ui, ...uiPatch } }));
-}
-
-export function subscribeStore(fn) {
-  if (typeof fn === "function") listeners.add(fn);
-  return () => listeners.delete(fn);
-}
-
-export function resetStoreForUser(user = null) {
-  reportCacheByYm.clear();
-  cachedBorrowersRef = null;
-  cachedUdhaariRef = null;
-  setState({
-    user,
+    user: null,
     activeYm: getIstCurrentYm(),
     borrowers: [],
     udhaari: [],
@@ -88,179 +19,241 @@ export function resetStoreForUser(user = null) {
     settings: { autoLockMs: 300000, defaultRate: 2 },
     filters: getInitialFilters(),
     ui: {
-      ...state.ui,
-      hideAmounts: false,
-      syncStatus: user ? "Syncing..." : "Locked",
-      pendingOfflineCount: 0,
-      syncError: ""
+        hideAmounts: false,
+        theme: globalThis.localStorage?.getItem("vyaj_theme") || "dark",
+        isOnline: typeof navigator === "undefined" || navigator.onLine !== false,
+        syncStatus: "Locked",
+        pendingOfflineCount: 0
     }
-  });
+};
+let state = initialState;
+const listeners = new Set();
+// Zero-Load Cache: फक्त borrowers किंवा udhaari डेटा बदलल्यासच मासिक रिपोर्ट पुन्हा मोजा
+const reportCacheByYm = new Map();
+let cachedBorrowersRef = null;
+let cachedUdhaariRef = null;
+let cacheDate = "";
+export function getState() {
+    const g = globalThis;
+    return g.__vyajServer?.state() || state;
 }
-
-// संपूर्ण अ‍ॅपसाठी एकच Single Source of Truth मासिक रिपोर्ट (Dashboard, Cards, Audit, Analytics व PDF साठी)
-export function getUnifiedMonthReport(forceYm) {
-  const ym = forceYm || state.activeYm || getIstCurrentYm();
-
-  const today = getIstTodayIso();
-  if (cacheDate !== today || cachedBorrowersRef !== state.borrowers || cachedUdhaariRef !== state.udhaari) {
-    cacheDate = today;
+export function setState(patch) {
+    const prev = state;
+    const next = typeof patch === "function" ? patch(prev) : { ...prev, ...patch };
+    state = next;
+    if (prev.borrowers !== next.borrowers || prev.udhaari !== next.udhaari) {
+        reportCacheByYm.clear();
+        cachedBorrowersRef = next.borrowers;
+        cachedUdhaariRef = next.udhaari;
+    }
+    listeners.forEach((fn) => {
+        try {
+            fn(state);
+        }
+        catch (err) {
+            console.warn("Store Listener Error:", err);
+        }
+    });
+}
+export function updateFilters(filterPatch) {
+    setState((prev) => ({ ...prev, filters: { ...prev.filters, ...filterPatch } }));
+}
+export function updateUi(uiPatch) {
+    setState((prev) => ({ ...prev, ui: { ...prev.ui, ...uiPatch } }));
+}
+export function subscribeStore(fn) {
+    if (typeof fn === "function")
+        listeners.add(fn);
+    return () => listeners.delete(fn);
+}
+export function resetStoreForUser(user = null) {
     reportCacheByYm.clear();
-    cachedBorrowersRef = state.borrowers;
-    cachedUdhaariRef = state.udhaari;
-  }
-
-  if (reportCacheByYm.has(ym)) {
-    return reportCacheByYm.get(ym);
-  }
-
-  const report = buildMonthReport(state, ym);
-  reportCacheByYm.set(ym, report);
-  return report;
+    cachedBorrowersRef = null;
+    cachedUdhaariRef = null;
+    setState({
+        user,
+        activeYm: getIstCurrentYm(),
+        borrowers: [],
+        udhaari: [],
+        cashbook: [],
+        auditLogs: [],
+        profile: {},
+        settings: { autoLockMs: 300000, defaultRate: 2 },
+        filters: getInitialFilters(),
+        ui: {
+            ...state.ui,
+            hideAmounts: false,
+            syncStatus: user ? "Syncing..." : "Locked",
+            pendingOfflineCount: 0,
+            syncError: ""
+        }
+    });
 }
-
+export function getUnifiedMonthReport(forceYm) {
+    const ym = forceYm || state.activeYm || getIstCurrentYm();
+    const today = getIstTodayIso();
+    if (cacheDate !== today || cachedBorrowersRef !== state.borrowers || cachedUdhaariRef !== state.udhaari) {
+        cacheDate = today;
+        reportCacheByYm.clear();
+        cachedBorrowersRef = state.borrowers;
+        cachedUdhaariRef = state.udhaari;
+    }
+    const cached = reportCacheByYm.get(ym);
+    if (cached)
+        return cached;
+    const report = buildMonthReport(state, ym);
+    reportCacheByYm.set(ym, report);
+    return report;
+}
 export function buildMonthReport(data, ym) {
-  const borrowersList = Array.isArray(data?.borrowers) ? data.borrowers : [];
-  const udhaariList = Array.isArray(data?.udhaari) ? data.udhaari : [];
-  const validBorrowers = borrowersList.filter((b) => {
-    if (!b || b.isDeleted) return false;
-    const sYm = extractYm(b.startYm || b.loanDate);
-    return !sYm || sYm <= ym;
-  });
-  const rows = [];
-
-  let totalPrincipalP = 0n, expectedIntP = 0n, collectedIntP = 0n;
-  let curPendingP = 0n, pastPendingP = 0n, lateFeeTotalP = 0n, totalPendingP = 0n;
-  let extraAddedP = 0n, extraReducedP = 0n, compoundedP = 0n, walletTotalP = 0n;
-  let activeCount = 0, paidCount = 0, fullPaidCount = 0, partialCount = 0;
-  let unpaidCount = 0, zeroInterestCount = 0, curPendingCount = 0, pastPendingCount = 0;
-
-  validBorrowers.forEach((b) => {
-    const ledger = computeBorrowerLedger(b, ym);
-    rows.push({ b, ledger });
-
-    if (!ledger.isClosed) {
-      activeCount += 1;
-      totalPrincipalP += ledger.principalPaise;
-      expectedIntP += ledger.monthlyInterestPaise;
-      collectedIntP += ledger.collectedInMonthPaise;
-      lateFeeTotalP += ledger.lateFeePaise;
-      walletTotalP += ledger.walletBalancePaise;
-
-      if (ledger.monthlyInterestPaise === 0n) {
-        zeroInterestCount += 1;
-      } else if (ledger.status === "paid") {
-        fullPaidCount += 1;
-      } else if (ledger.status === "partial") {
-        partialCount += 1;
-      } else {
-        unpaidCount += 1;
-      }
-
-      if (ledger.status === "paid" || ledger.collectedInMonthPaise > 0n) paidCount += 1;
-      if (ledger.remainingThisMonthPaise > 0n) { curPendingP += ledger.remainingThisMonthPaise; curPendingCount += 1; }
-      if (ledger.pastDuePaise > 0n) { pastPendingP += ledger.pastDuePaise; pastPendingCount += 1; }
-      totalPendingP += ledger.totalPayablePaise;
-    } else if (ledger.collectedInMonthPaise > 0n) {
-      // बंद होण्याच्या महिन्यात बंद होण्यापूर्वी गोळा झालेले व्याज एकूण संकलनात समाविष्ट ठेवा
-      collectedIntP += ledger.collectedInMonthPaise;
-    }
-
-    extraAddedP += ledger.principalEvents.addedPaise;
-    extraReducedP += ledger.principalEvents.reducedPaise;
-    compoundedP += ledger.principalEvents.compoundedPaise;
-  });
-
-  // स्वतंत्र उधारी गोळा करा (व्याजापेक्षा १००% वेगळे)
-  const udRows = [];
-  let udGivenP = 0n, udPaidP = 0n, udRemP = 0n;
-  const curIstYm = getIstCurrentYm();
-  udhaariList.forEach((u) => {
-    if (!u || u.isDeleted) return;
-    const gYm = extractYm(u.givenYm || u.givenDate || u.createdAt) || "";
-    if (gYm && gYm > ym) return;
-    const totalAmtP = toPaise(u.amount || 0);
-    const additions = Array.isArray(u.additions) ? u.additions : [];
-    let amtP = totalAmtP;
-    if (additions.length) {
-      let totalAddP = 0n;
-      let addAsOfP = 0n;
-      for (const a of additions) {
-        if (!a) continue;
-        const aP = toPaise(a.amount || 0);
-        if (aP <= 0n) continue;
-        totalAddP += aP;
-        const aYm = extractYm(a.ym || a.date || a.ts) || gYm;
-        if (aYm <= ym) addAsOfP += aP;
-      }
-      const hasOrig = u.originalAmount !== undefined && u.originalAmount !== null && u.originalAmount !== "";
-      const baseAmtP = hasOrig ? toPaise(u.originalAmount) : (totalAmtP > totalAddP ? totalAmtP - totalAddP : 0n);
-      amtP = baseAmtP + addAsOfP;
-    }
-    const recorded = toPaise(u.paidAmount ?? (u.status === "paid" ? u.amount : 0));
-    const retYm = extractYm(u.returnedYm || u.returnedDate);
-    const convYm = extractYm(u.convertedYm || u.convertedAt);
-    const isConverted = Boolean(u.convertedToBorrowerId && (!convYm || convYm <= ym));
-    let dated = 0n, asOf = 0n;
-    for (const p of Array.isArray(u.payments) ? u.payments : []) {
-      const month = extractYm(p?.ym || p?.date || p?.ts);
-      if (!month) continue;
-      const amount = toPaise(p.amount);
-      dated += amount;
-      if (month <= ym) asOf += amount;
-    }
-    const undated = recorded > dated ? recorded - dated : 0n;
-    const uncertain = undated > 0n && !retYm && ym < curIstYm;
-    if ((retYm && retYm <= ym) || (!retYm && !uncertain)) asOf += undated;
-    // A later refund changes today's total, but not the earlier month's receipts.
-    const paidP = asOf > amtP ? amtP : (asOf > 0n ? asOf : 0n);
-    const remP = isConverted ? 0n : (amtP > paidP ? amtP - paidP : 0n);
-    const isFull = !isConverted && remP === 0n;
-    if (isFull && retYm && retYm < ym) return;
-    if (isConverted && convYm && convYm < ym) return;
-
-    udGivenP += amtP;
-    udPaidP += paidP;
-    udRemP += remP;
-    udRows.push({ ...u, givenYm: gYm, retYm, convYm, isConverted, amtP, paidP, remP, isFull, uncertain });
-  });
-
-  const collectionPct = expectedIntP > 0n
-    ? Math.min(100, Number(divRoundHalfUp(collectedIntP * 100n, expectedIntP)))
-    : 0;
-
-  const report = {
-    ym,
-    rows,
-    summary: {
-      activeCount,
-      paidCount,
-      fullPaidCount,
-      partialCount,
-      unpaidCount,
-      zeroInterestCount,
-      curPendingCount,
-      pastPendingCount,
-      collectionPct,
-      totalPrincipal: paiseToRupees(totalPrincipalP),
-      expectedInterest: paiseToRupees(expectedIntP),
-      collectedInterest: paiseToRupees(collectedIntP),
-      currentPending: paiseToRupees(curPendingP),
-      pastPending: paiseToRupees(pastPendingP),
-      lateFeeTotal: paiseToRupees(lateFeeTotalP),
-      totalPending: paiseToRupees(totalPendingP),
-      extraPrincipalAdded: paiseToRupees(extraAddedP),
-      extraPrincipalReduced: paiseToRupees(extraReducedP),
-      compoundedPrincipal: paiseToRupees(compoundedP),
-      advanceWalletTotal: paiseToRupees(walletTotalP)
-    },
-    udhaari: {
-      rows: udRows,
-      totalGiven: paiseToRupees(udGivenP),
-      totalReturned: paiseToRupees(udPaidP),
-      totalRemaining: paiseToRupees(udRemP)
-    }
-  };
-
-
-  return report;
+    const borrowersList = Array.isArray(data?.borrowers) ? data.borrowers : [];
+    const udhaariList = Array.isArray(data?.udhaari) ? data.udhaari : [];
+    const validBorrowers = borrowersList.filter((b) => {
+        if (!b || b.isDeleted)
+            return false;
+        const sYm = extractYm(b.startYm || b.loanDate);
+        return !sYm || sYm <= ym;
+    });
+    const rows = [];
+    let totalPrincipalP = 0n, expectedIntP = 0n, collectedIntP = 0n;
+    let curPendingP = 0n, pastPendingP = 0n, lateFeeTotalP = 0n, totalPendingP = 0n;
+    let extraAddedP = 0n, extraReducedP = 0n, compoundedP = 0n, walletTotalP = 0n;
+    let activeCount = 0, paidCount = 0, fullPaidCount = 0, partialCount = 0;
+    let unpaidCount = 0, zeroInterestCount = 0, curPendingCount = 0, pastPendingCount = 0;
+    validBorrowers.forEach((b) => {
+        const ledger = computeBorrowerLedger(b, ym);
+        rows.push({ b, ledger });
+        if (!ledger.isClosed) {
+            activeCount += 1;
+            totalPrincipalP += ledger.principalPaise;
+            expectedIntP += ledger.monthlyInterestPaise;
+            collectedIntP += ledger.collectedInMonthPaise;
+            lateFeeTotalP += ledger.lateFeePaise;
+            walletTotalP += ledger.walletBalancePaise;
+            if (ledger.monthlyInterestPaise === 0n) {
+                zeroInterestCount += 1;
+            }
+            else if (ledger.status === "paid") {
+                fullPaidCount += 1;
+            }
+            else if (ledger.status === "partial") {
+                partialCount += 1;
+            }
+            else {
+                unpaidCount += 1;
+            }
+            if (ledger.status === "paid" || ledger.collectedInMonthPaise > 0n)
+                paidCount += 1;
+            if (ledger.remainingThisMonthPaise > 0n) {
+                curPendingP += ledger.remainingThisMonthPaise;
+                curPendingCount += 1;
+            }
+            if (ledger.pastDuePaise > 0n) {
+                pastPendingP += ledger.pastDuePaise;
+                pastPendingCount += 1;
+            }
+            totalPendingP += ledger.totalPayablePaise;
+        }
+        else if (ledger.collectedInMonthPaise > 0n) {
+            collectedIntP += ledger.collectedInMonthPaise;
+        }
+        extraAddedP += ledger.principalEvents.addedPaise;
+        extraReducedP += ledger.principalEvents.reducedPaise;
+        compoundedP += ledger.principalEvents.compoundedPaise;
+    });
+    const udRows = [];
+    let udGivenP = 0n, udPaidP = 0n, udRemP = 0n;
+    const curIstYm = getIstCurrentYm();
+    udhaariList.forEach((u) => {
+        if (!u || u.isDeleted)
+            return;
+        const gYm = extractYm(u.givenYm || u.givenDate || u.createdAt) || "";
+        if (gYm && gYm > ym)
+            return;
+        const totalAmtP = toPaise(u.amount || 0);
+        const additions = Array.isArray(u.additions) ? u.additions : [];
+        let amtP = totalAmtP;
+        if (additions.length) {
+            let totalAddP = 0n;
+            let addAsOfP = 0n;
+            for (const a of additions) {
+                if (!a)
+                    continue;
+                const aP = toPaise(a.amount || 0);
+                if (aP <= 0n)
+                    continue;
+                totalAddP += aP;
+                const aYm = extractYm(a.ym || a.date || a.ts) || gYm;
+                if (aYm <= ym)
+                    addAsOfP += aP;
+            }
+            const hasOrig = u.originalAmount !== undefined && u.originalAmount !== null && String(u.originalAmount) !== "";
+            const baseAmtP = hasOrig ? toPaise(u.originalAmount) : (totalAmtP > totalAddP ? totalAmtP - totalAddP : 0n);
+            amtP = baseAmtP + addAsOfP;
+        }
+        const recorded = toPaise(u.paidAmount ?? (u.status === "paid" ? u.amount : 0));
+        const retYm = extractYm(u.returnedYm || u.returnedDate);
+        const convYm = extractYm(u.convertedYm || u.convertedAt);
+        const isConverted = Boolean(u.convertedToBorrowerId && (!convYm || convYm <= ym));
+        let dated = 0n, asOf = 0n;
+        for (const p of Array.isArray(u.payments) ? u.payments : []) {
+            const month = extractYm(p?.ym || p?.date || p?.ts);
+            if (!month)
+                continue;
+            const amount = toPaise(p.amount);
+            dated += amount;
+            if (month <= ym)
+                asOf += amount;
+        }
+        const undated = recorded > dated ? recorded - dated : 0n;
+        const uncertain = undated > 0n && !retYm && ym < curIstYm;
+        if ((retYm && retYm <= ym) || (!retYm && !uncertain))
+            asOf += undated;
+        const paidP = asOf > amtP ? amtP : (asOf > 0n ? asOf : 0n);
+        const remP = isConverted ? 0n : (amtP > paidP ? amtP - paidP : 0n);
+        const isFull = !isConverted && remP === 0n;
+        if (isFull && retYm && retYm < ym)
+            return;
+        if (isConverted && convYm && convYm < ym)
+            return;
+        udGivenP += amtP;
+        udPaidP += paidP;
+        udRemP += remP;
+        udRows.push({ ...u, givenYm: gYm, retYm, convYm, isConverted, amtP, paidP, remP, isFull, uncertain });
+    });
+    const collectionPct = expectedIntP > 0n
+        ? Math.min(100, Number(divRoundHalfUp(collectedIntP * 100n, expectedIntP)))
+        : 0;
+    return {
+        ym,
+        rows,
+        summary: {
+            activeCount,
+            paidCount,
+            fullPaidCount,
+            partialCount,
+            unpaidCount,
+            zeroInterestCount,
+            curPendingCount,
+            pastPendingCount,
+            collectionPct,
+            totalPrincipal: paiseToRupees(totalPrincipalP),
+            expectedInterest: paiseToRupees(expectedIntP),
+            collectedInterest: paiseToRupees(collectedIntP),
+            currentPending: paiseToRupees(curPendingP),
+            pastPending: paiseToRupees(pastPendingP),
+            lateFeeTotal: paiseToRupees(lateFeeTotalP),
+            totalPending: paiseToRupees(totalPendingP),
+            extraPrincipalAdded: paiseToRupees(extraAddedP),
+            extraPrincipalReduced: paiseToRupees(extraReducedP),
+            compoundedPrincipal: paiseToRupees(compoundedP),
+            advanceWalletTotal: paiseToRupees(walletTotalP)
+        },
+        udhaari: {
+            rows: udRows,
+            totalGiven: paiseToRupees(udGivenP),
+            totalReturned: paiseToRupees(udPaidP),
+            totalRemaining: paiseToRupees(udRemP)
+        }
+    };
 }
