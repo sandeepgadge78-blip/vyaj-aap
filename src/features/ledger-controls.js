@@ -1,3 +1,4 @@
+// व्याज Infinity X - रोजचा ताळमेळ, महिना बंद व बॅकअप सराव पुनर्प्राप्ती (src-ts/features/ledger-controls.ts)
 import { getState, buildMonthReport } from "../core/store.js";
 import { getIstTodayIso, formatRupeesInr, toPaise } from "../core/ledger-v16.js";
 import { closeMonth, readMonthlyArchive } from "../data/month-control.js";
@@ -6,175 +7,279 @@ import { addCashbookEntry } from "../data/cashbook-repo.js";
 import { checkImageDigest, getLocalSnapshots, loadLatestCloudBackup, decryptBackupPayload, verifyBackupPayload } from "../data/backup-vault.js";
 import { readAccountImage, localAccountImage, unpack } from "../data/account-image.js";
 import { esc, openModal, closeModal, openConfirmDialog, openPromptDialog, showToast, printPureWhiteA4 } from "../ui/dom-utils.js";
-
-const money = n => formatRupeesInr(n);
+const money = (n) => formatRupeesInr(n);
 const button = (id, text) => `<button type="button" class="sm" id="${id}">${text}</button>`;
-const header = (title,id) => `<div class="modal-head"><h3>${title}</h3>${button(id,"बंद")}</div>`;
-const rows = values => values.map(v => "<tr>" + v.map(cell => "<td>" + esc(String(cell ?? "")) + "</td>").join("") + "</tr>").join("");
+const header = (title, id) => `<div class="modal-head"><h3>${title}</h3>${button(id, "बंद")}</div>`;
+const rows = (values) => values.map((v) => "<tr>" + v.map((cell) => "<td>" + esc(String(cell ?? "")) + "</td>").join("") + "</tr>").join("");
 function table(columns, values) {
-  return `<div style="overflow:auto"><table><thead><tr>${columns.map(c=>"<th>"+esc(c)+"</th>").join("")}</tr></thead><tbody>${rows(values)}</tbody></table></div>`;
+    return `<div style="overflow:auto"><table><thead><tr>${columns.map((c) => "<th>" + esc(c) + "</th>").join("")}</tr></thead><tbody>${rows(values)}</tbody></table></div>`;
 }
-
 function receiptHtml(r) {
-  return `<h3>जमा पावती</h3><p>${esc(r.name)} · ${esc(r.date)} · ${esc(r.mode)}</p>
+    return `<h3>जमा पावती</h3><p>${esc(r.name)} · ${esc(r.date)} · ${esc(r.mode)}</p>
     <p>पावती क्रमांक <strong>${esc(r.id || "जुन्या नोंदीत उपलब्ध नाही")}</strong></p>
     <p>मूळ रक्कम ${money(r.amount)} · दुरुस्तीनंतर ${money(r.currentAmount ?? r.amount)}</p>
     ${r.balanceAfter !== undefined ? `<p>व्यवहारानंतरची बाकी ${money(r.balanceAfter)}</p>` : ""}
     ${r.reason ? `<p>${esc(r.reason)} · मूळ पावती ${esc(r.originalId || r.id)}</p>` : ""}
-    ${r.corrections?.length ? table(["दुरुस्ती क्रमांक","तारीख","मूळ → सुधारित","कारण","नवीन बाकी"],r.corrections.map(c=>[c.id,String(c.date||"").slice(0,10),money(c.previousAmount)+" → "+money(c.newAmount),c.reason,money(c.balanceAfter)])) : ""}`;
+    ${r.corrections?.length ? table(["दुरुस्ती क्रमांक", "तारीख", "मूळ → सुधारित", "कारण", "नवीन बाकी"], r.corrections.map((c) => [c.id, String(c.date || "").slice(0, 10), money(c.previousAmount) + " → " + money(c.newAmount), c.reason, money(c.balanceAfter)])) : ""}`;
 }
-
 const toSignedPaise = (n) => {
-  const v = Number(n || 0);
-  return Number.isFinite(v) && v < 0 ? -toPaise(-v) : toPaise(n);
+    const v = Number(n || 0);
+    return Number.isFinite(v) && v < 0 ? -toPaise(-v) : toPaise(n);
 };
-
 export function openDailyLedger(date = getIstTodayIso()) {
-  const st = getState(), uid = st.user?.uid;
-  if (!uid) return;
-  const day = reconcileDay(st,date);
-  const receiptRows = day.receipts.map((r,i)=>{
-    const linked = day.entries.filter(e=>e.receiptKey===r.key);
-    const exact = linked.length === 1 && linked[0].mode === r.mode &&
-      toPaise(linked[0].amount) * (linked[0].type === "out" ? -1n : 1n) === toSignedPaise(r.amount);
-    return `<div class="meta-box"><strong>${esc(r.name)} · ${money(r.amount)}</strong> · ${esc(r.mode)}
+    const st = getState();
+    const uid = st.user?.uid;
+    if (!uid)
+        return;
+    const day = reconcileDay(st, date);
+    const receiptRows = day.receipts.map((r, i) => {
+        const linked = day.entries.filter((e) => e.receiptKey === r.key);
+        const exact = linked.length === 1 && linked[0].mode === r.mode &&
+            toPaise(linked[0].amount) * (linked[0].type === "out" ? -1n : 1n) === toSignedPaise(r.amount);
+        return `<div class="meta-box"><strong>${esc(r.name)} · ${money(r.amount)}</strong> · ${esc(r.mode)}
       <div>${linked.length ? (exact ? "कॅशबुक जुळले" : "रक्कम / माध्यम तपासा") : "पावतीशी जोडलेली कॅशबुक नोंद नाही"}</div>
       <button class="sm" data-receipt="${i}">पावती</button>
       ${!linked.length ? `<button class="sm" data-book="${i}">कॅशबुकमध्ये नोंद करा</button>` : ""}
       ${r.canCorrect ? `<button class="sm" data-correct="${i}">रक्कम दुरुस्त करा</button>` : ""}</div>`;
-  }).join("");
-  const independent = day.entries.filter(e=>!day.receipts.some(r=>r.key===e.receiptKey));
-  openModal("dailyLedger", header("रोजचा ताळमेळ व पावत्या","dayClose") +
-    `<label>व्यवहाराची तारीख <input type="date" id="ledgerDay" value="${esc(date)}"></label>` +
-    table(["माध्यम","वसुली","कॅशबुक जमा¹","फरक"],day.totals.map(t=>[t.mode,money(t.collected),money(t.booked),money(t.difference)])) +
-    "<small>¹ पावतीशी जोडलेले परतावे वजा केले आहेत. स्वतंत्र खर्च खाली दिसतात.</small><h4>पावत्या</h4>" +
-    (receiptRows || "<p>या दिवशी वसुली नाही.</p>") + "<h4>स्वतंत्र कॅशबुक नोंदी</h4>" +
-    table(["तपशील","माध्यम","प्रकार","रक्कम"],independent.map(e=>[e.note,e.mode,e.type==="in"?"जमा":"खर्च",money(e.amount)])), {
-    onAfterRender(card) {
-      card.querySelector("#dayClose").onclick=()=>closeModal("dailyLedger");
-      card.querySelector("#ledgerDay").onchange=e=>{if(e.target.value) openDailyLedger(e.target.value);};
-      card.querySelectorAll("[data-receipt]").forEach(b=>b.onclick=()=>{
-        const html=receiptHtml(day.receipts[Number(b.dataset.receipt)]);
-        openModal("ledgerReceipt",header("पावतीचे तपशील","rcClose")+html+button("rcPrint","प्रिंट / PDF"),{onAfterRender(c){
-          c.querySelector("#rcClose").onclick=()=>closeModal("ledgerReceipt");
-          c.querySelector("#rcPrint").onclick=()=>printPureWhiteA4(html);
-        }});
-      });
-      card.querySelectorAll("[data-book]").forEach(b=>b.onclick=async()=>{
-        const r=day.receipts[Number(b.dataset.book)];
-        if (!await openConfirmDialog({ title: "कॅशबुक नोंद", message: "या पावतीसाठी कॅशबुकमध्ये नवीन नोंद करायची?", confirmText: "हो, नोंद करा" })) return;
-        b.disabled=true;
-        try {
-          const result=await addCashbookEntry(uid,{date,mode:r.mode,note:r.name+" • "+(r.id || r.key),
-            type:r.amount<0?"out":"in",amount:Math.abs(r.amount),receiptKey:r.key});
-          showToast(result.status==="queued_offline"?"ऑफलाइन रांगेत सेव्ह झाली.":"कॅशबुकमध्ये सेव्ह झाली.","ok");
-          openDailyLedger(date);
-        } catch(e){b.disabled=false;showToast(e.message,"err");}
-      });
-      card.querySelectorAll("[data-correct]").forEach(b=>b.onclick=async()=>{
-        const r=day.receipts[Number(b.dataset.correct)];
-        const revPr=await openPromptDialog({ title: "रक्कम दुरुस्ती", label: "योग्य एकूण जमा रक्कम (₹)", defaultValue: String(r.currentAmount), inputType: "number", min: "0", step: "0.01", confirmText: "पुढे चला" });
-        if(!revPr) return;
-        const reasonPr=await openPromptDialog({ title: "दुरुस्तीचे कारण", label: "दुरुस्तीचे कारण (फरक चालू महिन्यात नोंदवला जाईल)", placeholder: "उदा. टायपिंग चूक दुरुस्ती", confirmText: "दुरुस्त करा" });
-        if(!reasonPr?.value?.trim()) return;
-        b.disabled=true;
-        try {
-          const c=await correctReceipt(uid,r,revPr.value,reasonPr.value);
-          showToast("दुरुस्ती "+c.id+" · नवीन बाकी "+money(c.balanceAfter),"ok");
-          openDailyLedger(date);
-        } catch(e){b.disabled=false;showToast(e.message,"err");}
-      });
-    }
-  });
-}
-
-let statementReqSeq = 0;
-
-export function openMonthStatement(ym = getState().activeYm) {
-  const uid = getState().user?.uid;
-  if (!uid) return;
-  const reqSeq = ++statementReqSeq;
-  openModal("monthStatement",header("महिना बंद व स्टेटमेंट","msClose")+
-    `<label>महिना <input type="month" id="msYm" value="${esc(ym)}"></label><div id="msResult">स्टेटमेंट शोधत आहे…</div>`, {
-    async onAfterRender(card) {
-      card.querySelector("#msClose").onclick=()=>closeModal("monthStatement");
-      card.querySelector("#msYm").onchange=e=>{if(e.target.value)openMonthStatement(e.target.value);};
-      const out=card.querySelector("#msResult");
-      try {
-        const saved = await readMonthlyArchive(uid, ym);
-        if (reqSeq !== statementReqSeq || card.querySelector("#msYm")?.value !== ym) return;
-        if(saved?.closed){
-          const sum = saved.summary || {};
-          const recs = Array.isArray(saved.records) ? saved.records : [];
-          const uds = Array.isArray(saved.udhaari) ? saved.udhaari : [];
-          const cbs = Array.isArray(saved.cashbook) ? saved.cashbook : [];
-          const report=`<h3>${esc(ym)} · बंद स्टेटमेंट</h3><p>बंद केल्याची वेळ ${esc(saved.archivedAt)} · मुद्दल ${money(sum.totalPrincipal || 0)} · एकूण बाकी ${money(sum.totalPending || 0)}</p>`+
-            table(["ग्राहक","मुद्दल","व्याज","जमा","बाकी"],recs.map(r=>[r.name,money(r.principal),money(r.monthlyInterest),money(r.collectedInMonth),money(r.totalPayable)]))+
-            "<h4>उधारी</h4>"+table(["नाव","रक्कम","परत","बाकी"],uds.map(r=>[r.name,money(r.amount),money(r.paid),money(r.remaining)]))+
-            "<h4>कॅशबुक</h4>"+table(["तारीख","तपशील","प्रकार","रक्कम"],cbs.map(r=>[r.date,r.note,r.type,money(r.amount)]));
-          out.innerHTML=report+button("msPrint","प्रिंट / PDF");
-          out.querySelector("#msPrint").onclick=()=>printPureWhiteA4(report);
-        } else {
-          out.innerHTML="<p>या महिन्याचे स्टेटमेंट जतन होईल. पुढील दुरुस्ती खुल्या महिन्यात स्वतंत्र नोंद म्हणून करा.</p>"+button("msLock","महिना बंद करा");
-          out.querySelector("#msLock").onclick=async e=>{
-            if(!await openConfirmDialog({ title: "महिना कायमचा बंद करा", message: ym+" चे स्टेटमेंट तपासून महिना कायमचा बंद करायचा? (बंद केल्यानंतर बदल करता येणार नाही.)", confirmText: "हो, बंद करा", danger: true }))return;
-            e.target.disabled=true;
-            try{await closeMonth(uid,ym);openMonthStatement(ym);}catch(err){e.target.disabled=false;showToast(err.message,"err");}
-          };
+    }).join("");
+    const independent = day.entries.filter((e) => !day.receipts.some((r) => r.key === e.receiptKey));
+    openModal("dailyLedger", header("रोजचा ताळमेळ व पावत्या", "dayClose") +
+        `<label>व्यवहाराची तारीख <input type="date" id="ledgerDay" value="${esc(date)}"></label>` +
+        table(["माध्यम", "वसुली", "कॅशबुक जमा¹", "फरक"], day.totals.map((t) => [t.mode, money(t.collected), money(t.booked), money(t.difference)])) +
+        "<small>¹ पावतीशी जोडलेले परतावे वजा केले आहेत. स्वतंत्र खर्च खाली दिसतात.</small><h4>पावत्या</h4>" +
+        (receiptRows || "<p>या दिवशी वसुली नाही.</p>") + "<h4>स्वतंत्र कॅशबुक नोंदी</h4>" +
+        table(["तपशील", "माध्यम", "प्रकार", "रक्कम"], independent.map((e) => [e.note, e.mode, e.type === "in" ? "जमा" : "खर्च", money(e.amount)])), {
+        onAfterRender(card) {
+            if (!card)
+                return;
+            const dayClose = card.querySelector("#dayClose");
+            if (dayClose)
+                dayClose.onclick = () => closeModal("dailyLedger");
+            const ledgerDay = card.querySelector("#ledgerDay");
+            if (ledgerDay)
+                ledgerDay.onchange = (e) => {
+                    const val = e.target.value;
+                    if (val)
+                        openDailyLedger(val);
+                };
+            card.querySelectorAll("[data-receipt]").forEach((el) => {
+                const b = el;
+                b.onclick = () => {
+                    const html = receiptHtml(day.receipts[Number(b.dataset.receipt)]);
+                    openModal("ledgerReceipt", header("पावतीचे तपशील", "rcClose") + html + button("rcPrint", "प्रिंट / PDF"), {
+                        onAfterRender(c) {
+                            if (!c)
+                                return;
+                            const rcClose = c.querySelector("#rcClose");
+                            const rcPrint = c.querySelector("#rcPrint");
+                            if (rcClose)
+                                rcClose.onclick = () => closeModal("ledgerReceipt");
+                            if (rcPrint)
+                                rcPrint.onclick = () => printPureWhiteA4(html);
+                        }
+                    });
+                };
+            });
+            card.querySelectorAll("[data-book]").forEach((el) => {
+                const b = el;
+                b.onclick = async () => {
+                    const r = day.receipts[Number(b.dataset.book)];
+                    if (!await openConfirmDialog({ title: "कॅशबुक नोंद", message: "या पावतीसाठी कॅशबुकमध्ये नवीन नोंद करायची?", confirmText: "हो, नोंद करा" }))
+                        return;
+                    b.disabled = true;
+                    try {
+                        const result = await addCashbookEntry(uid, {
+                            date, mode: r.mode, note: r.name + " • " + (r.id || r.key),
+                            type: r.amount < 0 ? "out" : "in", amount: Math.abs(r.amount), receiptKey: r.key
+                        });
+                        showToast(result.status === "queued_offline" ? "ऑफलाइन रांगेत सेव्ह झाली." : "कॅशबुकमध्ये सेव्ह झाली.", "ok");
+                        openDailyLedger(date);
+                    }
+                    catch (e) {
+                        b.disabled = false;
+                        showToast(e?.message || "एरर आला", "err");
+                    }
+                };
+            });
+            card.querySelectorAll("[data-correct]").forEach((el) => {
+                const b = el;
+                b.onclick = async () => {
+                    const r = day.receipts[Number(b.dataset.correct)];
+                    const revPr = await openPromptDialog({ title: "रक्कम दुरुस्ती", label: "योग्य एकूण जमा रक्कम (₹)", defaultValue: String(r.currentAmount), inputType: "number", min: "0", step: "0.01", confirmText: "पुढे चला" });
+                    if (!revPr)
+                        return;
+                    const reasonPr = await openPromptDialog({ title: "दुरुस्तीचे कारण", label: "दुरुस्तीचे कारण (फरक चालू महिन्यात नोंदवला जाईल)", placeholder: "उदा. टायपिंग चूक दुरुस्ती", confirmText: "दुरुस्त करा" });
+                    if (!reasonPr?.value?.trim())
+                        return;
+                    b.disabled = true;
+                    try {
+                        const c = await correctReceipt(uid, r, revPr.value, reasonPr.value);
+                        showToast("दुरुस्ती " + c.id + " · नवीन बाकी " + money(c.balanceAfter), "ok");
+                        openDailyLedger(date);
+                    }
+                    catch (e) {
+                        b.disabled = false;
+                        showToast(e?.message || "एरर आला", "err");
+                    }
+                };
+            });
         }
-      } catch(err){
-        if (reqSeq === statementReqSeq) out.textContent=err.message;
-      }
-    }
-  });
+    });
 }
-
-export function inspectTrial(payload,ym) {
-  const check=verifyBackupPayload(payload);
-  if(!check.valid) throw new Error(check.errors[0]);
-  const report=buildMonthReport({borrowers:unpack(check.cleanBorrowers),udhaari:unpack(check.cleanUdhaari)},ym);
-  return {
-    stats:[check.cleanBorrowers.length,check.cleanUdhaari.length,check.cleanCashbook?.length ?? "अज्ञात",
-      Array.isArray(payload.documents)?payload.documents.length:"अज्ञात",money(report.summary.totalPrincipal),
-      money(report.summary.expectedInterest),money(report.summary.totalPending),money(report.udhaari.totalRemaining)],
-    accounts:report.rows.map(({b,ledger})=>[b.name,money(ledger.principal),money(ledger.monthlyInterest),money(ledger.totalPayable)]),
-    warnings:check.warnings
-  };
+let statementReqSeq = 0;
+export function openMonthStatement(ym = getState().activeYm) {
+    const uid = getState().user?.uid;
+    if (!uid)
+        return;
+    const reqSeq = ++statementReqSeq;
+    openModal("monthStatement", header("महिना बंद व स्टेटमेंट", "msClose") +
+        `<label>महिना <input type="month" id="msYm" value="${esc(ym)}"></label><div id="msResult">स्टेटमेंट शोधत आहे…</div>`, {
+        async onAfterRender(card) {
+            if (!card)
+                return;
+            const msClose = card.querySelector("#msClose");
+            const msYm = card.querySelector("#msYm");
+            if (msClose)
+                msClose.onclick = () => closeModal("monthStatement");
+            if (msYm)
+                msYm.onchange = (e) => {
+                    const val = e.target.value;
+                    if (val)
+                        openMonthStatement(val);
+                };
+            const out = card.querySelector("#msResult");
+            if (!out)
+                return;
+            try {
+                const saved = await readMonthlyArchive(uid, ym);
+                if (reqSeq !== statementReqSeq || card.querySelector("#msYm")?.value !== ym)
+                    return;
+                if (saved?.closed) {
+                    const sum = saved.summary || {};
+                    const recs = Array.isArray(saved.records) ? saved.records : [];
+                    const uds = Array.isArray(saved.udhaari) ? saved.udhaari : [];
+                    const cbs = Array.isArray(saved.cashbook) ? saved.cashbook : [];
+                    const report = `<h3>${esc(ym)} · बंद स्टेटमेंट</h3><p>बंद केल्याची वेळ ${esc(saved.archivedAt)} · मुद्दल ${money(sum.totalPrincipal || 0)} · एकूण बाकी ${money(sum.totalPending || 0)}</p>` +
+                        table(["ग्राहक", "मुद्दल", "व्याज", "जमा", "बाकी"], recs.map((r) => [r.name, money(r.principal), money(r.monthlyInterest), money(r.collectedInMonth), money(r.totalPayable)])) +
+                        "<h4>उधारी</h4>" + table(["नाव", "रक्कम", "परत", "बाकी"], uds.map((r) => [r.name, money(r.amount), money(r.paid), money(r.remaining)])) +
+                        "<h4>कॅशबुक</h4>" + table(["तारीख", "तपशील", "प्रकार", "रक्कम"], cbs.map((r) => [r.date, r.note, r.type, money(r.amount)]));
+                    out.innerHTML = report + button("msPrint", "प्रिंट / PDF");
+                    const msPrint = out.querySelector("#msPrint");
+                    if (msPrint)
+                        msPrint.onclick = () => printPureWhiteA4(report);
+                }
+                else {
+                    out.innerHTML = "<p>या महिन्याचे स्टेटमेंट जतन होईल. पुढील दुरुस्ती खुल्या महिन्यात स्वतंत्र नोंद म्हणून करा.</p>" + button("msLock", "महिना बंद करा");
+                    const msLock = out.querySelector("#msLock");
+                    if (msLock)
+                        msLock.onclick = async (e) => {
+                            const btn = e.target;
+                            if (!await openConfirmDialog({ title: "महिना कायमचा बंद करा", message: ym + " चे स्टेटमेंट तपासून महिना कायमचा बंद करायचा? (बंद केल्यानंतर बदल करता येणार नाही.)", confirmText: "हो, बंद करा", danger: true }))
+                                return;
+                            btn.disabled = true;
+                            try {
+                                await closeMonth(uid, ym);
+                                openMonthStatement(ym);
+                            }
+                            catch (err) {
+                                btn.disabled = false;
+                                showToast(err?.message || "एरर आला", "err");
+                            }
+                        };
+                }
+            }
+            catch (err) {
+                if (reqSeq === statementReqSeq)
+                    out.textContent = err?.message || "एरर आला";
+            }
+        }
+    });
 }
-
+export function inspectTrial(payload, ym) {
+    const check = verifyBackupPayload(payload);
+    if (!check.valid)
+        throw new Error(check.errors[0]);
+    const report = buildMonthReport({ borrowers: unpack(check.cleanBorrowers), udhaari: unpack(check.cleanUdhaari) }, ym);
+    return {
+        stats: [
+            check.cleanBorrowers.length,
+            check.cleanUdhaari.length,
+            check.cleanCashbook?.length ?? "अज्ञात",
+            Array.isArray(payload.documents) ? payload.documents.length : "अज्ञात",
+            money(report.summary.totalPrincipal),
+            money(report.summary.expectedInterest),
+            money(report.summary.totalPending),
+            money(report.udhaari.totalRemaining)
+        ],
+        accounts: report.rows.map(({ b, ledger }) => [b.name, money(ledger.principal), money(ledger.monthlyInterest), money(ledger.totalPayable)]),
+        warnings: check.warnings
+    };
+}
 export function openRestoreTrial() {
-  const {user,activeYm}=getState();
-  if (!user?.uid) return;
-  const snaps=getLocalSnapshots();
-  openModal("restoreTrial",header("बॅकअपची सराव पुनर्प्राप्ती","trialClose")+
-    `<p>प्रत तात्पुरत्या वहीत उघडून चालू वहीशी तुलना करा.</p><label>प्रत <select id="trialSource"><option value="file">फाइल</option><option value="cloud">ताजा Cloud बॅकअप</option>${snaps.map((s,i)=>`<option value="${i}">स्थानिक प्रत ${i+1} · ${esc(new Date(s.ts).toLocaleDateString())}</option>`).join("")}</select></label>
+    const { user, activeYm } = getState();
+    if (!user?.uid)
+        return;
+    const snaps = getLocalSnapshots();
+    openModal("restoreTrial", header("बॅकअपची सराव पुनर्प्राप्ती", "trialClose") +
+        `<p>प्रत तात्पुरत्या वहीत उघडून चालू वहीशी तुलना करा.</p><label>प्रत <select id="trialSource"><option value="file">फाइल</option><option value="cloud">ताजा Cloud बॅकअप</option>${snaps.map((s, i) => `<option value="${i}">स्थानिक प्रत ${i + 1} · ${esc(new Date(s.ts).toLocaleDateString())}</option>`).join("")}</select></label>
     <div id="trialFileBox"><input type="file" id="trialFile" accept=".json,.txt"><input id="trialPass" type="password" placeholder="Encrypted फाइलची Passkey"></div>
-    <label>हिशोबाचा महिना <input type="month" id="trialYm" value="${esc(activeYm)}"></label>`+button("trialRun","सराव वही उघडा")+'<div id="trialResult" aria-live="polite"></div>',{
-    onAfterRender(card){
-      const q=id=>card.querySelector("#"+id);
-      q("trialClose").onclick=()=>closeModal("restoreTrial");
-      q("trialSource").onchange=e=>{q("trialFileBox").hidden=e.target.value!=="file";};
-      q("trialRun").onclick=async e=>{
-        const out=q("trialResult");e.target.disabled=true;out.textContent="प्रत वाचत आहे…";
-        try{
-          const source=q("trialSource").value,ym=q("trialYm").value;
-          let payload;
-          if(source==="cloud")payload=await loadLatestCloudBackup(user.uid);
-          else if(source==="file"){
-            const f=q("trialFile").files[0];if(!f)throw new Error("फाइल निवडा.");
-            const raw=await f.text(), parsed=JSON.parse(raw);
-            payload=parsed.salt?await decryptBackupPayload(raw,q("trialPass").value):parsed;
-          }else payload=snaps[Number(source)];
-          if(payload.ownerUid && payload.ownerUid!==user.uid) throw new Error("ही प्रत दुसऱ्या खात्याची आहे.");
-          await checkImageDigest(payload);
-          const copy=inspectTrial(payload,ym);
-          const live=navigator.onLine?await readAccountImage(user.uid):localAccountImage(user.uid);
-          const current=inspectTrial(live,ym);
-          const labels=["ग्राहक","उधारी नोंदी","कॅशबुक नोंदी","जोडलेली कागदपत्रे","मुद्दल","महिन्याचे व्याज","व्याजासह देय बाकी","उधारी बाकी"];
-          out.innerHTML=table(["तपासणी","सराव वही","चालू वही"],labels.map((l,i)=>[l,copy.stats[i],current.stats[i]]))+
-            "<h4>सराव वहीतील ग्राहक</h4>"+table(["नाव","मुद्दल","व्याज","बाकी"],copy.accounts)+copy.warnings.map(w=>"<p>"+esc(w)+"</p>").join("");
-        }catch(err){out.textContent=err.message;}finally{e.target.disabled=false;}
-      };
-    }
-  });
+    <label>हिशोबाचा महिना <input type="month" id="trialYm" value="${esc(activeYm)}"></label>` + button("trialRun", "सराव वही उघडा") + '<div id="trialResult" aria-live="polite"></div>', {
+        onAfterRender(card) {
+            if (!card)
+                return;
+            const q = (id) => card.querySelector("#" + id);
+            const closeEl = q("trialClose");
+            if (closeEl)
+                closeEl.onclick = () => closeModal("restoreTrial");
+            const srcEl = q("trialSource");
+            if (srcEl)
+                srcEl.onchange = (e) => {
+                    const fb = q("trialFileBox");
+                    if (fb)
+                        fb.hidden = e.target.value !== "file";
+                };
+            const runEl = q("trialRun");
+            if (runEl)
+                runEl.onclick = async (e) => {
+                    const out = q("trialResult");
+                    const btn = e.target;
+                    if (!out)
+                        return;
+                    btn.disabled = true;
+                    out.textContent = "प्रत वाचत आहे…";
+                    try {
+                        const source = srcEl?.value || "file";
+                        const ym = q("trialYm")?.value || activeYm;
+                        let payload;
+                        if (source === "cloud")
+                            payload = await loadLatestCloudBackup(user.uid);
+                        else if (source === "file") {
+                            const f = q("trialFile")?.files?.[0];
+                            if (!f)
+                                throw new Error("फाइल निवडा.");
+                            const raw = await f.text();
+                            const parsed = JSON.parse(raw);
+                            payload = parsed.salt ? await decryptBackupPayload(raw, q("trialPass")?.value || "") : parsed;
+                        }
+                        else
+                            payload = snaps[Number(source)];
+                        if (payload.ownerUid && payload.ownerUid !== user.uid)
+                            throw new Error("ही प्रत दुसऱ्या खात्याची आहे.");
+                        await checkImageDigest(payload);
+                        const copy = inspectTrial(payload, ym);
+                        const live = navigator.onLine ? await readAccountImage(user.uid) : localAccountImage(user.uid);
+                        const current = inspectTrial(live, ym);
+                        const labels = ["ग्राहक", "उधारी नोंदी", "कॅशबुक नोंदी", "जोडलेली कागदपत्रे", "मुद्दल", "महिन्याचे व्याज", "व्याजासह देय बाकी", "उधारी बाकी"];
+                        out.innerHTML = table(["तपासणी", "सराव वही", "चालू वही"], labels.map((l, i) => [l, copy.stats[i], current.stats[i]])) +
+                            "<h4>सराव वहीतील ग्राहक</h4>" + table(["नाव", "मुद्दल", "व्याज", "बाकी"], copy.accounts) + copy.warnings.map((w) => "<p>" + esc(w) + "</p>").join("");
+                    }
+                    catch (err) {
+                        out.textContent = err?.message || "एरर आला";
+                    }
+                    finally {
+                        btn.disabled = false;
+                    }
+                };
+        }
+    });
 }

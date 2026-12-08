@@ -1,237 +1,227 @@
-// व्याज Infinity X - स्वतंत्र आर्थिक पडताळणी व ताळमेळ इंजिन (48 vs 47 Check + Principal, Interest, Collection, Pending & Wallet Verification) (src/guardian/financial-audit.js)
-
+// व्याज Infinity X - स्वतंत्र आर्थिक पडताळणी व ताळमेळ इंजिन (src-ts/guardian/financial-audit.ts)
 import { getState, getUnifiedMonthReport } from "../core/store.js";
-import {
-  toPaise, paiseToRupees, formatPaiseInr, formatRupeesInr, fmtYmMr,
-  compareYm, extractYm, getIstCurrentYm, getOpeningPrincipalPaise, getAdvanceWalletBalancePaise
-} from "../core/ledger-v16.js";
+import { toPaise, paiseToRupees, formatRupeesInr, fmtYmMr, compareYm, extractYm, getIstCurrentYm, getOpeningPrincipalPaise, getAdvanceWalletBalancePaise } from "../core/ledger-v16.js";
 import { esc, openModal, closeModal } from "../ui/dom-utils.js";
 import { svgIcon } from "../ui/icons.js";
-
-// =========================================================================
-// १. संपूर्ण पोर्टफोलिओची स्वतंत्र BigInt पडताळणी (Read-Only Reconciliation)
-// =========================================================================
 export function runFinancialReconciliationAudit(targetYm) {
-  const st = getState();
-  const ym = targetYm || st.activeYm || getIstCurrentYm();
-  const report = getUnifiedMonthReport(ym);
-  const activeRows = (report.rows || []).filter(({ ledger }) => !ledger.isClosed);
-
-  const zeroInterestAccounts = [];
-  const principalDiscrepancies = [];
-  const collectionDiscrepancies = [];
-  const walletDiscrepancies = [];
-
-  let sumPrincipalP = 0n;
-  let sumExpectedIntP = 0n;
-  let sumCollectedP = 0n;
-  let sumCurPendingP = 0n;
-  let sumPastPendingP = 0n;
-  let sumLateFeeP = 0n;
-  let sumTotalPayableP = 0n;
-  let sumWalletP = 0n;
-
-  let fullPaidCount = 0;
-  let partialCount = 0;
-  let unpaidCount = 0;
-
-  activeRows.forEach(({ b, ledger }) => {
-    sumPrincipalP += ledger.principalPaise;
-    sumExpectedIntP += ledger.monthlyInterestPaise;
-    sumCollectedP += ledger.collectedInMonthPaise;
-    sumCurPendingP += ledger.remainingThisMonthPaise;
-    sumPastPendingP += ledger.pastDuePaise;
-    sumLateFeeP += ledger.lateFeePaise;
-    sumTotalPayableP += ledger.totalPayablePaise;
-    sumWalletP += ledger.walletBalancePaise;
-
-    // अ) सक्रिय खात्यांचे अचूक वर्गीकरण (उदा. 48 खाती vs 47 बाकी यातील नेमका फरक शोधा)
-    if (ledger.monthlyInterestPaise === 0n) {
-      let reason = "चालू महिन्याचे देय व्याज ₹0 निघाले";
-      if (b.startYm && compareYm(b.startYm, ym) > 0) {
-        reason = `हिशोब सुरू महिना (${fmtYmMr(b.startYm)}) चालू महिन्यापेक्षा पुढील आहे`;
-      } else if (ledger.principalPaise <= 0n) {
-        reason = "सध्याचे मुद्दल ₹0 आहे";
-      } else if (Number(b.rate || 0) <= 0 && !ledger.isFixedInterest) {
-        reason = "व्याज दर 0% सेव्ह आहे";
-      } else if (ledger.isLocked) {
-        reason = "या महिन्याचे व्याज ₹0 वर लॉक आहे";
-      }
-      zeroInterestAccounts.push({
-        id: b.id,
-        name: b.name || "ग्राहक",
-        principal: ledger.principal,
-        rate: Number(b.rate || 0),
-        reason
-      });
-    } else if (ledger.status === "paid") {
-      fullPaidCount += 1;
-    } else if (ledger.status === "partial") {
-      partialCount += 1;
-    } else {
-      unpaidCount += 1;
-    }
-
-    // ब) निवडलेल्या महिन्यापर्यंत मुद्दल ताळमेळ: मूळ मुद्दल + अतिरिक्त + चक्रवाढ − मुद्दल परत = त्या महिन्याचे मुद्दल
-    const openingP = getOpeningPrincipalPaise(b);
-    const seenPrinKeys = new Set();
-    let extraP = 0n;
-    (Array.isArray(b.extraPrincipals) ? b.extraPrincipals : []).forEach((ev) => {
-      if (!ev) return;
-      const amtP = toPaise(ev.amount || 0);
-      if (amtP <= 0n) return;
-      const evYm = extractYm(ev.ym || ev.date);
-      seenPrinKeys.add(`ADD|${String(ev.date || "").slice(0, 10)}|${amtP}`);
-      if (!evYm || compareYm(evYm, ym) <= 0) extraP += amtP;
-    });
-    let reducedP = 0n;
-    (Array.isArray(b.principalReductions) ? b.principalReductions : []).forEach((ev) => {
-      if (!ev) return;
-      const amtP = toPaise(ev.amount || 0);
-      if (amtP <= 0n) return;
-      const evYm = extractYm(ev.ym || ev.date);
-      seenPrinKeys.add(`SUB|${String(ev.date || "").slice(0, 10)}|${amtP}`);
-      if (!evYm || compareYm(evYm, ym) <= 0) reducedP += amtP;
-    });
-    (Array.isArray(b.principalHistory) ? b.principalHistory : []).forEach((ev) => {
-      if (!ev) return;
-      const rawNum = Number(ev.delta ?? ev.amount ?? 0);
-      if (!Number.isFinite(rawNum) || rawNum === 0) return;
-      const absP = toPaise(Math.abs(rawNum));
-      const isRed = ev.type === "SUB" || ev.type === "RED" || ev.type === "REDUCTION" || rawNum < 0;
-      const sig = `${isRed ? "SUB" : "ADD"}|${String(ev.date || "").slice(0, 10)}|${absP}`;
-      if (seenPrinKeys.has(sig)) return;
-      seenPrinKeys.add(sig);
-      const evYm = extractYm(ev.ym || ev.date);
-      if (!evYm || compareYm(evYm, ym) <= 0) {
-        if (isRed) reducedP += absP;
-        else extraP += absP;
-      }
-    });
-    const adjP = (Array.isArray(b.principalAdjustments) ? b.principalAdjustments : [])
-      .filter((a) => a && (!a.ym || String(a.ym).slice(0, 7) <= ym))
-      .reduce((sum, a) => sum + toPaise(a.amount || 0), 0n);
-    const expectedPrincipalP = openingP + extraP - reducedP + adjP;
-    if (expectedPrincipalP !== ledger.principalPaise) {
-      principalDiscrepancies.push({
-        id: b.id,
-        name: b.name || "ग्राहक",
-        expected: paiseToRupees(expectedPrincipalP),
-        actual: ledger.principal,
-        diff: paiseToRupees(ledger.principalPaise - expectedPrincipalP),
-        note: "प्रोफाईल एडिटमधून मुद्दल थेट बदललेले असू शकते"
-      });
-    }
-
-    // क) मासिक जमा रक्कम vs Passbook (paymentHistory + receiptCorrections) पडताळणी
-    let historyMonthP = 0n;
-    (Array.isArray(b.paymentHistory) ? b.paymentHistory : []).forEach((p) => {
-      if (!p || p.isReversed || p.type === "PAYMENT_REVERSAL") return;
-      if (String(p.ym || "").slice(0, 7) === ym) {
-        historyMonthP += toPaise(p.amount || 0);
-      }
-    });
-    (Array.isArray(b.receiptCorrections) ? b.receiptCorrections : []).forEach((c) => {
-      if (!c || c.isReversed) return;
-      if (String(c.ym || "").slice(0, 7) === ym) {
-        const dNum = Number(c.delta || 0);
-        if (Number.isFinite(dNum)) {
-          historyMonthP += dNum < 0 ? -toPaise(-dNum) : toPaise(dNum);
+    const st = getState();
+    const ym = targetYm || st.activeYm || getIstCurrentYm();
+    const report = getUnifiedMonthReport(ym);
+    const activeRows = (report.rows || []).filter(({ ledger }) => !ledger.isClosed);
+    const zeroInterestAccounts = [];
+    const principalDiscrepancies = [];
+    const collectionDiscrepancies = [];
+    const walletDiscrepancies = [];
+    let sumPrincipalP = 0n;
+    let sumExpectedIntP = 0n;
+    let sumCollectedP = 0n;
+    let sumCurPendingP = 0n;
+    let sumPastPendingP = 0n;
+    let sumLateFeeP = 0n;
+    let sumTotalPayableP = 0n;
+    let sumWalletP = 0n;
+    let fullPaidCount = 0;
+    let partialCount = 0;
+    let unpaidCount = 0;
+    activeRows.forEach(({ b, ledger }) => {
+        sumPrincipalP += ledger.principalPaise;
+        sumExpectedIntP += ledger.monthlyInterestPaise;
+        sumCollectedP += ledger.collectedInMonthPaise;
+        sumCurPendingP += ledger.remainingThisMonthPaise;
+        sumPastPendingP += ledger.pastDuePaise;
+        sumLateFeeP += ledger.lateFeePaise;
+        sumTotalPayableP += ledger.totalPayablePaise;
+        sumWalletP += ledger.walletBalancePaise;
+        if (ledger.monthlyInterestPaise === 0n) {
+            let reason = "चालू महिन्याचे देय व्याज ₹0 निघाले";
+            if (b.startYm && compareYm(b.startYm, ym) > 0) {
+                reason = `हिशोब सुरू महिना (${fmtYmMr(b.startYm)}) चालू महिन्यापेक्षा पुढील आहे`;
+            }
+            else if (ledger.principalPaise <= 0n) {
+                reason = "सध्याचे मुद्दल ₹0 आहे";
+            }
+            else if (Number(b.rate || 0) <= 0 && !ledger.isFixedInterest) {
+                reason = "व्याज दर 0% सेव्ह आहे";
+            }
+            else if (ledger.isLocked) {
+                reason = "या महिन्याचे व्याज ₹0 वर लॉक आहे";
+            }
+            zeroInterestAccounts.push({
+                id: b.id,
+                name: b.name || "ग्राहक",
+                principal: ledger.principal,
+                rate: Number(b.rate || 0),
+                reason
+            });
         }
-      }
+        else if (ledger.status === "paid") {
+            fullPaidCount += 1;
+        }
+        else if (ledger.status === "partial") {
+            partialCount += 1;
+        }
+        else {
+            unpaidCount += 1;
+        }
+        const openingP = getOpeningPrincipalPaise(b);
+        const seenPrinKeys = new Set();
+        let extraP = 0n;
+        (Array.isArray(b.extraPrincipals) ? b.extraPrincipals : []).forEach((ev) => {
+            if (!ev)
+                return;
+            const amtP = toPaise(ev.amount || 0);
+            if (amtP <= 0n)
+                return;
+            const evYm = extractYm(ev.ym || ev.date);
+            seenPrinKeys.add(`ADD|${String(ev.date || "").slice(0, 10)}|${amtP}`);
+            if (!evYm || compareYm(evYm, ym) <= 0)
+                extraP += amtP;
+        });
+        let reducedP = 0n;
+        (Array.isArray(b.principalReductions) ? b.principalReductions : []).forEach((ev) => {
+            if (!ev)
+                return;
+            const amtP = toPaise(ev.amount || 0);
+            if (amtP <= 0n)
+                return;
+            const evYm = extractYm(ev.ym || ev.date);
+            seenPrinKeys.add(`SUB|${String(ev.date || "").slice(0, 10)}|${amtP}`);
+            if (!evYm || compareYm(evYm, ym) <= 0)
+                reducedP += amtP;
+        });
+        (Array.isArray(b.principalHistory) ? b.principalHistory : []).forEach((ev) => {
+            if (!ev)
+                return;
+            const rawNum = Number(ev.delta ?? ev.amount ?? 0);
+            if (!Number.isFinite(rawNum) || rawNum === 0)
+                return;
+            const absP = toPaise(Math.abs(rawNum));
+            const isRed = ev.type === "SUB" || ev.type === "RED" || ev.type === "REDUCTION" || rawNum < 0;
+            const sig = `${isRed ? "SUB" : "ADD"}|${String(ev.date || "").slice(0, 10)}|${absP}`;
+            if (seenPrinKeys.has(sig))
+                return;
+            seenPrinKeys.add(sig);
+            const evYm = extractYm(ev.ym || ev.date);
+            if (!evYm || compareYm(evYm, ym) <= 0) {
+                if (isRed)
+                    reducedP += absP;
+                else
+                    extraP += absP;
+            }
+        });
+        const adjList = Array.isArray(b.principalAdjustments) ? b.principalAdjustments : [];
+        const adjP = adjList
+            .filter((a) => a && (!a.ym || String(a.ym).slice(0, 7) <= ym))
+            .reduce((sum, a) => sum + toPaise(a.amount || 0), 0n);
+        const expectedPrincipalP = openingP + extraP - reducedP + adjP;
+        if (expectedPrincipalP !== ledger.principalPaise) {
+            principalDiscrepancies.push({
+                id: b.id,
+                name: b.name || "ग्राहक",
+                expected: paiseToRupees(expectedPrincipalP),
+                actual: ledger.principal,
+                diff: paiseToRupees(ledger.principalPaise - expectedPrincipalP),
+                note: "प्रोफाईल एडिटमधून मुद्दल थेट बदललेले असू शकते"
+            });
+        }
+        let historyMonthP = 0n;
+        (Array.isArray(b.paymentHistory) ? b.paymentHistory : []).forEach((p) => {
+            if (!p || p.isReversed || p.type === "PAYMENT_REVERSAL")
+                return;
+            if (String(p.ym || "").slice(0, 7) === ym) {
+                historyMonthP += toPaise(p.amount || 0);
+            }
+        });
+        const corrections = Array.isArray(b.receiptCorrections) ? b.receiptCorrections : [];
+        corrections.forEach((c) => {
+            if (!c || c.isReversed)
+                return;
+            if (String(c.ym || "").slice(0, 7) === ym) {
+                const dNum = Number(c.delta || 0);
+                if (Number.isFinite(dNum)) {
+                    historyMonthP += dNum < 0 ? -toPaise(-dNum) : toPaise(dNum);
+                }
+            }
+        });
+        if (historyMonthP < 0n)
+            historyMonthP = 0n;
+        if (historyMonthP !== ledger.collectedInMonthPaise) {
+            const diffP = ledger.collectedInMonthPaise - historyMonthP;
+            if (diffP > 1n || diffP < -1n) {
+                collectionDiscrepancies.push({
+                    id: b.id,
+                    name: b.name || "ग्राहक",
+                    ledgerCollected: ledger.collectedInMonth,
+                    historyCollected: paiseToRupees(historyMonthP),
+                    diff: paiseToRupees(diffP)
+                });
+            }
+        }
+        const w = b.v16AdvanceWallet;
+        if (w && typeof w === "object") {
+            const wP = getAdvanceWalletBalancePaise(b);
+            const wRupeesP = toPaise(w.balance || 0);
+            if (wP < 0n || wP !== wRupeesP) {
+                walletDiscrepancies.push({
+                    id: b.id,
+                    name: b.name || "ग्राहक",
+                    balancePaiseRupees: paiseToRupees(wP),
+                    balanceField: Number(w.balance || 0)
+                });
+            }
+        }
     });
-    if (historyMonthP < 0n) historyMonthP = 0n;
-    if (historyMonthP !== ledger.collectedInMonthPaise) {
-      const diffP = ledger.collectedInMonthPaise - historyMonthP;
-      if (diffP > 1n || diffP < -1n) {
-        collectionDiscrepancies.push({
-          id: b.id,
-          name: b.name || "ग्राहक",
-          ledgerCollected: ledger.collectedInMonth,
-          historyCollected: paiseToRupees(historyMonthP),
-          diff: paiseToRupees(diffP)
-        });
-      }
-    }
-
-    // ड) अ‍ॅडव्हान्स वॉलेट अखंडता (balance vs balancePaise)
-    const w = b.v16AdvanceWallet;
-    if (w && typeof w === "object") {
-      const wP = getAdvanceWalletBalancePaise(b);
-      const wRupeesP = toPaise(w.balance || 0);
-      if (wP < 0n || wP !== wRupeesP) {
-        walletDiscrepancies.push({
-          id: b.id,
-          name: b.name || "ग्राहक",
-          balancePaiseRupees: paiseToRupees(wP),
-          balanceField: Number(w.balance || 0)
-        });
-      }
-    }
-  });
-
-  // मुख्य गणिती समीकरणे तपासा
-  const countEquationOk = (fullPaidCount + partialCount + unpaidCount + zeroInterestAccounts.length) === activeRows.length;
-  const pendingCountMatchOk = (partialCount + unpaidCount) === report.summary.curPendingCount;
-  const pendingSumEquationOk = (sumCurPendingP + sumPastPendingP + sumLateFeeP) === sumTotalPayableP;
-  const storeMatchOk = (
-    sumPrincipalP === toPaise(report.summary.totalPrincipal) &&
-    sumExpectedIntP === toPaise(report.summary.expectedInterest) &&
-    sumCollectedP === toPaise(report.summary.collectedInterest) &&
-    sumTotalPayableP === toPaise(report.summary.totalPending)
-  );
-
-  const totalAlerts =
-    zeroInterestAccounts.length +
-    principalDiscrepancies.length +
-    collectionDiscrepancies.length +
-    walletDiscrepancies.length +
-    (countEquationOk && pendingCountMatchOk && pendingSumEquationOk && storeMatchOk ? 0 : 1);
-
-  return {
-    ym,
-    activeCount: activeRows.length,
-    fullPaidCount,
-    partialCount,
-    unpaidCount,
-    zeroInterestAccounts,
-    curPendingCount: report.summary.curPendingCount,
-    totals: {
-      principal: paiseToRupees(sumPrincipalP),
-      expectedInterest: paiseToRupees(sumExpectedIntP),
-      collected: paiseToRupees(sumCollectedP),
-      curPending: paiseToRupees(sumCurPendingP),
-      pastPending: paiseToRupees(sumPastPendingP),
-      lateFee: paiseToRupees(sumLateFeeP),
-      totalPayable: paiseToRupees(sumTotalPayableP),
-      wallet: paiseToRupees(sumWalletP)
-    },
-    equations: {
-      countEquationOk,
-      pendingCountMatchOk,
-      pendingSumEquationOk,
-      storeMatchOk
-    },
-    principalDiscrepancies,
-    collectionDiscrepancies,
-    walletDiscrepancies,
-    totalAlerts,
-    allClean: totalAlerts === 0
-  };
+    const countEquationOk = (fullPaidCount + partialCount + unpaidCount + zeroInterestAccounts.length) === activeRows.length;
+    const pendingCountMatchOk = (partialCount + unpaidCount) === report.summary.curPendingCount;
+    const pendingSumEquationOk = (sumCurPendingP + sumPastPendingP + sumLateFeeP) === sumTotalPayableP;
+    const storeMatchOk = (sumPrincipalP === toPaise(report.summary.totalPrincipal) &&
+        sumExpectedIntP === toPaise(report.summary.expectedInterest) &&
+        sumCollectedP === toPaise(report.summary.collectedInterest) &&
+        sumTotalPayableP === toPaise(report.summary.totalPending));
+    const totalAlerts = zeroInterestAccounts.length +
+        principalDiscrepancies.length +
+        collectionDiscrepancies.length +
+        walletDiscrepancies.length +
+        (countEquationOk && pendingCountMatchOk && pendingSumEquationOk && storeMatchOk ? 0 : 1);
+    return {
+        ym,
+        activeCount: activeRows.length,
+        fullPaidCount,
+        partialCount,
+        unpaidCount,
+        zeroInterestAccounts,
+        curPendingCount: report.summary.curPendingCount,
+        totals: {
+            principal: paiseToRupees(sumPrincipalP),
+            expectedInterest: paiseToRupees(sumExpectedIntP),
+            collected: paiseToRupees(sumCollectedP),
+            curPending: paiseToRupees(sumCurPendingP),
+            pastPending: paiseToRupees(sumPastPendingP),
+            lateFee: paiseToRupees(sumLateFeeP),
+            totalPayable: paiseToRupees(sumTotalPayableP),
+            wallet: paiseToRupees(sumWalletP)
+        },
+        equations: {
+            countEquationOk,
+            pendingCountMatchOk,
+            pendingSumEquationOk,
+            storeMatchOk
+        },
+        principalDiscrepancies,
+        collectionDiscrepancies,
+        walletDiscrepancies,
+        totalAlerts,
+        allClean: totalAlerts === 0
+    };
 }
-
-// =========================================================================
-// २. स्वतंत्र आर्थिक पडताळणी Modal (48 vs 47 स्पष्टीकरण + १-क्लिक जंप)
-// =========================================================================
 export function openFinancialAuditModal(callbacks = {}) {
-  const st = getState();
-  const hide = Boolean(st.ui?.hideAmounts);
-  const audit = runFinancialReconciliationAudit(st.activeYm);
-  const eq = audit.equations;
-  const t = audit.totals;
-
-  const zeroRowsHtml = audit.zeroInterestAccounts.length
-    ? audit.zeroInterestAccounts.map((acc) => `
+    const st = getState();
+    const hide = Boolean(st.ui?.hideAmounts);
+    const audit = runFinancialReconciliationAudit(st.activeYm);
+    const eq = audit.equations;
+    const t = audit.totals;
+    const zeroRowsHtml = audit.zeroInterestAccounts.length
+        ? audit.zeroInterestAccounts.map((acc) => `
         <div class="meta-box row-between" style="margin-bottom:5px; border-left:3px solid var(--warn); gap:6px;">
           <div style="min-width:0;">
             <strong style="font-size:0.82rem;">${esc(acc.name)}</strong>
@@ -241,10 +231,9 @@ export function openFinancialAuditModal(callbacks = {}) {
           <button type="button" class="warn xs" data-fa-jump="${esc(acc.id)}">पहा</button>
         </div>
       `).join("")
-    : `<div class="ok" style="font-size:0.74rem; font-weight:700;">सर्व ${audit.activeCount} सक्रिय खात्यांचे मासिक व्याज ₹0 पेक्षा जास्त आहे.</div>`;
-
-  const prinRowsHtml = audit.principalDiscrepancies.length
-    ? audit.principalDiscrepancies.map((item) => `
+        : `<div class="ok" style="font-size:0.74rem; font-weight:700;">सर्व ${audit.activeCount} सक्रिय खात्यांचे मासिक व्याज ₹0 पेक्षा जास्त आहे.</div>`;
+    const prinRowsHtml = audit.principalDiscrepancies.length
+        ? audit.principalDiscrepancies.map((item) => `
         <div class="meta-box row-between" style="margin-bottom:5px; border-left:3px solid var(--accent); gap:6px;">
           <div style="min-width:0;">
             <strong style="font-size:0.8rem;">${esc(item.name)}</strong>
@@ -256,10 +245,9 @@ export function openFinancialAuditModal(callbacks = {}) {
           <button type="button" class="primary xs" data-fa-jump="${esc(item.id)}">पहा</button>
         </div>
       `).join("")
-    : `<div class="ok" style="font-size:0.74rem; font-weight:700;">सर्व खात्यांचे मुद्दल (मूळ + अतिरिक्त − परत) १००% जुळले आहे.</div>`;
-
-  const colRowsHtml = audit.collectionDiscrepancies.length
-    ? audit.collectionDiscrepancies.map((item) => `
+        : `<div class="ok" style="font-size:0.74rem; font-weight:700;">सर्व खात्यांचे मुद्दल (मूळ + अतिरिक्त − परत) १००% जुळले आहे.</div>`;
+    const colRowsHtml = audit.collectionDiscrepancies.length
+        ? audit.collectionDiscrepancies.map((item) => `
         <div class="meta-box row-between" style="margin-bottom:5px; border-left:3px solid var(--danger); gap:6px;">
           <div style="min-width:0;">
             <strong style="font-size:0.8rem;">${esc(item.name)}</strong>
@@ -270,10 +258,9 @@ export function openFinancialAuditModal(callbacks = {}) {
           <button type="button" class="danger xs" data-fa-jump="${esc(item.id)}">तपासा</button>
         </div>
       `).join("")
-    : `<div class="ok" style="font-size:0.74rem; font-weight:700;">मासिक जमा रक्कम आणि Passbook इतिहास १००% जुळले आहेत.</div>`;
-
-  const walletRowsHtml = audit.walletDiscrepancies.length
-    ? audit.walletDiscrepancies.map((item) => `
+        : `<div class="ok" style="font-size:0.74rem; font-weight:700;">मासिक जमा रक्कम आणि Passbook इतिहास १००% जुळले आहेत.</div>`;
+    const walletRowsHtml = audit.walletDiscrepancies.length
+        ? audit.walletDiscrepancies.map((item) => `
         <div class="meta-box row-between" style="margin-bottom:5px; border-left:3px solid var(--warn); gap:6px;">
           <div style="min-width:0;">
             <strong style="font-size:0.8rem;">${esc(item.name)}</strong>
@@ -284,9 +271,8 @@ export function openFinancialAuditModal(callbacks = {}) {
           <button type="button" class="warn xs" data-fa-jump="${esc(item.id)}">तपासा</button>
         </div>
       `).join("")
-    : `<div class="ok" style="font-size:0.74rem; font-weight:700;">सर्व अ‍ॅडव्हान्स वॉलेट शिल्लक अचूक जुळलेल्या आहेत.</div>`;
-
-  const html = `
+        : `<div class="ok" style="font-size:0.74rem; font-weight:700;">सर्व अ‍ॅडव्हान्स वॉलेट शिल्लक अचूक जुळलेल्या आहेत.</div>`;
+    const html = `
     <div class="modal-head">
       <div>
         <h3>${svgIcon("shieldCheck", 17)} आर्थिक पडताळणी व ताळमेळ (${esc(fmtYmMr(audit.ym))})</h3>
@@ -295,7 +281,6 @@ export function openFinancialAuditModal(callbacks = {}) {
       <button type="button" class="sm" id="faCloseBtn">बंद</button>
     </div>
 
-    <!-- १. खात्यांची संख्या पडताळणी (उदा. 48 सक्रिय खाती vs 47 बाकी) -->
     <div class="meta-box" style="margin-bottom:9px; border-left:3px solid ${audit.zeroInterestAccounts.length ? "var(--warn)" : "var(--accent-2)"};">
       <div class="row-between" style="margin-bottom:6px;">
         <strong style="font-size:0.79rem;">१. सक्रिय खात्यांचा अचूक हिशोब (${audit.activeCount} खाती)</strong>
@@ -326,7 +311,6 @@ export function openFinancialAuditModal(callbacks = {}) {
       ${zeroRowsHtml}
     </div>
 
-    <!-- २. आर्थिक रकमांचा स्वतंत्र ताळमेळ -->
     <div class="meta-box" style="margin-bottom:9px; border-left:3px solid ${eq.pendingSumEquationOk && eq.storeMatchOk ? "var(--accent-2)" : "var(--danger)"};">
       <div class="row-between" style="margin-bottom:6px;">
         <strong style="font-size:0.79rem;">२. एकूण रकमांची स्वतंत्र पडताळणी</strong>
@@ -344,7 +328,6 @@ export function openFinancialAuditModal(callbacks = {}) {
       ${t.wallet > 0 ? `<div class="muted" style="font-size:0.69rem; margin-top:5px;">अ‍ॅडव्हान्स वॉलेट एकूण शिल्लक: <strong class="purple-text">${formatRupeesInr(t.wallet, hide)}</strong></div>` : ""}
     </div>
 
-    <!-- ३. मुद्दल इतिहास पडताळणी -->
     <div class="meta-box" style="margin-bottom:9px;">
       <div class="row-between" style="margin-bottom:6px;">
         <strong style="font-size:0.79rem;">३. मुद्दल ताळमेळ तपासणी (${audit.principalDiscrepancies.length})</strong>
@@ -352,7 +335,6 @@ export function openFinancialAuditModal(callbacks = {}) {
       <div style="max-height:20vh; overflow-y:auto;">${prinRowsHtml}</div>
     </div>
 
-    <!-- ४. जमा रक्कम व Passbook पडताळणी -->
     <div class="meta-box" style="margin-bottom:9px;">
       <div class="row-between" style="margin-bottom:6px;">
         <strong style="font-size:0.79rem;">४. जमा व Passbook तपासणी (${audit.collectionDiscrepancies.length})</strong>
@@ -360,7 +342,6 @@ export function openFinancialAuditModal(callbacks = {}) {
       <div style="max-height:20vh; overflow-y:auto;">${colRowsHtml}</div>
     </div>
 
-    <!-- ५. अ‍ॅडव्हान्स वॉलेट अखंडता तपासणी -->
     <div class="meta-box">
       <div class="row-between" style="margin-bottom:6px;">
         <strong style="font-size:0.79rem;">५. अ‍ॅडव्हान्स वॉलेट ताळमेळ (${audit.walletDiscrepancies.length})</strong>
@@ -368,18 +349,17 @@ export function openFinancialAuditModal(callbacks = {}) {
       <div style="max-height:16vh; overflow-y:auto;">${walletRowsHtml}</div>
     </div>
   `;
-
-  openModal("financialAuditModal", html, {
-    maxWidth: "560px",
-    onAfterRender: (card) => {
-      card.querySelector("#faCloseBtn")?.addEventListener("click", () => closeModal("financialAuditModal"));
-      card.querySelectorAll("[data-fa-jump]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const bId = btn.getAttribute("data-fa-jump");
-          closeModal("financialAuditModal");
-          callbacks.onJumpBorrower?.(bId);
-        });
-      });
-    }
-  });
+    openModal("financialAuditModal", html, {
+        maxWidth: "560px",
+        onAfterRender: (card) => {
+            card?.querySelector("#faCloseBtn")?.addEventListener("click", () => closeModal("financialAuditModal"));
+            card?.querySelectorAll("[data-fa-jump]").forEach((btn) => {
+                btn.addEventListener("click", () => {
+                    const bId = btn.getAttribute("data-fa-jump") || "";
+                    closeModal("financialAuditModal");
+                    callbacks.onJumpBorrower?.(bId);
+                });
+            });
+        }
+    });
 }

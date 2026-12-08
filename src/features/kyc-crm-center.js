@@ -1,6 +1,5 @@
-// Vyaj Hishob Vahi v4.0 - KYC Verification, Standalone Guarantors & Read-Only Borrower Portal Center
+// Vyaj Hishob Vahi v4.0 - KYC Verification, Standalone Guarantors & Read-Only Borrower Portal Center (src-ts/features/kyc-crm-center.ts)
 // Layer: features (privacy-strict masked Gov ID — never persists full 12-digit IDs)
-
 import { getState, getUnifiedMonthReport } from "../core/store.js";
 import { buildGuarantorExposureMap, buildBorrowerPortalSummary } from "../core/kyc-engine.js";
 import { formatRupeesInr } from "../core/ledger-v16.js";
@@ -8,36 +7,33 @@ import { fetchKycAndGuarantors, saveKycProfile, saveGuarantorProfile } from "../
 import { esc, openModal, closeModal, openWhatsApp, printPureWhiteA4, showToast } from "../ui/dom-utils.js";
 import { generateQrSvgDataUrl } from "../ui/qr-offline.js";
 import { svgIcon } from "../ui/icons.js";
-
 export async function openKycCrmCenterModal(initialTab = "kyc") {
-  const st = getState();
-  const uid = st.user?.uid;
-  if (!uid) return;
-
-  let activeTab = initialTab; // kyc | guarantors | portal
-  let kycProfiles = [];
-  let guarantors = [];
-
-  const refresh = async () => {
-    try {
-      const res = await fetchKycAndGuarantors(uid);
-      kycProfiles = res.kycProfiles;
-      guarantors = res.guarantors;
-    } catch (err) {
-      showToast("KYC डेटा लोड चेतावणी: " + (err?.message || ""), "err");
-    }
-  };
-
-  const renderInner = () => {
-    const curSt = getState();
-    const report = getUnifiedMonthReport();
-    const hide = Boolean(curSt.ui?.hideAmounts);
-    const activeBorrowers = (report.rows || []).filter(({ ledger }) => !ledger.isClosed);
-    let bodyHtml = "";
-
-    if (activeTab === "kyc") {
-      const kycList = kycProfiles.length
-        ? kycProfiles.map((k) => `
+    const st = getState();
+    const uid = st.user?.uid;
+    if (!uid)
+        return;
+    let activeTab = initialTab;
+    let kycProfiles = [];
+    let guarantors = [];
+    const refresh = async () => {
+        try {
+            const res = await fetchKycAndGuarantors(uid);
+            kycProfiles = res.kycProfiles;
+            guarantors = res.guarantors;
+        }
+        catch (err) {
+            showToast("KYC डेटा लोड चेतावणी: " + (err?.message || ""), "err");
+        }
+    };
+    const renderInner = () => {
+        const curSt = getState();
+        const report = getUnifiedMonthReport();
+        const hide = Boolean(curSt.ui?.hideAmounts);
+        const activeBorrowers = (report.rows || []).filter(({ ledger }) => !ledger.isClosed);
+        let bodyHtml = "";
+        if (activeTab === "kyc") {
+            const kycList = kycProfiles.length
+                ? kycProfiles.map((k) => `
             <div class="meta-box row-between" style="margin-bottom:5px;">
               <div>
                 <strong>${esc(k.customerName)}</strong>
@@ -48,9 +44,8 @@ export async function openKycCrmCenterModal(initialTab = "kyc") {
               ${k.verificationStatus !== "verified" ? `<button type="button" class="xs success" data-kyc-verify="${esc(k.id)}">✓ Verify</button>` : ""}
             </div>
           `).join("")
-        : `<div class="muted" style="text-align:center;padding:10px;">अजून कोणतेही KYC प्रोफाईल जतन केलेले नाही.</div>`;
-
-      bodyHtml = `
+                : `<div class="muted" style="text-align:center;padding:10px;">अजून कोणतेही KYC प्रोफाईल जतन केलेले नाही.</div>`;
+            bodyHtml = `
         <form id="kcKycForm" class="card-box">
           <div class="b-block-title">ग्राहक KYC नोंदणी व पडताळणी (सुरक्षित Masked ID)</div>
           <div class="grid-2" style="margin-bottom:6px;">
@@ -65,10 +60,11 @@ export async function openKycCrmCenterModal(initialTab = "kyc") {
         <div class="b-block-title">जतन केलेले KYC प्रोफाईल्स (${kycProfiles.length})</div>
         ${kycList}
       `;
-    } else if (activeTab === "guarantors") {
-      const exposures = buildGuarantorExposureMap(guarantors, curSt.borrowers || []);
-      const gList = exposures.length
-        ? exposures.map((g) => `
+        }
+        else if (activeTab === "guarantors") {
+            const exposures = buildGuarantorExposureMap(guarantors, curSt.borrowers || []);
+            const gList = exposures.length
+                ? exposures.map((g) => `
             <div class="meta-box" style="margin-bottom:5px;">
               <div class="row-between">
                 <strong>${esc(g.name)} <span class="badge">${g.linkedBorrowers.length} कर्जे</span></strong>
@@ -77,9 +73,8 @@ export async function openKycCrmCenterModal(initialTab = "kyc") {
               <div class="muted">${esc(g.mobile || "-")} • ${esc(g.occupation || "-")} • ${esc(g.address || "-")}</div>
             </div>
           `).join("")
-        : `<div class="muted" style="text-align:center;padding:10px;">अजून कोणतेही स्वतंत्र जामीनदार प्रोफाईल नाही.</div>`;
-
-      bodyHtml = `
+                : `<div class="muted" style="text-align:center;padding:10px;">अजून कोणतेही स्वतंत्र जामीनदार प्रोफाईल नाही.</div>`;
+            bodyHtml = `
         <form id="kcGuarForm" class="card-box">
           <div class="b-block-title">नवीन स्वतंत्र जामीनदार (Guarantor) प्रोफाईल</div>
           <div class="grid-2" style="margin-bottom:6px;">
@@ -93,9 +88,10 @@ export async function openKycCrmCenterModal(initialTab = "kyc") {
         <div class="b-block-title">स्वतंत्र जामीनदार व एकूण जबाबदारी (${exposures.length})</div>
         ${gList}
       `;
-    } else {
-      const bOpts = activeBorrowers.map(({ b }) => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join("");
-      bodyHtml = `
+        }
+        else {
+            const bOpts = activeBorrowers.map(({ b }) => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join("");
+            bodyHtml = `
         <div class="card-box">
           <div class="b-block-title">ग्राहक Read-Only Passbook Portal (Self-Service View)</div>
           <div class="field" style="margin-bottom:8px;">
@@ -108,9 +104,8 @@ export async function openKycCrmCenterModal(initialTab = "kyc") {
           </div>
         </div>
       `;
-    }
-
-    openModal("kycCrmModal", `
+        }
+        openModal("kycCrmModal", `
       <div class="modal-head">
         <h3>${svgIcon("shieldCheck", 16)} KYC, जामीनदार व ग्राहक पोर्टल (CRM)</h3>
         <button type="button" id="kcCloseBtn" class="sm">✕ बंद</button>
@@ -122,80 +117,89 @@ export async function openKycCrmCenterModal(initialTab = "kyc") {
       </div>
       <div style="max-height:60vh;overflow-y:auto;">${bodyHtml}</div>
     `, {
-      maxWidth: "560px",
-      onAfterRender: (card) => {
-        card.querySelector("#kcCloseBtn")?.addEventListener("click", () => closeModal("kycCrmModal"));
-        card.querySelectorAll("[data-kctab]").forEach((btn) => {
-          btn.addEventListener("click", () => {
-            activeTab = btn.getAttribute("data-kctab");
-            renderInner();
-          });
-        });
-
-        card.querySelector("#kcKycForm")?.addEventListener("submit", async (ev) => {
-          ev.preventDefault();
-          try {
-            await saveKycProfile(uid, {
-              customerName: card.querySelector("#kyName")?.value,
-              mobile: card.querySelector("#kyMob")?.value,
-              pan: card.querySelector("#kyPan")?.value,
-              maskedGovId: card.querySelector("#kyMask4")?.value,
-              address: card.querySelector("#kyAddr")?.value
-            }, curSt.user?.email || "");
-            showToast("✅ सुरक्षित KYC प्रोफाईल जतन झाले!", "ok");
-            await refresh();
-            renderInner();
-          } catch (err) { showToast("❌ " + err.message, "err"); }
-        });
-
-        card.querySelectorAll("[data-kyc-verify]").forEach((btn) => {
-          btn.addEventListener("click", async () => {
-            const hit = kycProfiles.find((x) => x.id === btn.getAttribute("data-kyc-verify"));
-            if (!hit) return;
-            try {
-              const last4 = String(hit.maskedGovId || "").replace(/\D/g, "").slice(-4);
-              await saveKycProfile(uid, {
-                ...hit,
-                maskedGovId: last4,
-                verified: true,
-                verifiedBy: curSt.user?.email || uid
-              }, curSt.user?.email || "");
-              showToast("✅ KYC पडताळणी पूर्ण!", "ok");
-              await refresh();
-              renderInner();
-            } catch (err) { showToast("❌ " + err.message, "err"); }
-          });
-        });
-
-        card.querySelector("#kcGuarForm")?.addEventListener("submit", async (ev) => {
-          ev.preventDefault();
-          try {
-            await saveGuarantorProfile(uid, {
-              name: card.querySelector("#grName")?.value,
-              mobile: card.querySelector("#grMob")?.value,
-              occupation: card.querySelector("#grOcc")?.value,
-              address: card.querySelector("#grAddr")?.value
-            }, curSt.user?.email || "");
-            showToast("✅ जामीनदार प्रोफाईल सेव्ह झाले!", "ok");
-            await refresh();
-            renderInner();
-          } catch (err) { showToast("❌ " + err.message, "err"); }
-        });
-
-        const getSelectedPortal = () => {
-          const selId = card.querySelector("#bpSelect")?.value;
-          const hit = activeBorrowers.find(({ b }) => b.id === selId);
-          if (!hit) return null;
-          return { hit, summary: buildBorrowerPortalSummary(hit.b, hit.ledger, curSt.profile?.bizName || "व्याज हिशोब वही") };
-        };
-
-        card.querySelector("#bpPrintBtn")?.addEventListener("click", () => {
-          const out = getSelectedPortal();
-          if (!out) return;
-          const s = out.summary;
-          const qrUrl = generateQrSvgDataUrl(`VYAJ-PORTAL|${s.accountRef}|BAL:${s.totalPayable}|${s.generatedAt.slice(0, 10)}`);
-          const rows = s.recentPayments.map((p, i) => `<tr><td>${i + 1}</td><td>${esc(p.date)}</td><td>${esc(p.mode)}</td><td class="pw-num">₹${p.amount.toLocaleString("en-IN")}</td></tr>`).join("");
-          printPureWhiteA4(`
+            maxWidth: "560px",
+            onAfterRender: (card) => {
+                if (!card)
+                    return;
+                card.querySelector("#kcCloseBtn")?.addEventListener("click", () => closeModal("kycCrmModal"));
+                card.querySelectorAll("[data-kctab]").forEach((btn) => {
+                    btn.addEventListener("click", () => {
+                        activeTab = btn.getAttribute("data-kctab") || "kyc";
+                        renderInner();
+                    });
+                });
+                card.querySelector("#kcKycForm")?.addEventListener("submit", async (ev) => {
+                    ev.preventDefault();
+                    try {
+                        await saveKycProfile(uid, {
+                            customerName: card.querySelector("#kyName")?.value,
+                            mobile: card.querySelector("#kyMob")?.value,
+                            pan: card.querySelector("#kyPan")?.value,
+                            maskedGovId: card.querySelector("#kyMask4")?.value,
+                            address: card.querySelector("#kyAddr")?.value
+                        }, curSt.user?.email || "");
+                        showToast("✅ सुरक्षित KYC प्रोफाईल जतन झाले!", "ok");
+                        await refresh();
+                        renderInner();
+                    }
+                    catch (err) {
+                        showToast("❌ " + (err?.message || "एरर"), "err");
+                    }
+                });
+                card.querySelectorAll("[data-kyc-verify]").forEach((btn) => {
+                    btn.addEventListener("click", async () => {
+                        const hit = kycProfiles.find((x) => x.id === btn.getAttribute("data-kyc-verify"));
+                        if (!hit)
+                            return;
+                        try {
+                            const last4 = String(hit.maskedGovId || "").replace(/\D/g, "").slice(-4);
+                            await saveKycProfile(uid, {
+                                ...hit,
+                                maskedGovId: last4,
+                                verified: true,
+                                verifiedBy: curSt.user?.email || uid
+                            }, curSt.user?.email || "");
+                            showToast("✅ KYC पडताळणी पूर्ण!", "ok");
+                            await refresh();
+                            renderInner();
+                        }
+                        catch (err) {
+                            showToast("❌ " + (err?.message || "एरर"), "err");
+                        }
+                    });
+                });
+                card.querySelector("#kcGuarForm")?.addEventListener("submit", async (ev) => {
+                    ev.preventDefault();
+                    try {
+                        await saveGuarantorProfile(uid, {
+                            name: card.querySelector("#grName")?.value || "",
+                            mobile: card.querySelector("#grMob")?.value,
+                            occupation: card.querySelector("#grOcc")?.value,
+                            address: card.querySelector("#grAddr")?.value
+                        }, curSt.user?.email || "");
+                        showToast("✅ जामीनदार प्रोफाईल सेव्ह झाले!", "ok");
+                        await refresh();
+                        renderInner();
+                    }
+                    catch (err) {
+                        showToast("❌ " + (err?.message || "एरर"), "err");
+                    }
+                });
+                const getSelectedPortal = () => {
+                    const selId = card.querySelector("#bpSelect")?.value;
+                    const hit = activeBorrowers.find(({ b }) => b.id === selId);
+                    if (!hit)
+                        return null;
+                    return { hit, summary: buildBorrowerPortalSummary(hit.b, hit.ledger, curSt.profile?.bizName || "व्याज हिशोब वही") };
+                };
+                card.querySelector("#bpPrintBtn")?.addEventListener("click", () => {
+                    const out = getSelectedPortal();
+                    if (!out)
+                        return;
+                    const s = out.summary;
+                    const qrUrl = generateQrSvgDataUrl(`VYAJ-PORTAL|${s.accountRef}|BAL:${s.totalPayable}|${s.generatedAt.slice(0, 10)}`);
+                    const rows = s.recentPayments.map((p, i) => `<tr><td>${i + 1}</td><td>${esc(p.date)}</td><td>${esc(p.mode)}</td><td class="pw-num">₹${p.amount.toLocaleString("en-IN")}</td></tr>`).join("");
+                    printPureWhiteA4(`
             <div class="pw-head">
               <div><div class="pw-title">${esc(s.businessName)} — ग्राहक पासबुक पोर्टल</div><div class="pw-sub">खाते: ${esc(s.customerName)} (${esc(s.accountRef)}) • ${esc(s.statusLabel)}</div></div>
               ${qrUrl ? `<img src="${qrUrl}" width="72" height="72" alt="Verify QR" />` : ""}
@@ -203,27 +207,26 @@ export async function openKycCrmCenterModal(initialTab = "kyc") {
             <div class="pw-kpi"><span>मुद्दल: ₹${s.principal.toLocaleString("en-IN")}</span><span>मासिक व्याज: ₹${s.monthlyInterest.toLocaleString("en-IN")}</span><span>एकूण देय बाकी: ₹${s.totalPayable.toLocaleString("en-IN")}</span></div>
             <table class="pw-tbl"><thead><tr><th>क्र.</th><th>दिनांक</th><th>माध्यम</th><th class="pw-num">जमा रक्कम</th></tr></thead><tbody>${rows || `<tr><td colspan="4">अजून नोंदी नाहीत.</td></tr>`}</tbody></table>
           `);
+                });
+                card.querySelector("#bpWaBtn")?.addEventListener("click", () => {
+                    const out = getSelectedPortal();
+                    if (!out)
+                        return;
+                    const s = out.summary;
+                    const msg = [
+                        `📘 *${s.businessName} — डिजिटल पासबुक*`,
+                        `• ग्राहक: *${s.customerName}* (${s.accountRef})`,
+                        `• मुद्दल: ₹${s.principal.toLocaleString("en-IN")}`,
+                        `• मासिक व्याज: ₹${s.monthlyInterest.toLocaleString("en-IN")}`,
+                        `• एकूण देय बाकी: *₹${s.totalPayable.toLocaleString("en-IN")}*`,
+                        `• स्थिती: ${s.statusLabel}`
+                    ].join("\n");
+                    openWhatsApp(out.hit.b.mobile, msg);
+                });
+            }
         });
-
-        card.querySelector("#bpWaBtn")?.addEventListener("click", () => {
-          const out = getSelectedPortal();
-          if (!out) return;
-          const s = out.summary;
-          const msg = [
-            `📘 *${s.businessName} — डिजिटल पासबुक*`,
-            `• ग्राहक: *${s.customerName}* (${s.accountRef})`,
-            `• मुद्दल: ₹${s.principal.toLocaleString("en-IN")}`,
-            `• मासिक व्याज: ₹${s.monthlyInterest.toLocaleString("en-IN")}`,
-            `• एकूण देय बाकी: *₹${s.totalPayable.toLocaleString("en-IN")}*`,
-            `• स्थिती: ${s.statusLabel}`
-          ].join("\n");
-          openWhatsApp(out.hit.b.mobile, msg);
-        });
-      }
-    });
-  };
-
-  renderInner();
-  await refresh();
-  renderInner();
+    };
+    renderInner();
+    await refresh();
+    renderInner();
 }

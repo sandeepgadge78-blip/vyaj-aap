@@ -16,6 +16,7 @@ if (!globalThis.document) {
 }
 
 const ledgerMod = await import("../src/core/ledger-v16.js");
+const wasmMod = await import("../src/core/wasm-engine.js");
 const storeMod = await import("../src/core/store.js");
 const domMod = await import("../src/ui/dom-utils.js");
 const auditMod = await import("../src/guardian/financial-audit.js");
@@ -85,11 +86,19 @@ function measure(label, fn) {
 const dataset = buildSyntheticPortfolio(1000, 500);
 const heapStart = process.memoryUsage().heapUsed;
 
-const r1 = measure("computeBorrowerLedger_x1000", () => {
+const r1 = measure("computeBorrowerLedger_x1000_JS", () => {
   let sum = 0n;
   for (const b of dataset.borrowers) sum += ledgerMod.computeBorrowerLedger(b, ACTIVE_YM).totalPayablePaise;
   return sum;
 });
+
+await wasmMod.initWasmEngine();
+const tWasm0 = performance.now();
+const wasmBatch = await wasmMod.computeBorrowerLedgersBatchFast(dataset.borrowers, ACTIVE_YM);
+const wasmMs = Number((performance.now() - tWasm0).toFixed(2));
+let wasmSum = 0n;
+for (const row of wasmBatch.rows) wasmSum += row.totalPayablePaise;
+const wasmParityOk = wasmBatch.engine === "rust-wasm" && wasmSum === r1.out;
 
 const r2 = measure("buildMonthReport_cold", () => storeMod.buildMonthReport(dataset, ACTIVE_YM));
 storeMod.setState({ borrowers: dataset.borrowers, udhaari: dataset.udhaari, activeYm: ACTIVE_YM });
@@ -108,6 +117,8 @@ const report = {
   dataset: { borrowers: dataset.borrowers.length, udhaari: dataset.udhaari.length, monthsHistory: 12 },
   timingsMs: {
     [r1.label]: r1.ms,
+    computeBorrowerLedger_x1000_RustWASM: wasmMs,
+    wasmSpeedupX: wasmMs > 0 ? Number((r1.ms / wasmMs).toFixed(2)) : 0,
     [r2.label]: r2.ms,
     [r3.label]: r3.ms,
     [r4.label]: r4.ms,
@@ -116,6 +127,8 @@ const report = {
     [r7.label]: r7.ms
   },
   counts: {
+    wasmEngine: wasmBatch.engine,
+    wasmParityOk,
     auditClean: r5.out.allClean,
     smartSearchHits: r7.out,
     timeMachineActive: r6.out.activeCount

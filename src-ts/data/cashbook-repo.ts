@@ -1,0 +1,283 @@
+// व्याज Infinity X - कॅशबुक, बिझनेस प्रोफाईल व सेटिंग्ज क्लाउड सिंक व रिस्टोर Repository (src-ts/data/cashbook-repo.ts)
+
+import { protectedOperation, isServerManagedAccount } from "./trusted.js";
+import { guardMonths } from "./month-control.js";
+import { db, getUserPaths, FieldValue } from "../core/firebase.js";
+import { getState, setState } from "../core/store.js";
+import { applyRemoteKillSwitches } from "../core/feature-flags.js";
+import { withCircuitBreaker } from "../core/resilience.js";
+import { getIstTodayIso, parseStrictDate, toPaise, paiseToRupees } from "../core/ledger-v16.js";
+import { assertSafeFirestorePayload } from "../core/financial-validator.js";
+import { enqueueOfflineTx, registerOfflineHandler, createTxId } from "./offline-queue.js";
+
+const CASHBOOK_KEY = "vyaj_aap_cashbook_v1";
+const SETTINGS_KEY = "vyaj_aap_settings_v1";
+const PROFILE_KEY = "hishob_biz_profile";
+let unsubscribe: (() => void) | null | undefined;
+
+function readCache<T>(uid: string, key: string, fallback: T): T {
+  try {
+    return JSON.parse(localStorage.getItem(key + ":" + uid) || "null") ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export function stopCashbookSync(): void {
+  unsubscribe?.();
+  unsubscribe = null;
+}
+
+export function accountDefaults(uid: string) {
+  return {
+    borrowers: [],
+    udhaari: [],
+    auditLogs: [],
+    cashbook: readCache(uid, CASHBOOK_KEY, []),
+    profile: readCache(uid, PROFILE_KEY, {}),
+    settings: readCache(uid, SETTINGS_KEY, { autoLockMs: 300000, defaultRate: 2, autoCashbookLink: false })
+  };
+}
+
+export async function pullUserMetaAndCashbook(uid: string): Promise<void> {
+  if (!uid) return;
+  const paths = getUserPaths(uid);
+
+  stopCashbookSync();
+  unsubscribe = paths.cashbook.onSnapshot((snap: any) => {
+    if (getState().user?.uid !== uid || (!snap.exists && snap.metadata?.fromCache)) return;
+    const entries = snap.data()?.entries || [];
+    setState({ cashbook: entries });
+    try { localStorage.setItem(CASHBOOK_KEY + ":" + uid, JSON.stringify(entries)); } catch {}
+  });
+
+  try {
+    const rootSnap = await paths.root.get();
+    if (getState().user?.uid !== uid) return;
+    if (rootSnap.exists) {
+      const d = rootSnap.data() || {};
+      const nextProfile = {
+        ...(getState().profile || {}),
+        ...(d.bizProfile || {}),
+        selfWaNumber: d.selfWaNumber || d.bizProfile?.selfWaNumber || "",
+        upiId: d.bizProfile?.upiId || d.selfUpiId || "",
+        webhookUrl: d.webhookUrl || ""
+      };
+      localStorage.setItem(PROFILE_KEY + ":" + uid, JSON.stringify(nextProfile));
+      setState({ profile: nextProfile });
+    }
+  } catch (err: any) {
+    console.warn("Profile Pull Warning:", err?.message);
+  }
+
+  try {
+    const setSnap = await paths.appSettings.get();
+    if (getState().user?.uid !== uid) return;
+    if (setSnap.exists) {
+      const cloud = setSnap.data() || {};
+      const local = getState().settings || {};
+      if (Number(cloud.updatedAt || 0) >= Number((local as { updatedAt?: number }).updatedAt || 0)) {
+        const merged = {
+          autoLockMs: Number(cloud.autoLockMs) || 300000,
+          defaultRate: cloud.defaultRate !== undefined ? Number(cloud.defaultRate) : 2,
+          autoCashbookLink: Boolean(cloud.autoCashbookLink),
+          updatedAt: Number(cloud.updatedAt) || Date.now()
+        };
+        localStorage.setItem(SETTINGS_KEY + ":" + uid, JSON.stringify(merged));
+        setState({ settings: merged });
+      } else if (Number((local as { updatedAt?: number }).updatedAt || 0) > Number(cloud.updatedAt || 0) && navigator.onLine) {
+        await paths.appSettings.set(local, { merge: true }).catch(() => {});
+      }
+    }
+  } catch (err: any) {
+    console.warn("Settings Pull Warning:", err?.message);
+  }
+
+  // क) Live Remote Kill Switch & Canary Flags (users/{uid}/meta/remoteFlags)
+  try {
+    await withCircuitBreaker(
+      "remote_kill_switch_sync",
+      async () => {
+        const rfRef = paths.root?.collection?.("meta")?.doc?.("remoteFlags");
+        if (!rfRef) return;
+        const rfSnap = await rfRef.get();
+        if (getState().user?.uid !== uid) return;
+        if (rfSnap?.exists) {
+          applyRemoteKillSwitches(rfSnap.data() || {});
+        }
+      },
+      { failureThreshold: 2, cooldownMs: 60_000, fallback: () => {}, layer: "feature" }
+    );
+  } catch {}
+}
+
+const mutateCashbook = ({ uid, entry, removeId }: Record<string, any>) => writeCashbook(uid, { entry, removeId });
+
+export const writeCashbook = protectedOperation("writeCashbook", async (uid: string, { entry, removeId }: { entry?: any; removeId?: string }) => {
+  const ref = getUserPaths(uid).cashbook;
+  await db.runTransaction(async (tx: any) => {
+    const snap = await tx.get(ref);
+    const rows: any[] = snap.data()?.entries || [];
+    if (entry && rows.some((r) => r.id === entry.id || (entry.receiptKey && r.receiptKey === entry.receiptKey))) return;
+    const target = entry || rows.find((r) => r.id === removeId);
+    if (!target) return;
+    await guardMonths(tx, uid, [target.ym || target.date.slice(0, 7)]);
+    const entries = entry ? [entry, ...rows] : rows.filter((r) => r.id !== removeId);
+    tx.set(ref, { entries, updatedAt: Date.now() }, { merge: true });
+  });
+  return { status: "committed" };
+});
+
+registerOfflineHandler("CASHBOOK_CHANGE", mutateCashbook);
+
+async function submitChange(uid: string, payload: { entry?: any; removeId?: string }) {
+  if (navigator.onLine) {
+    try { return await mutateCashbook({ uid, ...payload }); }
+    catch (err: any) {
+      if (err?.code !== "unavailable" && err?.code !== "failed-precondition") throw err;
+    }
+  }
+  await enqueueOfflineTx({ uid, action: "CASHBOOK_CHANGE", payload });
+  return { status: "queued_offline" };
+}
+
+export async function addCashbookEntry(
+  uid: string,
+  { date, type, amount, mode, note, receiptKey }: {
+    date?: string; type?: string; amount: unknown; mode?: string; note?: string; receiptKey?: string;
+  }
+) {
+  const amtP = toPaise(amount || 0);
+  const amt = paiseToRupees(amtP);
+  const cleanNote = String(note || "").trim();
+  if (!Number.isFinite(amt) || amtP <= 0n) throw new Error("कृपया योग्य रक्कम (₹) टाका.");
+  if (!cleanNote) throw new Error("कृपया तपशील किंवा कारण लिहा.");
+
+  const rawDate = String(date || getIstTodayIso()).trim();
+  const parsedDate = parseStrictDate(rawDate);
+  if (!parsedDate.valid) throw new Error(parsedDate.error || "कॅशबुकची तारीख अयोग्य आहे.");
+
+  const now = Date.now();
+  const dt = parsedDate.iso;
+  const entry = {
+    id: createTxId("cb"),
+    ...(receiptKey ? { receiptKey } : {}),
+    date: dt,
+    ym: dt.slice(0, 7),
+    type: type === "out" ? "out" : "in",
+    amount: amt,
+    mode: String(mode || "Cash").trim() || "Cash",
+    note: cleanNote,
+    createdAt: now
+  };
+  assertSafeFirestorePayload(entry);
+
+  return { ...entry, ...(await submitChange(uid, { entry })) };
+}
+
+export async function maybeAutoPostCashbook({
+  uid,
+  txId,
+  kind = "borrower",
+  type = "",
+  accountId = "",
+  name = "",
+  amount = 0,
+  mode = "Cash",
+  date = getIstTodayIso(),
+  force = false,
+  label = "व्याज जमा"
+}: {
+  uid: string;
+  txId?: string;
+  kind?: string;
+  type?: string;
+  accountId?: string;
+  name?: string;
+  amount?: unknown;
+  mode?: string;
+  date?: string;
+  force?: boolean;
+  label?: string;
+}) {
+  const st = getState();
+  const g = globalThis as unknown as { __vyajServer?: unknown };
+  if (!uid || g.__vyajServer || (!force && !st.settings?.autoCashbookLink)) return null;
+  if (await isServerManagedAccount(uid)) return null;
+  const m = String(mode || "Cash").trim();
+  if (m.toLowerCase() === "advance wallet" || m.toLowerCase() === "reversal") return null;
+  const amtP = toPaise(amount || 0);
+  const amt = paiseToRupees(amtP);
+  if (!Number.isFinite(amt) || amtP <= 0n) return null;
+  const cbType = type === "out" || kind === "DEBIT" || kind === "udhaari_out" ? "out" : "in";
+  const receiptKey = txId && accountId ? `${kind}/${accountId}/${txId}` : "";
+  try {
+    return await addCashbookEntry(uid, {
+      date,
+      type: cbType,
+      amount: amt,
+      mode: m,
+      note: `${name || "ग्राहक"} • ${label}`,
+      receiptKey
+    });
+  } catch (err: any) {
+    console.warn("Auto-Cashbook Sync Warning:", err?.message || err);
+    return null;
+  }
+}
+
+export async function deleteCashbookEntry(uid: string, entryId: string) {
+  return submitChange(uid, { removeId: entryId });
+}
+
+export async function saveBusinessProfile(uid: string, profilePatch: Record<string, any>): Promise<void> {
+  const next = { ...(getState().profile || {}), ...profilePatch };
+  localStorage.setItem(PROFILE_KEY + ":" + uid, JSON.stringify(next));
+  setState({ profile: next });
+
+  if (uid && navigator.onLine) {
+    await getUserPaths(uid).root.set({
+      bizProfile: {
+        bizName: next.bizName || "",
+        ownerName: next.ownerName || "",
+        mobile: next.mobile || "",
+        upiId: next.upiId || ""
+      },
+      selfUpiId: next.upiId || "",
+      selfWaNumber: next.selfWaNumber || "",
+      webhookUrl: next.webhookUrl || ""
+    }, { merge: true });
+  }
+}
+
+export async function saveAppSettings(
+  uid: string,
+  { autoLockMs, defaultRate, autoCashbookLink }: { autoLockMs?: number; defaultRate?: number; autoCashbookLink?: boolean }
+): Promise<void> {
+  const cur = getState().settings || {};
+  const next = {
+    autoLockMs: Number(autoLockMs) || 300000,
+    defaultRate: Number.isFinite(Number(defaultRate)) ? Number(defaultRate) : 2,
+    autoCashbookLink: autoCashbookLink !== undefined ? Boolean(autoCashbookLink) : Boolean(cur.autoCashbookLink),
+    updatedAt: Date.now()
+  };
+  localStorage.setItem(SETTINGS_KEY + ":" + uid, JSON.stringify(next));
+  setState({ settings: next });
+
+  if (uid && navigator.onLine) {
+    await getUserPaths(uid).appSettings.set(next, { merge: true });
+  }
+}
+
+export async function saveUserFcmToken(uid: string, token: string): Promise<void> {
+  if (!uid || !token) return;
+  await getUserPaths(uid).root.set(
+    { fcmTokens: FieldValue.arrayUnion(token), fcmUpdatedAt: new Date().toISOString() },
+    { merge: true }
+  );
+}
+
+export async function removeUserFcmToken(uid: string, token: string): Promise<void> {
+  if (!uid || !token) return;
+  await getUserPaths(uid).root.update({ fcmTokens: FieldValue.arrayRemove(token) });
+}

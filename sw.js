@@ -1,5 +1,5 @@
-// व्याज Infinity X - Anti-Loop Network-First Service Worker (v6.3 • Always-Fresh Enterprise 360 + Zero Reload Loop)
-const CACHE_NAME = "vyaj-infinity-cache-v6-3";
+// व्याज Infinity X - Anti-Loop Network-First Service Worker (v6.4 • Enterprise 360 v4.0 + TypeScript + Rust WASM + Web Worker + Self-Healing)
+const CACHE_NAME = "vyaj-infinity-cache-v6-4";
 const SDK_ASSETS = ["app", "auth", "firestore", "messaging"].map(
   (name) => "https://www.gstatic.com/firebasejs/13.4.0/firebase-" + name + "-compat.js"
 );
@@ -17,17 +17,23 @@ const CORE_ASSETS = [
   "./src/core/ledger-v16.js",
   "./src/core/store.js",
   "./src/core/financial-validator.js",
+  "./src/core/resilience.js",
+  "./src/core/wasm-engine.js",
+  "./src/core/ledger.worker.js",
+  "./src/core/wasm/vyaj_engine.wasm",
   "./src/data/offline-queue.js",
   "./src/data/trusted.js",
   "./src/data/borrowers-repo.js",
   "./src/data/udhaari-repo.js",
   "./src/data/cashbook-repo.js",
   "./src/data/backup-vault.js",
+  "./src/data/google-drive-vault.js",
   "./src/data/account-image.js",
   "./src/data/month-control.js",
   "./src/data/receipt-book.js",
   "./src/features/ledger-controls.js",
   "./src/data/migration-engine.js",
+  "./src/guardian/self-healer.js",
   "./src/guardian/error-detector.js",
   "./src/guardian/financial-audit.js",
   "./src/guardian/time-machine.js",
@@ -37,6 +43,7 @@ const CORE_ASSETS = [
   "./src/ui/dom-utils.js",
   "./src/ui/icons.js",
   "./src/ui/qr-offline.js",
+  "./src/ui/virtual-list.js",
   "./src/features/dashboard.js",
   "./src/features/borrowers.js",
   "./src/features/borrowers-modals.js",

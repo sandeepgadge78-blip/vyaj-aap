@@ -1,49 +1,34 @@
-// Vyaj Hishob Vahi v4.0 - Firebase, Google Drive, Google Cloud Setup Hub + Multi-Language (MR/EN/HI) + Play Store/iOS + SaaS Admin
+// Vyaj Hishob Vahi v4.0 - Firebase, Google Drive, Google Cloud Setup Hub + Multi-Language (MR/EN/HI) + Play Store/iOS + SaaS Admin (src-ts/features/cloud-platform-center.ts)
 // Layer: features (no direct Firestore imports)
-
 import { getState, getUnifiedMonthReport } from "../core/store.js";
 import { getLanguage, setLanguage, SUPPORTED_LANGUAGES } from "../core/i18n.js";
-import {
-  fetchCloudConfig,
-  saveCloudConfig,
-  probeGoogleCloudHealth,
-  readCachedCloudConfig
-} from "../data/cloud-config-repo.js";
-import {
-  requestGoogleDriveAccessToken,
-  getCachedDriveToken,
-  uploadEncryptedBackupToDrive,
-  uploadBinaryReportToDrive,
-  listDriveBackups
-} from "../data/gdrive-backup.js";
+import { fetchCloudConfig, saveCloudConfig, probeGoogleCloudHealth, readCachedCloudConfig } from "../data/cloud-config-repo.js";
+import { requestGoogleDriveAccessToken, getCachedDriveToken, uploadEncryptedBackupToDrive, uploadBinaryReportToDrive, listDriveBackups } from "../data/gdrive-backup.js";
 import { buildMultiSheetXlsxBytes } from "./xlsx-exporter.js";
 import { esc, openModal, closeModal, showToast } from "../ui/dom-utils.js";
 import { svgIcon } from "../ui/icons.js";
-
 export async function openCloudPlatformCenterModal(initialTab = "cloud") {
-  const st = getState();
-  const uid = st.user?.uid;
-  if (!uid) return;
-
-  let activeTab = initialTab; // cloud | drive | platform | saas
-  let cfg = readCachedCloudConfig(uid);
-  let cloudProbe = null;
-  let driveFiles = [];
-
-  const refresh = async () => {
-    try {
-      cfg = await fetchCloudConfig(uid);
-    } catch (_) {}
-  };
-
-  const renderInner = () => {
-    const curSt = getState();
-    const curLang = getLanguage();
-    const driveConnected = Boolean(getCachedDriveToken());
-    let bodyHtml = "";
-
-    if (activeTab === "cloud") {
-      bodyHtml = `
+    const st = getState();
+    const uid = st.user?.uid;
+    if (!uid)
+        return;
+    let activeTab = initialTab;
+    let cfg = readCachedCloudConfig(uid);
+    let cloudProbe = null;
+    let driveFiles = [];
+    const refresh = async () => {
+        try {
+            cfg = await fetchCloudConfig(uid);
+        }
+        catch { }
+    };
+    const renderInner = () => {
+        const curSt = getState();
+        const curLang = getLanguage();
+        const driveConnected = Boolean(getCachedDriveToken());
+        let bodyHtml = "";
+        if (activeTab === "cloud") {
+            bodyHtml = `
         <div class="meta-box" style="margin-bottom:8px;">
           <div><strong>1. Firebase (Auth + Firestore):</strong> ✅ जोडलेले आहे (Project: <code>${esc(cfg.firebaseProjectId)}</code>)</div>
           <div><strong>2. Google Drive API (OAuth 2.0):</strong> ${cfg.googleDriveClientId ? "✅ Client ID सेट आहे" : "⚙️ खाली Google OAuth Client ID पेस्ट करा"}</div>
@@ -77,12 +62,12 @@ export async function openCloudPlatformCenterModal(initialTab = "cloud") {
           </div>
         </form>
       `;
-    } else if (activeTab === "drive") {
-      const fList = driveFiles.length
-        ? driveFiles.map((f) => `<div class="meta-box row-between" style="margin-bottom:4px;"><span>📄 ${esc(f.name)}</span><span class="muted">${esc(String(f.createdTime || "").slice(0, 10))}</span></div>`).join("")
-        : `<div class="muted" style="text-align:center;padding:8px;">Google Drive कनेक्ट केल्यावर बॅकअप फाईल्स येथे दिसतील.</div>`;
-
-      bodyHtml = `
+        }
+        else if (activeTab === "drive") {
+            const fList = driveFiles.length
+                ? driveFiles.map((f) => `<div class="meta-box row-between" style="margin-bottom:4px;"><span>📄 ${esc(f.name)}</span><span class="muted">${esc(String(f.createdTime || "").slice(0, 10))}</span></div>`).join("")
+                : `<div class="muted" style="text-align:center;padding:8px;">Google Drive कनेक्ट केल्यावर बॅकअप फाईल्स येथे दिसतील.</div>`;
+            bodyHtml = `
         <div class="card-box">
           <div class="b-block-title">Google Drive थेट कनेक्शन (3-Tier Encrypted Backup + Monthly Excel)</div>
           <div class="meta-box" style="margin-bottom:8px;">स्थिती: <strong>${driveConnected ? "✅ Google Drive कनेक्टेड आहे" : "🔌 कनेक्ट केलेले नाही"}</strong></div>
@@ -96,11 +81,12 @@ export async function openCloudPlatformCenterModal(initialTab = "cloud") {
         <div class="b-block-title">Google Drive फोल्डरमधील बॅकअप्स (${driveFiles.length})</div>
         ${fList}
       `;
-    } else if (activeTab === "platform") {
-      const langBtns = Object.values(SUPPORTED_LANGUAGES).map((l) => `
+        }
+        else if (activeTab === "platform") {
+            const langBtns = Object.values(SUPPORTED_LANGUAGES).map((l) => `
         <button type="button" class="pill-btn ${curLang === l.code ? "active" : ""}" data-set-lang="${esc(l.code)}">${esc(l.label)}</button>
       `).join("");
-      bodyHtml = `
+            bodyHtml = `
         <div class="card-box">
           <div class="b-block-title">भाषा निवडा (Marathi / English / Hindi)</div>
           <div class="pill-strip">${langBtns}</div>
@@ -114,14 +100,15 @@ export async function openCloudPlatformCenterModal(initialTab = "cloud") {
           </div>
         </div>
       `;
-    } else {
-      const plans = [
-        { id: "free", name: "Free Starter", price: "₹0/महिना", desc: "१ शाखा • १ युजर • बेसिक लेजर" },
-        { id: "pro", name: "Business Pro", price: "₹499/महिना", desc: "१ शाखा • ५ टीम सदस्य • Google Drive + Tally" },
-        { id: "enterprise_360", name: "Enterprise 360", price: "₹1,499/महिना", desc: "१० शाखा • २५ टीम • सर्व कर्ज उत्पादने + AI/NPA" },
-        { id: "multi_branch", name: "Multi-Branch NBFC", price: "₹3,999/महिना", desc: "अमर्याद शाखा • Custom Domain • WhatsApp/DLT API" }
-      ];
-      bodyHtml = `
+        }
+        else {
+            const plans = [
+                { id: "free", name: "Free Starter", price: "₹0/महिना", desc: "१ शाखा • १ युजर • बेसिक लेजर" },
+                { id: "pro", name: "Business Pro", price: "₹499/महिना", desc: "१ शाखा • ५ टीम सदस्य • Google Drive + Tally" },
+                { id: "enterprise_360", name: "Enterprise 360", price: "₹1,499/महिना", desc: "१० शाखा • २५ टीम • सर्व कर्ज उत्पादने + AI/NPA" },
+                { id: "multi_branch", name: "Multi-Branch NBFC", price: "₹3,999/महिना", desc: "अमर्याद शाखा • Custom Domain • WhatsApp/DLT API" }
+            ];
+            bodyHtml = `
         <div class="b-block-title">SaaS Subscription Billing व Tenant Admin Console</div>
         <div class="meta-box" style="margin-bottom:8px;">सध्याचा प्लॅन: <strong class="gold-text">${esc(cfg.saasPlan || "enterprise_360")}</strong> • कमाल शाखा: ${cfg.maxBranches || 10} • कमाल टीम: ${cfg.maxTeamMembers || 25}</div>
         ${plans.map((p) => `
@@ -131,9 +118,8 @@ export async function openCloudPlatformCenterModal(initialTab = "cloud") {
           </div>
         `).join("")}
       `;
-    }
-
-    openModal("cloudPlatformModal", `
+        }
+        openModal("cloudPlatformModal", `
       <div class="modal-head">
         <h3>${svgIcon("cloud", 16)} Cloud Setup (Firebase • Drive • GCP), भाषा व SaaS</h3>
         <button type="button" id="cpCloseBtn" class="sm">✕ बंद</button>
@@ -146,114 +132,125 @@ export async function openCloudPlatformCenterModal(initialTab = "cloud") {
       </div>
       <div style="max-height:62vh;overflow-y:auto;">${bodyHtml}</div>
     `, {
-      maxWidth: "590px",
-      onAfterRender: (card) => {
-        card.querySelector("#cpCloseBtn")?.addEventListener("click", () => closeModal("cloudPlatformModal"));
-        card.querySelectorAll("[data-cptab]").forEach((btn) => {
-          btn.addEventListener("click", () => {
-            activeTab = btn.getAttribute("data-cptab");
-            renderInner();
-          });
+            maxWidth: "590px",
+            onAfterRender: (card) => {
+                if (!card)
+                    return;
+                card.querySelector("#cpCloseBtn")?.addEventListener("click", () => closeModal("cloudPlatformModal"));
+                card.querySelectorAll("[data-cptab]").forEach((btn) => {
+                    btn.addEventListener("click", () => {
+                        activeTab = btn.getAttribute("data-cptab") || "cloud";
+                        renderInner();
+                    });
+                });
+                card.querySelector("#cpCloudForm")?.addEventListener("submit", async (ev) => {
+                    ev.preventDefault();
+                    try {
+                        const fnBase = String(card.querySelector("#cpFnUrl")?.value || "").replace(/\/+$/, "");
+                        cfg = await saveCloudConfig(uid, {
+                            googleDriveClientId: String(card.querySelector("#cpDriveCid")?.value || "").trim(),
+                            gcpRegion: String(card.querySelector("#cpRegion")?.value || "us-central1").trim(),
+                            gcpFunctionsBaseUrl: fnBase,
+                            paymentWebhookUrl: fnBase ? `${fnBase}/paymentWebhook` : cfg.paymentWebhookUrl,
+                            firebaseAppCheckSiteKey: String(card.querySelector("#cpAppCheck")?.value || "").trim(),
+                            paymentGateway: card.querySelector("#cpPg")?.value || "upi_direct",
+                            whatsappCloudPhoneId: String(card.querySelector("#cpWaId")?.value || "").trim(),
+                            smsDltPeId: String(card.querySelector("#cpDltPe")?.value || "").trim(),
+                            smsDltSenderId: String(card.querySelector("#cpDltSnd")?.value || "").trim(),
+                            smsDltTemplateId: String(card.querySelector("#cpDltTpl")?.value || "").trim()
+                        }, curSt.user?.email || "");
+                        showToast("✅ Firebase / Drive / Google Cloud सेटअप सेव्ह झाला!", "ok");
+                        renderInner();
+                    }
+                    catch (err) {
+                        showToast("❌ " + (err?.message || "एरर"), "err");
+                    }
+                });
+                card.querySelector("#cpProbeBtn")?.addEventListener("click", async () => {
+                    const url = card.querySelector("#cpFnUrl")?.value || cfg.gcpFunctionsBaseUrl;
+                    cloudProbe = await probeGoogleCloudHealth(url);
+                    showToast(cloudProbe.message, cloudProbe.ok ? "ok" : "err");
+                    renderInner();
+                });
+                card.querySelector("#gdConnectBtn")?.addEventListener("click", async () => {
+                    try {
+                        const token = await requestGoogleDriveAccessToken(cfg.googleDriveClientId);
+                        driveFiles = await listDriveBackups(token);
+                        showToast("✅ Google Drive यशस्वीरित्या कनेक्ट झाले!", "ok");
+                        renderInner();
+                    }
+                    catch (err) {
+                        showToast("❌ " + (err?.message || "एरर"), "err");
+                    }
+                });
+                card.querySelector("#gdBackupBtn")?.addEventListener("click", async () => {
+                    try {
+                        const pass = card.querySelector("#gdPass")?.value || "";
+                        const token = getCachedDriveToken() || await requestGoogleDriveAccessToken(cfg.googleDriveClientId);
+                        const uploaded = await uploadEncryptedBackupToDrive({ uid, accessToken: token, passphrase: pass, tier: "daily" });
+                        driveFiles = await listDriveBackups(token);
+                        showToast(`☁️ Drive बॅकअप पूर्ण: ${uploaded.name}`, "ok");
+                        renderInner();
+                    }
+                    catch (err) {
+                        showToast("❌ " + (err?.message || "एरर"), "err");
+                    }
+                });
+                card.querySelector("#gdExcelBtn")?.addEventListener("click", async () => {
+                    try {
+                        const token = getCachedDriveToken() || await requestGoogleDriveAccessToken(cfg.googleDriveClientId);
+                        const report = getUnifiedMonthReport();
+                        const rows = [["ग्राहक", "मुद्दल", "मासिक व्याज", "जमा", "बाकी"]];
+                        (report.rows || []).forEach(({ b, ledger }) => {
+                            rows.push([b.name || "", ledger.principal, ledger.monthlyInterest, ledger.collectedInMonth, ledger.totalPayable]);
+                        });
+                        const bytes = buildMultiSheetXlsxBytes([{ name: "Monthly_Report", rows }]);
+                        const res = await uploadBinaryReportToDrive({
+                            accessToken: token,
+                            fileName: `vyaj-report-${report.ym}.xlsx`,
+                            mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            bytes
+                        });
+                        driveFiles = await listDriveBackups(token);
+                        showToast(`📊 Excel Drive वर सेव्ह झाली: ${res.name}`, "ok");
+                        renderInner();
+                    }
+                    catch (err) {
+                        showToast("❌ " + (err?.message || "एरर"), "err");
+                    }
+                });
+                card.querySelectorAll("[data-set-lang]").forEach((btn) => {
+                    btn.addEventListener("click", () => {
+                        const code = (btn.getAttribute("data-set-lang") || "mr");
+                        setLanguage(code);
+                        showToast(`🌐 भाषा बदलली: ${SUPPORTED_LANGUAGES[code]?.label || code}`, "ok");
+                        renderInner();
+                    });
+                });
+                card.querySelectorAll("[data-plan-set]").forEach((btn) => {
+                    btn.addEventListener("click", async () => {
+                        const planId = btn.getAttribute("data-plan-set") || "enterprise_360";
+                        const planLimits = {
+                            free: { maxBranches: 1, maxTeamMembers: 1 },
+                            pro: { maxBranches: 1, maxTeamMembers: 5 },
+                            enterprise_360: { maxBranches: 10, maxTeamMembers: 25 },
+                            multi_branch: { maxBranches: 100, maxTeamMembers: 250 }
+                        };
+                        const limits = planLimits[planId] || { maxBranches: 10, maxTeamMembers: 25 };
+                        try {
+                            cfg = await saveCloudConfig(uid, { saasPlan: planId, ...limits }, curSt.user?.email || "");
+                            showToast(`✅ SaaS प्लॅन अपडेट: ${planId}`, "ok");
+                            renderInner();
+                        }
+                        catch (err) {
+                            showToast("❌ " + (err?.message || "एरर"), "err");
+                        }
+                    });
+                });
+            }
         });
-
-        card.querySelector("#cpCloudForm")?.addEventListener("submit", async (ev) => {
-          ev.preventDefault();
-          try {
-            const fnBase = String(card.querySelector("#cpFnUrl")?.value || "").replace(/\/+$/, "");
-            cfg = await saveCloudConfig(uid, {
-              googleDriveClientId: String(card.querySelector("#cpDriveCid")?.value || "").trim(),
-              gcpRegion: String(card.querySelector("#cpRegion")?.value || "us-central1").trim(),
-              gcpFunctionsBaseUrl: fnBase,
-              paymentWebhookUrl: fnBase ? `${fnBase}/paymentWebhook` : cfg.paymentWebhookUrl,
-              firebaseAppCheckSiteKey: String(card.querySelector("#cpAppCheck")?.value || "").trim(),
-              paymentGateway: card.querySelector("#cpPg")?.value || "upi_direct",
-              whatsappCloudPhoneId: String(card.querySelector("#cpWaId")?.value || "").trim(),
-              smsDltPeId: String(card.querySelector("#cpDltPe")?.value || "").trim(),
-              smsDltSenderId: String(card.querySelector("#cpDltSnd")?.value || "").trim(),
-              smsDltTemplateId: String(card.querySelector("#cpDltTpl")?.value || "").trim()
-            }, curSt.user?.email || "");
-            showToast("✅ Firebase / Drive / Google Cloud सेटअप सेव्ह झाला!", "ok");
-            renderInner();
-          } catch (err) { showToast("❌ " + err.message, "err"); }
-        });
-
-        card.querySelector("#cpProbeBtn")?.addEventListener("click", async () => {
-          const url = card.querySelector("#cpFnUrl")?.value || cfg.gcpFunctionsBaseUrl;
-          cloudProbe = await probeGoogleCloudHealth(url);
-          showToast(cloudProbe.message, cloudProbe.ok ? "ok" : "err");
-          renderInner();
-        });
-
-        card.querySelector("#gdConnectBtn")?.addEventListener("click", async () => {
-          try {
-            const token = await requestGoogleDriveAccessToken(cfg.googleDriveClientId);
-            driveFiles = await listDriveBackups(token);
-            showToast("✅ Google Drive यशस्वीरित्या कनेक्ट झाले!", "ok");
-            renderInner();
-          } catch (err) { showToast("❌ " + err.message, "err"); }
-        });
-
-        card.querySelector("#gdBackupBtn")?.addEventListener("click", async () => {
-          try {
-            const pass = card.querySelector("#gdPass")?.value || "";
-            const token = getCachedDriveToken() || await requestGoogleDriveAccessToken(cfg.googleDriveClientId);
-            const uploaded = await uploadEncryptedBackupToDrive({ uid, accessToken: token, passphrase: pass, tier: "daily" });
-            driveFiles = await listDriveBackups(token);
-            showToast(`☁️ Drive बॅकअप पूर्ण: ${uploaded.name}`, "ok");
-            renderInner();
-          } catch (err) { showToast("❌ " + err.message, "err"); }
-        });
-
-        card.querySelector("#gdExcelBtn")?.addEventListener("click", async () => {
-          try {
-            const token = getCachedDriveToken() || await requestGoogleDriveAccessToken(cfg.googleDriveClientId);
-            const report = getUnifiedMonthReport();
-            const rows = [["ग्राहक", "मुद्दल", "मासिक व्याज", "जमा", "बाकी"]].concat(
-              (report.rows || []).map(({ b, ledger }) => [b.name || "", ledger.principal, ledger.monthlyInterest, ledger.collectedInMonth, ledger.totalPayable])
-            );
-            const bytes = buildMultiSheetXlsxBytes([{ name: "Monthly_Report", rows }]);
-            const res = await uploadBinaryReportToDrive({
-              accessToken: token,
-              fileName: `vyaj-report-${report.ym}.xlsx`,
-              mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-              bytes
-            });
-            driveFiles = await listDriveBackups(token);
-            showToast(`📊 Excel Drive वर सेव्ह झाली: ${res.name}`, "ok");
-            renderInner();
-          } catch (err) { showToast("❌ " + err.message, "err"); }
-        });
-
-        card.querySelectorAll("[data-set-lang]").forEach((btn) => {
-          btn.addEventListener("click", () => {
-            const code = btn.getAttribute("data-set-lang");
-            setLanguage(code);
-            showToast(`🌐 भाषा बदलली: ${SUPPORTED_LANGUAGES[code]?.label || code}`, "ok");
-            renderInner();
-          });
-        });
-
-        card.querySelectorAll("[data-plan-set]").forEach((btn) => {
-          btn.addEventListener("click", async () => {
-            const planId = btn.getAttribute("data-plan-set");
-            const limits = {
-              free: { maxBranches: 1, maxTeamMembers: 1 },
-              pro: { maxBranches: 1, maxTeamMembers: 5 },
-              enterprise_360: { maxBranches: 10, maxTeamMembers: 25 },
-              multi_branch: { maxBranches: 100, maxTeamMembers: 250 }
-            }[planId] || { maxBranches: 10, maxTeamMembers: 25 };
-            try {
-              cfg = await saveCloudConfig(uid, { saasPlan: planId, ...limits }, curSt.user?.email || "");
-              showToast(`✅ SaaS प्लॅन अपडेट: ${planId}`, "ok");
-              renderInner();
-            } catch (err) { showToast("❌ " + err.message, "err"); }
-          });
-        });
-      }
-    });
-  };
-
-  renderInner();
-  await refresh();
-  renderInner();
+    };
+    renderInner();
+    await refresh();
+    renderInner();
 }

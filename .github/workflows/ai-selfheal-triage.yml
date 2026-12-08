@@ -1,0 +1,44 @@
+name: Human-Gated Self-Healing Triage
+
+on:
+  workflow_dispatch:
+    inputs:
+      diagnostic_summary:
+        description: "PII-scrubbed crash / diagnostic summary from System Guardian"
+        required: true
+        type: string
+      target_module:
+        description: "Suspected module path (e.g. src-ts/core/ledger-v16.ts)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  triage_and_verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: cargo test --manifest-path crates/vyaj-engine/Cargo.toml
+      - run: npm run verify
+      - name: Create Triage Record (Human Review Required Before Any Fix PR Merge)
+        env:
+          DIAG: ${{ inputs.diagnostic_summary }}
+          MOD: ${{ inputs.target_module }}
+        run: |
+          echo "### Self-Healing Diagnostic Triage" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Suspected Module**: \`${MOD:-unspecified}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Policy**: Automated code edits NEVER auto-merge; fix PR requires passing CI + Developer Approval." >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' "$DIAG" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
