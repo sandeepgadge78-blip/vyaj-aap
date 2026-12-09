@@ -395,8 +395,6 @@ function isPermanentSyncError(msg: string): boolean {
   const s = String(msg || "");
   return (
     s.includes("बंद आहे") ||
-    s.includes("सापडले नाही") ||
-    s.includes("सापडली नाही") ||
     s.includes("आधीच व्याज खात्यात") ||
     s.includes("permission-denied") ||
     s.includes("वाचता आली नाही")
