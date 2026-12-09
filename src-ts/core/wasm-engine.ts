@@ -90,10 +90,10 @@ async function loadWasmBytes(): Promise<ArrayBuffer> {
   return await res.arrayBuffer();
 }
 
-export async function initWasmEngine(): Promise<boolean> {
+export async function initWasmEngine(opts: { _breakerChecked?: boolean } = {}): Promise<boolean> {
   const cb = getCircuitBreaker("rust_wasm_engine", { failureThreshold: 2, cooldownMs: 60_000 });
   if (cachedExports) return true;
-  if (!cb.canExecute()) return false;
+  if (!opts._breakerChecked && !cb.canExecute()) return false;
   if (initPromise) return Boolean(await initPromise);
 
   initPromise = (async () => {
@@ -182,7 +182,9 @@ export function calcInterestFastPaise(params: {
           r,
           ratePeriodCode(params.ratePeriod),
           Math.max(0, Math.round(Number(params.days || 0))),
-          params.months === undefined ? 1 : Math.max(0, Math.round(Number(params.months || 0)))
+          params.months === undefined || params.months === null || (params.months as unknown) === ""
+            ? 1
+            : Math.max(0, Math.round(Number(params.months || 0)))
         );
       }
     } catch {
@@ -339,6 +341,10 @@ export function encodeBorrowersBatchBinary(
         else break;
       }
       const lockCur = locks.find((l) => l.ymPacked === targetYmPacked);
+      const [ymY, ymM] = cleanYm.split("-").map(Number);
+      const ymDays = Number.isInteger(ymY) && Number.isInteger(ymM) && ymM >= 1 && ymM <= 12
+        ? new Date(Date.UTC(ymY, ymM, 0)).getUTCDate()
+        : 30;
       let estIntP = 0n;
       if (lockCur) estIntP = lockCur.interestPaise;
       else if (matchedT) {
@@ -349,7 +355,7 @@ export function encodeBorrowersBatchBinary(
                 principalPaise: matchedT.interestType === 1 ? matchedT.flatPrincipal : matchedT.principal,
                 rate: Number(matchedT.rateScaled) / 10000,
                 ratePeriod: matchedT.ratePeriod === 1 ? "daily" : matchedT.ratePeriod === 2 ? "yearly" : "monthly",
-                days: 30,
+                days: ymDays,
                 months: 1
               });
       } else {
@@ -360,7 +366,7 @@ export function encodeBorrowersBatchBinary(
                 principalPaise: terms.length ? openingP : baseInterestType === 1 ? openingP : baseP,
                 rate: defaults?.rate || 0,
                 ratePeriod: String(defaults?.ratePeriod || "monthly"),
-                days: 30,
+                days: ymDays,
                 months: 1
               });
       }
@@ -549,7 +555,8 @@ function runWasmBatchWithExports(
       const isSpecialPaid = Boolean(
         paidEntry && typeof paidEntry === "object" && (paidEntry.fromCompound || (paidEntry.fromExtra && paidEntry.fromExtra !== ym))
       );
-      if (!hasExtraIn && !isSpecialPaid && (!b.accountStatus || b.accountStatus !== "closed" || extractYm(b?.settlement?.date || b?.settlement?.closedAt) === ym)) {
+      const settledYm = extractYm(b?.settlement?.date || b?.settlement?.closedAt);
+      if (!hasExtraIn && !isSpecialPaid && (!b.accountStatus || b.accountStatus !== "closed" || (settledYm && settledYm >= ym))) {
         collectedInMonthPaise += paidThisMonthPaise;
       }
 
@@ -616,7 +623,9 @@ export async function computeBorrowerLedgersBatchFast(
   const asOfIso = options.asOfIso || "";
   const cb = getCircuitBreaker("rust_wasm_engine");
 
-  if (!options.forceTsFallback && cb.canExecute() && (cachedExports || (await initWasmEngine()))) {
+  const breakerAllowed = !options.forceTsFallback && cb.canExecute();
+  const ready = breakerAllowed && (Boolean(cachedExports) || (await initWasmEngine({ _breakerChecked: true })));
+  if (ready) {
     const ex = cachedExports!;
     try {
       const rows = runWasmBatchWithExports(ex, borrowers, ym, asOfIso);
@@ -713,12 +722,25 @@ function callLedgerWorker<T extends { reqId: string; ok: boolean; error?: string
       if (settled) return;
       settled = true;
       cleanup();
+      try { w.terminate(); } catch {}
+      if (ledgerWorker === w) {
+        ledgerWorker = null;
+        workerEngineKind = "idle";
+      }
       reject(new Error("Worker timeout"));
     }, timeoutMs);
 
     w.addEventListener("message", onMsg);
     w.addEventListener("error", onErr);
-    w.postMessage({ ...payload, reqId });
+    try {
+      w.postMessage({ ...payload, reqId });
+    } catch (postErr) {
+      if (!settled) {
+        settled = true;
+        cleanup();
+        reject(postErr instanceof Error ? postErr : new Error("Worker postMessage failed"));
+      }
+    }
   });
 }
 

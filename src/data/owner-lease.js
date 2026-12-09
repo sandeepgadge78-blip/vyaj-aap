@@ -1,10 +1,16 @@
 // Vyaj Hishob Vahi v4.0 - Multi-Device Owner-Lease & Active Sessions Registry (src-ts/data/owner-lease.ts)
 // Layer: data (prevents silent multi-device conflicts + tracks active devices/sessions)
-import { db, getUserPaths } from "../core/firebase.js";
+import { db, FieldValue, getUserPaths } from "../core/firebase.js";
 import { requireAccount, writeAtomicAuditLog } from "./account-image.js";
 const DEVICE_ID_KEY = "vyaj_device_instance_id_v1";
 const LEASE_TTL_MS = 90000;
 let heartbeatTimer = null;
+let leaseLostCallback = null;
+function serverTs() {
+    return typeof FieldValue?.serverTimestamp === "function"
+        ? FieldValue.serverTimestamp()
+        : new Date().toISOString();
+}
 export function getDeviceInstanceId() {
     try {
         let id = localStorage.getItem(DEVICE_ID_KEY);
@@ -30,17 +36,45 @@ export async function registerActiveSession(uid, userEmail = "") {
     const ua = typeof navigator !== "undefined" ? String(navigator.userAgent || "").slice(0, 120) : "Unknown Device";
     const platform = typeof navigator !== "undefined" ? String(navigator.platform || "Web").slice(0, 40) : "Web";
     const now = new Date().toISOString();
-    const payload = {
-        deviceId,
-        userEmail: String(userEmail || ""),
-        platform,
-        userAgent: ua,
-        revoked: false,
-        lastSeenAt: now,
-        updatedAt: Date.now()
-    };
-    await sessionsCol(uid).doc(deviceId).set(payload, { merge: true });
-    return payload;
+    const ref = sessionsCol(uid).doc(deviceId);
+    return db.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        const existing = snap.exists ? snap.data() : null;
+        if (existing?.revoked === true) {
+            return { ...existing, id: deviceId, revoked: true };
+        }
+        const payload = {
+            deviceId,
+            userEmail: String(userEmail || ""),
+            platform,
+            userAgent: ua,
+            revoked: false,
+            lastSeenAt: now,
+            updatedAt: Date.now(),
+            updatedAtServer: serverTs()
+        };
+        tx.set(ref, payload, { merge: true });
+        return payload;
+    });
+}
+export function watchDeviceSessionRevocation(uid, onRevoked) {
+    if (!uid)
+        return () => { };
+    const deviceId = getDeviceInstanceId();
+    let fired = false;
+    try {
+        return sessionsCol(uid).doc(deviceId).onSnapshot((snap) => {
+            if (fired)
+                return;
+            if (snap?.exists && snap.data()?.revoked === true) {
+                fired = true;
+                onRevoked();
+            }
+        }, () => { });
+    }
+    catch {
+        return () => { };
+    }
 }
 export async function listActiveSessions(uid) {
     requireAccount(uid);
@@ -55,13 +89,20 @@ export async function revokeDeviceSession(uid, targetDeviceId, userEmail = "") {
         throw new Error("अवैध डिव्हाइस ID.");
     const ref = sessionsCol(uid).doc(String(targetDeviceId));
     await db.runTransaction(async (tx) => {
-        tx.set(ref, { revoked: true, revokedAt: new Date().toISOString(), updatedAt: Date.now() }, { merge: true });
+        tx.set(ref, {
+            revoked: true,
+            revokedAt: new Date().toISOString(),
+            updatedAt: Date.now(),
+            updatedAtServer: serverTs()
+        }, { merge: true });
         writeAtomicAuditLog(tx, uid, "SESSION_REVOKED", `डिव्हाइस सेशन बंद केले: ${targetDeviceId}`, userEmail);
     });
     return true;
 }
-export async function acquireOwnerLease(uid, { force = false, label = "" } = {}) {
+export async function acquireOwnerLease(uid, { force = false, label = "", onLeaseLost } = {}) {
     requireAccount(uid);
+    if (onLeaseLost)
+        leaseLostCallback = onLeaseLost;
     const deviceId = getDeviceInstanceId();
     const deviceLabel = label || (typeof navigator !== "undefined" ? String(navigator.userAgent || "").slice(0, 60) : "Device");
     const now = Date.now();
@@ -82,25 +123,36 @@ export async function acquireOwnerLease(uid, { force = false, label = "" } = {})
         const next = {
             deviceId,
             deviceLabel,
-            acquiredAt: isMine ? cur.acquiredAt : now,
+            acquiredAt: isMine && cur?.acquiredAt ? cur.acquiredAt : now,
             heartbeatAt: now,
-            expiresAt: now + LEASE_TTL_MS
+            expiresAt: now + LEASE_TTL_MS,
+            updatedAtServer: serverTs()
         };
         tx.set(ref, next, { merge: true });
         return { acquired: true, lease: next };
     });
     if (outcome.acquired)
-        startLeaseHeartbeat(uid);
+        startLeaseHeartbeat(uid, onLeaseLost);
     return outcome;
 }
-export function startLeaseHeartbeat(uid) {
+export function startLeaseHeartbeat(uid, onLeaseLost) {
     stopLeaseHeartbeat();
+    if (onLeaseLost)
+        leaseLostCallback = onLeaseLost;
     if (!uid)
         return;
     heartbeatTimer = setInterval(() => {
         if (typeof navigator !== "undefined" && navigator.onLine === false)
             return;
-        renewOwnerLease(uid).catch(() => { });
+        renewOwnerLease(uid).then((ok) => {
+            if (!ok) {
+                stopLeaseHeartbeat();
+                try {
+                    leaseLostCallback?.();
+                }
+                catch { /* ignore */ }
+            }
+        }).catch(() => { });
     }, 45000);
 }
 export function stopLeaseHeartbeat() {
@@ -121,12 +173,20 @@ export async function renewOwnerLease(uid) {
         if (cur && cur.deviceId !== deviceId && Number(cur.expiresAt || 0) > now) {
             return false;
         }
-        tx.set(ref, { deviceId, heartbeatAt: now, expiresAt: now + LEASE_TTL_MS }, { merge: true });
+        const isMine = cur && cur.deviceId === deviceId;
+        tx.set(ref, {
+            deviceId,
+            acquiredAt: isMine && cur?.acquiredAt ? cur.acquiredAt : now,
+            heartbeatAt: now,
+            expiresAt: now + LEASE_TTL_MS,
+            updatedAtServer: serverTs()
+        }, { merge: true });
         return true;
     });
 }
 export async function releaseOwnerLease(uid) {
     stopLeaseHeartbeat();
+    leaseLostCallback = null;
     if (!uid)
         return;
     const deviceId = getDeviceInstanceId();
@@ -134,7 +194,7 @@ export async function releaseOwnerLease(uid) {
     await db.runTransaction(async (tx) => {
         const snap = await tx.get(ref);
         if (snap.exists && snap.data()?.deviceId === deviceId) {
-            tx.set(ref, { deviceId, expiresAt: 0, releasedAt: Date.now() }, { merge: true });
+            tx.set(ref, { deviceId, expiresAt: 0, releasedAt: Date.now(), updatedAtServer: serverTs() }, { merge: true });
         }
     }).catch(() => { });
 }

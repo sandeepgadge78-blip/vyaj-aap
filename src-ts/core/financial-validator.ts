@@ -32,6 +32,20 @@ function createConflictError(message: string): Error & { code: string } {
   return err;
 }
 
+function normalizeTimestampString(val: unknown): string {
+  if (!val) return "";
+  if (typeof val === "object" && val !== null) {
+    const rec = val as { toDate?: () => Date; seconds?: number };
+    if (typeof rec.toDate === "function") {
+      try { return rec.toDate().toISOString(); } catch {}
+    }
+    if (typeof rec.seconds === "number") {
+      return new Date(rec.seconds * 1000).toISOString();
+    }
+  }
+  return String(val);
+}
+
 export function assertNoVersionConflict(clientDoc: Borrower | null | undefined, serverDoc: Borrower | null | undefined): void {
   if (!clientDoc || !serverDoc) return;
 
@@ -46,12 +60,9 @@ export function assertNoVersionConflict(clientDoc: Borrower | null | undefined, 
     );
   }
 
-  if (
-    serverVer === 0 &&
-    clientDoc.updatedAt &&
-    serverDoc.updatedAt &&
-    String(clientDoc.updatedAt) !== String(serverDoc.updatedAt)
-  ) {
+  const clientUpd = normalizeTimestampString(clientDoc.updatedAt);
+  const serverUpd = normalizeTimestampString(serverDoc.updatedAt);
+  if (serverVer === 0 && clientUpd && serverUpd && clientUpd !== serverUpd) {
     throw createConflictError(
       "⚠️ डेटा संघर्ष (Conflict): या खात्यात दुसरीकडून बदल झाला आहे. ताजा डेटा लोड झाल्यावर पुन्हा सेव्ह करा."
     );
@@ -72,7 +83,7 @@ export function hasServerDuplicateTx(serverDoc: Borrower | null | undefined, txI
   return history.some((p) => p && (p.txId === txId || p.id === txId));
 }
 
-export function buildNextProcessedTxIds(serverDoc: Borrower | null | undefined, txId: string, limit = 80): string[] {
+export function buildNextProcessedTxIds(serverDoc: Borrower | null | undefined, txId: string, limit = 250): string[] {
   const prev = Array.isArray(serverDoc?.processedTxIds) ? serverDoc.processedTxIds : [];
   const next = prev.includes(txId) ? [...prev] : [...prev, txId];
   return next.slice(-limit);

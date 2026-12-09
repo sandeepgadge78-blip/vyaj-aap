@@ -1,6 +1,7 @@
 // व्याज Infinity X - Error Monitoring व Crash Recovery Engine (src-ts/guardian/error-monitor.ts)
 import { getIstParts } from "../core/ledger-v16.js";
 import { recordHealAction, recordOperationOutcome, scrubPii } from "../core/resilience.js";
+import { esc } from "../ui/dom-utils.js";
 const ERROR_LOG_KEY = "vyaj_aap_error_logs_v1";
 const MAX_ERROR_LOGS = 40;
 let monitorInitialized = false;
@@ -164,7 +165,7 @@ export function showCrashRecoveryBanner(msg = "तांत्रिक त्�
       <strong>🚨 Safe Crash Recovery</strong>
       <button type="button" id="crCloseBtn" style="background:transparent; color:#fca5a5; border:none; font-size:0.9rem; cursor:pointer;">✕</button>
     </div>
-    <div style="margin-bottom:8px; opacity:0.95;">${String(msg).replace(/</g, "&lt;")}</div>
+    <div style="margin-bottom:8px; opacity:0.95;">${esc(msg)}</div>
     <div style="display:flex; gap:6px; flex-wrap:wrap;">
       <button type="button" id="crReloadBtn" style="flex:1; padding:6px 10px; border-radius:8px; background:#16a34a; color:#fff; border:none; font-weight:700; cursor:pointer;">🔄 साधा Reload</button>
       <button type="button" id="crDeepBtn" style="flex:1; padding:6px 10px; border-radius:8px; background:#d97706; color:#fff; border:none; font-weight:700; cursor:pointer;">🛡️ Cache Clean Recovery</button>

@@ -2,7 +2,13 @@
 // Layer: core (imports ledger-v16.js only)
 import { toPaise, paiseToRupees, divRoundHalfUp, parseStrictDate } from "./ledger-v16.js";
 export function validateCapitalEntryInput({ type, amount, date, note, source = "Cash" }) {
-    const cleanType = type === "withdraw" ? "withdraw" : "add";
+    const cleanType = type === "profit_draw"
+        ? "profit_draw"
+        : type === "capital_withdraw"
+            ? "capital_withdraw"
+            : type === "withdraw"
+                ? "withdraw"
+                : "add";
     const amtNum = Number(amount);
     if (!Number.isFinite(amtNum) || toPaise(amtNum) <= 0n) {
         throw new Error("कृपया शून्यापेक्षा जास्त वैध भांडवल रक्कम (₹) टाका.");
@@ -39,7 +45,8 @@ export function computeCapitalPosition({ capitalEntries = [], deployedPrincipal 
         if (p <= 0n)
             continue;
         const isBank = row.source === "Bank" || row.source === "UPI";
-        if (row.type === "withdraw") {
+        const isProfitDraw = row.type === "profit_draw" || row.type === "withdraw" || row.type === "capital_withdraw";
+        if (isProfitDraw) {
             withdrawnPaise += p;
             if (isBank)
                 bankAddedPaise -= p;
@@ -54,7 +61,7 @@ export function computeCapitalPosition({ capitalEntries = [], deployedPrincipal 
                 cashAddedPaise += p;
         }
     }
-    const netOwnerCapitalPaise = addedPaise > withdrawnPaise ? addedPaise - withdrawnPaise : 0n;
+    const netOwnerCapitalPaise = addedPaise - withdrawnPaise;
     const deployedPrincipalPaise = toPaise(deployedPrincipal || 0);
     const udhaariRemainingPaise = toPaise(udhaariRemaining || 0);
     const totalMarketDeployedPaise = deployedPrincipalPaise + udhaariRemainingPaise;
@@ -63,7 +70,7 @@ export function computeCapitalPosition({ capitalEntries = [], deployedPrincipal 
     const isOverDeployed = availableLiquidPaise < 0n;
     const utilizationPct = netOwnerCapitalPaise > 0n
         ? Number(divRoundHalfUp(totalMarketDeployedPaise * 100n, netOwnerCapitalPaise))
-        : 0;
+        : (totalMarketDeployedPaise > 0n ? 100 : 0);
     const monthlyYieldBps = deployedPrincipalPaise > 0n
         ? Number(divRoundHalfUp(collectedInterestPaise * 10000n, deployedPrincipalPaise))
         : 0;

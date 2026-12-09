@@ -7,7 +7,9 @@ import {
   paiseToRupees,
   divRoundHalfUp,
   parseStrictDate,
-  getIstTodayIso
+  getIstTodayIso,
+  rateToScaled,
+  calculateEmiBigInt as calculateLedgerEmiBigInt
 } from "./ledger-v16.js";
 
 export interface BigIntEmiRow {
@@ -39,75 +41,21 @@ export function calculateEmiBigInt({
   months: number | string;
   type?: string;
 }): BigIntEmiResult {
-  const principalP = toPaise(principal || 0);
-  const n = Number(months || 0);
-  const rPct = Number(monthlyRate || 0);
-  if (principalP <= 0n || !Number.isInteger(n) || n < 1 || n > 360 || !Number.isFinite(rPct) || rPct < 0) {
-    return { valid: false, error: "वैध मुद्दल, मासिक व्याजदर आणि महिने (1–360) टाका." };
+  const res = calculateLedgerEmiBigInt({
+    principal,
+    monthlyRate,
+    months: Number(months || 0),
+    type: String(type || "reducing").toLowerCase() === "flat" ? "flat" : "reducing"
+  });
+  if (!res.valid) {
+    return { valid: false, error: res.error };
   }
-
-  const schedule: BigIntEmiRow[] = [];
-  let totalInterestP = 0n;
-  let emiP = 0n;
-
-  if (type === "flat" || rPct === 0) {
-    const rateBps = BigInt(Math.round(rPct * 100));
-    const monthlyIntP = divRoundHalfUp(principalP * rateBps, 10000n);
-    totalInterestP = monthlyIntP * BigInt(n);
-    const totalPayableP = principalP + totalInterestP;
-    const basePrinP = principalP / BigInt(n);
-    let balanceP = principalP;
-    emiP = divRoundHalfUp(totalPayableP, BigInt(n));
-
-    for (let m = 1; m <= n; m += 1) {
-      const pPart = m === n ? balanceP : basePrinP;
-      const iPart = monthlyIntP;
-      balanceP -= pPart;
-      schedule.push({
-        month: m,
-        emiPaise: pPart + iPart,
-        principalPaise: pPart,
-        interestPaise: iPart,
-        balancePaise: balanceP
-      });
-    }
-    return {
-      valid: true,
-      emiPaise: emiP,
-      totalInterestPaise: totalInterestP,
-      totalPayablePaise: principalP + totalInterestP,
-      schedule
-    };
-  }
-
-  const r = rPct / 100;
-  const pow = Math.pow(1 + r, n);
-  const rawEmiRupees = (paiseToRupees(principalP) * r * pow) / (pow - 1);
-  emiP = toPaise(rawEmiRupees);
-  const rateScaled = BigInt(Math.round(rPct * 10000));
-
-  let balanceP = principalP;
-  for (let m = 1; m <= n; m += 1) {
-    const iPart = divRoundHalfUp(balanceP * rateScaled, 1000000n);
-    let pPart = m === n ? balanceP : (emiP > iPart ? emiP - iPart : 0n);
-    if (pPart > balanceP) pPart = balanceP;
-    balanceP -= pPart;
-    totalInterestP += iPart;
-    schedule.push({
-      month: m,
-      emiPaise: pPart + iPart,
-      principalPaise: pPart,
-      interestPaise: iPart,
-      balancePaise: balanceP
-    });
-  }
-
   return {
     valid: true,
-    emiPaise: emiP,
-    totalInterestPaise: totalInterestP,
-    totalPayablePaise: principalP + totalInterestP,
-    schedule
+    emiPaise: res.emiPaise,
+    totalInterestPaise: res.totalInterestPaise,
+    totalPayablePaise: res.totalPayablePaise,
+    schedule: res.schedule
   };
 }
 
@@ -180,8 +128,8 @@ export function buildEmiLoanAccount({
   if (!emi.valid) throw new Error(emi.error || "अवैध EMI कर्ज तपशील.");
 
   const principalP = toPaise(principal);
-  const feePctBps = BigInt(Math.round(Math.max(0, Number(processingFeePct || 0)) * 100));
-  const processingFeeP = divRoundHalfUp(principalP * feePctBps, 10000n);
+  const feePctScaled = rateToScaled(Math.max(0, Number(processingFeePct || 0)));
+  const processingFeeP = divRoundHalfUp(principalP * feePctScaled, 1000000n);
   const flatChargesP = toPaise(Math.max(0, Number(flatCharges || 0)));
   const totalChargesP = processingFeeP + flatChargesP;
   const netDisbursedP = principalP > totalChargesP ? principalP - totalChargesP : 0n;
@@ -199,10 +147,11 @@ export function buildEmiLoanAccount({
   }));
 
   const parsedStart = parseStrictDate(startDate);
+  const suffix = typeof crypto?.randomUUID === "function" ? crypto.randomUUID().slice(0, 8) : `${Date.now()}`;
   return {
-    id: String(id || `emi_${Date.now()}`),
+    id: String(id || `emi_${suffix}`),
     productType: "emi",
-    customerId: String(customerId || `cust_${Date.now()}`),
+    customerId: String(customerId || `cust_${suffix}`),
     customerName: name,
     mobile: String(mobile || "").trim(),
     branchId: String(branchId || "HQ"),
@@ -250,7 +199,8 @@ export function evaluateGoldCollateral({
   const loanP = toPaise(loanPrincipal || 0);
   const ltvBps = valuationPaise > 0n ? Number(divRoundHalfUp(loanP * 10000n, valuationPaise)) : 0;
   const ltvPct = ltvBps / 100;
-  const maxEligibleLoanP = divRoundHalfUp(valuationPaise * BigInt(Math.round(Number(maxLtvPct || 75))), 100n);
+  const maxLtvScaled = rateToScaled(maxLtvPct || 75);
+  const maxEligibleLoanP = divRoundHalfUp(valuationPaise * maxLtvScaled, 1000000n);
 
   return {
     netWeightGrams: Number(netMg) / 1000,
@@ -296,8 +246,8 @@ export function buildMicroLoanSchedule({
   }
   const principalP = toPaise(principal || 0);
   if (principalP <= 0n) throw new Error("वैध मुद्दल आवश्यक आहे.");
-  const rateBps = BigInt(Math.round(Math.max(0, Number(flatInterestPct || 0)) * 100));
-  const totalInterestP = divRoundHalfUp(principalP * rateBps, 10000n);
+  const rateScaled = rateToScaled(Math.max(0, Number(flatInterestPct || 0)));
+  const totalInterestP = divRoundHalfUp(principalP * rateScaled, 1000000n);
   const totalPayableP = principalP + totalInterestP;
   const baseInstP = totalPayableP / BigInt(count);
   const remainderP = totalPayableP - baseInstP * BigInt(count);
@@ -326,10 +276,11 @@ export function buildMicroLoanSchedule({
   }
 
   const parsedStart = parseStrictDate(startDate);
+  const suffix = typeof crypto?.randomUUID === "function" ? crypto.randomUUID().slice(0, 8) : `${Date.now()}`;
   return {
-    id: String(id || `${frequency}_${Date.now()}`),
+    id: String(id || `${frequency}_${suffix}`),
     productType: groupName ? "group_loan" : (frequency === "weekly" ? "weekly_pigmy" : "daily_pigmy"),
-    customerId: String(customerId || `cust_${Date.now()}`),
+    customerId: String(customerId || `cust_${suffix}`),
     customerName: String(customerName || groupName || "ग्राहक").trim(),
     groupName: String(groupName || "").trim(),
     members: Array.isArray(members) ? members.filter(Boolean) : [],

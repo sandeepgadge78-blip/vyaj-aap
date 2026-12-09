@@ -2,11 +2,11 @@
 import { protectedOperation } from "./trusted.js";
 import { guardMonths } from "./month-control.js";
 import { db, getUserPaths, FieldValue } from "../core/firebase.js";
-import { getState, setState, updateUi } from "../core/store.js";
+import { getState, setState, updateUi, isDemoSandboxActive } from "../core/store.js";
 import { recordHealAction, recordOperationOutcome } from "../core/resilience.js";
 import { toPaise, paiseToRupees, compareYm, nextYm, fmtYmMr, getIstTodayIso, getIstCurrentYm, getIstParts, parseStrictDate, extractYm, computeMonthInterestDetails, computeBorrowerLedger, buildHistoricalTermUpdate, getOpeningPrincipalPaise, syncTermsAfterPrincipalOrEdit, evaluateCompound, buildWalletTransaction, getAdvanceWalletBalancePaise } from "../core/ledger-v16.js";
 import { assertNoVersionConflict, hasServerDuplicateTx, buildNextProcessedTxIds, validateBorrowerCreateInput, validateBorrowerPatch, validatePaymentInput, validatePrincipalChange, validateWalletAction, validateSettlementAmount, assertSafeFirestorePayload, isConflictError } from "../core/financial-validator.js";
-import { writeAtomicAuditLog } from "./account-image.js";
+import { writeAtomicAuditLog, requireAccount } from "./account-image.js";
 import { createTxId, markTxProcessed, enqueueOfflineTx, registerOfflineHandler } from "./offline-queue.js";
 import { maybeAutoPostCashbook } from "./cashbook-repo.js";
 function isOfflineEnv() {
@@ -40,7 +40,7 @@ export function startBorrowersSync(uid, isRetry = false) {
         borrowersRetryCount = 0;
     const paths = getUserPaths(uid);
     unsubBorrowers = paths.borrowers.onSnapshot((snap) => {
-        if (getState().user?.uid !== uid)
+        if (getState().user?.uid !== uid || isDemoSandboxActive())
             return;
         borrowersRetryCount = 0;
         recordOperationOutcome(true);
@@ -69,7 +69,7 @@ export function startBorrowersSync(uid, isRetry = false) {
     });
     const feeds = new Map();
     const listen = (key) => paths.auditLogs.orderBy(key, "desc").limit(60).onSnapshot((snap) => {
-        if (getState().user?.uid !== uid)
+        if (getState().user?.uid !== uid || isDemoSandboxActive())
             return;
         feeds.set(key, snap.docs.map((d) => {
             const value = d.data();
@@ -96,7 +96,18 @@ export async function appendAuditLog(uid, action, details, userEmail = "") {
             recordedAt: FieldValue.serverTimestamp()
         });
     }
-    catch { /* non-blocking audit log */ }
+    catch (err) {
+        console.warn("Audit Log Write Warning:", err?.message || err);
+        try {
+            const k = `vyaj_failed_audit_count_v1:${uid}`;
+            const next = Number(localStorage.getItem(k) || 0) + 1;
+            localStorage.setItem(k, String(next));
+            if (getState().user?.uid === uid) {
+                updateUi({ syncError: `ऑडिट नोंद जतन करताना अडचण (${next})` });
+            }
+        }
+        catch { }
+    }
 }
 function checkPaymentReplay(live, id, ym, amount, mode) {
     if (!hasServerDuplicateTx(live, id))
@@ -331,7 +342,7 @@ async function addBorrowerLocal(uid, input, userEmail = "") {
         });
     }
     catch (err) {
-        if (!input?._fromOfflineQueue && !isConflictError(err) && (err?.code === "unavailable" || err?.code === "failed-precondition")) {
+        if (!input?._fromOfflineQueue && !isConflictError(err) && err?.code === "unavailable") {
             return enqueueAdd();
         }
         throw err;
@@ -782,7 +793,7 @@ async function collectMonthlyPaymentLocal(uid, borrower, { ym, amount, mode = "C
         });
     }
     catch (err) {
-        if (!_fromOfflineQueue && !isConflictError(err) && (err?.code === "unavailable" || err?.code === "failed-precondition")) {
+        if (!_fromOfflineQueue && !isConflictError(err) && err?.code === "unavailable") {
             return enqueueForLater();
         }
         throw err;
@@ -1328,6 +1339,7 @@ async function applyAdvanceWalletToMonthLocal(uid, borrower, amount, activeYm, u
     return txResult;
 }
 export async function saveUnifiedPromises(uid, borrowerIdOrObj, promiseList, { _fromOfflineQueue = false, userEmail = "" } = {}) {
+    requireAccount(uid);
     const borrower = typeof borrowerIdOrObj === "string"
         ? (getState().borrowers.find((x) => x.id === borrowerIdOrObj) || { id: borrowerIdOrObj })
         : borrowerIdOrObj;
@@ -1384,7 +1396,7 @@ export async function saveUnifiedPromises(uid, borrowerIdOrObj, promiseList, { _
         return { status: "committed" };
     }
     catch (err) {
-        if (!_fromOfflineQueue && !isConflictError(err) && (err?.code === "unavailable" || err?.code === "failed-precondition")) {
+        if (!_fromOfflineQueue && !isConflictError(err) && err?.code === "unavailable") {
             await enqueueOfflineTx({
                 uid,
                 action: "UPDATE_PROMISES",
@@ -1439,24 +1451,37 @@ export async function listBorrowerDocuments(uid, borrowerId) {
     return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
 }
 export async function addBorrowerDocument(uid, borrower, { docName, dataUrl, userEmail = "" }) {
-    if (!uid || !borrower?.id)
-        throw new Error("अवैध ग्राहक ID.");
+    requireAccount(uid);
+    if (!borrower?.id || borrower.isDeleted)
+        throw new Error("अवैध किंवा काढलेले ग्राहक खाते.");
     const cleanName = String(docName || "").trim();
-    if (!cleanName || !dataUrl)
+    const cleanUrl = String(dataUrl || "").trim();
+    if (!cleanName || !cleanUrl)
         throw new Error("कृपया कागदपत्राचे नाव व वैध फाईल निवडा.");
+    if (!/^data:(?:image\/(png|jpe?g|webp)|application\/pdf);base64,[a-zA-Z0-9+/=\s]+$/i.test(cleanUrl)) {
+        throw new Error("कागदपत्र फक्त वैध PNG, JPEG, WebP किंवा PDF फॉरमॅटमध्येच अपलोड करा.");
+    }
+    if (cleanUrl.length > 350_000) {
+        throw new Error("कागदपत्र फाईल साईझ कमाल 250 KB पर्यंत मर्यादित आहे. कृपया फोटो लहान करून अपलोड करा.");
+    }
     const paths = getUserPaths(uid);
-    const payload = { docName: cleanName, dataUrl: String(dataUrl), uploadedAt: new Date().toISOString() };
+    const payload = { docName: cleanName, dataUrl: cleanUrl, uploadedAt: new Date().toISOString() };
     assertSafeFirestorePayload(payload);
     const ref = await paths.borrowerDocs(borrower.id).add(payload);
-    await paths.ledgerRevision.set({ version: crypto.randomUUID() }, { merge: true }).catch(() => { });
+    await paths.ledgerRevision.set({ version: crypto.randomUUID() }, { merge: true }).catch((e) => {
+        console.warn("Revision bump warning:", e);
+    });
     await appendAuditLog(uid, "DOC_ADDED", `${borrower.name || borrower.id}: ${cleanName}`, userEmail);
     return ref.id;
 }
 export async function deleteBorrowerDocument(uid, borrower, docId, docName = "", userEmail = "") {
-    if (!uid || !borrower?.id || !docId)
+    requireAccount(uid);
+    if (!borrower?.id || !docId)
         throw new Error("अवैध कागदपत्र ID.");
     const paths = getUserPaths(uid);
     await paths.borrowerDocs(borrower.id).doc(docId).delete();
-    await paths.ledgerRevision.set({ version: crypto.randomUUID() }, { merge: true }).catch(() => { });
+    await paths.ledgerRevision.set({ version: crypto.randomUUID() }, { merge: true }).catch((e) => {
+        console.warn("Revision bump warning:", e);
+    });
     await appendAuditLog(uid, "DOC_DELETED", `${borrower.name || borrower.id}: ${docName || docId}`, userEmail);
 }

@@ -28,7 +28,13 @@ function loadTesseractOnDemand() {
         sc.integrity = TESSERACT_SRI;
         sc.async = true;
         sc.crossOrigin = "anonymous";
+        const loadTimer = setTimeout(() => {
+            tesseractLoadPromise = null;
+            sc.remove();
+            reject(new Error("OCR लायब्ररी लोड होण्यास खूप वेळ लागला. कृपया इंटरनेट तपासा."));
+        }, 15000);
         sc.onload = () => {
+            clearTimeout(loadTimer);
             if (window.Tesseract && typeof window.Tesseract.recognize === "function") {
                 resolve(window.Tesseract);
             }
@@ -38,7 +44,9 @@ function loadTesseractOnDemand() {
             }
         };
         sc.onerror = () => {
+            clearTimeout(loadTimer);
             tesseractLoadPromise = null;
+            sc.remove();
             reject(new Error("OCR लायब्ररी लोड करताना नेटवर्क अडचण आली."));
         };
         document.head.appendChild(sc);
@@ -118,32 +126,47 @@ export function parseReceiptOcrText(rawText, activeRows = []) {
         const knownMob = mobCandidates.find((m) => (activeRows || []).some(({ b }) => cleanMobile(b.mobile) === m));
         mobile = knownMob || mobCandidates[0];
     }
-    // ४. रक्कम ओळखा (₹ / Rs / INR / Paid / Amount ला प्राधान्य)
+    // ४. रक्कम ओळखा (₹ / Rs / INR / Paid / Amount ला प्राधान्य + सर्व पर्यायी रकमा)
     let amount = 0;
     const currencyPatterns = [
         /(?:₹|rs\.?|inr|amount|paid|total|received|जमा|रक्कम)[\s:=-]*([\d,]+(?:\.\d{1,2})?)/gi,
         /([\d,]+(?:\.\d{1,2})?)\s*(?:₹|rs\.?|inr|\/-)/gi
     ];
-    const candidates = [];
+    const scoredCandidates = new Map();
+    const bumpCandidate = (val, weight) => {
+        if (!Number.isFinite(val) || val < 10 || val > 50000000)
+            return;
+        scoredCandidates.set(val, (scoredCandidates.get(val) || 0) + weight);
+    };
     currencyPatterns.forEach((re) => {
         let m;
         while ((m = re.exec(text)) !== null) {
             const val = Number(String(m[1]).replace(/,/g, ""));
-            if (Number.isFinite(val) && val >= 10 && val <= 50000000) {
-                candidates.push(val);
-            }
+            const lineStart = text.lastIndexOf("\n", m.index) + 1;
+            const rawLineEnd = text.indexOf("\n", m.index);
+            const lineEnd = rawLineEnd === -1 ? text.length : rawLineEnd;
+            const ctxSlice = text
+                .slice(Math.max(lineStart, m.index - 28), Math.min(lineEnd, m.index + m[0].length + 12))
+                .toLowerCase();
+            const negCtx = /(balance|avail|closing|charge|fee|gst|tax)/i.test(ctxSlice);
+            const posCtx = /(paid|received|credited|sent|total|amount|जमा|रक्कम)/i.test(ctxSlice);
+            const weight = (posCtx ? 6 : 3) - (negCtx ? 5 : 0);
+            bumpCandidate(val, weight);
         }
     });
-    if (candidates.length) {
-        amount = candidates[0];
-    }
-    else {
+    if (scoredCandidates.size === 0) {
         // Currency चिन्ह नसल्यास तारखेचे वर्ष व मोबाईल/UTR सोडून योग्य संख्या घ्या
         const plainNums = (text.match(/\b\d{1,3}(?:,\d{2,3})+(?:\.\d{1,2})?\b|\b\d{3,7}(?:\.\d{1,2})?\b/g) || [])
             .map((s) => Number(s.replace(/,/g, "")))
             .filter((n) => Number.isFinite(n) && n >= 50 && n <= 10000000 && !(n >= 2020 && n <= 2035));
-        if (plainNums.length)
-            amount = plainNums[0];
+        plainNums.forEach((n) => bumpCandidate(n, 2));
+    }
+    const amountCandidates = Array.from(scoredCandidates.entries())
+        .sort((a, b) => b[1] - a[1])
+        .map(([val]) => val)
+        .slice(0, 6);
+    if (amountCandidates.length) {
+        amount = amountCandidates[0];
     }
     // ५. तारीख शोधा
     let detectedDate = "";
@@ -181,7 +204,7 @@ export function parseReceiptOcrText(rawText, activeRows = []) {
             }
         });
     }
-    return { amount, mobile, mode, utr, detectedDate, matched, rawText: text.trim() };
+    return { amount, amountCandidates, mobile, mode, utr, detectedDate, matched, rawText: text.trim() };
 }
 // =========================================================================
 // ३. मुख्य OCR पावती स्कॅनर Modal (Strict 2-Step Confirmation Guard)
@@ -192,14 +215,19 @@ export function openOcrScannerModal(actions = {}) {
     let previewUrl = "";
     let ocrDataUrl = "";
     let scanning = false;
+    let modalClosed = false;
+    let scanRunId = 0;
     let progressPct = 0;
     let statusMsg = "UPI स्क्रीनशॉट किंवा छापील पावतीचा फोटो निवडा (हस्तलिखित कागदावर अचूकता कमी असू शकते).";
     let rawOcrText = "";
     let selectedBorrowerId = "";
     let selectedAmt = "";
+    let amountCandidates = [];
     let selectedMode = "UPI";
     let detectedMeta = "";
     const renderInner = () => {
+        if (modalClosed)
+            return;
         const st = getState();
         const report = getUnifiedMonthReport();
         const activeRows = (report.rows || []).filter(({ ledger }) => !ledger.isClosed);
@@ -342,7 +370,7 @@ export function openOcrScannerModal(actions = {}) {
           </div>
         ` : ""}
 
-        <button type="button" class="primary sm btn-ic-row" style="width:100%;" id="ocrRunBtn" ${!ocrDataUrl || scanning ? "disabled style='opacity:0.5; width:100%;'" : ""}>
+        <button type="button" class="primary sm btn-ic-row" id="ocrRunBtn" ${!ocrDataUrl || scanning ? `disabled style="width:100%; opacity:0.5;"` : `style="width:100%;"`}>
           ${svgIcon("scan", 14)} ${scanning ? `स्कॅन सुरू आहे... (${progressPct}%)` : "फोटोमधून माहिती वाचा (Start OCR)"}
         </button>
 
@@ -387,6 +415,12 @@ export function openOcrScannerModal(actions = {}) {
             </select>
           </div>
         </div>
+        ${amountCandidates.length > 1 ? `
+          <div style="display:flex; flex-wrap:wrap; gap:5px; margin-top:7px;">
+            <span class="muted" style="font-size:0.68rem; align-self:center;">इतर रकमा:</span>
+            ${amountCandidates.map((val) => `<button type="button" class="xs ${String(val) === String(selectedAmt) ? "primary" : ""}" data-ocr-amt="${esc(val)}">₹${val.toLocaleString("en-IN")}</button>`).join("")}
+          </div>
+        ` : ""}
       </div>
 
       <button type="button" class="warn sm btn-ic-row" style="width:100%;" id="ocrNextConfirmBtn">
@@ -395,6 +429,7 @@ export function openOcrScannerModal(actions = {}) {
     `, {
             maxWidth: "500px",
             onClose: () => {
+                modalClosed = true;
                 previewUrl = "";
                 ocrDataUrl = "";
                 rawOcrText = "";
@@ -414,31 +449,46 @@ export function openOcrScannerModal(actions = {}) {
                         showToast("कृपया 10MB पेक्षा लहान फोटो निवडा.", "err");
                         return;
                     }
+                    scanRunId++;
+                    selectedAmt = "";
+                    amountCandidates = [];
+                    selectedBorrowerId = "";
+                    rawOcrText = "";
+                    detectedMeta = "";
                     try {
                         statusMsg = "फोटो तयार होत आहे...";
                         renderInner();
                         const prep = await preprocessReceiptImage(file);
+                        if (modalClosed)
+                            return;
                         previewUrl = prep.previewUrl;
                         ocrDataUrl = prep.ocrDataUrl;
                         statusMsg = "फोटो तयार आहे — आता 'फोटोमधून माहिती वाचा' बटण दाबा.";
                         renderInner();
                     }
                     catch (err) {
-                        statusMsg = err?.message || "फोटो लोड एरर.";
-                        renderInner();
+                        if (!modalClosed) {
+                            statusMsg = err?.message || "फोटो लोड एरर.";
+                            renderInner();
+                        }
                     }
                 });
                 card.querySelector("#ocrRunBtn")?.addEventListener("click", async () => {
                     if (!ocrDataUrl || scanning)
                         return;
+                    const myRunId = ++scanRunId;
                     scanning = true;
                     progressPct = 8;
                     statusMsg = "OCR इंजिन ऑन-डिमांड लोड होत आहे...";
                     renderInner();
                     try {
                         const Tesseract = await loadTesseractOnDemand();
+                        if (modalClosed || myRunId !== scanRunId)
+                            return;
                         const res = await Tesseract.recognize(ocrDataUrl, ocrLang, {
                             logger: (m) => {
+                                if (modalClosed || myRunId !== scanRunId)
+                                    return;
                                 if (m && typeof m.progress === "number") {
                                     const p = Math.max(10, Math.min(99, Math.round(m.progress * 100)));
                                     if (p - progressPct >= 10 || p === 99) {
@@ -450,19 +500,22 @@ export function openOcrScannerModal(actions = {}) {
                                 }
                             }
                         });
+                        if (modalClosed || myRunId !== scanRunId)
+                            return;
                         const parsed = parseReceiptOcrText(res?.data?.text || "", activeRows);
                         rawOcrText = parsed.rawText;
                         selectedMode = parsed.mode;
-                        if (parsed.amount > 0)
-                            selectedAmt = String(parsed.amount);
+                        amountCandidates = parsed.amountCandidates || [];
                         if (parsed.matched) {
                             selectedBorrowerId = parsed.matched.b.id || "";
-                            if (!selectedAmt) {
-                                const sug = parsed.matched.ledger.remainingThisMonth > 0
-                                    ? parsed.matched.ledger.remainingThisMonth
-                                    : parsed.matched.ledger.monthlyInterest;
-                                selectedAmt = String(sug || "");
-                            }
+                            const due = parsed.matched.ledger.remainingThisMonth > 0
+                                ? parsed.matched.ledger.remainingThisMonth
+                                : parsed.matched.ledger.monthlyInterest;
+                            const bestDueMatch = amountCandidates.find((a) => due > 0 && Math.abs(a - due) <= Math.max(50, due * 0.25));
+                            selectedAmt = String(bestDueMatch || parsed.amount || due || "");
+                        }
+                        else if (parsed.amount > 0) {
+                            selectedAmt = String(parsed.amount);
                         }
                         const metaParts = [];
                         if (parsed.utr)
@@ -484,8 +537,18 @@ export function openOcrScannerModal(actions = {}) {
                     finally {
                         scanning = false;
                         progressPct = 0;
-                        renderInner();
+                        if (!modalClosed)
+                            renderInner();
                     }
+                });
+                card.querySelectorAll("[data-ocr-amt]").forEach((btn) => {
+                    btn.addEventListener("click", () => {
+                        selectedAmt = btn.getAttribute("data-ocr-amt") || "";
+                        const inp = card.querySelector("#ocrAmtInp");
+                        if (inp)
+                            inp.value = selectedAmt;
+                        renderInner();
+                    });
                 });
                 card.querySelector("#ocrBorrowerSel")?.addEventListener("change", (ev) => {
                     selectedBorrowerId = ev.target.value;

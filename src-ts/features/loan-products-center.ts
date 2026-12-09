@@ -329,18 +329,26 @@ export async function openLoanProductsCenterModal(initialTab = "emi"): Promise<v
 
         card.querySelectorAll("[data-lp-pay]").forEach((btn) => {
           btn.addEventListener("click", async () => {
+            const el = btn as HTMLButtonElement;
+            if (el.disabled) return;
+            el.disabled = true;
+            const txId = el.dataset.txId || (el.dataset.txId = `lp_${crypto.randomUUID()}`);
             try {
-              await markProductInstallmentPaid(
+              const res = await markProductInstallmentPaid(
                 uid,
                 btn.getAttribute("data-lp-pay") || "",
                 Number(btn.getAttribute("data-lp-no")),
                 Number(btn.getAttribute("data-lp-amt")),
-                curSt.user?.email || ""
+                curSt.user?.email || "",
+                { txId }
               );
-              showToast("✅ हप्ता जमा नोंदवला गेला!", "ok");
+              showToast(res?.duplicate ? "ℹ️ ही हप्ता नोंद आधीच जतन आहे." : "✅ हप्ता जमा नोंदवला गेला!", "ok");
               await refresh();
               renderInner();
-            } catch (err: any) { showToast("❌ " + (err?.message || "एरर"), "err"); }
+            } catch (err: any) {
+              el.disabled = false;
+              showToast("❌ " + (err?.message || "एरर"), "err");
+            }
           });
         });
 

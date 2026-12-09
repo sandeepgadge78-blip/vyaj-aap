@@ -4,7 +4,13 @@ const { getFirestore, FieldValue } = require("firebase-admin/firestore");
 const { getMessaging } = require("firebase-admin/messaging");
 
 const APP_LINK = String(process.env.APP_URL || "https://sandeepgadge78-blip.github.io/vyaj-aap/").trim();
-const serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT || "{}");
+let serviceAccount = {};
+try {
+  serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT || "{}");
+} catch (err) {
+  console.error("FIREBASE_SERVICE_ACCOUNT JSON अवैध आहे:", err?.message || err);
+  process.exit(1);
+}
 if (!serviceAccount.project_id) {
   console.error("FIREBASE_SERVICE_ACCOUNT Secret सापडले नाही.");
   process.exit(1);
@@ -60,10 +66,12 @@ async function sendToTokensAndCleanup(userRef, tokens, { title, body, tag }) {
 }
 
 async function run() {
+  const { computeBorrowerLedger, toPaise, paiseToRupees } = await import("../src/core/ledger-v16.js");
   const todayStr = getIstDate(0);
   const tomorrowStr = getIstDate(1);
   const curYm = todayStr.slice(0, 7);
   const istHour = new Date(Date.now() + 5.5 * 60 * 60 * 1000).getUTCHours();
+  const slot = istHour < 13 ? "morning" : istHour < 17 ? "afternoon" : "evening";
 
   const usersSnap = await db.collection("users").get();
 
@@ -73,20 +81,22 @@ async function run() {
       let tokens = Array.isArray(userData.fcmTokens) ? Array.from(new Set(userData.fcmTokens.filter(Boolean))) : [];
       if (!tokens.length) continue;
 
-      // १. व्याज खात्यांचे आजचे व थकीत आणि उद्याचे वायदे (promiseDate1-3 + नवीन promiseList)
+      const reminderStateRef = userDoc.ref.collection("meta").doc("reminderState");
+      const reminderStateSnap = await reminderStateRef.get().catch(() => null);
+      const lastSentKey = String(reminderStateSnap?.data()?.lastSlotKey || "");
+      const slotKey = `${todayStr}_${slot}`;
+      if (lastSentKey === slotKey) continue;
+
+      // १. व्याज खात्यांचे आजचे व थकीत आणि उद्याचे वायदे (नेमकी BigInt थकबाकी तपासून)
       const borrowersSnap = await userDoc.ref.collection("borrowers").get();
       const todayNames = [];
       const tomorrowNames = [];
 
       borrowersSnap.forEach((bDoc) => {
-        const b = bDoc.data() || {};
+        const b = { ...bDoc.data(), id: bDoc.id };
         if (b.isDeleted || b.accountStatus === "closed") return;
-        const paidThisMonth = Boolean(b.paidMonths && b.paidMonths[curYm]);
-        const rateNum = Number(b.rate || 0);
-        const fixedNum = Number(b.fixedMonthlyInterest ?? b.fixedInterest ?? 0);
-        if (paidThisMonth && rateNum >= 0 && !Object.keys(b.customPastDues || {}).length) {
-          // तरीही जर चालू महिन्यात पूर्ण जमा व कोणताही बाकी वायदा नसेल तर वगळा फक्त promiseList नसेल तर
-        }
+        const ledger = computeBorrowerLedger(b, curYm);
+        if (ledger.totalPayablePaise <= 0n) return;
 
         const doneDates = new Set(
           (Array.isArray(b.promiseList) ? b.promiseList : [])
@@ -102,9 +112,9 @@ async function run() {
         ));
 
         if (!dates.length) return;
-        const hasFuture = dates.some((d) => d > todayStr);
-        const hasDueTodayOrOverdue = dates.some((d) => d === todayStr) || (!hasFuture && dates.some((d) => d < todayStr));
-        if (hasDueTodayOrOverdue && (!paidThisMonth || fixedNum === 0)) {
+        const hasToday = dates.includes(todayStr);
+        const hasOverdue = dates.some((d) => d < todayStr);
+        if (hasToday || hasOverdue) {
           todayNames.push(b.name || "ग्राहक");
         }
         if (dates.includes(tomorrowStr)) {
@@ -120,18 +130,18 @@ async function run() {
         });
       }
 
-      // २. १००% स्वतंत्र उधारी वायदे (वर्ग केलेले व पूर्ण जमा वगळून)
+      // २. १००% स्वतंत्र उधारी वायदे (वर्ग केलेले व पूर्ण जमा वगळून, BigInt पैशात गणना)
       const udhaariSnap = await userDoc.ref.collection("udhaari").get();
       const udTodayNames = [];
 
       udhaariSnap.forEach((uDoc) => {
         const u = uDoc.data() || {};
         if (u.isDeleted || u.status === "paid" || u.status === "converted" || u.convertedToBorrowerId) return;
-        const rem = Math.max(0, Math.round((Number(u.amount || 0) - Number(u.paidAmount || 0)) * 100) / 100);
-        if (rem <= 0) return;
+        const remPaise = toPaise(u.amount || 0) - toPaise(u.paidAmount || 0);
+        if (remPaise <= 0n) return;
         const pDate = String(u.promiseDate || "").slice(0, 10);
         if (pDate && pDate <= todayStr) {
-          udTodayNames.push(`${u.name || "व्यक्ती"} (₹${rem.toLocaleString("en-IN")})`);
+          udTodayNames.push(`${u.name || "व्यक्ती"} (₹${paiseToRupees(remPaise).toLocaleString("en-IN")})`);
         }
       });
 
@@ -143,20 +153,27 @@ async function run() {
         });
       }
 
-      // संध्याकाळी ६ वाजता उद्याच्या वायद्यांची झलक पाठवा
-      if (istHour >= 17 && tomorrowNames.length > 0 && tokens.length > 0) {
+      // ३. संध्याकाळी ६ वाजता उद्याच्या वायद्यांची झलक पाठवा (evening slot मध्ये एकदाच)
+      const alreadyTomorrow = String(reminderStateSnap?.data()?.lastTomorrowDate || "") === tomorrowStr;
+      if (slot === "evening" && !alreadyTomorrow && tomorrowNames.length > 0 && tokens.length > 0) {
         await sendToTokensAndCleanup(userDoc.ref, tokens, {
           title: `📅 उद्याचे व्याज वायदे (${tomorrowNames.length})`,
           body: `उद्या वायदा: ${tomorrowNames.slice(0, 4).join(", ")}${tomorrowNames.length > 4 ? " व इतर" : ""}`,
           tag: `vyaj-tomorrow-${tomorrowStr}`
         });
       }
+
+      await reminderStateRef.set({
+        lastSlotKey: slotKey,
+        ...(slot === "evening" ? { lastTomorrowDate: tomorrowStr } : {}),
+        updatedAt: new Date().toISOString()
+      }, { merge: true }).catch(() => {});
     } catch (userErr) {
       console.error(`Reminder check failed for user ${userDoc.id}:`, userErr?.message || userErr);
     }
   }
 
-  console.log("Reminder check completed for IST date:", todayStr);
+  console.log("Reminder check completed for IST date:", todayStr, "slot:", slot);
 }
 
 run().catch((err) => {

@@ -13,8 +13,8 @@
   "backgroundColor": "#090a0d",
   "enableNotifications": true,
   "startUrl": "/vyaj-aap/index.html",
-  "iconUrl": "https://sandeepgadge78-blip.github.io/vyaj-aap/icon.png?v=14.44",
-  "maskableIconUrl": "https://sandeepgadge78-blip.github.io/vyaj-aap/icon.png?v=14.44",
+  "iconUrl": "https://sandeepgadge78-blip.github.io/vyaj-aap/icon-512.png?v=14.45",
+  "maskableIconUrl": "https://sandeepgadge78-blip.github.io/vyaj-aap/icon-512-maskable.png?v=14.45",
   "splashScreenFadeOutDuration": 300,
   "signingKey": {
     "path": "./android.keystore",
@@ -49,5 +49,10 @@
   "fullScopeUrl": "https://sandeepgadge78-blip.github.io/vyaj-aap/",
   "minSdkVersion": 24,
   "orientation": "portrait",
-  "fingerprints": []
+  "fingerprints": [
+    {
+      "name": "Vyaj Hishob Release Key",
+      "value": "0F:C4:31:1D:FA:37:05:BC:5A:83:C2:A4:A6:48:AB:18:68:D7:7A:8F:D8:EE:43:1B:6E:6D:62:F7:DE:1D:AD:41"
+    }
+  ]
 }

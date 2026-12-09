@@ -6,7 +6,7 @@ jobs:
   rust_wasm:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
@@ -15,19 +15,20 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: '22'
           cache: npm
       - run: npm ci
       - run: npm run verify
+      - run: git diff --exit-code src/
       - run: npm audit --audit-level=moderate
   browser:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - uses: actions/setup-java@v4
@@ -51,8 +52,8 @@ jobs:
           d7e73ad203850588e0c95a2b4c026fa49aac4a9b357ca53e1d26d7badc8af816  firebase-app-compat.js
           7517b9cf5b1a7b91c2397cd1fbdb990d2da159b209e500bda65194036e6c0bc0  firebase-firestore-compat.js
           HASHES
-          java -jar firestore.jar --host 127.0.0.1 --port 8787 --project_id demo-vyaj > emulator.log 2>&1 &
+          java -jar firestore.jar --host 127.0.0.1 --port 8788 --project_id demo-vyaj > emulator.log 2>&1 &
           emulator_pid=$!
           trap 'kill "$emulator_pid" || true' EXIT
-          curl -fsS --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:8787/
+          curl -fsS --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:8788/
           python "$GITHUB_WORKSPACE/tests/emulator_browser.py"

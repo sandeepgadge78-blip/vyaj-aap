@@ -26,6 +26,23 @@ function createConflictError(message) {
     err.code = "VYAJ_CONFLICT";
     return err;
 }
+function normalizeTimestampString(val) {
+    if (!val)
+        return "";
+    if (typeof val === "object" && val !== null) {
+        const rec = val;
+        if (typeof rec.toDate === "function") {
+            try {
+                return rec.toDate().toISOString();
+            }
+            catch { }
+        }
+        if (typeof rec.seconds === "number") {
+            return new Date(rec.seconds * 1000).toISOString();
+        }
+    }
+    return String(val);
+}
 export function assertNoVersionConflict(clientDoc, serverDoc) {
     if (!clientDoc || !serverDoc)
         return;
@@ -36,10 +53,9 @@ export function assertNoVersionConflict(clientDoc, serverDoc) {
     if (serverVer !== clientVer) {
         throw createConflictError("⚠️ डेटा संघर्ष (Conflict): हे खाते दुसऱ्या डिव्हाइसवरून आत्ताच अपडेट झाले आहे. कृपया स्क्रीन तपासून नवीन माहितीवर पुन्हा प्रयत्न करा.");
     }
-    if (serverVer === 0 &&
-        clientDoc.updatedAt &&
-        serverDoc.updatedAt &&
-        String(clientDoc.updatedAt) !== String(serverDoc.updatedAt)) {
+    const clientUpd = normalizeTimestampString(clientDoc.updatedAt);
+    const serverUpd = normalizeTimestampString(serverDoc.updatedAt);
+    if (serverVer === 0 && clientUpd && serverUpd && clientUpd !== serverUpd) {
         throw createConflictError("⚠️ डेटा संघर्ष (Conflict): या खात्यात दुसरीकडून बदल झाला आहे. ताजा डेटा लोड झाल्यावर पुन्हा सेव्ह करा.");
     }
 }
@@ -55,7 +71,7 @@ export function hasServerDuplicateTx(serverDoc, txId) {
     const history = Array.isArray(serverDoc.paymentHistory) ? serverDoc.paymentHistory : [];
     return history.some((p) => p && (p.txId === txId || p.id === txId));
 }
-export function buildNextProcessedTxIds(serverDoc, txId, limit = 80) {
+export function buildNextProcessedTxIds(serverDoc, txId, limit = 250) {
     const prev = Array.isArray(serverDoc?.processedTxIds) ? serverDoc.processedTxIds : [];
     const next = prev.includes(txId) ? [...prev] : [...prev, txId];
     return next.slice(-limit);

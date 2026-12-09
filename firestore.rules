@@ -1,14 +1,98 @@
-// Hardened Firestore Security Rules — Candidate for Review & Emulator Gate Verification Only.
-// Uses call-by-value helper parameters so Rules stay well below Firebase's 1000-expression limit.
+// Hardened Firestore Security Rules — Prototype Requiring Review & Emulator Verification.
+// Uses call-by-value helper parameters and unified updates so Rules stay well below Firebase's 1000-expression limit.
+//
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// Collection: users/{uid}
+// Document ID: {uid} (Firebase Auth UID of workspace owner)
+// Fields:
+//   - uid: string (optional, immutable, == uid)
+//   - email, displayName, name, phone, photoURL: string (optional, bounded)
+//   - bizProfile: map (optional, <= 30 keys, business branding info)
+//   - selfUpiId, selfWaNumber, webhookUrl: string (optional, bounded)
+//   - fcmTokens: list (optional, <= 50 bounded string tokens)
+//   - fcmUpdatedAt, createdAt, updatedAt, lastLoginAt: string | timestamp (optional)
+//   - PROTECTED (server-only, client write/delete forbidden):
+//     saasPlan, plan, planTier, entitlements, webhookEventIds, webhookQuota,
+//     subscription, billing, role, roles, isAdmin, admin, canSendComms,
+//     dailyCommsLimit, commsQuota_*
+//
+// Subcollection: users/{uid}/borrowers/{id}
+//   - Legacy Spark (`legacy(uid)`) + Server-managed (`strictLedger` / `managedLedger`) modes
+//   - Nested: documents/{docId} (attachments <= 350000 chars), payments/{txId} (append-only)
+//
+// Subcollection: users/{uid}/udhaari/{id}
+//   - Soft-delete only (physical delete denied), non-negative balance & monotonic payment appends
+//
+// Subcollection: users/{uid}/auditLogs/{id}
+//   - Append-only (`update, delete: if false`)
+//   - Create by owner OR active team member (`isActiveMember(uid)`) with verified actor identity
+//
+// Subcollection: users/{uid}/meta/*
+//   - appSettings: owner read/create/update/delete (bounded)
+//   - ledgerRevision: owner read; owner create/update/delete in legacy mode
+//   - cashbook: owner read; owner create/update/delete in legacy mode (validated entries list)
+//   - capitalLedger: owner + manager/accountant/viewer read; owner create/update/delete (validated entries)
+//   - deviceLease: owner read (no request.resource reference); owner create/update (validated); owner delete
+//   - cloudIntegrations: owner + manager read; owner create/update (whitelisted fields + server plan lock); owner delete
+//   - bizProfile: legacy cleanup doc — owner read/delete; client create/update denied
+//   - Protected/Server meta (saasPlan, subscription, entitlements, billing, reminderState,
+//     managedLedger, remoteFlags, commsQuota_*): owner read; client create/update/delete DENIED
+//
+// Subcollections (Enterprise v4):
+//   - cashbookChunks/{ym}: YYYY-MM shard, open-month locked, entries list validated
+//   - teamMembers/{memberId}: owner-only writes, role in [owner, manager, accountant, agent, viewer],
+//     active bool, email string
+//   - branches/{branchId}: active team read; owner/manager write
+//   - sessions/{deviceId}: owner read/create/update (supports updatedAtServer); revoked cannot un-revoke; no delete
+//   - approvalQueue/{reqId}: Maker-Checker dual-control (`makerUid == auth.uid`, `status == 'pending_approval'`,
+//     `amount > 0` on create; only owner or non-maker manager can approve/reject)
+//   - agentCollections/{colId}: positive amount/amountPaise, agentUid bound to auth.uid for agents,
+//     only owner/manager can settle, settled cannot revert
+//   - loanProducts/{productId}: positive principal/tenure, non-negative rates/paid, size bounds,
+//     closed/rejected immutable
+//   - kycProfiles/{profileId}: masked Gov ID (at most 4 digits, forbids 12-digit IDs), photo/doc <= 260000 chars,
+//     only owner/manager can mark or edit verified
+//   - guarantors/{guarantorId}: owner/manager write, bounded strings
+//   - accountingLedger/{entryId}: open-month locked, non-negative/balanced amounts, valid journal lines
+//   - webhookEvents/{id}: owner/manager/accountant read; client write/delete DENIED
+//
+// ===============================================================
+
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+
+    // ===============================================================
+    // Core Auth, Math, Date & RBAC Helpers
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
     function isOwner(uid) {
-      return request.auth != null && request.auth.uid == uid;
+      return isAuthenticated() && request.auth.uid == uid;
+    }
+
+    function uidUnchanged(uid) {
+      return !('uid' in request.resource.data) || request.resource.data.uid == uid;
+    }
+
+    function uidNotModified() {
+      return !('uid' in request.resource.data)
+        || !('uid' in resource.data)
+        || request.resource.data.uid == resource.data.uid;
     }
 
     function nonnegative(v) {
       return v is number && v >= 0;
+    }
+
+    function isValidOptionalUrl(u) {
+      return u is string && u.size() <= 512 && (u == '' || u.matches('^https?://.*'));
     }
 
     function validYm(ym) {
@@ -19,8 +103,9 @@ service cloud.firestore {
       return !exists(path) || get(path).data.get('closed', false) != true;
     }
 
-    function isOpenMonth(uid, ym) {
-      return validYm(ym)
+    function openYm(uid, ym) {
+      return ym is string
+        && ym.matches('[0-9]{4}-(0[1-9]|1[0-2])')
         && archiveOpen(/databases/$(database)/documents/users/$(uid)/monthlyArchives/$(ym));
     }
 
@@ -28,72 +113,91 @@ service cloud.firestore {
       return !exists(/databases/$(database)/documents/integrity/strictLedger)
         && !exists(/databases/$(database)/documents/users/$(uid)/meta/managedLedger);
     }
+
+    function memberPath(uid) {
+      return /databases/$(database)/documents/users/$(uid)/teamMembers/$(request.auth.uid);
+    }
+
+    function isMemberDataActive(m) {
+      return m != null
+        && ((!('status' in m) && m.get('active', false) == true)
+            || (m.get('status', '') == 'active' && m.get('active', true) == true));
+    }
+
+    function isActiveMember(uid) {
+      let mp = memberPath(uid);
+      return isAuthenticated()
+        && exists(mp)
+        && isMemberDataActive(get(mp).data);
+    }
+
+    function memberHasRole(m, allowedRoles) {
+      return isMemberDataActive(m) && m.get('role', '') in allowedRoles;
+    }
+
+    function isTeamMemberWithRole(uid, allowedRoles) {
+      let mp = memberPath(uid);
+      return isAuthenticated()
+        && exists(mp)
+        && memberHasRole(get(mp).data, allowedRoles);
+    }
+
+    // ===============================================================
+    // Backup Integrity & Recovery Helpers
+    // ===============================================================
+
     function manifest(d) {
-      return d.keys().hasOnly(['isChunked','chunkPrefix','chunkCount','sha256'])
-        && d.isChunked == true && d.chunkPrefix.matches('copy_[0-9a-fA-F-]{36}_')
-        && d.chunkCount is int && d.chunkCount > 0 && d.sha256.matches('[0-9a-f]{64}');
-    }
-    function sealed(uid,d,recovery) {
-      let seal = get(/databases/$(database)/documents/users/$(uid)/backupSeals/$(d.chunkPrefix)).data;
-      return manifest(d) && seal.manifest == d && (!recovery || seal.recovery == true);
-    }
-    function advances(uid,old,newSeal) {
-      let previous = old.get('chunkPrefix','legacy');
-      let prior = /databases/$(database)/documents/users/$(uid)/backupSeals/$(previous);
-      let next = get(/databases/$(database)/documents/users/$(uid)/backupSeals/$(newSeal.chunkPrefix));
-      return !exists(prior) || next.data.createdAt >= get(prior).data.createdAt;
-    }
-    function recoveryCopyOk(uid, d) {
-      return (legacy(uid) && validManifest(uid, d)) || sealed(uid, d, true);
-    }
-    function recoveryJob(uid,d) {
-      let copy = get(/databases/$(database)/documents/users/$(uid)/cloudBackups/$(d.recoveryId)).data;
-      return d.recoveryId.matches('pre_restore_[0-9a-f-]{36}') && d.completed is bool
-        && d.diff(copy).affectedKeys().hasOnly(['completed','recoveryId']) && recoveryCopyOk(uid, copy);
+      return d is map
+        && d.keys().hasAll(['isChunked', 'chunkPrefix', 'chunkCount', 'sha256'])
+        && d.keys().hasOnly(['isChunked', 'chunkPrefix', 'chunkCount', 'sha256'])
+        && d.isChunked == true
+        && d.chunkPrefix is string
+        && d.chunkPrefix.matches('copy_[0-9a-fA-F-]{36}_')
+        && d.chunkCount is int && d.chunkCount > 0 && d.chunkCount <= 500
+        && d.sha256 is string && d.sha256.matches('[0-9a-f]{64}');
     }
 
-    function checkOpenMonthsList(uid, yms, count) {
-      return isOpenMonth(uid, yms[0])
-        && (count <= 1 || isOpenMonth(uid, yms[1]))
-        && (count <= 2 || isOpenMonth(uid, yms[2]))
-        && (count <= 3 || isOpenMonth(uid, yms[3]))
-        && (count <= 4 || isOpenMonth(uid, yms[4]));
+    function sealDocValid(seal, d, recovery) {
+      return seal != null
+        && seal.get('manifest', null) == d
+        && (!recovery || seal.get('recovery', false) == true);
     }
 
-    function allOpenMonths(uid, yms) {
-      return yms is list && yms.size() > 0 && yms.size() <= 5 && checkOpenMonthsList(uid, yms, yms.size());
+    function sealed(uid, d, recovery) {
+      let sp = /databases/$(database)/documents/users/$(uid)/backupSeals/$(d.chunkPrefix);
+      return manifest(d)
+        && exists(sp)
+        && sealDocValid(get(sp).data, d, recovery);
     }
 
-    // Strict Gregorian calendar validation + optional trusted server timestamp.
-    function validCalendarDateCheck(y, m, day) {
-      return (!(m in ['04', '06', '09', '11']) || day <= 30)
-        && (m != '02' || day <= (((y % 4 == 0) && (y % 100 != 0 || y % 400 == 0)) ? 29 : 28));
+    function sealAdvances(prior, nextSeal) {
+      return nextSeal != null
+        && 'createdAt' in nextSeal
+        && (!exists(prior) || ('createdAt' in get(prior).data && nextSeal.createdAt >= get(prior).data.createdAt));
     }
 
-    function validCalendarDate(ts) {
-      return validCalendarDateCheck(int(ts[0:4]), ts[5:7], int(ts[8:10]));
-    }
-
-    function auditCreate(d) {
-      return d.action is string && d.action.size() > 0 && d.action.size() <= 120
-        && d.ts is string
-        && d.ts.matches('[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])(T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]([.][0-9]{3})?Z)?')
-        && validCalendarDate(d.ts)
-        && (!('recordedAt' in d) || d.recordedAt == request.time)
-        && (!('details' in d) || d.details is string)
-        && (!('by' in d) || d.by is string);
+    function advances(uid, old, newSeal) {
+      return newSeal.get('chunkPrefix', '') is string
+        && newSeal.get('chunkPrefix', '') != ''
+        && exists(/databases/$(database)/documents/users/$(uid)/backupSeals/$(newSeal.chunkPrefix))
+        && sealAdvances(
+             /databases/$(database)/documents/users/$(uid)/backupSeals/$(old.get('chunkPrefix', 'legacy')),
+             get(/databases/$(database)/documents/users/$(uid)/backupSeals/$(newSeal.chunkPrefix)).data
+           );
     }
 
     function chunkDataOk(chunk, expectedIdx, count) {
-      return chunk.data.get('index', -1) == expectedIdx
+      return chunk != null
+        && chunk.data != null
+        && chunk.data.get('index', -1) == expectedIdx
         && chunk.data.get('total', -1) == count
         && chunk.data.get('data', null) is string
         && chunk.data.data.size() > 0;
     }
 
     function chunkMatches(uid, id, expectedIdx, count) {
-      return exists(/databases/$(database)/documents/users/$(uid)/cloudBackups/$(id))
-        && chunkDataOk(get(/databases/$(database)/documents/users/$(uid)/cloudBackups/$(id)), expectedIdx, count);
+      let cp = /databases/$(database)/documents/users/$(uid)/cloudBackups/$(id);
+      return exists(cp) && chunkDataOk(get(cp), expectedIdx, count);
     }
 
     function validManifestChunks(uid, prefix, count) {
@@ -104,7 +208,8 @@ service cloud.firestore {
     }
 
     function validManifest(uid, d) {
-      return d.keys().hasAll(['isChunked', 'chunkPrefix', 'chunkCount', 'sha256'])
+      return d is map
+        && d.keys().hasAll(['isChunked', 'chunkPrefix', 'chunkCount', 'sha256'])
         && d.keys().hasOnly(['isChunked', 'chunkPrefix', 'chunkCount', 'sha256', 'recordedAt'])
         && d.isChunked == true
         && d.chunkPrefix is string
@@ -115,108 +220,147 @@ service cloud.firestore {
         && validManifestChunks(uid, d.chunkPrefix, d.chunkCount);
     }
 
-    function subdocCreated(path) {
-      return !exists(path) && existsAfter(path);
+    function recoveryCopyOk(uid, d) {
+      return (legacy(uid) && validManifest(uid, d)) || sealed(uid, d, true);
     }
 
-    function paymentSubdocCreated(uid, borrowerId, txId) {
-      return subdocCreated(/databases/$(database)/documents/users/$(uid)/borrowers/$(borrowerId)/payments/$(txId));
+    function recoveryJobMatches(uid, d, copy) {
+      return copy != null
+        && d.diff(copy).affectedKeys().hasOnly(['completed', 'recoveryId'])
+        && recoveryCopyOk(uid, copy);
     }
 
-    function pidDiffAddedOnly(pidDiff, txId) {
-      return pidDiff.removedKeys().size() == 0
-        && pidDiff.changedKeys().size() == 0
-        && pidDiff.addedKeys().hasOnly([txId]);
+    function recoveryJob(uid, d) {
+      return d.get('recoveryId', '') is string
+        && d.recoveryId.matches('pre_restore_[0-9a-f-]{36}')
+        && d.get('completed', null) is bool
+        && exists(/databases/$(database)/documents/users/$(uid)/cloudBackups/$(d.recoveryId))
+        && recoveryJobMatches(uid, d, get(/databases/$(database)/documents/users/$(uid)/cloudBackups/$(d.recoveryId)).data);
     }
 
-    function mapKeysInTouched(n, o, k, yms) {
-      return n[k] is map && n[k].diff(o.get(k, {})).affectedKeys().hasOnly(yms);
+    // ===============================================================
+    // Month Guard, Calendar & Audit Validators
+    // ===============================================================
+
+    function allOpenMonthsSz(uid, yms, sz) {
+      return openYm(uid, yms[0])
+        && (sz <= 1 || openYm(uid, yms[1]))
+        && (sz <= 2 || openYm(uid, yms[2]))
+        && (sz <= 3 || openYm(uid, yms[3]))
+        && (sz <= 4 || openYm(uid, yms[4]));
     }
 
-    function validBorrowerMonthsUpdate(uid, n, o, changed, yms) {
-      return allOpenMonths(uid, yms)
-        && (!('paidMonths' in changed) || mapKeysInTouched(n, o, 'paidMonths', yms))
-        && (!('partialPayments' in changed) || mapKeysInTouched(n, o, 'partialPayments', yms))
-        && (!('customPastDues' in changed) || mapKeysInTouched(n, o, 'customPastDues', yms))
-        && (!('customCashPaid' in changed) || mapKeysInTouched(n, o, 'customCashPaid', yms))
-        && (!('extraOut' in changed) || mapKeysInTouched(n, o, 'extraOut', yms))
-        && (!('extraIn' in changed) || mapKeysInTouched(n, o, 'extraIn', yms))
-        && (!('v16InterestLocks' in changed) || mapKeysInTouched(n, o, 'v16InterestLocks', yms));
+    function allOpenMonths(uid, yms) {
+      return yms is list && yms.size() > 0 && yms.size() <= 5 && allOpenMonthsSz(uid, yms, yms.size());
+    }
+
+    function validCalendarDateCheck(y, m, day) {
+      return (!(m in ['04', '06', '09', '11']) || day <= 30)
+        && (m != '02' || day <= (((y % 4 == 0) && (y % 100 != 0 || y % 400 == 0)) ? 29 : 28));
+    }
+
+    function validCalendarDate(ts) {
+      return validCalendarDateCheck(int(ts[0:4]), ts[5:7], int(ts[8:10]));
+    }
+
+    function auditCreate(d) {
+      return d.keys().hasOnly(['action', 'detail', 'details', 'ts', 'recordedAt', 'by', 'byEmail', 'actorUid'])
+        && d.get('action', '') is string && d.action.size() > 0 && d.action.size() <= 120
+        && d.get('ts', '') is string
+        && d.ts.matches('[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])(T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]([.][0-9]{3})?Z)?')
+        && validCalendarDate(d.ts)
+        && (!('recordedAt' in d) || d.recordedAt == request.time)
+        && (!('details' in d) || (d.details is string && d.details.size() <= 2000))
+        && (!('detail' in d) || (d.detail is string && d.detail.size() <= 2000))
+        && (!('by' in d) || (d.by is string && d.by.size() <= 128))
+        && (!('byEmail' in d) || (d.byEmail is string && d.byEmail.size() <= 254))
+        && (!('actorUid' in d) || (d.actorUid is string && d.actorUid == request.auth.uid));
+    }
+
+    // ===============================================================
+    // Legacy Borrower, Payment Subdoc & Udhaari Validators
+    // ===============================================================
+
+    function paymentSubdocNew(uid, id, lastId) {
+      let p = /databases/$(database)/documents/users/$(uid)/borrowers/$(id)/payments/$(lastId);
+      return !exists(p) && existsAfter(p);
     }
 
     function validPaymentIdsTail(nPids, oPids, oProc, lastId) {
+      let pidDiff = nPids.diff(oPids);
       return lastId is string && lastId.size() > 0 && lastId.size() <= 128
-        && !(lastId in oPids)
         && !oProc.hasAny([lastId])
-        && (lastId in nPids)
-        && pidDiffAddedOnly(nPids.diff(oPids), lastId);
+        && pidDiff.removedKeys().size() == 0
+        && pidDiff.changedKeys().size() == 0
+        && pidDiff.addedKeys() == [lastId].toSet();
     }
 
-    function validPaymentBody(uid, id, n, oHist, last, lastId) {
-      return validYm(last.get('ym', ''))
-        && last.ym in n.touchedYms
-        && (!('amount' in last) || nonnegative(last.amount))
-        && (oHist.size() == 0
-            || (n.paymentHistory[0] == oHist[0] && n.paymentHistory[oHist.size() - 1] == oHist[oHist.size() - 1])
+    function validPaymentTail(uid, id, n, o, oHist, nHist, last) {
+      let oSize = oHist.size();
+      let lastId = last.get('id', '');
+      return validPaymentIdsTail(n.paymentIds, o.get('paymentIds', {}), o.get('processedTxIds', []), lastId)
+        && last.get('ym', '') in n.touchedYms
+        && nonnegative(last.get('amount', 0))
+        && (oSize == 0
+            || (nHist[0] == oHist[0] && nHist[oSize - 1] == oHist[oSize - 1])
             || (last.get('type', '') == 'PAYMENT_REVERSAL'
                 && last.get('amount', 0) == 0
-                && (n.paymentHistory[0] == oHist[0] || isOpenMonth(uid, oHist[0].get('ym', '')))))
-        && paymentSubdocCreated(uid, id, lastId);
-    }
-
-    function validPaymentTailChecked(uid, id, n, o, oHist, last, lastId) {
-      return last is map
-        && validPaymentIdsTail(n.paymentIds, o.get('paymentIds', {}), o.get('processedTxIds', []), lastId)
-        && validPaymentBody(uid, id, n, oHist, last, lastId);
-    }
-
-    function validPaymentAppendCheck(uid, id, n, o, oHist, nHist) {
-      return nHist is list
-        && nHist.size() == oHist.size() + 1
-        && 'paymentIds' in n && n.paymentIds is map
-        && nHist[nHist.size() - 1] is map
-        && validPaymentTailChecked(uid, id, n, o, oHist, nHist[nHist.size() - 1], nHist[nHist.size() - 1].get('id', ''));
+                && (nHist[0] == oHist[0] || openYm(uid, oHist[0].get('ym', '')))))
+        && paymentSubdocNew(uid, id, lastId);
     }
 
     function validPaymentAppend(uid, id, n, o) {
-      return validPaymentAppendCheck(uid, id, n, o, o.get('paymentHistory', []), n.paymentHistory);
+      let oHist = o.get('paymentHistory', []);
+      let nHist = n.get('paymentHistory', null);
+      return nHist is list
+        && nHist.size() == oHist.size() + 1
+        && 'paymentIds' in n && n.paymentIds is map
+        && nHist[oHist.size()] is map
+        && validPaymentTail(uid, id, n, o, oHist, nHist, nHist[oHist.size()]);
     }
 
-    function validSingleInitialPaymentCheck(uid, id, d, p, txId) {
-      return p is map
-        && txId is string && txId.size() > 0 && txId.size() <= 128
-        && p.get('ym', '') is string && isOpenMonth(uid, p.ym)
+    function validSingleInitialPaymentCheck(uid, id, d, p) {
+      let txId = p.get('id', '');
+      return txId is string && txId.size() > 0 && txId.size() <= 128
+        && p.get('ym', '') is string && openYm(uid, p.ym)
         && (!('amount' in p) || nonnegative(p.amount))
         && 'paymentIds' in d && d.paymentIds is map
         && d.paymentIds.size() == 1 && (txId in d.paymentIds)
-        && paymentSubdocCreated(uid, id, txId);
-    }
-
-    function validSingleInitialPayment(uid, id, hist, d) {
-      return hist.size() == 1 && validSingleInitialPaymentCheck(uid, id, d, hist[0], hist[0].get('id', ''));
+        && paymentSubdocNew(uid, id, txId);
     }
 
     function borrowerCreate(uid, id, d) {
-      return d.name is string && d.name.size() > 0
-        && nonnegative(d.principal)
+      return d.get('name', '') is string && d.name.size() > 0 && d.name.size() <= 120
+        && nonnegative(d.get('principal', -1))
         && (!('rate' in d) || (nonnegative(d.rate) && d.rate <= 200))
-        && (!('startYm' in d) || d.startYm == '' || isOpenMonth(uid, d.startYm))
-        && (!('paymentHistory' in d) || (d.paymentHistory is list && (d.paymentHistory.size() == 0 || validSingleInitialPayment(uid, id, d.paymentHistory, d))));
+        && (!('note' in d) || (d.note is string && d.note.size() <= 2000))
+        && (!('mobile' in d) || (d.mobile is string && d.mobile.size() <= 24))
+        && (!('guarantor' in d) || (d.guarantor is string && d.guarantor.size() <= 200))
+        && (!('extraGuarantors' in d) || (d.extraGuarantors is string && d.extraGuarantors.size() <= 500))
+        && (!('loanLabel' in d) || (d.loanLabel is string && d.loanLabel.size() <= 120))
+        && (!('startYm' in d) || d.startYm == '' || openYm(uid, d.startYm))
+        && (!('paymentHistory' in d)
+            || (d.paymentHistory is list
+                && (d.paymentHistory.size() == 0
+                    || (d.paymentHistory.size() == 1
+                        && d.paymentHistory[0] is map
+                        && validSingleInitialPaymentCheck(uid, id, d, d.paymentHistory[0])))));
     }
 
-    function borrowerScalarsOk(n, changed) {
-      return (!('principal' in changed) || nonnegative(n.principal))
-        && (!('v17OpeningPrincipal' in changed) || nonnegative(n.v17OpeningPrincipal))
-        && (!('fixedMonthlyInterest' in changed) || nonnegative(n.fixedMonthlyInterest))
-        && (!('rate' in changed) || (nonnegative(n.rate) && n.rate <= 200))
-        && (!('name' in changed) || (n.name is string && n.name.size() > 0));
+    function optStrOrNull(v, maxLen) {
+      return v == null || (v is string && v.size() <= maxLen);
     }
 
-    function validVersionAppendCheck(nVer, oVer) {
-      return nVer is list
-        && oVer is list
-        && nVer.size() == oVer.size() + 1
-        && (oVer.size() == 0 || nVer[0] == oVer[0]);
+    function borrowerSharedScalarsOk(n, changed) {
+      return (!('name' in changed) || (n.get('name', '') is string && n.name.size() > 0 && n.name.size() <= 120))
+        && optStrOrNull(n.get('note', ''), 2000)
+        && nonnegative(n.get('v17OpeningPrincipal', 0));
+    }
+
+    function validVersionHistory(nHist, oHist) {
+      return nHist is list && oHist is list
+        && nHist.size() == oHist.size() + 1
+        && (oHist.size() == 0 || nHist[0] == oHist[0]);
     }
 
     function borrowerBasicUpdate(n, o, changed) {
@@ -226,76 +370,134 @@ service cloud.firestore {
           'updatedAt', 'docVersion', 'promiseList', 'promiseDate1', 'promiseDate2',
           'promiseDate3', 'followUps', 'versionHistory'
         ])
-        && (!('name' in changed) || (n.name is string && n.name.size() > 0))
-        && (!('versionHistory' in changed) || validVersionAppendCheck(n.versionHistory, o.get('versionHistory', [])));
+        && optStrOrNull(n.get('mobile', ''), 24)
+        && optStrOrNull(n.get('guarantor', ''), 200)
+        && optStrOrNull(n.get('extraGuarantors', ''), 500)
+        && (!('versionHistory' in changed) || validVersionHistory(n.get('versionHistory', null), o.get('versionHistory', [])));
     }
 
-    // Legacy Schema v1 -> v2 non-destructive field backfill (cannot overwrite existing maps/history).
     function borrowerMigrationUpdate(n, o, changed) {
-      return 'migratedAt' in changed
-        && changed.hasOnly([
+      return changed.hasOnly([
           'schemaVersion', 'docVersion', 'processedTxIds', 'paymentIds',
           'v17OpeningPrincipal', 'promiseList', 'paidMonths', 'partialPayments',
           'paymentHistory', 'extraPrincipals', 'principalReductions',
-          'customPastDues', 'customCashPaid', 'accountStatus', 'isDeleted', 'migratedAt'
+          'customPastDues', 'customCashPaid', 'accountStatus', 'isDeleted', 'migratedAt', 'updatedAt'
         ])
-        && (!('schemaVersion' in changed) || (!('schemaVersion' in o) || o.schemaVersion < n.schemaVersion))
-        && (!('docVersion' in changed) || !('docVersion' in o))
-        && (!('processedTxIds' in changed) || !('processedTxIds' in o))
-        && (!('paymentIds' in changed) || !('paymentIds' in o))
-        && (!('paidMonths' in changed) || (!('paidMonths' in o) && n.paidMonths == {}))
-        && (!('partialPayments' in changed) || (!('partialPayments' in o) && n.partialPayments == {}))
-        && (!('paymentHistory' in changed) || (!('paymentHistory' in o) && n.paymentHistory == []))
-        && (!('v17OpeningPrincipal' in changed) || nonnegative(n.v17OpeningPrincipal));
+        && (!('schemaVersion' in changed) || !('schemaVersion' in o) || o.schemaVersion < n.get('schemaVersion', -1))
+        && !o.keys().toSet().intersection(changed).hasAny(['docVersion', 'processedTxIds', 'paymentIds', 'paidMonths', 'partialPayments', 'paymentHistory'])
+        && (!('paidMonths' in changed) || n.get('paidMonths', null) == {})
+        && (!('partialPayments' in changed) || n.get('partialPayments', null) == {})
+        && (!('paymentHistory' in changed) || n.get('paymentHistory', null) == []);
     }
 
-    function validCorrectionLast(yms, c) {
-      return c is map
-        && validYm(c.get('ym', ''))
-        && c.ym in yms
-        && (!('newAmount' in c) || nonnegative(c.newAmount));
+    function validCorrectionLast(n, last) {
+      return last is map
+        && last.get('ym', '') is string
+        && last.ym in n.touchedYms
+        && (!('newAmount' in last) || nonnegative(last.newAmount));
     }
 
     function validCorrectionTail(n, nCorr, oCorr) {
-      return nCorr is list
+      return nCorr is list && oCorr is list
         && nCorr.size() >= oCorr.size()
-        && (nCorr.size() == 0 || validCorrectionLast(n.touchedYms, nCorr[nCorr.size() - 1]));
-    }
-
-    function revisionDocChanged(path) {
-      return existsAfter(path) && (!exists(path) || getAfter(path).data != get(path).data);
+        && (nCorr.size() == 0 || validCorrectionLast(n, nCorr[nCorr.size() - 1]));
     }
 
     function revisionChanged(uid) {
-      return revisionDocChanged(/databases/$(database)/documents/users/$(uid)/meta/ledgerRevision);
+      let path = /databases/$(database)/documents/users/$(uid)/meta/ledgerRevision;
+      return existsAfter(path) && (!exists(path) || getAfter(path).data != get(path).data);
+    }
+
+    function symOk(ym, yms) {
+      return ym == '' || ym in yms;
+    }
+
+    function nonEmptyList(v) {
+      return v is list && v.size() > 0;
+    }
+
+    function validBorrowerMonthsUpdate(n, o, yms) {
+      return n.get('paidMonths', {}).diff(o.get('paidMonths', {})).affectedKeys().hasOnly(yms)
+        && n.get('partialPayments', {}).diff(o.get('partialPayments', {})).affectedKeys().hasOnly(yms)
+        && n.get('customPastDues', {}).diff(o.get('customPastDues', {})).affectedKeys().hasOnly(yms)
+        && n.get('customCashPaid', {}).diff(o.get('customCashPaid', {})).affectedKeys().hasOnly(yms)
+        && n.get('extraOut', {}).diff(o.get('extraOut', {})).affectedKeys().hasOnly(yms)
+        && n.get('extraIn', {}).diff(o.get('extraIn', {})).affectedKeys().hasOnly(yms)
+        && n.get('v16InterestLocks', {}).diff(o.get('v16InterestLocks', {})).affectedKeys().hasOnly(yms);
+    }
+
+    function validRateOpt(r) {
+      return nonnegative(r) && r <= 200;
     }
 
     function borrowerLedgerUpdate(uid, id, n, o, changed) {
       return 'touchedYms' in n && n.touchedYms is list
         && !('originalPrincipal' in changed)
-        && borrowerScalarsOk(n, changed)
+        && !('migratedAt' in changed)
+        && nonnegative(n.get('principal', 0))
+        && nonnegative(n.get('fixedMonthlyInterest', 0))
+        && validRateOpt(n.get('rate', 0))
         && (!('v17OpeningPrincipal' in changed) || !('v17OpeningPrincipal' in o))
-        && (!('startYm' in changed) || ((!('startYm' in o) || o.startYm == '' || o.startYm in n.touchedYms) && (n.startYm == '' || n.startYm in n.touchedYms)))
-        && (!('accountStatus' in changed) || n.accountStatus in ['active', 'closed'])
-        && (!('v16AdvanceWallet' in changed) || (n.v16AdvanceWallet is map && nonnegative(n.v16AdvanceWallet.get('balance', 0))))
+        && (!('startYm' in changed) || (symOk(o.get('startYm', ''), n.touchedYms) && symOk(n.get('startYm', ''), n.touchedYms)))
+        && n.get('accountStatus', 'active') in ['active', 'closed']
+        && nonnegative(n.get('v16AdvanceWallet', {}).get('balance', 0))
         && (!changed.hasAny(['paidMonths', 'partialPayments', 'customCashPaid', 'extraOut', 'extraIn'])
             || changed.hasAny(['paymentHistory', 'receiptCorrections', 'v18Compound', 'processedTxIds']))
-        && (!('v16Terms' in changed) || (n.v16Terms is list && n.v16Terms.size() > 0))
-        && (!('receiptCorrections' in changed) || validCorrectionTail(n, n.receiptCorrections, o.get('receiptCorrections', [])))
+        && (!('v16Terms' in changed) || nonEmptyList(n.get('v16Terms', null)))
+        && (!('receiptCorrections' in changed) || validCorrectionTail(n, n.get('receiptCorrections', null), o.get('receiptCorrections', [])))
         && ((!changed.hasAny([
             'principal', 'rate', 'startYm', 'loanDate', 'fixedInterest', 'fixedMonthlyInterest',
             'interestType', 'ratePeriod', 'v16TermDefaults', 'v16Terms', 'principalAdjustments',
             'v17OpeningPrincipal'
           ]) && changed.hasAny(['paymentHistory', 'touchedYms'])) || revisionChanged(uid))
-        && validBorrowerMonthsUpdate(uid, n, o, changed, n.touchedYms)
+        && allOpenMonths(uid, n.touchedYms)
+        && validBorrowerMonthsUpdate(n, o, n.touchedYms)
         && (!('paymentHistory' in changed) || validPaymentAppend(uid, id, n, o));
     }
 
     function borrowerPromiseUpdate(n, o, changed) {
+      let oVer = o.get('docVersion', 0);
       return changed.hasOnly([
           'promiseList', 'promiseDate1', 'promiseDate2', 'promiseDate3', 'followUps', 'updatedAt', 'docVersion'
         ])
-        && n.get('docVersion', 0) in [o.get('docVersion', 0), o.get('docVersion', 0) + 1];
+        && n.get('promiseList', []) is list && n.get('promiseList', []).size() <= 100
+        && n.get('followUps', []) is list && n.get('followUps', []).size() <= 200
+        && n.get('docVersion', 0) in [oVer, oVer + 1];
+    }
+
+    function validBorrowerUpdate(uid, id, n, o) {
+      let changed = n.diff(o).affectedKeys();
+      return borrowerPromiseUpdate(n, o, changed)
+        || (legacy(uid) && borrowerSharedScalarsOk(n, changed) && (
+             borrowerBasicUpdate(n, o, changed)
+             || ('migratedAt' in changed && borrowerMigrationUpdate(n, o, changed))
+             || borrowerLedgerUpdate(uid, id, n, o, changed)
+           ));
+    }
+
+    function validBorrowerDocument(d) {
+      return d.keys().hasOnly(['docName', 'dataUrl', 'data', 'payload', 'uploadedAt', 'updatedAt'])
+        && (!('docName' in d) || (d.docName is string && d.docName.size() <= 160))
+        && (!('dataUrl' in d) || (d.dataUrl is string && d.dataUrl.size() <= 350000))
+        && (!('data' in d) || (d.data is string && d.data.size() <= 350000))
+        && (!('payload' in d) || (d.payload is string && d.payload.size() <= 350000))
+        && (!('uploadedAt' in d) || (d.uploadedAt is string && d.uploadedAt.size() <= 64))
+        && (!('updatedAt' in d) || (d.updatedAt is string && d.updatedAt.size() <= 64));
+    }
+
+    function validPaymentSubdoc(txId, d) {
+      return d.keys().hasOnly([
+          'id', 'txId', 'ym', 'amount', 'originalAmount', 'mode', 'type',
+          'adjustmentOf', 'date', 'ts', 'createdAt', 'recordedAt'
+        ])
+        && d.get('id', '') == txId
+        && (!('txId' in d) || d.txId == txId)
+        && d.get('ym', '') is string
+        && (!('amount' in d) || (d.amount is number && (d.amount >= 0 || d.get('type', '') == 'RECEIPT_CORRECTION')))
+        && (!('mode' in d) || (d.mode is string && d.mode.size() <= 40))
+        && (!('type' in d) || (d.type is string && d.type.size() <= 40))
+        && (!('createdAt' in d) || (d.createdAt is string && d.createdAt.size() <= 64))
+        && (!('recordedAt' in d) || d.recordedAt == request.time);
     }
 
     function balance(d) {
@@ -303,86 +505,546 @@ service cloud.firestore {
         && d.get('paidAmount', 0) <= d.get('amount', 0);
     }
 
-    function validUdhaariTail(uid, n, o, last, lastId) {
-      return last is map
-        && lastId is string && lastId.size() > 0 && lastId.size() <= 128
-        && last.get('ym', '') is string && isOpenMonth(uid, last.ym)
-        && (!('amount' in last) || last.amount is number)
-        && !(lastId in o.get('paymentIds', {}))
-        && (lastId in n.paymentIds)
-        && pidDiffAddedOnly(n.paymentIds.diff(o.get('paymentIds', {})), lastId)
-        && n.payments == o.get('payments', []).concat([last]);
-    }
-
-    function validUdhaariPaymentAppendCheck(uid, n, o, oPays, nPays) {
-      return nPays is list
-        && nPays.size() == oPays.size() + 1
-        && 'paymentIds' in n && n.paymentIds is map
-        && validUdhaariTail(uid, n, o, nPays[nPays.size() - 1], nPays[nPays.size() - 1].get('id', ''));
-    }
-
-    function validUdhaariPaymentAppend(uid, n, o) {
-      return validUdhaariPaymentAppendCheck(uid, n, o, o.get('payments', []), n.payments);
+    function validUdhaariCreate(uid, d) {
+      return balance(d)
+        && (!('name' in d) || (d.name is string && d.name.size() <= 120))
+        && (!('note' in d) || (d.note is string && d.note.size() <= 2000))
+        && (!('mobile' in d) || (d.mobile is string && d.mobile.size() <= 24))
+        && (!('givenYm' in d) || d.givenYm == '' || openYm(uid, d.givenYm))
+        && (!('payments' in d) || (d.payments is list && d.payments.size() == 0));
     }
 
     function udhaariPriorPaid(o) {
       return ('paidAmount' in o) ? o.paidAmount : (o.get('status', '') == 'paid' ? o.get('amount', 0) : 0);
     }
 
-    function udhaariUpdateChanged(uid, n, o, changed) {
-      return (!changed.hasAny(['amount']) || nonnegative(n.amount))
-        && (!changed.hasAny(['paidAmount']) || nonnegative(n.paidAmount))
-        && (!changed.hasAny(['amount', 'paidAmount']) || balance(n))
-        && (!('givenYm' in changed) || ((!('givenYm' in o) || o.givenYm == '' || isOpenMonth(uid, o.givenYm)) && (n.givenYm == '' || isOpenMonth(uid, n.givenYm))))
-        && (!('returnedYm' in changed) || n.returnedYm == '' || isOpenMonth(uid, n.returnedYm))
-        && (!('isDeleted' in changed) || !('givenYm' in o) || o.givenYm == '' || isOpenMonth(uid, o.givenYm))
-        && (!('paidAmount' in changed) || 'payments' in changed || !('payments' in o))
-        && (!('payments' in changed) || (validUdhaariPaymentAppend(uid, n, o)
-            && n.paidAmount >= udhaariPriorPaid(o) + n.payments[n.payments.size() - 1].amount - 0.01
-            && n.paidAmount <= udhaariPriorPaid(o) + n.payments[n.payments.size() - 1].amount + 0.01));
+    function validUdhaariTail(uid, n, o, oPays, nPays, last) {
+      let lastId = last.get('id', '');
+      let oPids = o.get('paymentIds', {});
+      let pidDiff = n.paymentIds.diff(oPids);
+      let prior = udhaariPriorPaid(o);
+      return lastId is string && lastId.size() > 0 && lastId.size() <= 128
+        && last.get('ym', '') is string && openYm(uid, last.ym)
+        && last.get('amount', null) is number
+        && n.paidAmount >= prior + last.amount - 0.01
+        && n.paidAmount <= prior + last.amount + 0.01
+        && !(lastId in oPids)
+        && (lastId in n.paymentIds)
+        && pidDiff.removedKeys().size() == 0
+        && pidDiff.changedKeys().size() == 0
+        && pidDiff.addedKeys().hasOnly([lastId])
+        && nPays == oPays.concat([last]);
+    }
+
+    function validUdhaariPaymentAppend(uid, n, o) {
+      let oPays = o.get('payments', []);
+      let nPays = n.get('payments', null);
+      return nPays is list
+        && nPays.size() <= 1000
+        && nPays.size() == oPays.size() + 1
+        && 'paymentIds' in n && n.paymentIds is map
+        && 'paidAmount' in n && n.paidAmount is number
+        && nPays[oPays.size()] is map
+        && validUdhaariTail(uid, n, o, oPays, nPays, nPays[oPays.size()]);
     }
 
     function udhaariUpdate(uid, n, o) {
-      return udhaariUpdateChanged(uid, n, o, n.diff(o).affectedKeys());
+      let changed = n.diff(o).affectedKeys();
+      return (!('amount' in changed) || nonnegative(n.get('amount', -1)))
+        && (!('paidAmount' in changed) || nonnegative(n.get('paidAmount', -1)))
+        && (!changed.hasAny(['amount', 'paidAmount']) || balance(n))
+        && (!('name' in changed) || (n.get('name', '') is string && n.name.size() > 0 && n.name.size() <= 120))
+        && (!('note' in changed) || (n.get('note', null) is string && n.note.size() <= 2000))
+        && (!('mobile' in changed) || (n.get('mobile', null) is string && n.mobile.size() <= 24))
+        && (!('givenYm' in changed) || ((o.get('givenYm', '') == '' || openYm(uid, o.givenYm)) && (n.get('givenYm', '') == '' || openYm(uid, n.givenYm))))
+        && (!('returnedYm' in changed) || n.get('returnedYm', '') == '' || openYm(uid, n.returnedYm))
+        && (!('isDeleted' in changed) || o.get('givenYm', '') == '' || openYm(uid, o.givenYm))
+        && (!('paidAmount' in changed) || 'payments' in changed || !('payments' in o))
+        && (!('payments' in changed) || validUdhaariPaymentAppend(uid, n, o));
     }
 
+    // ===============================================================
+    // User Root, Meta & Cashbook Validators
+    // ===============================================================
+
+    function allowedUserRootKeys() {
+      return [
+        'uid', 'email', 'displayName', 'name', 'phone', 'photoURL',
+        'bizProfile', 'selfUpiId', 'selfWaNumber', 'webhookUrl',
+        'fcmTokens', 'fcmUpdatedAt', 'createdAt', 'updatedAt', 'lastLoginAt'
+      ];
+    }
+
+    function validUserRootFields(d) {
+      return (!('uid' in d) || (d.uid is string && d.uid.size() > 0 && d.uid.size() <= 128))
+        && (!('email' in d) || (d.email is string && d.email.size() <= 254))
+        && (!('displayName' in d) || (d.displayName is string && d.displayName.size() <= 120))
+        && (!('name' in d) || (d.name is string && d.name.size() <= 120))
+        && (!('phone' in d) || (d.phone is string && d.phone.size() <= 32))
+        && (!('photoURL' in d) || isValidOptionalUrl(d.photoURL))
+        && (!('bizProfile' in d) || (d.bizProfile is map && d.bizProfile.size() <= 30
+            && (!('bizName' in d.bizProfile) || (d.bizProfile.bizName is string && d.bizProfile.bizName.size() <= 160))
+            && (!('ownerName' in d.bizProfile) || (d.bizProfile.ownerName is string && d.bizProfile.ownerName.size() <= 120))
+            && (!('mobile' in d.bizProfile) || (d.bizProfile.mobile is string && d.bizProfile.mobile.size() <= 32))
+            && (!('upiId' in d.bizProfile) || (d.bizProfile.upiId is string && d.bizProfile.upiId.size() <= 128))))
+        && (!('selfUpiId' in d) || (d.selfUpiId is string && d.selfUpiId.size() <= 128))
+        && (!('selfWaNumber' in d) || (d.selfWaNumber is string && d.selfWaNumber.size() <= 32))
+        && (!('webhookUrl' in d) || isValidOptionalUrl(d.webhookUrl))
+        && (!('fcmTokens' in d) || (d.fcmTokens is list && d.fcmTokens.size() <= 50
+            && (d.fcmTokens.size() == 0
+                || (d.fcmTokens[0] is string && d.fcmTokens[0].size() <= 512
+                    && d.fcmTokens[d.fcmTokens.size() - 1] is string && d.fcmTokens[d.fcmTokens.size() - 1].size() <= 512))))
+        && (!('fcmUpdatedAt' in d) || (d.fcmUpdatedAt is string && d.fcmUpdatedAt.size() <= 64))
+        && (!('createdAt' in d) || (d.createdAt is string && d.createdAt.size() <= 64) || d.createdAt is timestamp)
+        && (!('updatedAt' in d) || (d.updatedAt is string && d.updatedAt.size() <= 64) || d.updatedAt is timestamp)
+        && (!('lastLoginAt' in d) || (d.lastLoginAt is string && d.lastLoginAt.size() <= 64) || d.lastLoginAt is timestamp);
+    }
+
+    function validCashbookEntry(e) {
+      return e is map
+        && 'amount' in e && nonnegative(e.amount)
+        && 'type' in e && e.type in ['in', 'out']
+        && (!('note' in e) || (e.note is string && e.note.size() <= 500));
+    }
+
+    function validLegacyCashbook(d) {
+      return d.keys().hasOnly(['entries', 'updatedAt'])
+        && d.get('entries', []) is list
+        && d.get('entries', []).size() <= 10000
+        && (!('updatedAt' in d) || d.updatedAt is number || (d.updatedAt is string && d.updatedAt.size() <= 64))
+        && (d.get('entries', []).size() == 0
+            || (validCashbookEntry(d.entries[0])
+                && validCashbookEntry(d.entries[d.entries.size() - 1])));
+    }
+
+    function validAppSettings(d) {
+      return d.keys().hasOnly(['autoLockMs', 'defaultRate', 'autoCashbookLink', 'updatedAt'])
+        && (!('autoLockMs' in d) || (d.autoLockMs is number && d.autoLockMs >= 0 && d.autoLockMs <= 86400000))
+        && (!('defaultRate' in d) || (d.defaultRate is number && d.defaultRate >= 0 && d.defaultRate <= 200))
+        && (!('autoCashbookLink' in d) || d.autoCashbookLink is bool)
+        && (!('updatedAt' in d) || d.updatedAt is number || (d.updatedAt is string && d.updatedAt.size() <= 64));
+    }
+
+    function validLedgerRevision(d) {
+      return d.keys().hasOnly(['version', 'updatedAt'])
+        && d.get('version', '') is string
+        && d.version.size() > 0 && d.version.size() <= 128
+        && (!('updatedAt' in d) || d.updatedAt is number || (d.updatedAt is string && d.updatedAt.size() <= 64));
+    }
+
+    function validCapitalEntry(e) {
+      return e is map
+        && 'amount' in e && e.amount is number && e.amount > 0
+        && e.get('type', 'add') in ['add', 'withdraw', 'profit_draw', 'capital_withdraw']
+        && (!('source' in e) || e.source in ['Cash', 'Bank', 'UPI'])
+        && (!('note' in e) || (e.note is string && e.note.size() <= 500));
+    }
+
+    function validCapitalLedger(d) {
+      return d.keys().hasOnly(['entries', 'docVersion', 'updatedAt'])
+        && d.get('entries', null) is list
+        && d.entries.size() <= 5000
+        && (d.entries.size() == 0
+            || (validCapitalEntry(d.entries[0])
+                && validCapitalEntry(d.entries[d.entries.size() - 1])))
+        && (!('docVersion' in d) || (d.docVersion is int && d.docVersion >= 0))
+        && (!('updatedAt' in d) || (d.updatedAt is string && d.updatedAt.size() <= 64));
+    }
+
+    function validDeviceLease(d) {
+      return d.keys().hasOnly([
+          'deviceId', 'deviceLabel', 'acquiredAt', 'heartbeatAt',
+          'expiresAt', 'releasedAt', 'updatedAtServer'
+        ])
+        && d.get('deviceId', '') is string && d.deviceId.size() > 0 && d.deviceId.size() <= 128
+        && 'expiresAt' in d && d.expiresAt is number && d.expiresAt >= 0
+        && (!('deviceLabel' in d) || (d.deviceLabel is string && d.deviceLabel.size() <= 160))
+        && (!('acquiredAt' in d) || (d.acquiredAt is number && d.acquiredAt >= 0))
+        && (!('heartbeatAt' in d) || (d.heartbeatAt is number && d.heartbeatAt >= 0))
+        && (!('releasedAt' in d) || (d.releasedAt is number && d.releasedAt >= 0))
+        && (!('updatedAtServer' in d) || d.updatedAtServer is timestamp || (d.updatedAtServer is string && d.updatedAtServer.size() <= 64));
+    }
+
+    function serverPlanMatches(uid, d) {
+      let spPath = /databases/$(database)/documents/users/$(uid)/meta/saasPlan;
+      return !exists(spPath)
+        || !('saasPlan' in d)
+        || d.saasPlan == get(spPath).data.get('saasPlan', get(spPath).data.get('plan', get(spPath).data.get('planTier', d.saasPlan)));
+    }
+
+    function validCloudIntegrations(uid, d) {
+      return d.keys().hasOnly([
+          'firebaseProjectId', 'gcpRegion', 'gcpFunctionsBaseUrl', 'googleDriveClientId',
+          'autoMonthlyDriveExcel', 'firebaseAppCheckSiteKey', 'paymentGateway',
+          'paymentGatewayKeyId', 'paymentWebhookUrl', 'upiAutoPayEnabled',
+          'whatsappCloudPhoneId', 'whatsappDefaultTemplate', 'smsDltPeId',
+          'smsDltSenderId', 'smsDltTemplateId', 'saasPlan', 'maxBranches',
+          'maxTeamMembers', 'updatedAt'
+        ])
+        && (!('firebaseProjectId' in d) || (d.firebaseProjectId is string && d.firebaseProjectId.size() <= 128))
+        && (!('gcpRegion' in d) || (d.gcpRegion is string && d.gcpRegion.size() <= 64))
+        && (!('gcpFunctionsBaseUrl' in d) || isValidOptionalUrl(d.gcpFunctionsBaseUrl))
+        && (!('googleDriveClientId' in d) || (d.googleDriveClientId is string && d.googleDriveClientId.size() <= 256))
+        && (!('autoMonthlyDriveExcel' in d) || d.autoMonthlyDriveExcel is bool)
+        && (!('firebaseAppCheckSiteKey' in d) || (d.firebaseAppCheckSiteKey is string && d.firebaseAppCheckSiteKey.size() <= 256))
+        && (!('paymentGateway' in d) || d.paymentGateway in ['upi_direct', 'razorpay', 'cashfree'])
+        && (!('paymentGatewayKeyId' in d) || (d.paymentGatewayKeyId is string && d.paymentGatewayKeyId.size() <= 128))
+        && (!('paymentWebhookUrl' in d) || isValidOptionalUrl(d.paymentWebhookUrl))
+        && (!('upiAutoPayEnabled' in d) || d.upiAutoPayEnabled is bool)
+        && (!('whatsappCloudPhoneId' in d) || (d.whatsappCloudPhoneId is string && d.whatsappCloudPhoneId.size() <= 64))
+        && (!('whatsappDefaultTemplate' in d) || (d.whatsappDefaultTemplate is string && d.whatsappDefaultTemplate.size() <= 128))
+        && (!('smsDltPeId' in d) || (d.smsDltPeId is string && d.smsDltPeId.size() <= 64))
+        && (!('smsDltSenderId' in d) || (d.smsDltSenderId is string && d.smsDltSenderId.size() <= 32))
+        && (!('smsDltTemplateId' in d) || (d.smsDltTemplateId is string && d.smsDltTemplateId.size() <= 64))
+        && (!('saasPlan' in d) || d.saasPlan in ['free', 'pro', 'enterprise_360', 'multi_branch'])
+        && (!('maxBranches' in d) || (d.maxBranches is int && d.maxBranches >= 1 && d.maxBranches <= 1000))
+        && (!('maxTeamMembers' in d) || (d.maxTeamMembers is int && d.maxTeamMembers >= 1 && d.maxTeamMembers <= 5000))
+        && (!('updatedAt' in d) || (d.updatedAt is string && d.updatedAt.size() <= 64))
+        && serverPlanMatches(uid, d);
+    }
+
+    function isProtectedMetaId(id) {
+      return id in [
+        'saasPlan', 'subscription', 'entitlements', 'billing',
+        'reminderState', 'managedLedger', 'remoteFlags'
+      ] || id.matches('commsQuota_.*');
+    }
+
+    function validMonthlyArchive(id, d) {
+      return validYm(id)
+        && !('closed' in d && d.closed != true)
+        && (d.get('closed', false) != true || (d.get('ym', '') == id && 'archivedAt' in d))
+        && (!('archivedAt' in d) || (d.archivedAt is string && d.archivedAt.size() <= 64))
+        && (!('records' in d) || (d.records is list && d.records.size() <= 5000))
+        && (!('cashbook' in d) || (d.cashbook is list && d.cashbook.size() <= 5000));
+    }
+
+    // ===============================================================
+    // Enterprise v4 Subcollection Validators
+    // ===============================================================
+
+    function validCashbookChunk(ym, d) {
+      return d.keys().hasOnly(['ym', 'entries', 'updatedAt'])
+        && d.get('ym', '') == ym
+        && d.get('entries', null) is list
+        && d.entries.size() <= 5000
+        && (d.entries.size() == 0
+            || (validCashbookEntry(d.entries[0])
+                && validCashbookEntry(d.entries[d.entries.size() - 1])))
+        && (!('updatedAt' in d) || d.updatedAt is number || (d.updatedAt is string && d.updatedAt.size() <= 64));
+    }
+
+    function validTeamMember(d) {
+      return d.keys().hasOnly(['id', 'memberUid', 'name', 'email', 'mobile', 'role', 'branchId', 'active', 'status', 'createdAt', 'updatedAt'])
+        && d.get('name', '') is string && d.name.size() > 0 && d.name.size() <= 120
+        && d.get('role', '') in ['owner', 'manager', 'accountant', 'agent', 'viewer']
+        && 'active' in d && d.active is bool
+        && 'email' in d && d.email is string && d.email.size() > 0 && d.email.size() <= 254
+        && (!('status' in d) || d.status in ['active', 'invited', 'suspended', 'revoked'])
+        && (!('status' in d) || d.status == 'active' || d.active == false)
+        && (!('id' in d) || (d.id is string && d.id.size() > 0 && d.id.size() <= 128))
+        && (!('memberUid' in d) || (d.memberUid is string && d.memberUid.size() <= 128))
+        && (!('mobile' in d) || (d.mobile is string && d.mobile.size() <= 20))
+        && (!('branchId' in d) || (d.branchId is string && d.branchId.size() > 0 && d.branchId.size() <= 64))
+        && (!('createdAt' in d) || (d.createdAt is string && d.createdAt.size() <= 64))
+        && (!('updatedAt' in d) || (d.updatedAt is string && d.updatedAt.size() <= 64));
+    }
+
+    function validBranch(d) {
+      return d.keys().hasOnly(['id', 'name', 'city', 'managerName', 'active', 'updatedAt'])
+        && d.get('name', '') is string && d.name.size() > 0 && d.name.size() <= 120
+        && (!('id' in d) || (d.id is string && d.id.size() > 0 && d.id.size() <= 64))
+        && (!('city' in d) || (d.city is string && d.city.size() <= 120))
+        && (!('managerName' in d) || (d.managerName is string && d.managerName.size() <= 120))
+        && (!('active' in d) || d.active is bool)
+        && (!('updatedAt' in d) || (d.updatedAt is string && d.updatedAt.size() <= 64));
+    }
+
+    function validSession(deviceId, d) {
+      return deviceId.size() > 0 && deviceId.size() <= 128
+        && d.keys().hasOnly([
+            'deviceId', 'userEmail', 'platform', 'userAgent',
+            'revoked', 'revokedAt', 'lastSeenAt', 'updatedAt', 'updatedAtServer'
+          ])
+        && (!('deviceId' in d) || d.deviceId == deviceId)
+        && (!('userEmail' in d) || (d.userEmail is string && d.userEmail.size() <= 254))
+        && (!('platform' in d) || (d.platform is string && d.platform.size() <= 80))
+        && (!('userAgent' in d) || (d.userAgent is string && d.userAgent.size() <= 256))
+        && (!('revoked' in d) || d.revoked is bool)
+        && (!('revokedAt' in d) || (d.revokedAt is string && d.revokedAt.size() <= 64))
+        && (!('lastSeenAt' in d) || (d.lastSeenAt is string && d.lastSeenAt.size() <= 64))
+        && (!('updatedAt' in d) || d.updatedAt is number || (d.updatedAt is string && d.updatedAt.size() <= 64))
+        && (!('updatedAtServer' in d) || d.updatedAtServer is timestamp || (d.updatedAtServer is string && d.updatedAtServer.size() <= 64));
+    }
+
+    function validApprovalCreate(d) {
+      return d.keys().hasOnly([
+          'id', 'branchId', 'makerUid', 'makerName', 'makerRole', 'actionType',
+          'amount', 'targetId', 'targetName', 'payload', 'gps', 'status',
+          'createdAt', 'reviewedBy', 'reviewedAt', 'reviewNote'
+        ])
+        && d.get('makerUid', '') is string && d.makerUid == request.auth.uid
+        && d.get('status', '') == 'pending_approval'
+        && d.get('actionType', '') is string && d.actionType.size() > 0 && d.actionType.size() <= 64
+        && 'amount' in d && d.amount is number && d.amount > 0
+        && (!('id' in d) || (d.id is string && d.id.size() > 0 && d.id.size() <= 128))
+        && (!('branchId' in d) || (d.branchId is string && d.branchId.size() <= 64))
+        && (!('makerName' in d) || (d.makerName is string && d.makerName.size() <= 120))
+        && (!('makerRole' in d) || d.makerRole in ['owner', 'manager', 'accountant', 'agent', 'viewer'])
+        && (!('targetId' in d) || (d.targetId is string && d.targetId.size() <= 128))
+        && (!('targetName' in d) || (d.targetName is string && d.targetName.size() <= 120))
+        && (!('payload' in d) || (d.payload is map && d.payload.size() <= 40))
+        && (!('gps' in d) || d.gps == null || (d.gps is map && d.gps.keys().hasOnly(['lat', 'lng', 'accuracy'])))
+        && (!('createdAt' in d) || (d.createdAt is string && d.createdAt.size() <= 64))
+        && d.get('reviewedBy', '') == ''
+        && d.get('reviewedAt', '') == ''
+        && (!('reviewNote' in d) || (d.reviewNote is string && d.reviewNote.size() <= 500));
+    }
+
+    function validApprovalUpdate(uid, n, o) {
+      let changed = n.diff(o).affectedKeys();
+      return o.get('status', '') == 'pending_approval'
+        && n.get('status', '') in ['approved', 'rejected']
+        && changed.hasOnly(['status', 'reviewedBy', 'reviewedAt', 'reviewNote'])
+        && (isOwner(uid) || request.auth.uid != o.get('makerUid', ''))
+        && (!('reviewedBy' in changed) || (n.reviewedBy is string && n.reviewedBy == request.auth.uid))
+        && (!('reviewedAt' in n) || (n.reviewedAt is string && n.reviewedAt.size() <= 64))
+        && (!('reviewNote' in n) || (n.reviewNote is string && n.reviewNote.size() <= 500));
+    }
+
+    function validAgentCollectionBase(d) {
+      return d.keys().hasOnly([
+          'id', 'date', 'agentUid', 'agentName', 'branchId', 'borrowerName', 'borrowerId',
+          'amount', 'amountPaise', 'mode', 'gps', 'note', 'eodSettled', 'status',
+          'settledAt', 'createdAt'
+        ])
+        && (('amount' in d && d.amount is number && d.amount > 0)
+            || ('amountPaise' in d && ((d.amountPaise is int && d.amountPaise > 0)
+                || (d.amountPaise is string && d.amountPaise.matches('[1-9][0-9]*')))))
+        && (!('amount' in d) || (d.amount is number && d.amount > 0))
+        && (!('amountPaise' in d) || (d.amountPaise is int && d.amountPaise > 0)
+            || (d.amountPaise is string && d.amountPaise.matches('[1-9][0-9]*')))
+        && d.get('eodSettled', false) == false
+        && (!('status' in d) || d.status == 'collected')
+        && d.get('settledAt', '') == ''
+        && (!('id' in d) || (d.id is string && d.id.size() > 0 && d.id.size() <= 128))
+        && (!('date' in d) || (d.date is string && d.date.size() <= 32))
+        && (!('agentName' in d) || (d.agentName is string && d.agentName.size() <= 120))
+        && (!('branchId' in d) || (d.branchId is string && d.branchId.size() <= 64))
+        && (!('borrowerName' in d) || (d.borrowerName is string && d.borrowerName.size() <= 120))
+        && (!('borrowerId' in d) || (d.borrowerId is string && d.borrowerId.size() <= 128))
+        && (!('mode' in d) || (d.mode is string && d.mode.size() <= 40))
+        && (!('gps' in d) || d.gps == null || (d.gps is map && d.gps.keys().hasOnly(['lat', 'lng', 'accuracy'])))
+        && (!('note' in d) || (d.note is string && d.note.size() <= 500))
+        && (!('createdAt' in d) || (d.createdAt is string && d.createdAt.size() <= 64));
+    }
+
+    function canMemberCreateAgentCollectionWith(m, d) {
+      return isMemberDataActive(m)
+        && ((m.get('role', '') == 'agent' && d.get('agentUid', '') == request.auth.uid)
+            || (m.get('role', '') == 'manager'
+                && d.get('agentUid', '') is string && d.agentUid.size() > 0));
+    }
+
+    function canMemberCreateAgentCollection(uid, d) {
+      let mp = memberPath(uid);
+      return isAuthenticated() && exists(mp) && canMemberCreateAgentCollectionWith(get(mp).data, d);
+    }
+
+    function validAgentCollectionSettle(n, o) {
+      return o.get('eodSettled', false) == false
+        && o.get('status', 'collected') == 'collected'
+        && n.diff(o).affectedKeys().hasOnly(['eodSettled', 'status', 'settledAt', 'settledBy'])
+        && n.get('eodSettled', true) == true
+        && (!('status' in n) || n.status == 'settled')
+        && (n.get('eodSettled', false) == true || n.get('status', '') == 'settled')
+        && (!('settledBy' in n) || (n.settledBy is string && n.settledBy == request.auth.uid))
+        && (!('settledAt' in n) || (n.settledAt is string && n.settledAt.size() <= 64));
+    }
+
+    function validLoanProduct(d) {
+      return d.keys().hasOnly([
+          'id', 'productType', 'customerId', 'customerName', 'mobile', 'branchId',
+          'stage', 'stageNote', 'principal', 'principalPaise', 'monthlyRate', 'rate',
+          'months', 'tenureMonths', 'emiType', 'emiAmount', 'totalInterest',
+          'totalPayable', 'processingFee', 'flatCharges', 'netDisbursed', 'startDate',
+          'schedule', 'collateral', 'groupName', 'members', 'frequency', 'flatInterestPct',
+          'installmentAmount', 'installments', 'paidAmount', 'isDeleted', 'docVersion',
+          'createdAt', 'updatedAt', 'disbursedAt'
+        ])
+        && d.get('customerName', '') is string && d.customerName.size() > 0 && d.customerName.size() <= 200
+        && d.get('productType', '') in ['emi', 'gold_loan', 'daily_pigmy', 'weekly_pigmy', 'group_loan', 'monthly_interest']
+        && (('principal' in d && d.principal is number && d.principal > 0)
+            || ('principalPaise' in d && ((d.principalPaise is int && d.principalPaise > 0)
+                || (d.principalPaise is string && d.principalPaise.matches('[1-9][0-9]*')))))
+        && (!('principal' in d) || (d.principal is number && d.principal > 0))
+        && (!('principalPaise' in d) || (d.principalPaise is int && d.principalPaise >= 0)
+            || (d.principalPaise is string && d.principalPaise.matches('[0-9]+')))
+        && (!('months' in d) || (d.months is number && d.months > 0 && d.months <= 600))
+        && (!('tenureMonths' in d) || (d.tenureMonths is number && d.tenureMonths > 0 && d.tenureMonths <= 600))
+        && (!('monthlyRate' in d) || (nonnegative(d.monthlyRate) && d.monthlyRate <= 200))
+        && (!('rate' in d) || (nonnegative(d.rate) && d.rate <= 200))
+        && (!('flatInterestPct' in d) || (nonnegative(d.flatInterestPct) && d.flatInterestPct <= 500))
+        && (!('processingFee' in d) || nonnegative(d.processingFee))
+        && (!('flatCharges' in d) || nonnegative(d.flatCharges))
+        && (!('emiAmount' in d) || nonnegative(d.emiAmount))
+        && (!('totalInterest' in d) || nonnegative(d.totalInterest))
+        && (!('totalPayable' in d) || nonnegative(d.totalPayable))
+        && (!('netDisbursed' in d) || nonnegative(d.netDisbursed))
+        && (!('installmentAmount' in d) || nonnegative(d.installmentAmount))
+        && (!('paidAmount' in d) || nonnegative(d.paidAmount))
+        && (!('installments' in d)
+            || (d.installments is int && d.installments > 0 && d.installments <= 365)
+            || (d.installments is list && d.installments.size() <= 365))
+        && (!('schedule' in d) || (d.schedule is list && d.schedule.size() <= 365))
+        && (!('members' in d) || (d.members is list && d.members.size() <= 100
+            && (d.members.size() == 0 || (d.members[0] is string && d.members[0].size() <= 120))))
+        && (!('collateral' in d) || (d.collateral is map && d.collateral.size() <= 20))
+        && (!('stage' in d) || d.stage in ['applied', 'under_review', 'approved', 'disbursed', 'rejected', 'closed'])
+        && (!('emiType' in d) || d.emiType in ['reducing', 'flat'])
+        && (!('frequency' in d) || d.frequency in ['daily', 'weekly', 'monthly'])
+        && (!('isDeleted' in d) || d.isDeleted is bool)
+        && (!('id' in d) || (d.id is string && d.id.size() > 0 && d.id.size() <= 128))
+        && (!('customerId' in d) || (d.customerId is string && d.customerId.size() <= 128))
+        && (!('mobile' in d) || (d.mobile is string && d.mobile.size() <= 20))
+        && (!('branchId' in d) || (d.branchId is string && d.branchId.size() <= 64))
+        && (!('stageNote' in d) || (d.stageNote is string && d.stageNote.size() <= 500))
+        && (!('groupName' in d) || (d.groupName is string && d.groupName.size() <= 120))
+        && (!('startDate' in d) || (d.startDate is string && d.startDate.size() <= 32))
+        && (!('createdAt' in d) || (d.createdAt is string && d.createdAt.size() <= 64))
+        && (!('updatedAt' in d) || (d.updatedAt is string && d.updatedAt.size() <= 64))
+        && (!('disbursedAt' in d) || (d.disbursedAt is string && d.disbursedAt.size() <= 64));
+    }
+
+    function validKycProfile(d) {
+      return d.keys().hasOnly([
+          'id', 'customerId', 'customerName', 'mobile', 'pan', 'maskedGovId',
+          'address', 'photoDataUrl', 'docDataUrl', 'kycScore', 'verificationStatus',
+          'verifiedBy', 'verifiedAt', 'updatedAt'
+        ])
+        && d.get('customerName', '') is string && d.customerName.size() > 0 && d.customerName.size() <= 200
+        && (!('id' in d) || (d.id is string && d.id.size() > 0 && d.id.size() <= 128))
+        && (!('customerId' in d) || (d.customerId is string && d.customerId.size() <= 128))
+        && (!('mobile' in d) || (d.mobile is string && d.mobile.size() <= 20))
+        && (!('pan' in d) || d.pan == '' || (d.pan is string && d.pan.matches('[A-Z]{5}[0-9]{4}[A-Z]')))
+        && (!('maskedGovId' in d)
+            || (d.maskedGovId is string && d.maskedGovId.size() <= 32 && !d.maskedGovId.matches('(.*[0-9]){5,}.*')))
+        && (!('address' in d) || (d.address is string && d.address.size() <= 500))
+        && (!('photoDataUrl' in d) || (d.photoDataUrl is string && d.photoDataUrl.size() <= 260000))
+        && (!('docDataUrl' in d) || (d.docDataUrl is string && d.docDataUrl.size() <= 260000))
+        && (!('kycScore' in d) || (d.kycScore is number && d.kycScore >= 0 && d.kycScore <= 100))
+        && (!('verificationStatus' in d) || d.verificationStatus in ['incomplete', 'ready_for_review', 'verified', 'rejected'])
+        && (!('verifiedBy' in d) || (d.verifiedBy is string && d.verifiedBy.size() <= 254))
+        && (!('verifiedAt' in d) || (d.verifiedAt is string && d.verifiedAt.size() <= 64))
+        && (!('updatedAt' in d) || (d.updatedAt is string && d.updatedAt.size() <= 64));
+    }
+
+    function canWriteKycProfile(uid, existing, incoming) {
+      let needsManager = incoming.get('verificationStatus', 'incomplete') == 'verified'
+        || (existing != null && existing.get('verificationStatus', '') == 'verified');
+      return isOwner(uid)
+        || (needsManager
+            ? isTeamMemberWithRole(uid, ['manager'])
+            : isTeamMemberWithRole(uid, ['manager', 'agent']));
+    }
+
+    function validGuarantor(d) {
+      return d.keys().hasOnly(['id', 'name', 'mobile', 'address', 'occupation', 'relation', 'note', 'isDeleted', 'updatedAt'])
+        && d.get('name', '') is string && d.name.size() > 0 && d.name.size() <= 200
+        && (!('id' in d) || (d.id is string && d.id.size() > 0 && d.id.size() <= 128))
+        && (!('mobile' in d) || (d.mobile is string && d.mobile.size() <= 20))
+        && (!('address' in d) || (d.address is string && d.address.size() <= 500))
+        && (!('occupation' in d) || (d.occupation is string && d.occupation.size() <= 120))
+        && (!('relation' in d) || (d.relation is string && d.relation.size() <= 80))
+        && (!('note' in d) || (d.note is string && d.note.size() <= 1000))
+        && (!('isDeleted' in d) || d.isDeleted is bool)
+        && (!('updatedAt' in d) || (d.updatedAt is string && d.updatedAt.size() <= 64));
+    }
+
+    function validJournalRow(j) {
+      return j is map
+        && nonnegative(j.get('totalAmount', 0))
+        && (!('amountPaise' in j) || nonnegative(j.amountPaise))
+        && (!('debitPaise' in j) || nonnegative(j.debitPaise))
+        && (!('creditPaise' in j) || nonnegative(j.creditPaise))
+        && (!('debitPaise' in j) || !('creditPaise' in j) || j.debitPaise == j.creditPaise)
+        && (!('narration' in j) || (j.narration is string && j.narration.size() <= 500))
+        && (!('lines' in j) || (j.lines is list && j.lines.size() >= 2 && j.lines.size() <= 50));
+    }
+
+    function validJournalList(listVal) {
+      return listVal is list
+        && listVal.size() <= 2000
+        && (listVal.size() == 0
+            || (validJournalRow(listVal[0]) && validJournalRow(listVal[listVal.size() - 1])));
+    }
+
+    function validAccountingLedger(uid, entryId, d) {
+      let targetYm = validYm(entryId) ? entryId : d.get('month', d.get('ym', ''));
+      return d.keys().hasOnly([
+          'ym', 'month', 'entries', 'journals', 'docType',
+          'amountPaise', 'debitPaise', 'creditPaise', 'totalAmount', 'updatedAt'
+        ])
+        && openYm(uid, targetYm)
+        && (!('ym' in d) || d.ym == targetYm)
+        && (!('month' in d) || d.month == targetYm)
+        && (!('docType' in d) || (d.docType is string && d.docType.size() > 0 && d.docType.size() <= 64))
+        && (!('amountPaise' in d) || nonnegative(d.amountPaise))
+        && (!('debitPaise' in d) || nonnegative(d.debitPaise))
+        && (!('creditPaise' in d) || nonnegative(d.creditPaise))
+        && (!('debitPaise' in d) || !('creditPaise' in d) || d.debitPaise == d.creditPaise)
+        && (!('totalAmount' in d) || nonnegative(d.totalAmount))
+        && ('entries' in d || 'journals' in d)
+        && (!('entries' in d) || validJournalList(d.entries))
+        && (!('journals' in d) || validJournalList(d.journals))
+        && (!('updatedAt' in d) || (d.updatedAt is string && d.updatedAt.size() <= 64));
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
     match /users/{uid} {
-      allow read, write: if isOwner(uid);
+      allow read: if isOwner(uid);
+      allow create: if isOwner(uid)
+        && request.resource.data.keys().hasOnly(allowedUserRootKeys())
+        && uidUnchanged(uid)
+        && validUserRootFields(request.resource.data);
+      allow update: if isOwner(uid)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(allowedUserRootKeys())
+        && uidNotModified()
+        && validUserRootFields(request.resource.data);
+      allow delete: if false;
 
       match /borrowers/{id} {
         allow read: if isOwner(uid);
         allow create: if isOwner(uid) && legacy(uid) && borrowerCreate(uid, id, request.resource.data);
-        allow update: if isOwner(uid) && borrowerPromiseUpdate(request.resource.data, resource.data, request.resource.data.diff(resource.data).affectedKeys());
-        allow update: if isOwner(uid) && legacy(uid) && borrowerBasicUpdate(request.resource.data, resource.data, request.resource.data.diff(resource.data).affectedKeys());
-        allow update: if isOwner(uid) && legacy(uid) && 'migratedAt' in request.resource.data.diff(resource.data).affectedKeys() && borrowerMigrationUpdate(request.resource.data, resource.data, request.resource.data.diff(resource.data).affectedKeys());
-        allow update: if isOwner(uid) && legacy(uid) && borrowerLedgerUpdate(uid, id, request.resource.data, resource.data, request.resource.data.diff(resource.data).affectedKeys());
+        allow update: if isOwner(uid) && validBorrowerUpdate(uid, id, request.resource.data, resource.data);
         allow delete: if isOwner(uid) && legacy(uid) && resource.data.get('isDeleted', false) == true;
 
         match /documents/{docId} {
-          allow read, write: if isOwner(uid);
+          allow read: if isOwner(uid);
+          allow create, update: if isOwner(uid) && validBorrowerDocument(request.resource.data);
+          allow delete: if isOwner(uid);
         }
 
         match /payments/{txId} {
           allow read: if isOwner(uid);
           allow create: if isOwner(uid)
             && legacy(uid)
-            && request.resource.data.get('id', '') == txId
-            && request.resource.data.get('ym', '') is string
-            && isOpenMonth(uid, request.resource.data.ym);
+            && validPaymentSubdoc(txId, request.resource.data)
+            && openYm(uid, request.resource.data.ym);
           allow update: if false;
           allow delete: if isOwner(uid)
             && legacy(uid)
+            && exists(/databases/$(database)/documents/users/$(uid)/borrowers/$(id))
             && get(/databases/$(database)/documents/users/$(uid)/borrowers/$(id)).data.get('isDeleted', false) == true;
         }
       }
 
       match /udhaari/{id} {
         allow read: if isOwner(uid);
-        allow create: if isOwner(uid)
-          && legacy(uid)
-          && balance(request.resource.data)
-          && (!('givenYm' in request.resource.data) || request.resource.data.givenYm == '' || isOpenMonth(uid, request.resource.data.givenYm))
-          && request.resource.data.get('payments', []).size() == 0;
+        allow create: if isOwner(uid) && legacy(uid) && validUdhaariCreate(uid, request.resource.data);
         allow update: if isOwner(uid) && legacy(uid) && udhaariUpdate(uid, request.resource.data, resource.data);
         // Physical Udhaari deletion is denied; soft-delete is enforced via update.
         allow delete: if false;
@@ -390,12 +1052,19 @@ service cloud.firestore {
 
       match /auditLogs/{id} {
         allow read: if isOwner(uid);
-        allow create: if isOwner(uid) && auditCreate(request.resource.data);
+        allow create: if (isOwner(uid)
+            || (isActiveMember(uid)
+                && (request.resource.data.get('actorUid', '') == request.auth.uid
+                    || request.resource.data.get('by', '') == request.auth.uid
+                    || (request.auth.token.email != null
+                        && request.resource.data.get('byEmail', '') == request.auth.token.email))))
+          && auditCreate(request.resource.data);
         allow update, delete: if false;
       }
 
       match /backupSeals/{id} {
         allow read: if isOwner(uid);
+        allow create, update, delete: if false;
       }
 
       match /cloudBackups/{id} {
@@ -406,15 +1075,23 @@ service cloud.firestore {
             && request.resource.data.index is int && request.resource.data.index >= 0
             && request.resource.data.total is int && request.resource.data.total > 0
             && request.resource.data.index < request.resource.data.total
-            && request.resource.data.data is string && request.resource.data.data.size() > 0)
-          || (id.matches('copy_.*') && !id.matches('copy_[0-9a-fA-F-]{36}_[0-9]+'))
+            && request.resource.data.data is string && request.resource.data.data.size() > 0 && request.resource.data.data.size() <= 350000)
+          || (id.matches('copy_.*') && !id.matches('copy_[0-9a-fA-F-]{36}_[0-9]+')
+              && request.resource.data.get('data', '') is string && request.resource.data.get('data', '').size() <= 350000)
           || (id.matches('pre_restore_[0-9a-f-]{36}') && recoveryCopyOk(uid, request.resource.data))
           || ((id.matches('restore_[0-9a-f]{64}') || id == 'last_pre_restore')
-              && request.resource.data.completed == false && recoveryJob(uid, request.resource.data))
+              && request.resource.data.get('completed', null) == false && recoveryJob(uid, request.resource.data))
         );
         allow update: if isOwner(uid) && (
           (id == 'last_pre_restore' && recoveryJob(uid, request.resource.data)
-              && ((legacy(uid) && (request.resource.data == resource.data || request.resource.data.chunkPrefix != resource.data.get('chunkPrefix', 'legacy')))
+              && ((resource.data.get('completed', false) == false
+                    && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['completed'])
+                    && request.resource.data.get('completed', false) == true)
+                  || (legacy(uid)
+                      && request.resource.data.get('completed', true) == false
+                      && (request.resource.data == resource.data
+                          || request.resource.data.chunkPrefix != resource.data.get('chunkPrefix', 'legacy')
+                          || resource.data.get('completed', false) == true))
                   || advances(uid, resource.data, request.resource.data)))
           || (id.matches('restore_[0-9a-f]{64}') && recoveryJob(uid, request.resource.data)
               && ((resource.data.completed == false && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['completed']))
@@ -425,16 +1102,11 @@ service cloud.firestore {
 
       match /monthlyArchives/{id} {
         allow read: if isOwner(uid);
-        allow create: if isOwner(uid)
-          && legacy(uid)
-          && validYm(id)
-          && !('closed' in request.resource.data && request.resource.data.closed != true)
-          && (request.resource.data.get('closed', false) != true
-              || (request.resource.data.get('ym', '') == id && 'archivedAt' in request.resource.data));
+        allow create: if isOwner(uid) && legacy(uid) && validMonthlyArchive(id, request.resource.data);
         allow update: if isOwner(uid)
           && legacy(uid)
-          && validYm(id)
-          && (resource.data.get('closed', false) != true || request.resource.data == resource.data);
+          && ((resource.data.get('closed', false) != true && validMonthlyArchive(id, request.resource.data))
+              || (validYm(id) && request.resource.data == resource.data));
         allow delete: if isOwner(uid) && legacy(uid) && resource.data.get('closed', false) != true;
       }
 
@@ -448,128 +1120,160 @@ service cloud.firestore {
         allow delete: if isOwner(uid) && id != 'latest';
       }
 
-      function validCashbookEntry(e) {
-        return e is map && nonnegative(e.get('amount', 0)) && e.get('type', 'in') in ['in', 'out'];
+      // ===============================================================
+      // Explicit Meta Document Rules (No Protected Meta Delete/Write Bypass)
+      // ===============================================================
+
+      match /meta/appSettings {
+        allow read: if isOwner(uid);
+        allow create, update: if isOwner(uid) && validAppSettings(request.resource.data);
+        allow delete: if isOwner(uid);
       }
 
+      match /meta/ledgerRevision {
+        allow read: if isOwner(uid);
+        allow create, update: if isOwner(uid) && legacy(uid) && validLedgerRevision(request.resource.data);
+        allow delete: if isOwner(uid);
+      }
+
+      match /meta/cashbook {
+        allow read: if isOwner(uid);
+        allow create, update: if isOwner(uid) && legacy(uid) && validLegacyCashbook(request.resource.data);
+        allow delete: if isOwner(uid);
+      }
+
+      match /meta/capitalLedger {
+        allow read: if isOwner(uid) || isTeamMemberWithRole(uid, ['manager', 'accountant', 'viewer']);
+        allow create, update: if isOwner(uid) && validCapitalLedger(request.resource.data);
+        allow delete: if isOwner(uid);
+      }
+
+      match /meta/deviceLease {
+        allow read: if isOwner(uid);
+        allow create, update: if isOwner(uid) && validDeviceLease(request.resource.data);
+        allow delete: if isOwner(uid);
+      }
+
+      match /meta/cloudIntegrations {
+        allow read: if isOwner(uid) || isTeamMemberWithRole(uid, ['manager']);
+        allow create, update: if isOwner(uid) && validCloudIntegrations(uid, request.resource.data);
+        allow delete: if isOwner(uid);
+      }
+
+      match /meta/bizProfile {
+        allow read, delete: if isOwner(uid);
+        allow create, update: if false;
+      }
+
+      // Server-managed / protected meta documents (saasPlan, subscription, entitlements,
+      // billing, reminderState, managedLedger, remoteFlags, commsQuota_*) cannot be
+      // created, modified, or deleted by any client.
       match /meta/{id} {
         allow read: if isOwner(uid);
-        allow create, update: if isOwner(uid) && (
-          id == 'appSettings'
-          || (legacy(uid) && (
-                id == 'ledgerRevision'
-                || (id == 'cashbook'
-                    && request.resource.data.get('entries', []) is list
-                    && (request.resource.data.get('entries', []).size() == 0
-                        || (validCashbookEntry(request.resource.data.entries[0])
-                            && validCashbookEntry(request.resource.data.entries[request.resource.data.entries.size() - 1]))))
-              ))
-        );
-        allow delete: if isOwner(uid) && legacy(uid) && id != 'cashbook';
+        allow create, update: if false;
+        allow delete: if !isProtectedMetaId(id) && false;
       }
-      // Enterprise v4.0 RBAC Helper (Multi-User Team Roles)
-      function isTeamMemberWithRole(allowedRoles) {
-        return request.auth != null
-          && exists(/databases/$(database)/documents/users/$(uid)/teamMembers/$(request.auth.uid))
-          && get(/databases/$(database)/documents/users/$(uid)/teamMembers/$(request.auth.uid)).data.active == true
-          && get(/databases/$(database)/documents/users/$(uid)/teamMembers/$(request.auth.uid)).data.role in allowedRoles;
-      }
+
+      // ===============================================================
+      // Enterprise v4 Subcollections
+      // ===============================================================
 
       // Monthly Sharded Cashbook (Solves 1 MiB Cap, Spark + Blaze safe)
       match /cashbookChunks/{ym} {
-        allow read: if isOwner(uid) || isTeamMemberWithRole(['manager', 'accountant', 'viewer']);
-        allow create, update: if (isOwner(uid) || isTeamMemberWithRole(['manager', 'accountant']))
-          && validYm(ym)
-          && isOpenMonth(uid, ym)
-          && request.resource.data.ym == ym
-          && request.resource.data.entries is list;
-        allow delete: if false;
-      }
-
-      // Owner Capital, Multi-Device Lease & Unified Cloud/Drive/Payment Config
-      match /meta/capitalLedger {
-        allow read: if isOwner(uid) || isTeamMemberWithRole(['manager', 'accountant', 'viewer']);
-        allow create, update: if isOwner(uid) && request.resource.data.entries is list;
-        allow delete: if false;
-      }
-      match /meta/deviceLease {
-        allow read, create, update: if isOwner(uid)
-          && request.resource.data.deviceId is string
-          && request.resource.data.expiresAt is int;
-        allow delete: if false;
-      }
-      match /meta/cloudIntegrations {
-        allow read: if isOwner(uid) || isTeamMemberWithRole(['manager']);
-        allow create, update: if isOwner(uid);
+        allow read: if isOwner(uid) || isTeamMemberWithRole(uid, ['manager', 'accountant', 'viewer']);
+        allow create, update: if (isOwner(uid) || isTeamMemberWithRole(uid, ['manager', 'accountant']))
+          && openYm(uid, ym)
+          && validCashbookChunk(ym, request.resource.data);
         allow delete: if false;
       }
 
       // Team, Roles, Branches, Sessions, Maker-Checker & Field Agent Collections
       match /teamMembers/{id} {
-        allow read: if isOwner(uid) || (request.auth != null && request.auth.uid == id);
-        allow create, update, delete: if isOwner(uid);
+        allow read: if isOwner(uid)
+          || (isAuthenticated() && (request.auth.uid == id || (resource != null && resource.data.get('memberUid', '') == request.auth.uid)));
+        allow create, update: if isOwner(uid) && validTeamMember(request.resource.data);
+        allow delete: if isOwner(uid);
       }
+
       match /branches/{id} {
-        allow read: if isOwner(uid) || isTeamMemberWithRole(['manager', 'accountant', 'agent', 'viewer']);
-        allow create, update: if isOwner(uid);
+        allow read: if isOwner(uid) || isTeamMemberWithRole(uid, ['owner', 'manager', 'accountant', 'agent', 'viewer']);
+        allow create, update: if (isOwner(uid) || isTeamMemberWithRole(uid, ['manager'])) && validBranch(request.resource.data);
         allow delete: if false;
       }
+
       match /sessions/{deviceId} {
-        allow read, create, update: if isOwner(uid);
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && validSession(deviceId, request.resource.data);
+        allow update: if isOwner(uid)
+          && validSession(deviceId, request.resource.data)
+          && (resource.data.get('revoked', false) != true || request.resource.data.get('revoked', false) == true);
         allow delete: if false;
       }
+
       match /approvalQueue/{id} {
-        allow read: if isOwner(uid) || isTeamMemberWithRole(['manager', 'agent', 'accountant']);
-        allow create: if isOwner(uid) || isTeamMemberWithRole(['manager', 'agent']);
-        allow update: if isOwner(uid) || isTeamMemberWithRole(['manager']);
+        allow read: if isOwner(uid) || isTeamMemberWithRole(uid, ['manager', 'agent', 'accountant']);
+        allow create: if (isOwner(uid) || isTeamMemberWithRole(uid, ['manager', 'agent']))
+          && validApprovalCreate(request.resource.data);
+        allow update: if (isOwner(uid) || isTeamMemberWithRole(uid, ['manager']))
+          && validApprovalUpdate(uid, request.resource.data, resource.data);
         allow delete: if false;
       }
+
       match /agentCollections/{id} {
-        allow read: if isOwner(uid) || isTeamMemberWithRole(['manager', 'agent', 'accountant']);
-        allow create: if isOwner(uid) || isTeamMemberWithRole(['manager', 'agent']);
-        allow update: if isOwner(uid) || isTeamMemberWithRole(['manager']);
+        allow read: if isOwner(uid) || isTeamMemberWithRole(uid, ['manager', 'agent', 'accountant']);
+        allow create: if validAgentCollectionBase(request.resource.data)
+          && (isOwner(uid) || canMemberCreateAgentCollection(uid, request.resource.data));
+        allow update: if (isOwner(uid) || isTeamMemberWithRole(uid, ['manager']))
+          && validAgentCollectionSettle(request.resource.data, resource.data);
         allow delete: if false;
       }
 
       // Enterprise Loan Products (EMI, Gold Collateral, Pigmy/Group, Origination)
       match /loanProducts/{id} {
-        allow read: if isOwner(uid) || isTeamMemberWithRole(['manager', 'accountant', 'agent', 'viewer']);
-        allow create, update: if isOwner(uid) || isTeamMemberWithRole(['manager']);
+        allow read: if isOwner(uid) || isTeamMemberWithRole(uid, ['manager', 'accountant', 'agent', 'viewer']);
+        allow create: if (isOwner(uid) || isTeamMemberWithRole(uid, ['manager'])) && validLoanProduct(request.resource.data);
+        allow update: if (isOwner(uid) || isTeamMemberWithRole(uid, ['manager']))
+          && !(resource.data.get('stage', '') in ['closed', 'rejected'])
+          && validLoanProduct(request.resource.data);
         allow delete: if false;
       }
 
       // Privacy-Strict KYC Profiles & Standalone Guarantors
       match /kycProfiles/{id} {
-        allow read: if isOwner(uid) || isTeamMemberWithRole(['manager', 'accountant', 'agent']);
-        allow create, update: if isOwner(uid) || isTeamMemberWithRole(['manager', 'agent']);
+        allow read: if isOwner(uid) || isTeamMemberWithRole(uid, ['manager', 'accountant', 'agent']);
+        allow create: if validKycProfile(request.resource.data) && canWriteKycProfile(uid, null, request.resource.data);
+        allow update: if validKycProfile(request.resource.data) && canWriteKycProfile(uid, resource.data, request.resource.data);
         allow delete: if false;
       }
+
       match /guarantors/{id} {
-        allow read: if isOwner(uid) || isTeamMemberWithRole(['manager', 'accountant', 'agent', 'viewer']);
-        allow create, update: if isOwner(uid) || isTeamMemberWithRole(['manager']);
+        allow read: if isOwner(uid) || isTeamMemberWithRole(uid, ['manager', 'accountant', 'agent', 'viewer']);
+        allow create, update: if (isOwner(uid) || isTeamMemberWithRole(uid, ['manager'])) && validGuarantor(request.resource.data);
         allow delete: if false;
       }
 
       // Double-Entry Sharded Accounting Ledger & Automated Payment Webhooks
-      match /accountingLedger/{ym} {
-        allow read: if isOwner(uid) || isTeamMemberWithRole(['manager', 'accountant', 'viewer']);
-        allow create, update: if (isOwner(uid) || isTeamMemberWithRole(['accountant']))
-          && validYm(ym)
-          && request.resource.data.entries is list;
+      match /accountingLedger/{entryId} {
+        allow read: if isOwner(uid) || isTeamMemberWithRole(uid, ['manager', 'accountant', 'viewer']);
+        allow create, update: if (isOwner(uid) || isTeamMemberWithRole(uid, ['accountant']))
+          && validAccountingLedger(uid, entryId, request.resource.data);
         allow delete: if false;
       }
+
       match /webhookEvents/{id} {
-        allow read: if isOwner(uid) || isTeamMemberWithRole(['manager', 'accountant']);
+        allow read: if isOwner(uid) || isTeamMemberWithRole(uid, ['manager', 'accountant']);
         allow create, update, delete: if false;
       }
 
-
-
-      // Preserve unknown legacy collections pending inventory and migration.
+      // Preserve unknown legacy collections read-only pending inventory and migration.
       match /{otherCol}/{docPath=**} {
         allow read: if isOwner(uid) && !(otherCol in [
-          'borrowers', 'udhaari', 'auditLogs', 'cloudBackups', 'monthlyArchives', 'proBackups', 'cashbookChunks', 'teamMembers', 'branches', 'sessions', 'approvalQueue', 'agentCollections', 'loanProducts', 'kycProfiles', 'guarantors', 'accountingLedger', 'webhookEvents', 'meta'
+          'borrowers', 'udhaari', 'auditLogs', 'backupSeals', 'cloudBackups', 'monthlyArchives',
+          'proBackups', 'cashbookChunks', 'teamMembers', 'branches', 'sessions', 'approvalQueue',
+          'agentCollections', 'loanProducts', 'kycProfiles', 'guarantors', 'accountingLedger',
+          'webhookEvents', 'meta', 'commandReceipts', 'transactionIds'
         ]);
+        allow write: if false;
       }
     }
 

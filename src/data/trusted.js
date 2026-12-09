@@ -1,6 +1,6 @@
 // व्याज Infinity X - Server-Managed Cutover & Protected Operation Router (src-ts/data/trusted.ts)
 import { auth, db, firebaseApp } from "../core/firebase.js";
-import { getState } from "../core/store.js";
+import { getState, assertNotDemoSandbox } from "../core/store.js";
 const paymentOptions = {
     collectMonthlyPayment: 1,
     payPastDueAmount: 1,
@@ -61,6 +61,7 @@ export function protectedOperation(name, local) {
         if (g.__vyajServer || !project || (project.startsWith("demo-") && user && !user.getIdToken)) {
             return local(uid, ...args);
         }
+        assertNotDemoSandbox();
         if (!user || user.uid !== uid)
             throw new Error("खाते बदलले आहे.");
         const useServerEndpoint = await isServerManagedAccount(uid);
@@ -106,17 +107,34 @@ export function protectedOperation(name, local) {
                 if (name === "writeCashbook") {
                     throw Object.assign(new Error("कॅशबुक Sync प्रलंबित."), { code: "unavailable" });
                 }
-                if (["collectMonthlyPayment", "collectUdhaariReturn"].includes(name) && !args[index]?._fromOfflineQueue) {
-                    const { enqueueOfflineTx } = await import("./offline-queue.js");
-                    const options = args[index];
-                    const txId = options.txId;
-                    const loan = name === "collectMonthlyPayment";
-                    const payload = loan
-                        ? { ...options, borrowerId: args[0].id }
-                        : { ...options, udhaariId: args[0].id, payAmount: args[1], activeYm: args[2] };
-                    payload.recordedAt ||= new Date().toISOString();
-                    await enqueueOfflineTx({ uid, txId, action: loan ? "COLLECT_PAYMENT" : "UDHAARI_RETURN", payload });
-                    return { status: "queued_offline", txId };
+                if (["collectMonthlyPayment", "collectUdhaariReturn", "addBorrower", "addUdhaari", "topUpUdhaari"].includes(name) && !args[index]?._fromOfflineQueue) {
+                    const { enqueueOfflineTx, createTxId } = await import("./offline-queue.js");
+                    if (name === "collectMonthlyPayment" || name === "collectUdhaariReturn") {
+                        const options = args[index];
+                        const txId = options.txId;
+                        const loan = name === "collectMonthlyPayment";
+                        const payload = loan
+                            ? { ...options, borrowerId: args[0].id, borrowerName: args[0].name || "ग्राहक" }
+                            : { ...options, udhaariId: args[0].id, payAmount: args[1], activeYm: args[2] };
+                        payload.recordedAt ||= new Date().toISOString();
+                        await enqueueOfflineTx({ uid, txId, action: loan ? "COLLECT_PAYMENT" : "UDHAARI_RETURN", payload });
+                        return { status: "queued_offline", txId };
+                    }
+                    if (name === "addBorrower") {
+                        const txId = createTxId("add_b");
+                        await enqueueOfflineTx({ uid, txId, action: "ADD_BORROWER", payload: { ...(args[0] || {}), userEmail: args[1] || "" } });
+                        return { status: "queued_offline", txId };
+                    }
+                    if (name === "addUdhaari") {
+                        const txId = createTxId("add_u");
+                        await enqueueOfflineTx({ uid, txId, action: "ADD_UDHAARI", payload: { ...(args[0] || {}), userEmail: args[1] || "" } });
+                        return { status: "queued_offline", txId };
+                    }
+                    if (name === "topUpUdhaari") {
+                        const txId = args[2]?.txId || createTxId("top_u");
+                        await enqueueOfflineTx({ uid, txId, action: "UDHAARI_TOPUP", payload: { udhaariId: args[0]?.id, addAmount: args[1], ...(args[2] || {}), userEmail: args[3] || "" } });
+                        return { status: "queued_offline", txId };
+                    }
                 }
                 throw new Error("सर्व्हरची पुष्टी मिळाली नाही. पुन्हा नोंद करण्यापूर्वी वही तपासा.");
             }

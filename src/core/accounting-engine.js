@@ -122,10 +122,12 @@ export function computeFinancialStatements({ journalEntries = [], reportSummary 
     const bankJournalNetP = ((debitByCode.get("1002") || 0n) - (creditByCode.get("1002") || 0n))
         + ((debitByCode.get("1003") || 0n) - (creditByCode.get("1003") || 0n));
     const availLiq = toPaise(capitalPosition.availableLiquid || 0);
-    const cashAndBankP = cashJournalNetP + bankJournalNetP + (availLiq > 0n ? availLiq : 0n);
-    const totalAssetsP = loansP + udhaariP + intRecvP + (cashAndBankP > 0n ? cashAndBankP : 0n);
+    const cashAndBankP = cashJournalNetP + bankJournalNetP + availLiq;
+    const totalAssetsP = loansP + udhaariP + intRecvP + cashAndBankP;
     const totalLiabilitiesP = walletLiabP;
+    const recordedEquityPlusProfitP = ownerCapP + netProfitP;
     const derivedEquityP = totalAssetsP - totalLiabilitiesP;
+    const equityVariancePaise = derivedEquityP - recordedEquityPlusProfitP;
     return {
         trialBalance: {
             rows: trialRows,
@@ -152,9 +154,11 @@ export function computeFinancialStatements({ journalEntries = [], reportSummary 
                 advanceWallets: paiseToRupees(walletLiabP),
                 recordedOwnerCapital: paiseToRupees(ownerCapP),
                 retainedAndDerivedEquity: paiseToRupees(derivedEquityP),
+                equityVariance: paiseToRupees(equityVariancePaise),
                 totalLiabilitiesAndEquity: paiseToRupees(totalLiabilitiesP + derivedEquityP)
             },
-            isBalanced: totalAssetsP === (totalLiabilitiesP + derivedEquityP)
+            isBalanced: totalAssetsP === (totalLiabilitiesP + derivedEquityP),
+            isEquityReconciled: equityVariancePaise === 0n
         }
     };
 }
@@ -231,7 +235,13 @@ export function computeNpaAndDpdReport(reportRows = [], todayIso = getIstTodayIs
                 dpd = diff.valid ? Math.max(1, diff.days) : 31;
             }
             else if (remCurP > 0n) {
-                dpd = 10;
+                const curYm = todayIso.slice(0, 7);
+                const [yNum, mNum] = curYm.split("-").map(Number);
+                const maxDay = Number.isInteger(yNum) && Number.isInteger(mNum) ? new Date(Date.UTC(yNum, mNum, 0)).getUTCDate() : 30;
+                const dueDay = Math.min(maxDay, Math.max(1, Number(b.interestDay || 1)));
+                const curDueIso = `${curYm}-${String(dueDay).padStart(2, "0")}`;
+                const diff = diffDaysStrict(curDueIso, todayIso);
+                dpd = diff.valid && diff.days > 0 ? diff.days : 0;
             }
         }
         const targetKey = dpd === 0
@@ -287,13 +297,16 @@ export function computeItrFinancialYearReport(borrowers = [], journalEntries = [
             continue;
         let custP = 0n;
         for (const p of Array.isArray(b.paymentHistory) ? b.paymentHistory : []) {
-            if (!p || p.isReversed || p.type === "PAYMENT_REVERSAL")
+            if (!p || p.isReversed || p.type === "PAYMENT_REVERSAL" || p.type === "EXTRA_ADJUSTED" || p.type === "ADVANCE_CREDIT")
                 continue;
             if (String(p.mode || "").toLowerCase() === "advance wallet")
                 continue;
-            const dt = String(p.date || "").slice(0, 10);
+            const parsedDt = parseStrictDate(String(p.date || "").slice(0, 10));
+            const dt = parsedDt.valid ? parsedDt.iso : String(p.date || "").slice(0, 10);
             if (dt >= fyStart && dt <= fyEnd) {
-                const amtP = toPaise(p.amount || 0);
+                const rawAmtP = toPaise(p.amount || 0);
+                const walCredP = toPaise(p.walletAddedPaise ? Number(p.walletAddedPaise) / 100 : (p.walletAdded || 0));
+                const amtP = rawAmtP > walCredP ? rawAmtP - walCredP : 0n;
                 if (amtP > 0n) {
                     custP += amtP;
                     const m = extractYm(dt) || dt.slice(0, 7);

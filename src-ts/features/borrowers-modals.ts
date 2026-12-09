@@ -9,7 +9,7 @@ import {
 import { listBorrowerDocuments, addBorrowerDocument, deleteBorrowerDocument } from "../data/borrowers-repo.js";
 import { buildSafeUpiUri, generateQrSvgDataUrl } from "../ui/qr-offline.js";
 import {
-  esc, isSafeImageDataUrl, cleanMobile, fmtDateShort, showToast,
+  esc, isSafeImageDataUrl, compressImageFileToDataUrl, cleanMobile, fmtDateShort, showToast,
   openWhatsApp, openModal, closeModal, openConfirmDialog, printPureWhiteA4
 } from "../ui/dom-utils.js";
 
@@ -687,39 +687,23 @@ export function openDocsModal(b: Borrower): void {
         if (!name || !file) { showToast("नाव व फोटो निवडा.", "err"); return; }
         if (file.size > 5 * 1024 * 1024) { showToast("फोटो 5MB पेक्षा लहान असावा.", "err"); return; }
         upBtn.disabled = true;
-        const reader = new FileReader();
-        reader.onerror = () => { upBtn.disabled = false; showToast("❌ फाईल वाचता आली नाही.", "err"); };
-        reader.onload = (e) => {
-          const img = new Image();
-          img.onerror = () => { upBtn.disabled = false; showToast("❌ अवैध फोटो फॉरमॅट.", "err"); };
-          img.onload = async () => {
-            try {
-              const scale = Math.min(1, 800 / img.width);
-              const c = document.createElement("canvas");
-              c.width = Math.round(img.width * scale);
-              c.height = Math.round(img.height * scale);
-              const ctx = c.getContext("2d");
-              if (!ctx) throw new Error("Canvas context उपलब्ध नाही");
-              ctx.drawImage(img, 0, 0, c.width, c.height);
-              const curSt = getState();
-              await addBorrowerDocument(uid, b, {
-                docName: name,
-                dataUrl: c.toDataURL("image/jpeg", 0.65),
-                userEmail: curSt.user?.email || ""
-              });
-              if (nameEl) nameEl.value = "";
-              if (fileEl) fileEl.value = "";
-              showToast("✅ डॉक्युमेंट अपलोड झाले!", "ok");
-              renderDocs(card);
-            } catch (err: any) {
-              showToast("❌ " + (err?.message || "अपलोड एरर"), "err");
-            } finally {
-              upBtn.disabled = false;
-            }
-          };
-          img.src = String(e.target?.result || "");
-        };
-        reader.readAsDataURL(file);
+        try {
+          const compressedUrl = await compressImageFileToDataUrl(file, { maxDim: 600, quality: 0.7, maxChars: 240000 });
+          const curSt = getState();
+          await addBorrowerDocument(uid, b, {
+            docName: name,
+            dataUrl: compressedUrl,
+            userEmail: curSt.user?.email || ""
+          });
+          if (nameEl) nameEl.value = "";
+          if (fileEl) fileEl.value = "";
+          showToast("✅ डॉक्युमेंट WebP कॉम्प्रेस करून सेव्ह झाले!", "ok");
+          renderDocs(card);
+        } catch (err: any) {
+          showToast("❌ " + (err?.message || "अपलोड एरर"), "err");
+        } finally {
+          upBtn.disabled = false;
+        }
       });
       renderDocs(card);
     }
@@ -760,7 +744,7 @@ export function openDrillListModal(drillType: string, onJumpBorrower?: (id?: str
     </div>
     <div style="max-height:62vh; overflow-y:auto;">
       ${list.map((x, i) => `
-        <div class="meta-box row-between" style="margin-bottom:6px; cursor:pointer;" data-dl-jump="${esc(x.b.id)}">
+        <div class="meta-box row-between" role="button" tabindex="0" style="margin-bottom:6px; cursor:pointer;" data-dl-jump="${esc(x.b.id)}">
           <div><strong>${i + 1}. ${esc(x.b.name)}</strong><div class="muted" style="font-size:0.71rem;">${esc(x.sub)}</div></div>
           <strong class="gold-text">${formatRupeesInr(x.val, ui.hideAmounts)}</strong>
         </div>
@@ -771,9 +755,17 @@ export function openDrillListModal(drillType: string, onJumpBorrower?: (id?: str
       if (!card) return;
       card.querySelector("#dlCloseBtn")?.addEventListener("click", () => closeModal("drillListModal"));
       card.querySelectorAll("[data-dl-jump]").forEach((el) => {
-        el.addEventListener("click", () => {
+        const activate = () => {
           closeModal("drillListModal");
           onJumpBorrower?.(el.getAttribute("data-dl-jump") || undefined);
+        };
+        el.addEventListener("click", activate);
+        el.addEventListener("keydown", (ev) => {
+          const ke = ev as KeyboardEvent;
+          if (ke.key === "Enter" || ke.key === " ") {
+            ke.preventDefault();
+            activate();
+          }
         });
       });
     }

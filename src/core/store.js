@@ -28,6 +28,18 @@ const initialState = {
 };
 let state = initialState;
 const listeners = new Set();
+let demoSandboxActive = false;
+export function isDemoSandboxActive() {
+    return demoSandboxActive;
+}
+export function setDemoSandboxActive(active) {
+    demoSandboxActive = Boolean(active);
+}
+export function assertNotDemoSandbox(actionLabel = "डेटा सेव्ह") {
+    if (demoSandboxActive) {
+        throw new Error(`Demo Sandbox Mode मध्ये ${actionLabel} करता येत नाही. आधी 'बाहेर पडा' दाबा.`);
+    }
+}
 // Zero-Load Cache: फक्त borrowers किंवा udhaari डेटा बदलल्यासच मासिक रिपोर्ट पुन्हा मोजा
 const reportCacheByYm = new Map();
 let cachedBorrowersRef = null;
@@ -35,7 +47,7 @@ let cachedUdhaariRef = null;
 let cacheDate = "";
 export function getState() {
     const g = globalThis;
-    return g.__vyajServer?.state() || state;
+    return g.__vyajServer?.state?.() || state;
 }
 export function setState(patch) {
     const prev = state;

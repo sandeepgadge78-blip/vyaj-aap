@@ -1,9 +1,9 @@
 // व्याज Infinity X - पावती पुस्तिका, दैनंदिन ताळमेळ व सुरक्षित दुरुस्ती (src-ts/data/receipt-book.ts)
 import { protectedOperation } from "./trusted.js";
 import { db, getUserPaths } from "../core/firebase.js";
-import { toPaise, paiseToRupees, getIstParts, getIstTodayIso, getIstCurrentYm, computeBorrowerLedger } from "../core/ledger-v16.js";
-import { hasServerDuplicateTx, assertSafeFirestorePayload } from "../core/financial-validator.js";
-import { writeAtomicAuditLog } from "./account-image.js";
+import { toPaise, paiseToRupees, getIstParts, getIstTodayIso, getIstCurrentYm, extractYm, computeBorrowerLedger } from "../core/ledger-v16.js";
+import { hasServerDuplicateTx, buildNextProcessedTxIds, assertSafeFirestorePayload } from "../core/financial-validator.js";
+import { requireAccount, writeAtomicAuditLog } from "./account-image.js";
 import { guardMonths } from "./month-control.js";
 import { buildPaymentAllocationPayload, computeTouchedMonths } from "./borrowers-repo.js";
 
@@ -77,10 +77,11 @@ export function reconcileDay(data: { borrowers?: any[]; udhaari?: any[]; cashboo
 export const correctReceipt = protectedOperation("correctReceipt", correctReceiptLocal);
 
 async function correctReceiptLocal(uid: string, receipt: any, revised: unknown, reason: string, userEmail = "") {
+  requireAccount(uid);
   const reasonText = String(reason || "").trim();
   if (!reasonText || revised === "" || revised === null || !Number.isFinite(Number(revised)) || Number(revised) < 0)
     throw new Error("योग्य रक्कम आणि दुरुस्तीचे कारण लिहा.");
-  const ym = getIstCurrentYm(), date = new Date().toISOString(), id = "adj_" + crypto.randomUUID();
+  const date = new Date().toISOString(), id = "adj_" + crypto.randomUUID();
   const paths = getUserPaths(uid);
   const isLoan = receipt.kind === "borrower";
   const ref = isLoan ? paths.borrowerDoc(receipt.accountId) : paths.udhaariDoc(receipt.accountId);
@@ -96,6 +97,7 @@ async function correctReceiptLocal(uid: string, receipt: any, revised: unknown, 
     const rows: any[] = (isLoan ? live.paymentHistory : live.payments) || [];
     const original = rows.find((p) => (p.txId || p.id) === receipt.id);
     if (!receipt.id || !original || original.isReversed || original.mode === "Advance Wallet") throw new Error("मूळ पावती तपासा.");
+    const ym = extractYm(original.ym || original.date) || getIstCurrentYm();
     const changes: any[] = live.receiptCorrections || [];
     const previous = changes.filter((c) => c.originalId === receipt.id).at(-1)?.newAmount ?? original.amount;
     if (toPaise(previous) !== toPaise(receipt.currentAmount)) throw new Error("पावती बदलली आहे. पुन्हा उघडा.");
@@ -130,6 +132,24 @@ async function correctReceiptLocal(uid: string, receipt: any, revised: unknown, 
       } else {
         patch["customPastDues." + ym] = paiseToRupees(toPaise(live.customPastDues?.[ym]) - delta);
       }
+      patch[`paymentIds.${id}`] = true;
+      if (!patch.processedTxIds) {
+        patch.processedTxIds = buildNextProcessedTxIds(live, id);
+      }
+      if (!allocPayRecord) {
+        allocPayRecord = {
+          id,
+          txId: id,
+          ym,
+          amount: correction.delta,
+          originalAmount: correction.delta,
+          mode: correction.mode,
+          type: "RECEIPT_CORRECTION",
+          adjustmentOf: receipt.id,
+          date,
+          ts: date
+        };
+      }
       patch.docVersion = Number(live.docVersion || 0) + 1;
       patch.touchedYms = computeTouchedMonths(live, { ...patch, receiptCorrections: [...changes, correction] }, [ym]);
       const projected = { ...live };
@@ -160,7 +180,7 @@ async function correctReceiptLocal(uid: string, receipt: any, revised: unknown, 
     }
     const fullUpdate = { ...patch, receiptCorrections: [...changes, correction], updatedAt: date };
     assertSafeFirestorePayload(fullUpdate);
-    const guardList = patch.touchedYms?.length ? patch.touchedYms : [ym];
+    const guardList = patch.touchedYms?.length ? patch.touchedYms : [extractYm(correction.ym || date) || getIstCurrentYm()];
     await guardMonths(tx, uid, guardList);
     tx.update(ref, fullUpdate);
     if (allocPayRecord && payRef) tx.set(payRef, allocPayRecord);

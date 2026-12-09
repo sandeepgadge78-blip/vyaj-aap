@@ -1,6 +1,7 @@
 {
   "firestore": {
-    "rules": "firestore.rules"
+    "rules": "firestore.rules",
+    "indexes": "firestore.indexes.json"
   },
   "emulators": {
     "firestore": {
@@ -46,6 +47,17 @@
       "*.png",
       "*.log",
       "scripts",
+      "src-ts",
+      "crates",
+      ".well-known",
+      "*.md",
+      "LICENSE",
+      "package-lock.json",
+      "twa-manifest.json",
+      "tsconfig.json",
+      "eslint.config.mjs",
+      "firestore.rules",
+      "firestore.indexes.json",
       "firebase-messaging-sw.js",
       "sw.js",
       "src/features",

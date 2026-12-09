@@ -1,14 +1,18 @@
 // व्याज Infinity X - Anti-Loop Network-First Service Worker (v6.4 • Enterprise 360 v4.0 + TypeScript + Rust WASM + Web Worker + Self-Healing)
 const CACHE_NAME = "vyaj-infinity-cache-v6-4";
-const SDK_ASSETS = ["app", "auth", "firestore", "messaging"].map(
+const SDK_ASSETS = ["app", "auth", "firestore", "messaging", "app-check"].map(
   (name) => "https://www.gstatic.com/firebasejs/13.4.0/firebase-" + name + "-compat.js"
 );
 const CORE_ASSETS = [
   ...SDK_ASSETS,
   "./",
   "./index.html",
+  "./privacy.html",
   "./manifest.json",
   "./icon.png",
+  "./icon-192.png",
+  "./icon-512.png",
+  "./icon-512-maskable.png",
   "./css/design-system.css",
   "./css/print-a4.css",
   "./src/main.js",
@@ -181,17 +185,18 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Always prefer fresh JS / CSS / JSON so updates appear immediately without stale old features
+  // Always prefer fresh JS / CSS / JSON / WASM so updates appear immediately without stale old features
   const isCodeAsset = url.pathname.endsWith(".js")
     || url.pathname.endsWith(".css")
-    || url.pathname.endsWith(".json");
+    || url.pathname.endsWith(".json")
+    || url.pathname.endsWith(".wasm");
 
   if (isCodeAsset) {
     event.respondWith(networkFirst(event.request));
     return;
   }
 
-  // Static images/icons: Cache-First with background refresh
+  // Static images/icons: Cache-First with background refresh (never return null to respondWith)
   event.respondWith(
     caches.match(event.request, { ignoreSearch: true }).then((cached) => {
       const netFetch = fetch(event.request)
@@ -201,7 +206,7 @@ self.addEventListener("fetch", (event) => {
           }
           return res;
         })
-        .catch(() => null);
+        .catch(() => cached || new Response("", { status: 504, statusText: "Offline" }));
       if (cached) {
         event.waitUntil(netFetch);
         return cached;

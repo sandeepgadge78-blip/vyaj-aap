@@ -2,20 +2,23 @@
 // Layer: features
 
 import type { Borrower, UdhaariRecord } from "../types/domain.js";
-import { getState, setState } from "../core/store.js";
+import { getState, setState, isDemoSandboxActive as isStoreSandboxActive, setDemoSandboxActive } from "../core/store.js";
 import { getIstCurrentYm, getIstTodayIso, prevYm } from "../core/ledger-v16.js";
+import { startBorrowersSync, stopBorrowersSync } from "../data/borrowers-repo.js";
+import { startUdhaariSync, stopUdhaariSync } from "../data/udhaari-repo.js";
+import { pullUserMetaAndCashbook, stopCashbookSync } from "../data/cashbook-repo.js";
 import { showToast } from "../ui/dom-utils.js";
 
 let liveSnapshot: {
+  uid: string;
   borrowers: Borrower[];
   udhaari: UdhaariRecord[];
   cashbook: Array<Record<string, any>>;
   activeYm: string;
 } | null = null;
-let sandboxActive = false;
 
 export function isDemoSandboxActive(): boolean {
-  return sandboxActive;
+  return isStoreSandboxActive();
 }
 
 function buildDemoDataset(): {
@@ -93,7 +96,7 @@ function buildDemoDataset(): {
 
 function renderSandboxBanner(): void {
   const existing = document.getElementById("vyajDemoSandboxBanner");
-  if (!sandboxActive) {
+  if (!isStoreSandboxActive()) {
     existing?.remove();
     return;
   }
@@ -110,15 +113,19 @@ function renderSandboxBanner(): void {
 }
 
 export function enterDemoSandbox(): boolean {
-  if (sandboxActive) return true;
+  if (isStoreSandboxActive()) return true;
   const st = getState();
   liveSnapshot = {
+    uid: st.user?.uid || "",
     borrowers: st.borrowers,
     udhaari: st.udhaari,
     cashbook: st.cashbook,
     activeYm: st.activeYm
   };
-  sandboxActive = true;
+  stopBorrowersSync();
+  stopUdhaariSync();
+  stopCashbookSync();
+  setDemoSandboxActive(true);
   const demo = buildDemoDataset();
   setState({
     borrowers: demo.borrowers,
@@ -131,14 +138,31 @@ export function enterDemoSandbox(): boolean {
   return true;
 }
 
-export function exitDemoSandbox(): boolean {
-  if (!sandboxActive) return false;
-  sandboxActive = false;
-  if (liveSnapshot) {
-    setState(liveSnapshot);
+export function exitDemoSandbox(opts: { silent?: boolean } = {}): boolean {
+  if (!isStoreSandboxActive()) {
     liveSnapshot = null;
+    document.getElementById("vyajDemoSandboxBanner")?.remove();
+    return false;
   }
+  setDemoSandboxActive(false);
+  const currentUid = getState().user?.uid || "";
+  if (liveSnapshot && liveSnapshot.uid === currentUid) {
+    setState({
+      borrowers: liveSnapshot.borrowers,
+      udhaari: liveSnapshot.udhaari,
+      cashbook: liveSnapshot.cashbook,
+      activeYm: liveSnapshot.activeYm
+    });
+  }
+  liveSnapshot = null;
   renderSandboxBanner();
-  showToast("✅ तुमचे मूळ खाते पुन्हा लोड झाले.", "ok");
+  if (currentUid) {
+    startBorrowersSync(currentUid);
+    startUdhaariSync(currentUid);
+    void pullUserMetaAndCashbook(currentUid);
+  }
+  if (!opts.silent) {
+    showToast("✅ तुमचे मूळ खाते पुन्हा लोड झाले.", "ok");
+  }
   return true;
 }

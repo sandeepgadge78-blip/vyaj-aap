@@ -35,6 +35,36 @@ export const db: any = sdk.firestore();
 export const Timestamp: any = sdk.firestore.Timestamp;
 export const FieldValue: any = sdk.firestore.FieldValue;
 
+const APP_CHECK_SITE_KEY_CACHE = "vyaj_appcheck_sitekey_v1";
+let appCheckActivated = false;
+
+export function activateAppCheck(siteKey?: string): boolean {
+  const cleanKey = String(siteKey || "").trim();
+  if (typeof window !== "undefined") {
+    try {
+      if (cleanKey) localStorage.setItem(APP_CHECK_SITE_KEY_CACHE, cleanKey);
+    } catch { /* ignore */ }
+  }
+  if (appCheckActivated || !cleanKey) return appCheckActivated;
+  try {
+    if (typeof sdk.appCheck === "function") {
+      sdk.appCheck().activate(cleanKey, true);
+      appCheckActivated = true;
+      return true;
+    }
+  } catch (err: any) {
+    console.warn("App Check Note:", err?.message || err);
+  }
+  return false;
+}
+
+if (typeof window !== "undefined") {
+  try {
+    const cachedKey = localStorage.getItem(APP_CHECK_SITE_KEY_CACHE);
+    if (cachedKey) activateAppCheck(cachedKey);
+  } catch { /* ignore */ }
+}
+
 let persistenceEnabled = false;
 
 // ऑफलाइन मोडसाठी Firestore स्थानिक कॅश सुरक्षितपणे सुरू करा

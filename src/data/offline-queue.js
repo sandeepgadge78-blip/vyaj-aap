@@ -1,13 +1,18 @@
 // व्याज Infinity X - AES-256-GCM Encrypted IndexedDB Offline Queue + Self-Healing Sync (src-ts/data/offline-queue.ts)
-import { getState, updateUi } from "../core/store.js";
+import { getState, updateUi, isDemoSandboxActive, assertNotDemoSandbox } from "../core/store.js";
 import { recordHealAction, recordOperationOutcome, retryWithBackoff, withCircuitBreaker } from "../core/resilience.js";
 import { stableJson } from "./account-image.js";
 const DB_NAME = "vyaj_infinity_offline_v1";
 const DB_VERSION = 1;
 const STORE_NAME = "pending_tx";
+const KEY_DB_NAME = "vyaj_infinity_keystore_v1";
+const KEY_STORE_NAME = "queue_keys";
 const RECENT_TX_KEY = "vyaj_recent_tx_ids_v1";
-const DEVICE_SALT_KEY = "vyaj_offline_device_salt_v1";
+const LEGACY_DEVICE_SALT_KEY = "vyaj_offline_device_salt_v1";
 let dbPromise = null;
+let keyDbPromise = null;
+let keyStoreSupported = null;
+const cachedQueueKeys = new Map();
 let syncRunning = false;
 const handlers = new Map();
 export function createTxId(prefix = "tx") {
@@ -44,33 +49,113 @@ export function markTxProcessed(txId) {
     }
     catch { }
 }
-function getDeviceSaltBytes() {
-    let b64 = localStorage.getItem(DEVICE_SALT_KEY);
-    if (!b64) {
-        const bytes = crypto.getRandomValues(new Uint8Array(16));
-        b64 = btoa(String.fromCharCode(...bytes));
-        localStorage.setItem(DEVICE_SALT_KEY, b64);
+function getLegacyDeviceSaltBytes() {
+    try {
+        const b64 = localStorage.getItem(LEGACY_DEVICE_SALT_KEY);
+        if (!b64)
+            return null;
+        const bin = atob(b64);
+        const arr = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++)
+            arr[i] = bin.charCodeAt(i);
+        return arr;
     }
-    const bin = atob(b64);
-    const arr = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++)
-        arr[i] = bin.charCodeAt(i);
-    return arr;
+    catch {
+        return null;
+    }
 }
-async function deriveQueueKey(uid) {
+function openKeyDb() {
+    if (keyDbPromise)
+        return keyDbPromise;
+    keyDbPromise = new Promise((resolve, reject) => {
+        if (!("indexedDB" in window)) {
+            reject(new Error("IndexedDB unavailable"));
+            return;
+        }
+        const req = indexedDB.open(KEY_DB_NAME, 1);
+        req.onupgradeneeded = (ev) => {
+            const db = ev.target.result;
+            if (!db.objectStoreNames.contains(KEY_STORE_NAME)) {
+                db.createObjectStore(KEY_STORE_NAME, { keyPath: "id" });
+            }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+    });
+    keyDbPromise = keyDbPromise.catch((err) => {
+        keyDbPromise = null;
+        throw err;
+    });
+    return keyDbPromise;
+}
+async function getOrCreateNonExtractableQueueKey(uid) {
+    const keyId = `qkey_${uid || "local"}`;
+    if (cachedQueueKeys.has(keyId))
+        return cachedQueueKeys.get(keyId);
+    if (keyStoreSupported === false)
+        return null;
+    try {
+        const kdb = await openKeyDb();
+        const existing = await new Promise((resolve, reject) => {
+            const tx = kdb.transaction(KEY_STORE_NAME, "readonly");
+            const req = tx.objectStore(KEY_STORE_NAME).get(keyId);
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => reject(req.error);
+        });
+        if (existing?.id === keyId && existing?.key) {
+            cachedQueueKeys.set(keyId, existing.key);
+            keyStoreSupported = true;
+            return existing.key;
+        }
+        const generated = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+        await new Promise((resolve, reject) => {
+            const tx = kdb.transaction(KEY_STORE_NAME, "readwrite");
+            tx.objectStore(KEY_STORE_NAME).put({ id: keyId, key: generated, createdAt: Date.now() });
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+            tx.onabort = () => reject(tx.error);
+        });
+        cachedQueueKeys.set(keyId, generated);
+        keyStoreSupported = true;
+        return generated;
+    }
+    catch {
+        keyStoreSupported = false;
+        return null;
+    }
+}
+async function deriveSaltQueueKey(uid, salt) {
     const secret = `vyaj_infinity_q_${uid || "local"}_${location.origin}`;
     const km = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), "PBKDF2", false, ["deriveKey"]);
-    return crypto.subtle.deriveKey({ name: "PBKDF2", salt: getDeviceSaltBytes(), iterations: 80000, hash: "SHA-256" }, km, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+    return crypto.subtle.deriveKey({ name: "PBKDF2", salt: salt, iterations: 100000, hash: "SHA-256" }, km, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
 }
 async function encryptObj(uid, obj) {
     if (!window.crypto || !window.crypto.subtle) {
-        return { plain: true, data: JSON.stringify(obj) };
+        return { v: 2, plain: true, data: JSON.stringify(obj) };
     }
     const iv = crypto.getRandomValues(new Uint8Array(12));
-    const key = await deriveQueueKey(uid);
-    const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(JSON.stringify(obj)));
+    const plainBytes = new TextEncoder().encode(JSON.stringify(obj));
+    const nonExtractableKey = await getOrCreateNonExtractableQueueKey(uid);
+    if (nonExtractableKey) {
+        const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, nonExtractableKey, plainBytes);
+        return {
+            v: 2,
+            mode: "idb_key",
+            plain: false,
+            iv: Array.from(iv),
+            data: Array.from(new Uint8Array(cipher))
+        };
+    }
+    // Fallback for test IDB shims that cannot structuredClone non-extractable CryptoKey:
+    // store per-record random salt alongside encrypted payload inside IndexedDB itself (zero localStorage dependency)
+    const recordSalt = crypto.getRandomValues(new Uint8Array(16));
+    const key = await deriveSaltQueueKey(uid, recordSalt);
+    const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, plainBytes);
     return {
+        v: 2,
+        mode: "record_salt",
         plain: false,
+        salt: Array.from(recordSalt),
         iv: Array.from(iv),
         data: Array.from(new Uint8Array(cipher))
     };
@@ -80,8 +165,27 @@ async function decryptObj(uid, record) {
         return null;
     if (record.plain)
         return JSON.parse(record.data);
-    const key = await deriveQueueKey(uid);
-    const plainBuf = await crypto.subtle.decrypt({ name: "AES-GCM", iv: new Uint8Array(record.iv) }, key, new Uint8Array(record.data));
+    const iv = new Uint8Array(record.iv);
+    const data = new Uint8Array(record.data);
+    if (record.mode === "idb_key") {
+        const key = await getOrCreateNonExtractableQueueKey(uid);
+        if (!key)
+            throw new Error("डिक्रिप्शन की उपलब्ध नाही");
+        const plainBuf = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, data);
+        return JSON.parse(new TextDecoder().decode(plainBuf));
+    }
+    if (Array.isArray(record.salt)) {
+        const key = await deriveSaltQueueKey(uid, new Uint8Array(record.salt));
+        const plainBuf = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, data);
+        return JSON.parse(new TextDecoder().decode(plainBuf));
+    }
+    // Backward compatibility for legacy v1 records that relied on localStorage salt
+    const legacySalt = getLegacyDeviceSaltBytes();
+    if (!legacySalt)
+        throw new Error("जुना salt उपलब्ध नाही");
+    const km = await crypto.subtle.importKey("raw", new TextEncoder().encode(`vyaj_infinity_q_${uid || "local"}_${location.origin}`), "PBKDF2", false, ["deriveKey"]);
+    const legacyKey = await crypto.subtle.deriveKey({ name: "PBKDF2", salt: legacySalt, iterations: 80000, hash: "SHA-256" }, km, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+    const plainBuf = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, legacyKey, data);
     return JSON.parse(new TextDecoder().decode(plainBuf));
 }
 function openQueueDb() {
@@ -119,7 +223,7 @@ export async function getPendingTxList(uid, { strict = false } = {}) {
         });
         const out = [];
         for (const row of rawItems) {
-            if (!uid || row.uid !== uid)
+            if (!row?.txId || !uid || row.uid !== uid)
                 continue;
             try {
                 const payload = await decryptObj(row.uid, row.encrypted);
@@ -171,6 +275,7 @@ export async function refreshPendingCount(uid) {
 }
 export async function enqueueOfflineTx({ uid, action, payload, txId }) {
     const id = txId || createTxId(action || "tx");
+    assertNotDemoSandbox("ऑफलाइन नोंद");
     if (!uid)
         throw new Error("लॉगिन आवश्यक आहे.");
     const encrypted = await encryptObj(uid, payload);
@@ -263,7 +368,7 @@ async function rememberFailure(item, message) {
     });
 }
 export async function syncPendingQueue(uid) {
-    if (!uid || !navigator.onLine || syncRunning)
+    if (!uid || !navigator.onLine || syncRunning || isDemoSandboxActive())
         return { synced: 0, failed: 0 };
     syncRunning = true;
     let synced = 0;
@@ -276,6 +381,10 @@ export async function syncPendingQueue(uid) {
         for (const item of items) {
             if (getState().user?.uid !== uid)
                 break;
+            if (item.isPermanent || item.unreadable) {
+                failed += 1;
+                continue;
+            }
             const handler = handlers.get(item.action);
             try {
                 if (!handler || item.unreadable)
@@ -319,7 +428,10 @@ export async function syncPendingQueue(uid) {
     }
     finally {
         syncRunning = false;
-        await refreshPendingCount(uid);
+        try {
+            await refreshPendingCount(uid);
+        }
+        catch { }
     }
     return { synced, failed };
 }

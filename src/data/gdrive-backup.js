@@ -105,28 +105,54 @@ export async function requestGoogleDriveAccessToken(clientId, { prompt = "consen
         throw gisErr;
     }
     return new Promise((resolve, reject) => {
+        let settled = false;
+        const timeoutId = setTimeout(() => {
+            if (settled)
+                return;
+            settled = true;
+            reject(new Error("Google Drive लॉगिन पॉपअपची वेळ संपली (Popup Blocked किंवा रद्द झाले)."));
+        }, 90000);
+        const finishErr = (msg) => {
+            if (settled)
+                return;
+            settled = true;
+            clearTimeout(timeoutId);
+            reject(new Error(msg));
+        };
         try {
             const tokenClient = googleSdk.accounts.oauth2.initTokenClient({
                 client_id: cleanId,
                 scope: DRIVE_SCOPE,
                 callback: (resp) => {
+                    if (settled)
+                        return;
                     if (resp?.error) {
-                        reject(new Error(`Google Drive OAuth त्रुटी: ${resp.error}`));
+                        finishErr(`Google Drive OAuth त्रुटी: ${resp.error}`);
                         return;
                     }
                     if (!resp?.access_token) {
-                        reject(new Error("Google Drive Access Token मिळाला नाही."));
+                        finishErr("Google Drive Access Token मिळाला नाही.");
                         return;
                     }
+                    settled = true;
+                    clearTimeout(timeoutId);
                     cachedToken = resp.access_token;
                     cachedTokenExp = Date.now() + Math.max(60, Number(resp.expires_in || 3500) - 60) * 1000;
                     resolve(cachedToken);
+                },
+                error_callback: (err) => {
+                    const reason = err?.type || err?.message || "popup_closed";
+                    finishErr(`Google Drive लॉगिन रद्द/अयशस्वी (${reason}).`);
                 }
             });
             tokenClient.requestAccessToken({ prompt });
         }
         catch (err) {
-            reject(err);
+            if (!settled) {
+                settled = true;
+                clearTimeout(timeoutId);
+                reject(err);
+            }
         }
     });
 }
@@ -219,8 +245,21 @@ export async function uploadBinaryReportToDrive({ accessToken, fileName, mimeTyp
     return res.json();
 }
 export async function listDriveBackups(accessToken) {
-    const folderId = await ensureBackupFolder(accessToken);
-    const q = encodeURIComponent(`'${folderId}' in parents and trashed=false`);
+    const folderIds = [await ensureBackupFolder(accessToken)];
+    try {
+        const legQ = encodeURIComponent("name='Vyaj-Hishob-Backups' and mimeType='application/vnd.google-apps.folder' and trashed=false");
+        const legRes = await driveFetch(`${DRIVE_API}/files?q=${legQ}&fields=files(id)&spaces=drive`, accessToken);
+        const legData = (await legRes.json());
+        if (Array.isArray(legData.files)) {
+            legData.files.forEach((f) => {
+                if (f?.id && !folderIds.includes(f.id))
+                    folderIds.push(f.id);
+            });
+        }
+    }
+    catch { /* ignore legacy folder lookup */ }
+    const parentClause = folderIds.map((id) => `'${id}' in parents`).join(" or ");
+    const q = encodeURIComponent(`(${parentClause}) and trashed=false`);
     const res = await driveFetch(`${DRIVE_API}/files?q=${q}&orderBy=createdTime desc&pageSize=30&fields=files(id,name,size,createdTime,description)`, accessToken);
     const data = (await res.json());
     return Array.isArray(data.files) ? data.files : [];

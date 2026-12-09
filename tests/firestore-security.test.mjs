@@ -490,3 +490,60 @@ test('legacy paid udhaari without paidAmount allows signed receipt correction an
     'paymentIds.corr_legacy_bad':true
   }));
 });
+
+test('Enterprise v4 rules enforce meta protection, deviceLease reads, anti-spoofing, Maker-Checker & closed-month locks', async () => {
+  const mgrDb = env.authenticatedContext('mgr1', { email: 'mgr1@example.com' }).firestore();
+  const agentDb = env.authenticatedContext('agent1', { email: 'agent1@example.com' }).firestore();
+
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    const adb = ctx.firestore();
+    await setDoc(doc(adb, root + 'meta/saasPlan'), { saasPlan: 'pro', status: 'active' });
+    await setDoc(doc(adb, root + 'meta/deviceLease'), { deviceId: 'dev_1', expiresAt: Date.now() + 60000, heartbeatAt: Date.now() });
+    await setDoc(doc(adb, root + 'teamMembers/mgr1'), { id: 'mgr1', memberUid: 'mgr1', name: 'Mgr', email: 'mgr1@example.com', role: 'manager', active: true });
+    await setDoc(doc(adb, root + 'teamMembers/agent1'), { id: 'agent1', memberUid: 'agent1', name: 'Agent', email: 'agent1@example.com', role: 'agent', active: true });
+  });
+
+  // Protected server meta docs cannot be modified or deleted by client
+  await assertFails(deleteDoc(doc(own, root + 'meta/saasPlan')));
+  await assertFails(setDoc(doc(own, root + 'meta/saasPlan'), { saasPlan: 'enterprise_360' }));
+  await assertFails(setDoc(doc(own, 'users/owner'), { uid: 'owner', saasPlan: 'multi_branch' }, { merge: true }));
+  await assertFails(setDoc(doc(own, root + 'meta/cloudIntegrations'), { saasPlan: 'enterprise_360', firebaseProjectId: 'hishob-4b548' }));
+  await assertSucceeds(setDoc(doc(own, root + 'meta/cloudIntegrations'), { saasPlan: 'pro', firebaseProjectId: 'hishob-4b548' }));
+
+  // deviceLease reads cleanly and validates schema on write
+  await assertSucceeds(getDoc(doc(own, root + 'meta/deviceLease')));
+  await assertFails(setDoc(doc(own, root + 'meta/deviceLease'), { deviceId: '', expiresAt: -1 }));
+
+  // Maker-Checker: agent creates, non-maker manager approves; self-approval by manager denied
+  await assertSucceeds(setDoc(doc(agentDb, root + 'approvalQueue/mc_1'), {
+    id: 'mc_1', makerUid: 'agent1', actionType: 'FIELD_COLLECTION', amount: 500, status: 'pending_approval', reviewedBy: '', reviewedAt: ''
+  }));
+  await assertFails(updateDoc(doc(agentDb, root + 'approvalQueue/mc_1'), { status: 'approved', reviewedBy: 'agent1' }));
+  await assertSucceeds(updateDoc(doc(mgrDb, root + 'approvalQueue/mc_1'), { status: 'approved', reviewedBy: 'mgr1', reviewedAt: '2026-04-01T10:00:00Z' }));
+
+  await assertSucceeds(setDoc(doc(mgrDb, root + 'approvalQueue/mc_mgr'), {
+    id: 'mc_mgr', makerUid: 'mgr1', actionType: 'EXPENSE_CLAIM', amount: 300, status: 'pending_approval', reviewedBy: '', reviewedAt: ''
+  }));
+  await assertFails(updateDoc(doc(mgrDb, root + 'approvalQueue/mc_mgr'), { status: 'approved', reviewedBy: 'mgr1' }));
+
+  // Agent field receipt & irreversible EOD settle
+  await assertSucceeds(setDoc(doc(agentDb, root + 'agentCollections/fld_1'), {
+    id: 'fld_1', agentUid: 'agent1', amount: 250, status: 'collected', eodSettled: false, settledAt: ''
+  }));
+  await assertSucceeds(updateDoc(doc(mgrDb, root + 'agentCollections/fld_1'), { eodSettled: true, status: 'settled', settledBy: 'mgr1', settledAt: '2026-04-01T18:00:00Z' }));
+  await assertFails(updateDoc(doc(mgrDb, root + 'agentCollections/fld_1'), { eodSettled: false, status: 'collected' }));
+
+  // KYC blocks raw 12-digit IDs and oversized photos
+  await assertFails(setDoc(doc(own, root + 'kycProfiles/k1'), { customerName: 'Test', maskedGovId: '123456789012' }));
+  await assertFails(setDoc(doc(own, root + 'kycProfiles/k1'), { customerName: 'Test', photoDataUrl: 'data:image/webp;base64,' + 'A'.repeat(270000) }));
+  await assertSucceeds(setDoc(doc(own, root + 'kycProfiles/k1'), { customerName: 'Test', maskedGovId: 'XXXX-XXXX-9012' }));
+
+  // Closed month (2026-01 seeded as closed) rejects cashbookChunks & accountingLedger writes, open month succeeds
+  await assertFails(setDoc(doc(own, root + 'cashbookChunks/2026-01'), { ym: '2026-01', entries: [] }));
+  await assertSucceeds(setDoc(doc(own, root + 'cashbookChunks/2026-02'), { ym: '2026-02', entries: [] }));
+  await assertFails(setDoc(doc(own, root + 'accountingLedger/2026-01'), { ym: '2026-01', journals: [] }));
+  await assertSucceeds(setDoc(doc(own, root + 'accountingLedger/2026-02'), { ym: '2026-02', journals: [] }));
+
+  // Active team member can append auditLogs with own actorUid
+  await assertSucceeds(setDoc(doc(agentDb, root + 'auditLogs/aud_agent'), { action: 'FIELD_RECEIPT', ts: '2026-04-01', actorUid: 'agent1' }));
+});

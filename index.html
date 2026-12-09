@@ -4,11 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#090a0d" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self' https://sandeepgadge78-blip.github.io; script-src 'self' 'wasm-unsafe-eval' https://www.gstatic.com https://apis.google.com https://cdn.jsdelivr.net https://accounts.google.com; worker-src 'self' blob:; style-src 'self' 'unsafe-inline' https://accounts.google.com; font-src 'self' data:; img-src 'self' data: blob: https://*.googleusercontent.com; connect-src 'self' https://us-central1-hishob-4b548.cloudfunctions.net https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://fcmregistrations.googleapis.com https://cdn.jsdelivr.net https://tessdata.projectnaptha.com https://accounts.google.com https://www.googleapis.com https://oauth2.googleapis.com https://*.cloudfunctions.net; frame-src 'self' https://*.firebaseapp.com https://accounts.google.com;" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' https://sandeepgadge78-blip.github.io; script-src 'self' 'wasm-unsafe-eval' https://www.gstatic.com https://www.google.com/recaptcha/ https://www.gstatic.com/recaptcha/ https://recaptcha.net https://apis.google.com https://cdn.jsdelivr.net https://accounts.google.com; worker-src 'self' blob:; style-src 'self' 'unsafe-inline' https://accounts.google.com; font-src 'self' data:; img-src 'self' data: blob: https://*.googleusercontent.com; connect-src 'self' https://us-central1-hishob-4b548.cloudfunctions.net https://firebaseappcheck.googleapis.com https://www.google.com https://recaptcha.net https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://fcmregistrations.googleapis.com https://cdn.jsdelivr.net https://tessdata.projectnaptha.com https://accounts.google.com https://www.googleapis.com https://oauth2.googleapis.com https://*.cloudfunctions.net; frame-src 'self' https://*.firebaseapp.com https://accounts.google.com https://www.google.com https://recaptcha.net; object-src 'none'; base-uri 'self'; form-action 'self';" />
   <title>व्याज हिशोब वही — Enterprise 360</title>
 
   <link rel="manifest" href="./manifest.json" />
-  <link rel="icon" href="./icon.png" />
+  <link rel="icon" href="./icon-192.png" />
   <link rel="stylesheet" href="./css/design-system.css?v=3.0" />
   <link rel="stylesheet" href="./css/themes-enterprise.css" />
   <link rel="stylesheet" href="./css/print-a4.css?v=2.0" />
@@ -18,9 +18,10 @@
   <script src="https://www.gstatic.com/firebasejs/13.4.0/firebase-auth-compat.js" crossorigin="anonymous"></script>
   <script src="https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore-compat.js" crossorigin="anonymous"></script>
   <script src="https://www.gstatic.com/firebasejs/13.4.0/firebase-messaging-compat.js" crossorigin="anonymous"></script>
+  <script src="https://www.gstatic.com/firebasejs/13.4.0/firebase-app-check-compat.js" crossorigin="anonymous"></script>
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <link rel="apple-touch-icon" href="./icon.png" />
+  <link rel="apple-touch-icon" href="./icon-192.png" />
 </head>
 <body>
 
@@ -49,6 +50,10 @@
       <button type="button" id="googleLoginBtn" class="success">Google Sign-In</button>
       <button type="button" id="forgotPassBtn" class="sm" style="background:transparent; border:none; color:var(--accent); text-decoration:underline;">पासवर्ड विसरलात? (Forgot Password)</button>
       <div id="authMsg" class="muted" style="text-align:center;" role="status" aria-live="polite"></div>
+      <div class="muted" style="font-size:0.7rem; text-align:center; line-height:1.45; margin-top:4px; border-top:1px solid var(--border); padding-top:8px;">
+        वैधानिक सूचना: हे अ‍ॅप केवळ वैयक्तिक/व्यावसायिक हिशोब वही (Digital Ledger) साधन आहे. सावकारी व्यवसायासाठी महाराष्ट्र सावकारी (नियमन) अधिनियम, २०१४ अंतर्गत वैध परवाना व नियम पाळणे बंधनकारक आहे.<br />
+        <a href="./privacy.html" target="_blank" rel="noopener" style="color:var(--accent); text-decoration:underline;">गोपनीयता धोरण (Privacy Policy) व अटी (Terms)</a>
+      </div>
     </form>
   </section>
 
@@ -118,17 +123,5 @@
 
   <!-- आधुनिक ES Module एंट्री पॉईंट (v3.0) -->
   <script type="module" src="./src/main.js?v=3.0"></script>
-  <script>
-window.__vyajSafeReloadOnce = function() {
-  try {
-    var k = "vyaj_safe_reload_ts_v6_3";
-    var last = Number(sessionStorage.getItem(k) || 0);
-    if (Date.now() - last < 60000) return false;
-    sessionStorage.setItem(k, String(Date.now()));
-  } catch (_) {}
-  window.location.reload();
-  return true;
-};
-  </script>
 </body>
 </html>

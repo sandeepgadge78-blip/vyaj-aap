@@ -16,12 +16,12 @@ with sync_playwright() as p:
     ctx=browser.new_context(service_workers="block",bypass_csp=True)
     def intercept(route):
         url=route.request.url
-        if url.startswith(origin+"/") or url.startswith("http://127.0.0.1:8787/"): return route.continue_()
+        if url.startswith(origin+"/") or url.startswith("http://127.0.0.1:8788/"): return route.continue_()
         file=url.split("/")[-1]; hdr={"Access-Control-Allow-Origin":"*"}
         if file in ["firebase-app-compat.js","firebase-firestore-compat.js"]:
             body=(sdk/file).read_text()
             if file=="firebase-firestore-compat.js":
-                body+="\nfirebase.initializeApp({projectId:'demo-vyaj',apiKey:'demo',appId:'demo'});firebase.firestore().useEmulator('127.0.0.1',8787);"
+                body+="\nfirebase.initializeApp({projectId:'demo-vyaj',apiKey:'demo',appId:'demo'});firebase.firestore().useEmulator('127.0.0.1',8788);"
             return route.fulfill(body=body,content_type="application/javascript",headers=hdr)
         if file=="firebase-auth-compat.js": return route.fulfill(body='firebase.auth=()=>({currentUser:{uid:'+json.dumps(uid)+'},onAuthStateChanged:f=>f(null)});',content_type="application/javascript",headers=hdr)
         if file=="firebase-messaging-compat.js": return route.fulfill(body='',content_type="application/javascript",headers=hdr)

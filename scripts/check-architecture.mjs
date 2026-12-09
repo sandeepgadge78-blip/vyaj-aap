@@ -154,6 +154,21 @@ if (RUN_SYNTAX) {
   }
 }
 
+const encodingTargets = [
+  ...walkCodeFiles(path.join(ROOT, "src-ts"), [".ts"]),
+  ...walkCodeFiles(path.join(ROOT, "functions"), [".js"]),
+  ...walkCodeFiles(path.join(ROOT, "scripts"), [".js", ".mjs", ".cjs"]),
+  ...["index.html", "privacy.html", "manifest.json", "twa-manifest.json", "sw.js", "firestore.rules"]
+    .map((f) => path.join(ROOT, f))
+    .filter((f) => fs.existsSync(f))
+];
+for (const target of encodingTargets) {
+  const text = fs.readFileSync(target, "utf8");
+  if (text.includes("\uFFFD")) {
+    errors.push(`[CORRUPT_ENCODING] Replacement character (U+FFFD) found in ${toRel(target)}`);
+  }
+}
+
 if (errors.length) {
   console.error("Architecture guard FAILED:\n" + errors.map((e) => "  - " + e).join("\n"));
   process.exit(1);

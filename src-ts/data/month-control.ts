@@ -40,9 +40,24 @@ async function closeMonthLocal(uid: string, ym: string) {
   const ref = paths.monthlyArchives.doc(ym);
   const source = { source: "server" };
   const revision = (await revisionRef(uid).get(source)).data()?.version;
-  const [bs, us, cb] = await Promise.all([paths.borrowers.get(source), paths.udhaari.get(source), paths.cashbook.get(source)]);
+  const chunkRef = paths.root?.collection?.("cashbookChunks")?.doc?.(ym);
+  const [bs, us, cb, chunkSnap] = await Promise.all([
+    paths.borrowers.get(source),
+    paths.udhaari.get(source),
+    paths.cashbook.get(source),
+    chunkRef ? chunkRef.get(source).catch(() => null) : Promise.resolve(null)
+  ]);
   const rows = (snap: any) => snap.docs.map((x: any) => ({ ...x.data(), id: x.id }));
   const report = buildMonthReport({ borrowers: rows(bs), udhaari: rows(us) }, ym);
+  const mergedCb = new Map<string, any>();
+  for (const e of cb.data()?.entries || []) {
+    if (e && (e.ym === ym || String(e.date || "").slice(0, 7) === ym) && e.id) mergedCb.set(e.id, e);
+  }
+  const chunkRows = chunkSnap?.exists && Array.isArray(chunkSnap.data()?.entries) ? chunkSnap.data().entries : [];
+  for (const e of chunkRows) {
+    if (e && (e.ym === ym || String(e.date || "").slice(0, 7) === ym) && e.id) mergedCb.set(e.id, e);
+  }
+  const cashbookEntries = Array.from(mergedCb.values());
   const statement = {
     ym,
     closed: true,
@@ -64,7 +79,7 @@ async function closeMonthLocal(uid: string, ym: string) {
       remaining: Number(u.remP) / 100,
       uncertain: u.uncertain
     })),
-    cashbook: (cb.data()?.entries || []).filter((e: any) => e.ym === ym)
+    cashbook: cashbookEntries
   };
   return db.runTransaction(async (tx: any) => {
     const existing = (await tx.get(ref)).data();

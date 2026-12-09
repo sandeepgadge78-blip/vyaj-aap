@@ -1016,7 +1016,7 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
       </section>
     `,
         healthCard: `
-      <section class="card-box row-between" id="dashHealthTile" style="padding:8px 10px; cursor:pointer; border-left:3px solid ${health.color};">
+      <section class="card-box row-between" id="dashHealthTile" role="button" tabindex="0" style="padding:8px 10px; cursor:pointer; border-left:3px solid ${health.color};">
         <div style="min-width:0; flex:1; padding-right:8px;">
           <div style="font-size:0.74rem; font-weight:800; display:flex; align-items:center; gap:5px;">
             <span style="color:${health.color}; display:inline-flex;">${svgIcon("activity", 14)}</span>
@@ -1155,7 +1155,15 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
         });
     });
     containerEl.querySelector("#dashCustomizeBtn")?.addEventListener("click", () => actions.onOpenCustomDash?.());
-    containerEl.querySelector("#dashHealthTile")?.addEventListener("click", () => actions.onOpenHealth?.());
+    const healthEl = containerEl.querySelector("#dashHealthTile");
+    healthEl?.addEventListener("click", () => actions.onOpenHealth?.());
+    healthEl?.addEventListener("keydown", (ev) => {
+        const ke = ev;
+        if (ke.key === "Enter" || ke.key === " ") {
+            ke.preventDefault();
+            actions.onOpenHealth?.();
+        }
+    });
     containerEl.querySelector("#dashUdAlertBtn")?.addEventListener("click", () => actions.onOpenUdhaari?.("due"));
     containerEl.querySelector("#dashPromiseToggle")?.addEventListener("click", () => {
         promiseExpanded = !promiseExpanded;

@@ -132,7 +132,7 @@ pub fn scaled_decimal(raw: &str, places: i32) -> Option<i128> {
         return Some(0);
     }
 
-    let shift = exp + places - frac_len;
+    let shift = exp.checked_add(places)?.checked_sub(frac_len)?;
     let dlen = digits.len() as i32;
     if shift < -dlen {
         return Some(0);
@@ -181,8 +181,10 @@ pub struct EmiResult {
 }
 
 #[inline]
-fn mul_fp(a: i128, b: i128) -> i128 {
-    // Use u128 256-bit-safe split multiplication to avoid i128 overflow
+fn mul_fp_checked(a: i128, b: i128) -> Option<i128> {
+    if a == 0 || b == 0 {
+        return Some(0);
+    }
     let neg = (a < 0) ^ (b < 0);
     let ua = a.unsigned_abs();
     let ub = b.unsigned_abs();
@@ -193,12 +195,10 @@ fn mul_fp(a: i128, b: i128) -> i128 {
     let b_hi = ub >> 64;
     let b_lo = ub & 0xFFFF_FFFF_FFFF_FFFF;
 
-    // Fallback simple path when small enough
     if a_hi == 0 && b_hi == 0 {
-        return div_round_half_up((ua * ub) as i128, FP_SCALE);
+        return Some(div_round_half_up((ua * ub) as i128, FP_SCALE));
     }
 
-    // 128x128 -> 256 bit product (p3:p2:p1:p0 in 64-bit limbs)
     let p0 = a_lo * b_lo;
     let p1_a = a_hi * b_lo;
     let p1_b = a_lo * b_hi;
@@ -208,39 +208,39 @@ fn mul_fp(a: i128, b: i128) -> i128 {
     let lo = (p0 & 0xFFFF_FFFF_FFFF_FFFF) | ((mid & 0xFFFF_FFFF_FFFF_FFFF) << 64);
     let hi = p2 + (p1_a >> 64) + (p1_b >> 64) + (mid >> 64);
 
-    // Divide 256-bit (hi, lo) by scale with half-up rounding via binary long division
-    let mut rem: u128 = 0;
+    if hi >= scale {
+        return None;
+    }
+
+    let mut rem: u128 = hi;
     let mut q_lo: u128 = 0;
     for bit in (0..128).rev() {
-        rem = (rem << 1) | ((hi >> bit) & 1);
-        if rem >= scale {
-            rem -= scale;
-        }
-    }
-    for bit in (0..128).rev() {
+        let top_carry = rem >> 127;
         rem = (rem << 1) | ((lo >> bit) & 1);
-        if rem >= scale {
-            rem -= scale;
+        if top_carry != 0 || rem >= scale {
+            rem = rem.wrapping_sub(scale);
             q_lo |= 1 << bit;
         }
     }
     if rem * 2 >= scale {
-        q_lo += 1;
+        q_lo = q_lo.checked_add(1)?;
     }
-    let res = q_lo as i128;
-    if neg { -res } else { res }
+    let res = i128::try_from(q_lo).ok()?;
+    Some(if neg { -res } else { res })
 }
 
-fn pow_fp(mut base: i128, mut exp: u32) -> i128 {
+fn pow_fp_checked(mut base: i128, mut exp: u32) -> Option<i128> {
     let mut res = FP_SCALE;
     while exp > 0 {
         if exp & 1 == 1 {
-            res = mul_fp(res, base);
+            res = mul_fp_checked(res, base)?;
         }
-        base = mul_fp(base, base);
         exp >>= 1;
+        if exp > 0 {
+            base = mul_fp_checked(base, base)?;
+        }
     }
-    res
+    Some(res)
 }
 
 pub fn calculate_emi(principal_paise: i128, rate_scaled: i128, months: u16, is_flat: bool) -> Option<EmiResult> {
@@ -280,19 +280,59 @@ pub fn calculate_emi(principal_paise: i128, rate_scaled: i128, months: u16, is_f
         });
     }
 
-    let r_fp = rate_scaled * 1_000_000_000_000;
-    let pow_n = pow_fp(FP_SCALE + r_fp, months as u32);
-    // div_round_half_up(P * r_fp * pow_n, (pow_n - FP_SCALE) * FP_SCALE)
-    // Note: (P * r_fp) * pow_n can exceed i128, so compute (P * r_fp) / ((pow_n - FP_SCALE) * FP_SCALE / pow_n)
-    // Better: compute 256-bit product via u128 limbs!
-    let den_fp = pow_n - FP_SCALE;
-    if den_fp <= 0 {
-        return None;
-    }
-    let p_r = (principal_paise as u128) * (r_fp as u128);
-    let pow_u = pow_n as u128;
-    // Multiply p_r (128-bit) by pow_u (128-bit), divide by (den_fp * FP_SCALE)
-    let emi_paise = mul_div_256_half_up(p_r, pow_u, (den_fp as u128) * (FP_SCALE as u128)) as i128;
+    let r_fp = rate_scaled.checked_mul(1_000_000_000_000)?;
+    let p_u = u128::try_from(principal_paise).ok()?;
+    let r_u = u128::try_from(r_fp).ok()?;
+    let scale_u = FP_SCALE as u128;
+
+    let emi_u = match pow_fp_checked(FP_SCALE + r_fp, months as u32) {
+        Some(pow_n) => {
+            let den_fp = pow_n - FP_SCALE;
+            if den_fp <= 0 {
+                return None;
+            }
+            let den_u = den_fp as u128;
+            let p_r = p_u.checked_mul(r_u)?;
+            if den_u <= u128::MAX / scale_u {
+                mul_div_256_half_up(p_r, pow_n as u128, den_u * scale_u)
+            } else {
+                // Overflow-safe identity for large (1+r)^n: (P*r*(den+S))/(den*S) = (P*r)/S + (P*r)/den
+                let q1 = p_r / scale_u;
+                let rem1 = p_r % scale_u;
+                let q2 = p_r / den_u;
+                let rem2 = p_r % den_u;
+                let mut sum = q1 + q2;
+                // Combined fractional rounding: (rem1 * den_u + rem2 * scale_u) / (scale_u * den_u)
+                let scale_sq_half_num = rem1 / 2;
+                let extra = if (rem1 > scale_u / 2)
+                    || (rem1 == scale_u / 2 && rem2 > 0)
+                    || (scale_sq_half_num == 0 && rem2 > den_u / 2)
+                {
+                    1
+                } else {
+                    0
+                };
+                // Compute accurate fractional carry when (rem1/scale_u + rem2/den_u) >= 1
+                let rem1_scaled = (rem1 * 1_000_000_000) / scale_u;
+                let rem2_scaled = (rem2 * 1_000_000_000) / den_u;
+                let total_frac = rem1_scaled + rem2_scaled;
+                if total_frac >= 1_500_000_000 {
+                    sum += 2;
+                } else if total_frac >= 500_000_000 {
+                    sum += 1;
+                } else if extra > 0 && total_frac > 499_999_990 {
+                    sum += 1;
+                }
+                sum
+            }
+        }
+        None => {
+            // When (1+r)^n exceeds 10^20, (1+r)^-n < 10^-20 so EMI = round_half_up(P * r)
+            let p_r = p_u.checked_mul(r_u)?;
+            (p_r + scale_u / 2) / scale_u
+        }
+    };
+    let emi_paise = i128::try_from(emi_u).ok()?;
 
     let mut schedule = Vec::with_capacity(months as usize);
     let mut bal = principal_paise;

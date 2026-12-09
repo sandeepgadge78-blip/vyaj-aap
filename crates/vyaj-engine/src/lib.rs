@@ -95,6 +95,17 @@ pub unsafe extern "C" fn wasm_fnv1a(ptr: *const u8, len: usize) -> u32 {
     hash::fnv1a_32(bytes)
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn wasm_normalize_search(ptr: *const u8, len: usize) -> usize {
+    let bytes = if ptr.is_null() || len == 0 {
+        &[][..]
+    } else {
+        slice::from_raw_parts(ptr, len)
+    };
+    let text = core::str::from_utf8(bytes).unwrap_or("");
+    set_last_output(search::normalize_search_text(text).into_bytes())
+}
+
 /// Evaluates packed borrower ledger batch. Output written to LAST_OUTPUT. Returns byte length (0 on error).
 /// # Safety
 /// `ptr` must point to `len` valid bytes.

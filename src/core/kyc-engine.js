@@ -33,8 +33,13 @@ export function validateKycProfileInput(input = {}) {
     const address = String(input.address || "").trim();
     const mobile = String(input.mobile || "").replace(/\D/g, "").slice(-10);
     const photoDataUrl = String(input.photoDataUrl || "").trim();
-    if (photoDataUrl && !/^data:image\/(png|jpe?g|webp);base64,[a-zA-Z0-9+/=\s]+$/i.test(photoDataUrl)) {
-        throw new Error("ग्राहकाचा फोटो वैध इमेज फॉरमॅटमध्ये नाही.");
+    if (photoDataUrl) {
+        if (!/^data:image\/(png|jpe?g|webp);base64,[a-zA-Z0-9+/=\s]+$/i.test(photoDataUrl)) {
+            throw new Error("ग्राहकाचा फोटो वैध इमेज फॉरमॅटमध्ये नाही.");
+        }
+        if (photoDataUrl.length > 250000) {
+            throw new Error("फोटो आकार 250KB पेक्षा जास्त आहे — कृपया छोटा/कॉम्प्रेस फोटो निवडा.");
+        }
     }
     let score = 0;
     if (mobile.length === 10)

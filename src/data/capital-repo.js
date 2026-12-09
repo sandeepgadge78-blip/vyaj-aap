@@ -4,6 +4,7 @@ import { db, getUserPaths } from "../core/firebase.js";
 import { validateCapitalEntryInput } from "../core/capital-math.js";
 import { assertSafeFirestorePayload } from "../core/financial-validator.js";
 import { requireAccount, writeAtomicAuditLog } from "./account-image.js";
+import { guardMonths } from "./month-control.js";
 import { createTxId } from "./offline-queue.js";
 const CAPITAL_CACHE_KEY = "vyaj_aap_capital_ledger_v1";
 function capitalDocRef(uid) {
@@ -49,14 +50,16 @@ export async function addCapitalEntry(uid, input, userEmail = "") {
     };
     assertSafeFirestorePayload(entry);
     const ref = capitalDocRef(uid);
+    const entryYm = String(clean.date || "").slice(0, 7);
     const updatedEntries = await db.runTransaction(async (tx) => {
         const snap = await tx.get(ref);
+        await guardMonths(tx, uid, entryYm ? [entryYm] : []);
         const data = snap.exists ? snap.data() : {};
         const prev = Array.isArray(data.entries) ? data.entries : [];
         const next = [entry, ...prev];
         const docVersion = Number(data.docVersion || 0) + 1;
         tx.set(ref, { entries: next, docVersion, updatedAt: new Date().toISOString() }, { merge: true });
-        writeAtomicAuditLog(tx, uid, clean.type === "withdraw" ? "CAPITAL_WITHDRAWN" : "CAPITAL_ADDED", `भांडवल ${clean.type === "withdraw" ? "कपात" : "वाढ"} ₹${clean.amount} (${clean.source}) • ${clean.note}`, userEmail);
+        writeAtomicAuditLog(tx, uid, clean.type === "withdraw" || clean.type === "profit_draw" || clean.type === "capital_withdraw" ? "CAPITAL_WITHDRAWN" : "CAPITAL_ADDED", `भांडवल ${clean.type === "add" ? "वाढ" : "कपात"} ₹${clean.amount} (${clean.source}) • ${clean.note}`, userEmail);
         return next;
     });
     writeCachedCapitalEntries(uid, updatedEntries);
@@ -74,6 +77,8 @@ export async function deleteCapitalEntry(uid, entryId, userEmail = "") {
         const target = prev.find((x) => x && x.id === entryId);
         if (!target)
             return prev;
+        const entryYm = String(target.date || "").slice(0, 7);
+        await guardMonths(tx, uid, entryYm ? [entryYm] : []);
         const next = prev.filter((x) => x && x.id !== entryId);
         const docVersion = Number(data.docVersion || 0) + 1;
         tx.set(ref, { entries: next, docVersion, updatedAt: new Date().toISOString() }, { merge: true });

@@ -66,7 +66,7 @@ if (require.main === module) (async()=>{
   const [project,mode,confirmation] = process.argv.slice(2);
   if (!project || !["--dry-run","--apply"].includes(mode)) throw Error("Supply project ID and --dry-run or --apply");
   const host=process.env.FIRESTORE_EMULATOR_HOST;
-  if (host && (!/^127\.0\.0\.1:\d+$/.test(host) || !project.startsWith("demo-"))) throw Error("Invalid demo emulator");
+  if (host && (!/^(127\.0\.0\.1|localhost):\d+$/.test(host) || !project.startsWith("demo-"))) throw Error("Invalid demo emulator");
   if (!host && (!process.env.GOOGLE_CLOUD_PROJECT || process.env.GOOGLE_CLOUD_PROJECT !== project || project.startsWith("demo-")))
     throw Error("Explicit live project identity required");
   if (mode==="--apply" && confirmation !== project) throw Error("Repeat exact project ID to authorize indexing");

@@ -1,7 +1,7 @@
 // व्याज Infinity X - मुख्य Application Shell व Controller (Enterprise 360 + Strict Security Gate + Feature-Flagged Drawer + Quick Collect Safe Sync) (src-ts/main.ts)
 
 import { auth, initOfflinePersistence } from "./core/firebase.js";
-import { getState, setState, updateUi, subscribeStore, resetStoreForUser, getUnifiedMonthReport } from "./core/store.js";
+import { getState, setState, updateUi, subscribeStore, resetStoreForUser, getUnifiedMonthReport, isDemoSandboxActive } from "./core/store.js";
 import { subscribeFeatureFlags, isFeatureEnabled, reloadFeatureFlagsForUser } from "./core/feature-flags.js";
 import { fmtYmMr, formatRupeesInr, prevYm, getIstCurrentYm, getIstTodayIso } from "./core/ledger-v16.js";
 import { startBorrowersSync, stopBorrowersSync, collectMonthlyPayment } from "./data/borrowers-repo.js";
@@ -9,6 +9,7 @@ import { startUdhaariSync, stopUdhaariSync } from "./data/udhaari-repo.js";
 import { stopCashbookSync, accountDefaults, pullUserMetaAndCashbook, maybeAutoPostCashbook } from "./data/cashbook-repo.js";
 import { initOfflineQueueWatcher, refreshPendingCount, syncPendingQueue } from "./data/offline-queue.js";
 import { performLiveBackup, maybeRunDailyAutoBackup } from "./data/backup-vault.js";
+import { registerActiveSession, watchDeviceSessionRevocation, stopLeaseHeartbeat } from "./data/owner-lease.js";
 import { runAutoMigrationIfNeeded, resetMigrationSession } from "./data/migration-engine.js";
 import { initErrorMonitor, captureAppError, showCrashRecoveryBanner } from "./guardian/error-monitor.js";
 import { runWithErrorBoundary, runSystemSelfHealPass } from "./guardian/self-healer.js";
@@ -29,7 +30,7 @@ import {
 } from "./features/smart-suite.js";
 import { openOcrScannerModal } from "./features/ocr-scanner.js";
 import {
-  isPinEnabled, isUnlockedInSession, markSessionUnlocked, showPinOverlay, dismissPinOverlay,
+  isPinEnabled, isUnlockedInSession, showPinOverlay, dismissPinOverlay,
   initSecurityWatcher, resetAutoLockTimer, secureSignOut,
   openProfileModal, openSettingsModal, openBackupVaultModal, openWeeklyEncryptedBackupPrompt,
   openRecycleAndAuditModal
@@ -43,6 +44,20 @@ let wasLoggedOut = false;
 let quickCollectMode = "Cash";
 let quickCollectSearch = "";
 let maintenanceTimer: ReturnType<typeof setTimeout> | null = null;
+let stopSessionRevocationWatch: (() => void) | null = null;
+
+if (typeof window !== "undefined") {
+  (window as any).__vyajSafeReloadOnce = function () {
+    try {
+      const k = "vyaj_safe_reload_ts_v6_3";
+      const last = Number(sessionStorage.getItem(k) || 0);
+      if (Date.now() - last < 60000) return false;
+      sessionStorage.setItem(k, String(Date.now()));
+    } catch { /* ignore */ }
+    window.location.reload();
+    return true;
+  };
+}
 let maintenanceDoneUid = "";
 
 // Zero-Load Header Cache (सर्च टाइप करताना बेल अलर्ट पुन्हा मोजू नयेत म्हणून)
@@ -100,6 +115,7 @@ function hideSplashScreen(): void {
 // लॉगिननंतर डेटा लोड झाल्यावर एकदाच बॅकग्राउंडमध्ये Auto-Migration व Daily Auto-Backup चालवा
 function scheduleBackgroundMaintenance(): void {
   const st = getState();
+  if (isDemoSandboxActive()) return;
   if (!navigator.onLine || !st.user || maintenanceDoneUid === st.user.uid) return;
   if (!st.borrowers.length && !st.udhaari.length && !st.cashbook.length) return;
   if (maintenanceTimer) return;
@@ -254,7 +270,7 @@ function openSideDrawer(): void {
   const allowBanking = isFeatureEnabled("bankingV16Controls");
 
   drawer.innerHTML = `
-    <div class="meta-box row-between" style="margin-bottom:10px; cursor:pointer;" id="drProfTrigger">
+    <div class="meta-box row-between" style="margin-bottom:10px; cursor:pointer;" id="drProfTrigger" role="button" tabindex="0">
       <div style="min-width:0;">
         <div style="font-weight:900; font-size:0.95rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(biz)}</div>
         <div class="muted" style="font-size:0.7rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(st.profile?.ownerName || email || "प्रोफाईल सेट करा")}</div>
@@ -295,7 +311,7 @@ function openSideDrawer(): void {
       <button type="button" class="sm btn-ic-left" data-dr="bulkint">${svgIcon("calculator", 14)} मासिक व्याज आकारणी (Bulk)</button>
       <button type="button" class="sm btn-ic-left" data-dr="smartnotes">${svgIcon("list", 14)} स्मार्ट नोंदी व करार</button>
       <button type="button" class="sm btn-ic-left" data-dr="themeCycle">${svgIcon("sliders", 14)} थीम बदला (4 Enterprise Themes)</button>
-      <button type="button" class="sm btn-ic-left" data-dr="sandbox">${svgIcon("zap", 14)} Demo Sandbox Mode</button>
+      <button type="button" class="sm btn-ic-left" data-dr="sandbox">${svgIcon("zap", 14)} ${isDemoSandboxActive() ? "Demo Sandbox मधून बाहेर पडा" : "Demo Sandbox Mode"}</button>
       ${allowCashbook ? `<button type="button" class="sm btn-ic-left" data-dr="cashbook">${svgIcon("book", 14)} रोजचा कॅशबुक</button>` : ""}
       ${allowEmi ? `<button type="button" class="sm btn-ic-left" data-dr="emi">${svgIcon("calculator", 14)} EMI कॅल्क्युलेटर</button>` : ""}
       <button type="button" class="sm btn-ic-left" data-dr="reminders">${svgIcon("bell", 14)} 10/4/6 Push व WhatsApp रिमाइंडर</button>
@@ -317,7 +333,16 @@ function openSideDrawer(): void {
     </div>
   `;
 
-  drawer.querySelector("#drProfTrigger")?.addEventListener("click", () => { closeSideDrawer(); openProfileModal(); });
+  const profTriggerEl = drawer.querySelector("#drProfTrigger");
+  profTriggerEl?.addEventListener("click", () => { closeSideDrawer(); openProfileModal(); });
+  profTriggerEl?.addEventListener("keydown", (ev) => {
+    const ke = ev as KeyboardEvent;
+    if (ke.key === "Enter" || ke.key === " ") {
+      ke.preventDefault();
+      closeSideDrawer();
+      openProfileModal();
+    }
+  });
   drawer.querySelectorAll("[data-dr]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const k = btn.getAttribute("data-dr") || "feature";
@@ -497,7 +522,8 @@ function openQuickCollectModal(): void {
             const found = pending.find((x) => x.b.id === bId);
             const curSt = getState();
             if (!found || !curSt.user) return;
-            const amt = Number((card.querySelector(`[data-qc-inp="${bId}"]`) as HTMLInputElement | null)?.value || 0);
+            const safeSelector = `[data-qc-inp="${typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(bId) : bId.replace(/["\\]/g, "\\$&")}"]`;
+            const amt = Number((card.querySelector(safeSelector) as HTMLInputElement | null)?.value || 0);
             if (!(amt > 0)) return;
             btn.disabled = true;
             btn.textContent = "...";
@@ -717,6 +743,35 @@ function bootstrap(): void {
 
   const startAuthenticatedSession = async (authUser: { uid: string; email?: string }) => {
     if (auth.currentUser?.uid !== authUser.uid) return;
+    stopSessionRevocationWatch?.();
+    stopSessionRevocationWatch = null;
+
+    const handleRevoked = async (msg: string) => {
+      stopSessionRevocationWatch?.();
+      stopSessionRevocationWatch = null;
+      stopLeaseHeartbeat();
+      stopAutoPushScheduler();
+      showToast(msg, "err", 4500);
+      try { await auth.signOut(); } catch { /* ignore */ }
+    };
+
+    try {
+      const sess = await registerActiveSession(authUser.uid, authUser.email || "");
+      if (sess?.revoked === true) {
+        await handleRevoked("हे डिव्हाइस सेशन बंद (Revoked) केले गेले आहे — कृपया पुन्हा लॉगिन करा.");
+        return;
+      }
+      stopSessionRevocationWatch = watchDeviceSessionRevocation(authUser.uid, () => {
+        void handleRevoked("हे डिव्हाइस दुसऱ्या डिव्हाइसवरून Revoke केले गेले आहे — सुरक्षित लॉगआउट होत आहे.");
+      });
+    } catch {
+      // Offline startup remains functional; real-time watch still binds safely when online
+      stopSessionRevocationWatch = watchDeviceSessionRevocation(authUser.uid, () => {
+        void handleRevoked("हे डिव्हाइस दुसऱ्या डिव्हाइसवरून Revoke केले गेले आहे — सुरक्षित लॉगआउट होत आहे.");
+      });
+    }
+
+    if (auth.currentUser?.uid !== authUser.uid) return;
     updateUi({ syncStatus: navigator.onLine ? "Synced" : "Offline Mode" });
     authScreen?.classList.add("hidden");
     appShell?.classList.remove("hidden");
@@ -732,9 +787,16 @@ function bootstrap(): void {
   };
 
   auth.onAuthStateChanged(async (user: { uid: string; email?: string } | null) => {
+    if (isDemoSandboxActive()) {
+      const m = await import("./features/demo-sandbox.js");
+      m.exitDemoSandbox({ silent: true });
+    }
     if (!user) {
       wasLoggedOut = true;
       maintenanceDoneUid = "";
+      stopSessionRevocationWatch?.();
+      stopSessionRevocationWatch = null;
+      stopLeaseHeartbeat();
       if (maintenanceTimer) { clearTimeout(maintenanceTimer); maintenanceTimer = null; }
       stopAutoPushScheduler();
       resetMigrationSession();
@@ -776,7 +838,6 @@ function bootstrap(): void {
     if (auth.currentUser?.uid !== user.uid) return;
     if (wasLoggedOut) {
       wasLoggedOut = false;
-      markSessionUnlocked();
     }
     if (isPinEnabled() && !isUnlockedInSession()) {
       authScreen?.classList.add("hidden");

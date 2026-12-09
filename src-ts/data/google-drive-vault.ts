@@ -7,8 +7,14 @@ import { sha256HexFast } from "../core/wasm-engine.js";
 
 const DRIVE_API_BASE = "https://www.googleapis.com/drive/v3";
 const DRIVE_UPLOAD_BASE = "https://www.googleapis.com/upload/drive/v3";
-const BACKUP_FOLDER_NAME = "Vyaj-Hishob-Backups";
+const BACKUP_FOLDER_NAME = "Vyaj-Hishob-Encrypted-Backups";
+const LEGACY_BACKUP_FOLDER_NAME = "Vyaj-Hishob-Backups";
 const DRIVE_META_KEY = "vyaj_google_drive_backup_meta_v1";
+
+function driveMetaStorageKey(uid?: string): string {
+  const clean = String(uid || "").trim();
+  return clean ? `${DRIVE_META_KEY}:${clean}` : DRIVE_META_KEY;
+}
 
 export type DriveBackupStorageMode = "visible_folder" | "app_data";
 
@@ -98,13 +104,17 @@ export async function unsealZeroKnowledgeBackup<T = unknown>(envelopeJson: strin
 }
 
 async function ensureBackupFolderId(accessToken: string): Promise<string> {
-  const q = encodeURIComponent(`name='${BACKUP_FOLDER_NAME}' and mimeType='application/vnd.google-apps.folder' and trashed=false`);
-  const listRes = await fetch(`${DRIVE_API_BASE}/files?q=${q}&fields=files(id,name)&spaces=drive`, {
-    headers: { Authorization: `Bearer ${accessToken}` }
-  });
-  if (!listRes.ok) throw new Error(`Drive folder query failed (${listRes.status})`);
-  const data = (await listRes.json()) as { files?: Array<{ id: string }> };
-  if (data.files && data.files.length > 0) return data.files[0].id;
+  const names = [BACKUP_FOLDER_NAME, LEGACY_BACKUP_FOLDER_NAME];
+  for (const fname of names) {
+    const q = encodeURIComponent(`name='${fname}' and mimeType='application/vnd.google-apps.folder' and trashed=false`);
+    const listRes = await fetch(`${DRIVE_API_BASE}/files?q=${q}&fields=files(id,name)&spaces=drive`, {
+      headers: { Authorization: `Bearer ${accessToken}` }
+    });
+    if (!listRes.ok) throw new Error(`Drive folder query failed (${listRes.status})`);
+    const data = (await listRes.json()) as { files?: Array<{ id: string }> };
+    if (data.files && data.files.length > 0) return data.files[0].id;
+    break; // Create unified BACKUP_FOLDER_NAME if missing; legacy checked in restore list
+  }
 
   const createRes = await fetch(`${DRIVE_API_BASE}/files`, {
     method: "POST",
@@ -127,12 +137,14 @@ export async function uploadEncryptedBackupToGoogleDrive({
   payload,
   passkey,
   fileName,
+  uid,
   mode = "visible_folder"
 }: {
   accessToken: string;
   payload: unknown;
   passkey: string;
   fileName?: string;
+  uid?: string;
   mode?: DriveBackupStorageMode;
 }): Promise<DriveBackupRecord> {
   if (!accessToken) throw new Error("Google Drive OAuth Token उपलब्ध नाही.");
@@ -192,7 +204,7 @@ export async function uploadEncryptedBackupToGoogleDrive({
           mode
         };
         try {
-          localStorage.setItem(DRIVE_META_KEY, JSON.stringify(rec));
+          localStorage.setItem(driveMetaStorageKey(uid), JSON.stringify(rec));
         } catch {}
         recordHealAction({
           layer: "sync",
@@ -206,8 +218,10 @@ export async function uploadEncryptedBackupToGoogleDrive({
   );
 }
 
-export function getLastGoogleDriveBackupMeta(): DriveBackupRecord | null {
+export function getLastGoogleDriveBackupMeta(uid?: string): DriveBackupRecord | null {
   try {
+    const scoped = localStorage.getItem(driveMetaStorageKey(uid));
+    if (scoped) return JSON.parse(scoped);
     return JSON.parse(localStorage.getItem(DRIVE_META_KEY) || "null");
   } catch {
     return null;

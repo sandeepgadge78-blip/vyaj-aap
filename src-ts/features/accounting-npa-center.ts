@@ -68,7 +68,7 @@ export async function openAccountingNpaCenterModal(initialTab = "gl"): Promise<v
         ? journals.slice(0, 30).map((jv) => `
             <div class="meta-box" style="margin-bottom:5px;">
               <div class="row-between"><strong>${esc(jv.narration)}</strong><strong>${formatRupeesInr(jv.totalAmount, hide)}</strong></div>
-              <div class="muted">${esc(jv.date)} • ${(jv.lines || []).map((l) => `${l.accountName}: ${l.debit > 0 ? "Dr ₹" + l.debit : "Cr ₹" + l.credit}`).join(" | ")}</div>
+              <div class="muted">${esc(jv.date)} • ${(jv.lines || []).map((l) => `${esc(l.accountName)}: ${Number(l.debit) > 0 ? "Dr ₹" + esc(l.debit) : "Cr ₹" + esc(l.credit)}`).join(" | ")}</div>
             </div>
           `).join("")
         : `<div class="muted" style="text-align:center;padding:10px;">अजून कोणतीही डबल-एंट्री जर्नल नोंद नाही. खर्च, बँक ट्रान्सफर किंवा फी नोंदवा.</div>`;

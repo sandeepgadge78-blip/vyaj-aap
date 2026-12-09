@@ -5,6 +5,7 @@ import { db, getUserPaths } from "../core/firebase.js";
 import { toPaise, paiseToRupees } from "../core/ledger-v16.js";
 import { assertSafeFirestorePayload } from "../core/financial-validator.js";
 import { appendAuditLog } from "./borrowers-repo.js";
+import { guardMonths } from "./month-control.js";
 
 export const CURRENT_SCHEMA_VERSION = 2;
 const PRE_MIGRATION_SNAP_KEY = "vyaj_pre_migration_safety_snap_v1";
@@ -206,9 +207,11 @@ export const migrateBorrower = protectedOperation("migrateBorrower", async (uid:
     const live = { ...snap.data(), id: snap.id };
     if (!needsBorrowerMigration(live)) return g.__vyajServer ? false : "up_to_date";
     if (stableJson(live) !== stableJson(target)) return g.__vyajServer ? false : "stale";
+    const nowIso = new Date().toISOString();
     const patch = buildBorrowerMigrationPatch(live);
     assertSafeFirestorePayload(patch);
-    tx.update(ref, { ...patch, migratedAt: new Date().toISOString() });
+    await guardMonths(tx, uid, []);
+    tx.update(ref, { ...patch, updatedAt: nowIso, migratedAt: nowIso });
     return g.__vyajServer ? true : "migrated";
   });
 });

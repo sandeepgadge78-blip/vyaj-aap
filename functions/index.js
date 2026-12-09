@@ -5,7 +5,7 @@ const {sealGeneration} = require("./integrity");
 initializeApp();
 
 exports.sealBackup = onDocumentCreated({
-  document:"users/{uid}/cloudBackups/{chunkId}", memory:"512MiB", timeoutSeconds:300
+  document:"users/{uid}/cloudBackups/{chunkId}", memory:"512MiB", timeoutSeconds:300, retry:true
 }, async event => {
   const snap = event.data;
   if (snap) await sealGeneration(snap.ref.parent.parent, snap.id, snap.data());

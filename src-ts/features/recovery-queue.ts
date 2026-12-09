@@ -163,7 +163,7 @@ export function openRecoveryQueueModal(callbacks: { onJumpBorrower?: (id?: strin
       </div>
 
       <div class="row" style="gap:6px; margin-bottom:9px;">
-        <button type="button" class="success sm" style="flex:1;" id="rqSendNextBtn" ${pendingSend.length ? "" : "disabled style='opacity:0.45; flex:1;'"}>
+        <button type="button" class="success sm" id="rqSendNextBtn" ${pendingSend.length ? `style="flex:1;"` : `disabled style="opacity:0.45; flex:1;"`}>
           ⚡ पुढचा मेसेज पाठवा (${pendingSend.length} शिल्लक)
         </button>
         <button type="button" class="xs" id="rqToggleHideBtn">${hideSent ? "सर्व दाखवा" : "फक्त बाकी"}</button>
@@ -188,20 +188,29 @@ export function openRecoveryQueueModal(callbacks: { onJumpBorrower?: (id?: strin
           showToast("आजची पाठवलेली यादी रीसेट झाली.", "ok");
           renderInner();
         });
+        let lastSendAt = 0;
+        const dispatchQueueWhatsApp = (item: (typeof activeQueue)[number]) => {
+          const now = Date.now();
+          if (now - lastSendAt < 1200) return;
+          lastSendAt = now;
+          const ok = openWhatsApp(item.mobile, item.msg);
+          if (ok) {
+            markSentToday(item.key);
+            renderInner();
+          } else {
+            showToast("WhatsApp पॉपअप उघडता आले नाही — ब्राउझर परवानगी तपासा.", "err");
+          }
+        };
         card.querySelector("#rqSendNextBtn")?.addEventListener("click", () => {
           const next = pendingSend[0];
           if (!next) return;
-          markSentToday(next.key);
-          openWhatsApp(next.mobile, next.msg);
-          renderInner();
+          dispatchQueueWhatsApp(next);
         });
         card.querySelectorAll("[data-rq-send]").forEach((btn) => {
           btn.addEventListener("click", () => {
             const hit = activeQueue.find((x) => x.key === btn.getAttribute("data-rq-send"));
             if (!hit) return;
-            markSentToday(hit.key);
-            openWhatsApp(hit.mobile, hit.msg);
-            renderInner();
+            dispatchQueueWhatsApp(hit);
           });
         });
         card.querySelectorAll("[data-rq-call]").forEach((btn) => {

@@ -4,9 +4,9 @@ import { getState, getUnifiedMonthReport } from "../core/store.js";
 import { sha256Hex } from "../core/event-chain.js";
 import { formatRupeesInr, getIstTodayIso } from "../core/ledger-v16.js";
 import { collectMonthlyPayment } from "../data/borrowers-repo.js";
-import { fetchCloudConfig, fetchWebhookEvents } from "../data/cloud-config-repo.js";
-import { esc, openModal, closeModal, openWhatsApp, printPureWhiteA4, showToast } from "../ui/dom-utils.js";
-import { generateQrSvgDataUrl } from "../ui/qr-offline.js";
+import { fetchCloudConfig, fetchWebhookEvents, callEnterpriseFunctionEndpoint } from "../data/cloud-config-repo.js";
+import { esc, cleanMobile, openModal, closeModal, openWhatsApp, printPureWhiteA4, showToast } from "../ui/dom-utils.js";
+import { buildSafeUpiUri, generateQrSvgDataUrl } from "../ui/qr-offline.js";
 import { svgIcon } from "../ui/icons.js";
 function parseBankStatementRows(csvText, activeRows) {
     const lines = String(csvText || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
@@ -204,7 +204,16 @@ export async function openPaymentsCommsCenterModal(initialTab = "paylinks") {
                         return;
                     }
                     const amt = Number(card.querySelector("#pcAmt")?.value || hit.ledger.totalPayable || hit.ledger.monthlyInterest || 0);
-                    const upiUri = `upi://pay?pa=${encodeURIComponent(vpa)}&pn=${encodeURIComponent(curSt.profile?.bizName || "Vyaj")}&am=${amt.toFixed(2)}&cu=INR&tn=${encodeURIComponent("Vyaj " + hit.b.name)}`;
+                    const upiUri = buildSafeUpiUri({
+                        upiId: vpa,
+                        payeeName: curSt.profile?.bizName || "Vyaj",
+                        amount: amt,
+                        note: `Vyaj ${hit.b.name || ""}`
+                    });
+                    if (!upiUri) {
+                        showToast("वैध UPI ID आणि रक्कम तपासा.", "err");
+                        return;
+                    }
                     const qr = generateQrSvgDataUrl(upiUri);
                     const box = card.querySelector("#pcQrOut");
                     if (box) {
@@ -258,19 +267,61 @@ export async function openPaymentsCommsCenterModal(initialTab = "paylinks") {
                         }
                     });
                 });
-                card.querySelector("#pcTestWaApiBtn")?.addEventListener("click", async () => {
+                card.querySelector("#pcTestWaApiBtn")?.addEventListener("click", async (ev) => {
+                    const btn = ev.currentTarget;
                     if (!cfg?.gcpFunctionsBaseUrl || !cfg?.whatsappCloudPhoneId) {
                         showToast("आधी Cloud Setup मध्ये WhatsApp Cloud Phone ID व Cloud Functions URL सेट करा.", "err");
                         return;
                     }
-                    showToast("💬 Cloud Function `sendWhatsAppTemplate` तयार आहे (Blaze deploy नंतर थेट पाठवेल).", "ok");
-                });
-                card.querySelector("#pcTestSmsBtn")?.addEventListener("click", () => {
-                    if (!cfg?.smsDltPeId || !cfg?.smsDltTemplateId) {
-                        showToast("आधी Cloud Setup मध्ये भारतीय DLT PE ID व Template ID सेव्ह करा.", "err");
+                    const hit = allActive[0];
+                    const mobile = cleanMobile(curSt.profile?.selfWaNumber || hit?.b?.mobile || "");
+                    if (mobile.length < 10) {
+                        showToast("चाचणीसाठी प्रोफाईलमध्ये स्वतःचा १०-अंकी WhatsApp नंबर सेव्ह करा.", "err");
                         return;
                     }
-                    showToast("📩 Cloud Function `sendDltSms` तयार आहे (DLT credentials Secret Manager मध्ये जोडा).", "ok");
+                    if (btn)
+                        btn.disabled = true;
+                    try {
+                        const res = await callEnterpriseFunctionEndpoint(cfg.gcpFunctionsBaseUrl, "sendWhatsAppTemplate", {
+                            toMobile: mobile,
+                            templateName: cfg.whatsappDefaultTemplate || "vyaj_due_reminder_mr",
+                            params: [curSt.profile?.bizName || "Vyaj", "100"]
+                        });
+                        showToast(res.ok ? "✅ WhatsApp Cloud API चाचणी मेसेज पाठवला!" : `⚠️ ${res.message}`, res.ok ? "ok" : "err", 4200);
+                    }
+                    finally {
+                        if (btn)
+                            btn.disabled = false;
+                    }
+                });
+                card.querySelector("#pcTestSmsBtn")?.addEventListener("click", async (ev) => {
+                    const btn = ev.currentTarget;
+                    if (!cfg?.gcpFunctionsBaseUrl || !cfg?.smsDltPeId || !cfg?.smsDltTemplateId) {
+                        showToast("आधी Cloud Setup मध्ये Functions URL, DLT PE ID व Template ID सेव्ह करा.", "err");
+                        return;
+                    }
+                    const hit = allActive[0];
+                    const mobile = cleanMobile(curSt.profile?.mobile || curSt.profile?.selfWaNumber || hit?.b?.mobile || "");
+                    if (mobile.length < 10) {
+                        showToast("चाचणीसाठी प्रोफाईलमध्ये वैध १०-अंकी मोबाईल नंबर सेव्ह करा.", "err");
+                        return;
+                    }
+                    if (btn)
+                        btn.disabled = true;
+                    try {
+                        const res = await callEnterpriseFunctionEndpoint(cfg.gcpFunctionsBaseUrl, "sendDltSms", {
+                            toMobile: mobile,
+                            peId: cfg.smsDltPeId,
+                            senderId: cfg.smsDltSenderId || "VYAJHB",
+                            templateId: cfg.smsDltTemplateId,
+                            text: "Vyaj Hishob Vahi DLT Test"
+                        });
+                        showToast(res.ok ? "✅ DLT SMS चाचणी संदेश पाठवला!" : `⚠️ ${res.message}`, res.ok ? "ok" : "err", 4200);
+                    }
+                    finally {
+                        if (btn)
+                            btn.disabled = false;
+                    }
                 });
                 card.querySelector("#pcGenLegalBtn")?.addEventListener("click", async () => {
                     const hit = allActive.find(({ b }) => b.id === card.querySelector("#pcLegBor")?.value);

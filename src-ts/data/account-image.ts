@@ -1,6 +1,6 @@
 // A logical copy of ledger data. A missing section in an older file means “not backed up”. (src-ts/data/account-image.ts)
-import { auth, Timestamp, FieldValue, getUserPaths } from "../core/firebase.js";
-import { getState } from "../core/store.js";
+import { auth, db, Timestamp, FieldValue, getUserPaths } from "../core/firebase.js";
+import { getState, assertNotDemoSandbox, isDemoSandboxActive } from "../core/store.js";
 
 export function buildAuditPayload(uid: string, action: string, details: unknown, userEmail = "") {
   const safeDetails = String(details || "");
@@ -18,6 +18,7 @@ export function buildAuditPayload(uid: string, action: string, details: unknown,
 export function writeAtomicAuditLog(tx: any, uid: string, action: string, details: unknown, userEmail = "") {
   const g = globalThis as unknown as { __vyajServer?: unknown };
   if (!uid || g.__vyajServer) return null;
+  assertNotDemoSandbox("ऑडिट नोंद");
   const id = typeof globalThis.crypto?.randomUUID === "function"
     ? `aud_${globalThis.crypto.randomUUID()}`
     : `aud_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
@@ -28,7 +29,10 @@ export function writeAtomicAuditLog(tx: any, uid: string, action: string, detail
 }
 
 export function requireAccount(uid: string): void {
-  if (!uid || auth.currentUser?.uid !== uid) throw new Error("खाते बदलले आहे. पुन्हा उघडा.");
+  assertNotDemoSandbox();
+  if (!uid || auth.currentUser?.uid !== uid || isDemoSandboxActive()) {
+    throw new Error("खाते बदलले आहे किंवा Demo मोड चालू आहे. पुन्हा उघडा.");
+  }
 }
 
 export function stableJson(value: unknown): string {
@@ -75,6 +79,18 @@ export function unpack(value: unknown): unknown {
   return Object.fromEntries(Object.entries(obj).map(([k, v]) => [k, unpack(v)]));
 }
 
+export const V4_COLLECTION_NAMES = [
+  "cashbookChunks",
+  "loanProducts",
+  "kycProfiles",
+  "guarantors",
+  "teamMembers",
+  "branches",
+  "approvalQueue",
+  "agentCollections",
+  "accountingLedger"
+] as const;
+
 export async function readAccountImage(uid: string) {
   requireAccount(uid);
   const paths = getUserPaths(uid);
@@ -82,9 +98,35 @@ export async function readAccountImage(uid: string) {
   const revision = paths.ledgerRevision || paths.root.collection("meta").doc("ledgerRevision");
   const version = (await revision.get(source)).data()?.version;
   const readList = async (ref: any) => (await ref.get(source)).docs.map((d: any) => ({ ...(portable(d.data()) as Record<string, unknown>), id: d.id }));
-  const [borrowers, udhaari, cb, root, settings, statements] = await Promise.all([
+  const safeCol = (name: string) => paths.root?.collection?.(name);
+  const safeMeta = (name: string) => paths.root?.collection?.("meta")?.doc?.(name);
+  const readSafeList = async (name: string) => {
+    const col = safeCol(name);
+    if (!col) return [];
+    try { return await readList(col); } catch { return []; }
+  };
+  const readSafeDoc = async (name: string) => {
+    const docRef = safeMeta(name);
+    if (!docRef) return null;
+    try {
+      const snap = await docRef.get(source);
+      return snap?.exists ? portable(snap.data()) : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const [
+    borrowers, udhaari, cb, root, settings, statements,
+    cashbookChunks, loanProducts, kycProfiles, guarantors,
+    teamMembers, branches, approvalQueue, agentCollections, accountingLedger,
+    capitalLedger, cloudIntegrations
+  ] = await Promise.all([
     readList(paths.borrowers), readList(paths.udhaari), paths.cashbook.get(source),
-    paths.root.get(source), paths.appSettings.get(source), readList(paths.monthlyArchives)
+    paths.root.get(source), paths.appSettings.get(source), readList(paths.monthlyArchives),
+    ...V4_COLLECTION_NAMES.map((n) => readSafeList(n)),
+    readSafeDoc("capitalLedger"),
+    readSafeDoc("cloudIntegrations")
   ]);
   const documents: Array<{ borrowerId: string; doc: unknown }> = [];
   for (const b of borrowers) {
@@ -95,10 +137,21 @@ export async function readAccountImage(uid: string) {
   const d = root.data() || {};
   const cleanBiz = (d.bizProfile ? portable(d.bizProfile) : {}) as Record<string, unknown>;
   return {
-    ownerUid: uid, format: 3, borrowers, udhaari, documents, statements,
+    ownerUid: uid, format: 4, borrowers, udhaari, documents, statements,
     cashbook: portable(cb.data()?.entries || []),
     profile: { ...cleanBiz, selfWaNumber: d.selfWaNumber || "", webhookUrl: d.webhookUrl || "", upiId: cleanBiz?.upiId || d.selfUpiId || "" },
-    settings: settings.exists ? portable(settings.data()) : null
+    settings: settings.exists ? portable(settings.data()) : null,
+    cashbookChunks,
+    loanProducts,
+    kycProfiles,
+    guarantors,
+    teamMembers,
+    branches,
+    approvalQueue,
+    agentCollections,
+    accountingLedger,
+    capitalLedger,
+    cloudIntegrations
   };
 }
 
@@ -112,4 +165,57 @@ export function localAccountImage(uid: string) {
       profile: st.profile, settings: st.settings
     }) as Record<string, unknown>)
   };
+}
+
+export async function wipeAccountCloudData(uid: string): Promise<{ deletedDocs: number }> {
+  requireAccount(uid);
+  const paths = getUserPaths(uid);
+  const refsToDelete: any[] = [];
+
+  const borSnap = await paths.borrowers.get().catch(() => null);
+  if (borSnap && Array.isArray(borSnap.docs)) {
+    for (const d of borSnap.docs) {
+      const paySnap = await paths.borrowerPayments(d.id).get().catch(() => null);
+      if (paySnap?.docs) paySnap.docs.forEach((p: any) => refsToDelete.push(p.ref));
+      const docSnap = await paths.borrowerDocs(d.id).get().catch(() => null);
+      if (docSnap?.docs) docSnap.docs.forEach((dd: any) => refsToDelete.push(dd.ref));
+      refsToDelete.push(d.ref);
+    }
+  }
+
+  const colNames = [
+    "udhaari",
+    "monthlyArchives",
+    "teamMembers"
+  ];
+  for (const colName of colNames) {
+    const snap = await paths.root.collection(colName).get().catch(() => null);
+    if (snap?.docs) snap.docs.forEach((d: any) => refsToDelete.push(d.ref));
+  }
+
+  // Delete client-deletable meta docs (server-only meta docs like saasPlan remain protected by rules)
+  for (const metaId of ["cashbook", "appSettings", "ledgerRevision", "bizProfile", "cloudIntegrations", "capitalLedger", "deviceLease"]) {
+    refsToDelete.push(paths.root.collection("meta").doc(metaId));
+  }
+  refsToDelete.push(paths.root);
+
+  let deletedDocs = 0;
+  for (let i = 0; i < refsToDelete.length; i += 350) {
+    const chunk = refsToDelete.slice(i, i + 350);
+    const batch = db.batch();
+    chunk.forEach((ref) => batch.delete(ref));
+    try {
+      await batch.commit();
+      deletedDocs += chunk.length;
+    } catch {
+      // Fallback per-doc delete if any optional/server-protected doc rejects in batch
+      for (const ref of chunk) {
+        try {
+          await ref.delete();
+          deletedDocs += 1;
+        } catch { /* ignore protected doc */ }
+      }
+    }
+  }
+  return { deletedDocs };
 }

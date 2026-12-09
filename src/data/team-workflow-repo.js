@@ -1,6 +1,6 @@
 // Vyaj Hishob Vahi v4.0 - Team Roles, Branches, Maker-Checker Queue & Agent Field Collection Repo (src-ts/data/team-workflow-repo.ts)
 // Layer: data (Spark + Blaze compatible)
-import { db, getUserPaths } from "../core/firebase.js";
+import { auth, db, getUserPaths } from "../core/firebase.js";
 import { normalizeRole, buildMakerCheckerRequest, transitionMakerChecker } from "../core/rbac-engine.js";
 import { toPaise, paiseToRupees, getIstTodayIso } from "../core/ledger-v16.js";
 import { assertSafeFirestorePayload } from "../core/financial-validator.js";
@@ -75,11 +75,16 @@ export async function fetchApprovalQueue(uid) {
 }
 export async function submitMakerRequest(uid, reqInput, userEmail = "") {
     requireAccount(uid);
+    const amtP = toPaise(reqInput.amount || 0);
+    if (amtP <= 0n)
+        throw new Error("मंजुरीसाठी वैध रक्कम (> ₹0) टाका.");
     const id = createTxId("mc");
+    const actorUid = String(auth?.currentUser?.uid || uid);
     const record = buildMakerCheckerRequest({
         ...reqInput,
         id,
-        makerUid: reqInput.makerUid || uid,
+        amount: paiseToRupees(amtP),
+        makerUid: actorUid,
         actionType: String(reqInput.actionType || "FIELD_COLLECTION")
     });
     assertSafeFirestorePayload(record);
@@ -89,17 +94,26 @@ export async function submitMakerRequest(uid, reqInput, userEmail = "") {
     });
     return record;
 }
-export async function reviewMakerRequest(uid, requestId, { decision, checkerRole = "owner", note = "" }, userEmail = "") {
+export async function reviewMakerRequest(uid, requestId, { decision, checkerRole: _ignoredClientRole, note = "" }, userEmail = "") {
     requireAccount(uid);
     const ref = col(uid, "approvalQueue").doc(String(requestId));
+    const actorUid = String(auth?.currentUser?.uid || uid);
     return db.runTransaction(async (tx) => {
         const snap = await tx.get(ref);
         if (!snap.exists)
             throw new Error("मंजुरी विनंती सापडली नाही.");
+        let resolvedRole = "owner";
+        if (actorUid !== uid) {
+            const mSnap = await tx.get(col(uid, "teamMembers").doc(actorUid));
+            if (!mSnap.exists || mSnap.data()?.active === false) {
+                throw new Error("सक्रिय टीम सदस्य नोंद सापडली नाही.");
+            }
+            resolvedRole = normalizeRole(mSnap.data()?.role);
+        }
         const next = transitionMakerChecker(snap.data(), {
             decision,
-            checkerUid: uid,
-            checkerRole,
+            checkerUid: actorUid,
+            checkerRole: resolvedRole,
             note
         });
         assertSafeFirestorePayload(next);
@@ -125,6 +139,7 @@ export async function recordAgentFieldReceipt(uid, { agentName, branchId = "HQ",
     const entry = {
         id,
         date: getIstTodayIso(),
+        agentUid: String(auth?.currentUser?.uid || uid),
         agentName: String(agentName || "Field Agent").trim(),
         branchId: String(branchId || "HQ"),
         borrowerName: String(borrowerName || "ग्राहक").trim(),
@@ -134,6 +149,7 @@ export async function recordAgentFieldReceipt(uid, { agentName, branchId = "HQ",
             ? { lat: Number(gps.lat), lng: Number(gps.lng), accuracy: Number(gps.accuracy || 0) }
             : null,
         note: String(note || "").trim(),
+        status: "collected",
         eodSettled: false,
         settledAt: "",
         createdAt: new Date().toISOString()
@@ -147,22 +163,29 @@ export async function recordAgentFieldReceipt(uid, { agentName, branchId = "HQ",
 }
 export async function settleAgentEodCash(uid, receiptIds = [], userEmail = "") {
     requireAccount(uid);
-    if (!Array.isArray(receiptIds) || !receiptIds.length)
+    const uniqueIds = Array.from(new Set((Array.isArray(receiptIds) ? receiptIds : []).map((x) => String(x || "").trim()).filter(Boolean)));
+    if (!uniqueIds.length)
         return 0;
     let settledCount = 0;
     const now = new Date().toISOString();
-    await db.runTransaction(async (tx) => {
-        for (const rid of receiptIds.slice(0, 50)) {
-            const ref = col(uid, "agentCollections").doc(String(rid));
-            const snap = await tx.get(ref);
-            if (snap.exists && !snap.data()?.eodSettled) {
-                tx.update(ref, { eodSettled: true, settledAt: now, settledBy: uid });
-                settledCount += 1;
+    const actorUid = String(auth?.currentUser?.uid || uid);
+    const CHUNK_SIZE = 40;
+    for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+        const chunk = uniqueIds.slice(i, i + CHUNK_SIZE);
+        await db.runTransaction(async (tx) => {
+            const refs = chunk.map((rid) => col(uid, "agentCollections").doc(rid));
+            const snaps = await Promise.all(refs.map((ref) => tx.get(ref)));
+            const toSettle = snaps
+                .map((snap, idx) => ({ snap, ref: refs[idx] }))
+                .filter(({ snap }) => snap.exists && !snap.data()?.eodSettled);
+            for (const { ref } of toSettle) {
+                tx.update(ref, { eodSettled: true, status: "settled", settledAt: now, settledBy: actorUid });
             }
-        }
-        if (settledCount > 0) {
-            writeAtomicAuditLog(tx, uid, "AGENT_EOD_SETTLED", `${settledCount} फिल्ड पावत्यांचा दिवसाअखेरचा रोख हिशोब जमा झाला`, userEmail);
-        }
-    });
+            if (toSettle.length > 0) {
+                settledCount += toSettle.length;
+                writeAtomicAuditLog(tx, uid, "AGENT_EOD_SETTLED", `${toSettle.length} फिल्ड पावत्यांचा दिवसाअखेरचा रोख हिशोब जमा झाला`, userEmail);
+            }
+        });
+    }
     return settledCount;
 }

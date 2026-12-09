@@ -33,6 +33,21 @@ const initialState: AppState = {
 
 let state: AppState = initialState;
 const listeners = new Set<(s: AppState) => void>();
+let demoSandboxActive = false;
+
+export function isDemoSandboxActive(): boolean {
+  return demoSandboxActive;
+}
+
+export function setDemoSandboxActive(active: boolean): void {
+  demoSandboxActive = Boolean(active);
+}
+
+export function assertNotDemoSandbox(actionLabel = "डेटा सेव्ह"): void {
+  if (demoSandboxActive) {
+    throw new Error(`Demo Sandbox Mode मध्ये ${actionLabel} करता येत नाही. आधी 'बाहेर पडा' दाबा.`);
+  }
+}
 
 export interface MonthReport {
   ym: string;
@@ -84,8 +99,8 @@ let cachedUdhaariRef: UdhaariRecord[] | null = null;
 let cacheDate = "";
 
 export function getState(): AppState {
-  const g = globalThis as unknown as { __vyajServer?: { state: () => AppState } };
-  return g.__vyajServer?.state() || state;
+  const g = globalThis as unknown as { __vyajServer?: { state?: () => AppState } };
+  return g.__vyajServer?.state?.() || state;
 }
 
 export function setState(patch: Partial<AppState> | ((prev: AppState) => AppState)): void {

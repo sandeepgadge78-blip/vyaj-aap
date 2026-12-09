@@ -4,8 +4,9 @@ import { db, getUserPaths } from "../core/firebase.js";
 import { validateKycProfileInput } from "../core/kyc-engine.js";
 import { buildJournalEntry } from "../core/accounting-engine.js";
 import { getIstCurrentYm, toPaise, paiseToRupees, getIstTodayIso } from "../core/ledger-v16.js";
-import { assertSafeFirestorePayload } from "../core/financial-validator.js";
+import { assertSafeFirestorePayload, assertNoVersionConflict } from "../core/financial-validator.js";
 import { requireAccount, writeAtomicAuditLog } from "./account-image.js";
+import { guardMonths } from "./month-control.js";
 import { createTxId } from "./offline-queue.js";
 function col(uid, name) {
     return getUserPaths(uid).root.collection(name);
@@ -21,43 +22,73 @@ export async function fetchLoanProducts(uid) {
 export async function saveLoanProduct(uid, productObj, userEmail = "") {
     requireAccount(uid);
     const id = String(productObj?.id || createTxId("lp"));
+    const startYm = String(productObj?.startDate || getIstTodayIso()).slice(0, 7);
     const docData = { ...productObj, id, updatedAt: new Date().toISOString() };
     assertSafeFirestorePayload(docData);
+    const ref = col(uid, "loanProducts").doc(id);
     await db.runTransaction(async (tx) => {
-        tx.set(col(uid, "loanProducts").doc(id), docData, { merge: true });
+        const existing = await tx.get(ref);
+        await guardMonths(tx, uid, /^\d{4}-\d{2}$/.test(startYm) ? [startYm] : []);
+        const nextDocVersion = Number((existing.exists ? existing.data()?.docVersion : 0) || 0) + 1;
+        tx.set(ref, { ...docData, docVersion: nextDocVersion }, { merge: true });
         writeAtomicAuditLog(tx, uid, "LOAN_PRODUCT_SAVED", `कर्ज उत्पादन (${docData.productType}): ${docData.customerName} ₹${docData.principal}`, userEmail);
     });
     return docData;
 }
-export async function markProductInstallmentPaid(uid, productId, installmentNo, paidAmount, userEmail = "") {
+export async function markProductInstallmentPaid(uid, productId, installmentNo, paidAmount, userEmail = "", opts = {}) {
     requireAccount(uid);
     const amtP = toPaise(paidAmount || 0);
     if (amtP <= 0n)
         throw new Error("वैध हप्ता रक्कम टाका.");
+    const cleanTxId = String(opts?.txId || createTxId("epay"));
+    const payYm = getIstCurrentYm();
     const ref = col(uid, "loanProducts").doc(String(productId));
     return db.runTransaction(async (tx) => {
         const snap = await tx.get(ref);
         if (!snap.exists)
             throw new Error("कर्ज खाते सापडले नाही.");
         const data = snap.data();
+        if (data.isDeleted || data.stage === "closed" || data.stage === "rejected") {
+            throw new Error("हे कर्ज खाते बंद/नाकारलेले आहे.");
+        }
+        if (opts?.docVersion !== undefined) {
+            assertNoVersionConflict({ docVersion: opts.docVersion }, data);
+        }
         const sched = Array.isArray(data.schedule) ? [...data.schedule] : [];
         const idx = sched.findIndex((r) => Number(r.installmentNo) === Number(installmentNo));
         if (idx === -1)
             throw new Error("हप्ता क्रमांक सापडला नाही.");
         const row = { ...sched[idx] };
+        const processedTxIds = Array.isArray(row.processedTxIds) ? row.processedTxIds : [];
+        if (processedTxIds.includes(cleanTxId)) {
+            return { ...data, status: "duplicate", duplicate: true };
+        }
+        if (row.status === "paid") {
+            throw new Error("हा हप्ता आधीच पूर्ण जमा आहे.");
+        }
         const dueP = toPaise(row.emi ?? row.amount ?? 0);
         const nextPaidP = toPaise(row.paidAmount || 0) + amtP;
+        if (dueP > 0n && nextPaidP > dueP) {
+            throw new Error(`हप्त्यापेक्षा जास्त रक्कम स्वीकारता येत नाही (कमाल शिल्लक ₹${paiseToRupees(dueP - toPaise(row.paidAmount || 0))}).`);
+        }
+        await guardMonths(tx, uid, [payYm]);
         row.paidAmount = paiseToRupees(nextPaidP);
         row.paidDate = getIstTodayIso();
         row.status = nextPaidP >= dueP ? "paid" : "partial";
+        row.processedTxIds = [...processedTxIds, cleanTxId].slice(-100);
         sched[idx] = row;
         const allPaid = sched.every((r) => r.status === "paid");
         const nextStage = allPaid ? "closed" : (data.stage || "disbursed");
-        const patch = { schedule: sched, stage: nextStage, updatedAt: new Date().toISOString() };
+        const patch = {
+            schedule: sched,
+            stage: nextStage,
+            docVersion: Number(data.docVersion || 0) + 1,
+            updatedAt: new Date().toISOString()
+        };
         assertSafeFirestorePayload(patch);
         tx.update(ref, patch);
         writeAtomicAuditLog(tx, uid, "PRODUCT_INSTALLMENT_PAID", `${data.customerName} हप्ता #${installmentNo} जमा ₹${paiseToRupees(amtP)}`, userEmail);
-        return { ...data, ...patch };
+        return { ...data, ...patch, status: "committed", txId: cleanTxId };
     });
 }
 export async function advanceLoanOriginationStage(uid, productId, nextStage, note = "", userEmail = "") {
@@ -71,9 +102,14 @@ export async function advanceLoanOriginationStage(uid, productId, nextStage, not
         if (!snap.exists)
             throw new Error("कर्ज अर्ज सापडला नाही.");
         const data = snap.data();
+        if (data.stage === "closed" || data.stage === "rejected") {
+            throw new Error("बंद किंवा नाकारलेल्या अर्जाचा टप्पा बदलता येत नाही.");
+        }
+        await guardMonths(tx, uid, [getIstCurrentYm()]);
         const patch = {
             stage: nextStage,
             stageNote: String(note || "").trim(),
+            docVersion: Number(data.docVersion || 0) + 1,
             updatedAt: new Date().toISOString(),
             ...(nextStage === "disbursed" ? { disbursedAt: new Date().toISOString() } : {})
         };
@@ -130,6 +166,11 @@ export async function saveGuarantorProfile(uid, { id, name, mobile = "", address
 }
 export async function fetchAccountingJournals(uid, ym = getIstCurrentYm()) {
     requireAccount(uid);
+    if (ym && ym !== "ALL" && /^\d{4}-(0[1-9]|1[0-2])$/.test(ym)) {
+        const docSnap = await col(uid, "accountingLedger").doc(ym).get();
+        const entries = docSnap.exists && Array.isArray(docSnap.data()?.entries) ? docSnap.data().entries : [];
+        return [...entries].sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
+    }
     const snap = await col(uid, "accountingLedger").get();
     const all = [];
     snap.docs.forEach((d) => {
@@ -150,6 +191,7 @@ export async function postJournalEntry(uid, { date, narration, lines }, userEmai
     const ref = col(uid, "accountingLedger").doc(jv.ym);
     await db.runTransaction(async (tx) => {
         const snap = await tx.get(ref);
+        await guardMonths(tx, uid, [jv.ym]);
         const prev = snap.exists && Array.isArray(snap.data()?.entries) ? snap.data().entries : [];
         tx.set(ref, { ym: jv.ym, entries: [jv, ...prev], updatedAt: new Date().toISOString() }, { merge: true });
         writeAtomicAuditLog(tx, uid, "JOURNAL_POSTED", `डबल-एंट्री जर्नल ₹${jv.totalAmount}: ${jv.narration}`, userEmail);

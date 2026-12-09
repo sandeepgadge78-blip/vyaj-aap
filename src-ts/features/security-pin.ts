@@ -10,7 +10,7 @@ import {
   getWeeklyBackupReminderState
 } from "../data/backup-vault.js";
 import { uploadEncryptedBackupToGoogleDrive, getLastGoogleDriveBackupMeta } from "../data/google-drive-vault.js";
-import { readAccountImage, localAccountImage } from "../data/account-image.js";
+import { readAccountImage, localAccountImage, wipeAccountCloudData } from "../data/account-image.js";
 import { restoreBorrower, permanentDeleteBorrower } from "../data/borrowers-repo.js";
 import { esc, fmtDateShort, openModal, closeModal, openConfirmDialog, showToast } from "../ui/dom-utils.js";
 import { removeFcmTokenOnSignOut } from "./reminders-fcm.js";
@@ -26,9 +26,13 @@ const SESSION_UNLOCKED_KEY = "vyaj_aap_pin_unlocked_session";
 const MAX_PIN_ATTEMPTS = 5;
 const PIN_LOCKOUT_MS = 30000; // ५ चुकीच्या प्रयत्नांनंतर ३० सेकंद Lockout
 
+const BIO_PUBKEY_KEY = "vyaj_aap_bio_pubkey_v1";
+const PIN_PBKDF2_ITERATIONS = 200000;
+
 let inactivityTimer: ReturnType<typeof setTimeout> | null = null;
 let lastActiveTs = Date.now();
 let watcherBound = false;
+let activeOverlayMode: "unlock" | "confirm" | null = null;
 
 function getSecurityUid(): string {
   return getState().user?.uid || auth?.currentUser?.uid || "local";
@@ -158,8 +162,52 @@ async function registerBiometricCredential(): Promise<boolean> {
 
   if (!cred || !cred.rawId) throw new Error("फिंगरप्रिंट नोंदणी पूर्ण झाली नाही.");
   setSecStorage(BIO_CRED_ID_KEY, bufToBase64Url(cred.rawId));
+  try {
+    const att = cred.response as AuthenticatorAttestationResponse & {
+      getPublicKey?: () => ArrayBuffer | null;
+      getPublicKeyAlgorithm?: () => number;
+    };
+    const spki = typeof att?.getPublicKey === "function" ? att.getPublicKey() : null;
+    const alg = typeof att?.getPublicKeyAlgorithm === "function" ? att.getPublicKeyAlgorithm() : -7;
+    if (spki) {
+      setSecStorage(BIO_PUBKEY_KEY, JSON.stringify({ alg, spki: bufToBase64Url(spki) }));
+    } else {
+      removeSecStorage(BIO_PUBKEY_KEY);
+    }
+  } catch { /* ignore older browsers */ }
   setSecStorage(BIO_ENABLED_KEY, "true");
   return true;
+}
+
+function concatUint8Arrays(a: Uint8Array, b: Uint8Array): Uint8Array {
+  const out = new Uint8Array(a.length + b.length);
+  out.set(a, 0);
+  out.set(b, a.length);
+  return out;
+}
+
+function derToP1363(sigBytes: Uint8Array, partLen = 32): Uint8Array | null {
+  if (sigBytes.length === partLen * 2) return sigBytes;
+  if (sigBytes[0] !== 0x30) return null;
+  let idx = 2;
+  if ((sigBytes[1] & 0x80) !== 0) {
+    idx += sigBytes[1] & 0x7f;
+  }
+  if (sigBytes[idx] !== 0x02) return null;
+  const rLen = sigBytes[idx + 1];
+  const rStart = idx + 2;
+  const r = sigBytes.slice(rStart, rStart + rLen);
+  const sTag = rStart + rLen;
+  if (sigBytes[sTag] !== 0x02) return null;
+  const sLen = sigBytes[sTag + 1];
+  const sStart = sTag + 2;
+  const s = sigBytes.slice(sStart, sStart + sLen);
+  const out = new Uint8Array(partLen * 2);
+  const rTrim = r.length > partLen ? r.slice(r.length - partLen) : r;
+  const sTrim = s.length > partLen ? s.slice(s.length - partLen) : s;
+  out.set(rTrim, partLen - rTrim.length);
+  out.set(sTrim, partLen * 2 - sTrim.length);
+  return out;
 }
 
 // नोंदवलेल्या Fingerprint ने पडताळणी करा
@@ -183,45 +231,110 @@ async function verifyBiometricCredential(): Promise<boolean> {
   const rpId = getValidRpId();
   if (rpId) publicKey.rpId = rpId;
 
-  const assertion = await navigator.credentials.get({ publicKey });
-  return Boolean(assertion);
+  const assertion = await navigator.credentials.get({ publicKey }) as PublicKeyCredential | null;
+  if (!assertion || !assertion.rawId) return false;
+  if (bufToBase64Url(assertion.rawId) !== credIdStr) return false;
+
+  const resp = assertion.response as AuthenticatorAssertionResponse | undefined;
+  if (!resp?.clientDataJSON || !resp?.authenticatorData || !resp?.signature?.byteLength) return false;
+
+  const clientData = JSON.parse(new TextDecoder().decode(resp.clientDataJSON)) as {
+    type?: string;
+    challenge?: string;
+    origin?: string;
+  };
+  if (clientData.type !== "webauthn.get") return false;
+  if (clientData.challenge !== bufToBase64Url(challenge.buffer)) return false;
+  if (clientData.origin && window.location?.origin && clientData.origin !== window.location.origin) {
+    return false;
+  }
+
+  const pubKeyJson = getSecStorage(BIO_PUBKEY_KEY);
+  if (pubKeyJson && window.crypto?.subtle) {
+    try {
+      const parsed = JSON.parse(pubKeyJson) as { alg?: number; spki?: string };
+      if (parsed?.spki) {
+        const clientHash = new Uint8Array(await crypto.subtle.digest("SHA-256", resp.clientDataJSON));
+        const signedData = concatUint8Arrays(new Uint8Array(resp.authenticatorData), clientHash);
+        const rawSig = new Uint8Array(resp.signature);
+        if (parsed.alg === -257) {
+          const key = await crypto.subtle.importKey(
+            "spki",
+            base64UrlToBuf(parsed.spki),
+            { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+            false,
+            ["verify"]
+          );
+          if (!(await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, rawSig, signedData as BufferSource))) {
+            return false;
+          }
+        } else {
+          const key = await crypto.subtle.importKey(
+            "spki",
+            base64UrlToBuf(parsed.spki),
+            { name: "ECDSA", namedCurve: "P-256" },
+            false,
+            ["verify"]
+          );
+          const p1363 = derToP1363(rawSig, 32);
+          if (!p1363 || !(await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, p1363 as BufferSource, signedData as BufferSource))) {
+            return false;
+          }
+        }
+      }
+    } catch {
+      return false;
+    }
+  }
+  return true;
 }
 
 // =========================================================================
-// २. ४-अंकी SHA-256 PIN लॉक, 5-Attempt Lockout, Keyboard + Fingerprint Unlock व Auto-Lock
+// २. ४-अंकी PBKDF2-SHA256 PIN लॉक, 5-Attempt Lockout, Keyboard + Fingerprint Unlock व Auto-Lock
 // =========================================================================
-async function legacyHashPin(pin: string): Promise<string> {
-  const data = new TextEncoder().encode("vyaj_salt_v14_" + pin);
-  if (window.crypto && window.crypto.subtle) {
-    const buf = await crypto.subtle.digest("SHA-256", data);
-    return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
+function constantTimeHexEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
   }
-  return btoa("vyaj_salt_v14_" + pin);
+  return diff === 0;
+}
+
+async function legacyHashPin(pin: string): Promise<string> {
+  if (!window.crypto?.subtle) {
+    throw new Error("सुरक्षित क्रिप्टो इंजिन (WebCrypto) उपलब्ध नाही.");
+  }
+  const data = new TextEncoder().encode("vyaj_salt_v14_" + pin);
+  const buf = await crypto.subtle.digest("SHA-256", data);
+  return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 async function hashPin(pin: string): Promise<string> {
-  if (window.crypto && window.crypto.subtle) {
-    const salt = crypto.getRandomValues(new Uint8Array(16));
-    const km = await crypto.subtle.importKey("raw", new TextEncoder().encode(`${getSecurityUid()}:${pin}`), "PBKDF2", false, ["deriveBits"]);
-    const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", salt, iterations: 100000, hash: "SHA-256" }, km, 256);
-    const toHex = (arr: Uint8Array) => Array.from(arr).map((b) => b.toString(16).padStart(2, "0")).join("");
-    return `pbkdf2_v1:${toHex(salt)}:${toHex(new Uint8Array(bits))}`;
+  if (!window.crypto?.subtle) {
+    throw new Error("सुरक्षित क्रिप्टो इंजिन (WebCrypto) उपलब्ध नाही — HTTPS आवश्यक.");
   }
-  return legacyHashPin(pin);
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const km = await crypto.subtle.importKey("raw", new TextEncoder().encode(`${getSecurityUid()}:${pin}`), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", salt, iterations: PIN_PBKDF2_ITERATIONS, hash: "SHA-256" }, km, 256);
+  const toHex = (arr: Uint8Array) => Array.from(arr).map((b) => b.toString(16).padStart(2, "0")).join("");
+  return `pbkdf2_v2:${toHex(salt)}:${toHex(new Uint8Array(bits))}`;
 }
 
 async function verifySavedPin(pin: string, savedHash: string | null): Promise<boolean> {
-  if (!savedHash) return false;
-  if (String(savedHash).startsWith("pbkdf2_v1:") && window.crypto && window.crypto.subtle) {
-    const [, saltHex, hashHex] = String(savedHash).split(":");
+  if (!savedHash || !window.crypto?.subtle) return false;
+  const raw = String(savedHash);
+  if (raw.startsWith("pbkdf2_v2:") || raw.startsWith("pbkdf2_v1:")) {
+    const [prefix, saltHex, hashHex] = raw.split(":");
     if (!saltHex || !hashHex) return false;
+    const iterations = prefix === "pbkdf2_v2" ? PIN_PBKDF2_ITERATIONS : 100000;
     const salt = new Uint8Array((saltHex.match(/.{1,2}/g) || []).map((x) => parseInt(x, 16)));
     const km = await crypto.subtle.importKey("raw", new TextEncoder().encode(`${getSecurityUid()}:${pin}`), "PBKDF2", false, ["deriveBits"]);
-    const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", salt, iterations: 100000, hash: "SHA-256" }, km, 256);
+    const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", salt, iterations, hash: "SHA-256" }, km, 256);
     const actualHex = Array.from(new Uint8Array(bits)).map((b) => b.toString(16).padStart(2, "0")).join("");
-    return actualHex === hashHex;
+    return constantTimeHexEqual(actualHex, hashHex);
   }
-  return (await legacyHashPin(pin)) === savedHash;
+  return constantTimeHexEqual(await legacyHashPin(pin), raw);
 }
 
 function getPinLockUntil(): number {
@@ -265,7 +378,15 @@ export function dismissPinOverlay(): void {
 // PIN + Fingerprint लॉक किंवा सुरक्षा पडताळणी स्क्रीन (Lockout + Keyboard सपोर्टसह)
 export function showPinOverlay({ mode = "unlock", title = "", onVerified }: { mode?: "unlock" | "confirm"; title?: string; onVerified?: () => void } = {}): void {
   if (!isPinEnabled()) { onVerified?.(); return; }
-  if (document.getElementById("vyajPinOverlay")) return;
+  const existingOverlay = document.getElementById("vyajPinOverlay");
+  if (existingOverlay) {
+    if (mode === "unlock" && activeOverlayMode === "confirm") {
+      try { activeOverlayCleanup?.(); } catch { existingOverlay.remove(); }
+    } else {
+      return;
+    }
+  }
+  activeOverlayMode = mode;
 
   if (mode === "unlock") sessionStorage.removeItem(secKey(SESSION_UNLOCKED_KEY));
   const bioReady = isBiometricEnabled();
@@ -369,8 +490,14 @@ export function showPinOverlay({ mode = "unlock", title = "", onVerified }: { mo
     if (ev.key === "Escape") {
       ev.preventDefault();
       ev.stopPropagation();
-      if (mode === "confirm") cleanupAndClose();
-      else handlePinKey("C");
+      if (mode === "confirm") {
+        const ms = Number(getState().settings?.autoLockMs || 300000);
+        const expired = ms >= 15000 && Date.now() - lastActiveTs >= ms;
+        cleanupAndClose();
+        if (expired || !isUnlockedInSession()) showPinOverlay({ mode: "unlock" });
+      } else {
+        handlePinKey("C");
+      }
       return;
     }
     if (ev.key === "Backspace") {
@@ -396,6 +523,7 @@ export function showPinOverlay({ mode = "unlock", title = "", onVerified }: { mo
   const cleanupAndClose = () => {
     if (done) return;
     done = true;
+    activeOverlayMode = null;
     activeOverlayCleanup = null;
     if (lockInterval) {
       clearInterval(lockInterval);
@@ -431,7 +559,7 @@ export function showPinOverlay({ mode = "unlock", title = "", onVerified }: { mo
       try {
         const saved = getSecStorage(PIN_HASH_KEY);
         if (await verifySavedPin(entered, saved)) {
-          if (saved && !String(saved).startsWith("pbkdf2_v1:")) {
+          if (saved && !String(saved).startsWith("pbkdf2_v2:")) {
             try { setSecStorage(PIN_HASH_KEY, await hashPin(entered)); } catch { /* ignore */ }
           }
           completeUnlock();
@@ -498,7 +626,14 @@ export function showPinOverlay({ mode = "unlock", title = "", onVerified }: { mo
     }
   };
 
-  overlay.querySelector("#pinCancelBtn")?.addEventListener("click", cleanupAndClose);
+  overlay.querySelector("#pinCancelBtn")?.addEventListener("click", () => {
+    const ms = Number(getState().settings?.autoLockMs || 300000);
+    const expired = ms >= 15000 && Date.now() - lastActiveTs >= ms;
+    cleanupAndClose();
+    if (expired || !isUnlockedInSession()) {
+      showPinOverlay({ mode: "unlock" });
+    }
+  });
   overlay.querySelector("#pinSignOutBtn")?.addEventListener("click", async () => {
     const uid = getSecurityUid();
     cleanupAndClose();
@@ -522,7 +657,7 @@ export function showPinOverlay({ mode = "unlock", title = "", onVerified }: { mo
 }
 
 export function resetAutoLockTimer(): void {
-  if (!document.getElementById("vyajPinOverlay")) {
+  if (!document.getElementById("vyajPinOverlay") && isUnlockedInSession()) {
     lastActiveTs = Date.now();
   }
   if (inactivityTimer) clearTimeout(inactivityTimer);
@@ -693,7 +828,7 @@ export function openSettingsModal(): void {
           ${bioOn
             ? `<button type="button" class="primary sm" style="flex:1;" id="stBioTestBtn">🧪 फिंगरप्रिंट तपासा</button>
                <button type="button" class="danger sm" id="stBioOffBtn">बंद करा</button>`
-            : `<button type="button" class="success sm" style="width:100%;" id="stBioOnBtn" ${pinOn ? "" : "disabled style='opacity:0.5; width:100%;'"}>👆 फिंगरप्रिंट लॉक चालू करा</button>`}
+            : `<button type="button" class="success sm" id="stBioOnBtn" ${pinOn ? `style="width:100%;"` : `disabled style="opacity:0.5; width:100%;"`}>👆 फिंगरप्रिंट लॉक चालू करा</button>`}
         </div>
       </div>
 
@@ -718,9 +853,19 @@ export function openSettingsModal(): void {
         <button type="button" class="sm" style="flex:1;" id="stThemeBtn">${st.ui.theme === "light" ? "🌙 Dark Mode" : "☀️ Light Mode"}</button>
         <button type="button" class="sm" style="flex:1;" id="stHideBtn">${st.ui.hideAmounts ? "👁️ रकमा दाखवा" : "🙈 रकमा लपवा"}</button>
       </div>
-      <div class="row" style="gap:6px;">
+      <div class="row" style="gap:6px; margin-bottom:9px;">
         <button type="button" class="primary sm" style="flex:1;" id="stCacheBtn">🧹 Safe Cache Clean</button>
         <button type="button" class="warn sm" style="flex:1;" id="stResetPassBtn">🔑 Password Reset</button>
+      </div>
+      <div class="meta-box" style="border-left:3px solid var(--danger);">
+        <div style="font-size:0.75rem; font-weight:800; margin-bottom:4px;">⚖️ गोपनीयता, कायदेशीर माहिती व खाते हटवा</div>
+        <div class="muted" style="font-size:0.68rem; margin-bottom:7px;">
+          DPDP Act 2023 व Play Store नियमांनुसार तुम्ही सर्व डेटा कायमस्वरूपी डिलीट करू शकता. सावकारी व्यवसायासाठी वैध परवाना (महाराष्ट्र सावकारी नियम २०१४) असणे आवश्यक आहे.
+        </div>
+        <div class="row" style="gap:6px;">
+          <a href="./privacy.html" target="_blank" rel="noopener" class="badge" style="padding:7px 10px; text-decoration:none;">📜 Privacy Policy व अटी</a>
+          <button type="button" class="danger sm" style="flex:1;" id="stDeleteAccountBtn">🗑️ Delete Account & All Data</button>
+        </div>
       </div>
     `, {
       maxWidth: "520px",
@@ -844,7 +989,10 @@ export function openSettingsModal(): void {
         });
         card.querySelector("#stThemeBtn")?.addEventListener("click", () => {
           const nextTheme = getState().ui.theme === "light" ? "dark" : "light";
+          const nextEnt = nextTheme === "light" ? "pro-light" : "midnight";
           localStorage.setItem("vyaj_theme", nextTheme);
+          localStorage.setItem("vyaj_theme_ent", nextEnt);
+          document.documentElement.setAttribute("data-theme", nextEnt);
           document.body.classList.toggle("light-mode", nextTheme === "light");
           updateUi({ theme: nextTheme });
           renderInner();
@@ -866,6 +1014,58 @@ export function openSettingsModal(): void {
           if (!email) return;
           try { await auth.sendPasswordResetEmail(email); showToast(`✅ ${email} वर लिंक पाठवली!`, "ok"); }
           catch (err: any) { showToast("❌ " + (err?.message || "एरर आला"), "err"); }
+        });
+        card.querySelector("#stDeleteAccountBtn")?.addEventListener("click", async (ev) => {
+          const uid = getState().user?.uid;
+          if (!uid || !auth.currentUser) return;
+          const ok = await openConfirmDialog({
+            title: "⚠️ खाते कायमचे डिलीट करायचे का?",
+            message: "तुमचा सर्व क्लाउड डेटा (ग्राहक, उधारी, कॅशबुक, पावत्या, बॅकअप) आणि लॉगिन खाते कायमस्वरूपी पुसले जाईल. आधी Encrypted Backup डाउनलोड करण्याची खात्री करा!",
+            confirmText: "हो, सर्व डेटा डिलीट करा",
+            danger: true
+          });
+          if (!ok) return;
+
+          const runPermanentDelete = async () => {
+            const btn = ev.currentTarget as HTMLButtonElement | null;
+            if (btn) btn.disabled = true;
+            try {
+              showToast("⏳ क्लाउड व डिव्हाइस डेटा डिलीट होत आहे...", "info", 3000);
+              await wipeAccountCloudData(uid);
+              try {
+                Object.keys(localStorage).forEach((k) => {
+                  if (k.includes(uid) || k.startsWith("vyaj_")) localStorage.removeItem(k);
+                });
+                sessionStorage.clear();
+              } catch { /* ignore */ }
+              if (typeof indexedDB !== "undefined") {
+                try { indexedDB.deleteDatabase("vyaj_offline_queue_v1"); } catch {}
+                try { indexedDB.deleteDatabase("vyaj_infinity_keystore_v1"); } catch {}
+              }
+              try {
+                await auth.currentUser.delete();
+                showToast("✅ तुमचे खाते व सर्व डेटा कायमचा डिलीट झाला.", "ok", 4000);
+                closeModal("settingsModal");
+              } catch (authErr: any) {
+                if (authErr?.code === "auth/requires-recent-login") {
+                  showToast("⚠️ सर्व डेटा पुसला गेला; Auth खाते डिलीट करण्यासाठी कृपया पुन्हा लॉगिन करून हे बटण दाबा.", "info", 5000);
+                  await auth.signOut().catch(() => {});
+                } else {
+                  throw authErr;
+                }
+              }
+            } catch (err: any) {
+              showToast("❌ डिलीट एरर: " + (err?.message || "अज्ञात त्रुटी"), "err");
+            } finally {
+              if (btn) btn.disabled = false;
+            }
+          };
+
+          if (isPinEnabled()) {
+            showPinOverlay({ mode: "confirm", title: "खाते डिलीटसाठी PIN पडताळणी", onVerified: () => void runPermanentDelete() });
+          } else {
+            await runPermanentDelete();
+          }
         });
       }
     });
@@ -1011,7 +1211,7 @@ export function openBackupVaultModal(onVaultUpdated: (() => void) | null = null)
         <strong style="font-size:0.78rem; display:block; margin-bottom:2px;">🔐 AES-256-GCM + SHA-256 Encrypted Backup</strong>
         <div class="muted" style="font-size:0.68rem; margin-bottom:6px;">${esc(formatWeeklyStatusLine(getWeeklyBackupReminderState(st.user?.uid)))}</div>
         ${(() => {
-          const gMeta = getLastGoogleDriveBackupMeta();
+          const gMeta = getLastGoogleDriveBackupMeta(st.user?.uid);
           return gMeta
             ? `<div class="ok" style="font-size:0.67rem; margin-bottom:6px;">☁️ Google Drive Sync: ${esc(gMeta.name)} (${new Date(gMeta.createdAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })})</div>`
             : `<div class="muted" style="font-size:0.67rem; margin-bottom:6px;">☁️ Google Drive थेट Encrypted Backup जोडलेला आहे.</div>`;
@@ -1135,6 +1335,7 @@ export function openBackupVaultModal(onVaultUpdated: (() => void) | null = null)
               accessToken,
               payload: payload as Record<string, any>,
               passkey: pass,
+              uid,
               mode: "visible_folder"
             });
             const shaOutEl = card.querySelector("#bvShaOut");

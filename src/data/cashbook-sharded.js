@@ -63,8 +63,8 @@ export async function addShardedCashbookEntry(uid, { date, type, amount, mode = 
     assertSafeFirestorePayload(entry);
     const ref = shardRef(uid, ym);
     await db.runTransaction(async (tx) => {
-        await guardMonths(tx, uid, [ym]);
         const snap = await tx.get(ref);
+        await guardMonths(tx, uid, [ym]);
         const rows = snap.exists && Array.isArray(snap.data()?.entries) ? snap.data().entries : [];
         if (rows.some((r) => r.id === entry.id || (entry.receiptKey && r.receiptKey === entry.receiptKey))) {
             return;
@@ -93,23 +93,31 @@ export async function migrateLegacyCashbookToShards(uid, userEmail = "") {
         grouped.get(ym).push({ ...row, ym });
     }
     let migratedEntries = 0;
+    let migratedMonths = 0;
     for (const [ym, items] of grouped.entries()) {
         const ref = shardRef(uid, ym);
         await db.runTransaction(async (tx) => {
-            const snap = await tx.get(ref);
+            const [snap, archSnap] = await Promise.all([
+                tx.get(ref),
+                tx.get(paths.monthlyArchives.doc(ym))
+            ]);
+            if (archSnap.exists && archSnap.data()?.closed)
+                return;
             const existing = snap.exists && Array.isArray(snap.data()?.entries) ? snap.data().entries : [];
             const seen = new Set(existing.map((e) => e?.id).filter(Boolean));
             const additions = items.filter((e) => !seen.has(e.id));
             if (!additions.length)
                 return;
+            await guardMonths(tx, uid, []);
+            migratedMonths += 1;
             migratedEntries += additions.length;
             tx.set(ref, { ym, entries: [...existing, ...additions], updatedAt: Date.now() }, { merge: true });
         });
     }
     if (migratedEntries > 0) {
         await db.runTransaction(async (tx) => {
-            writeAtomicAuditLog(tx, uid, "CASHBOOK_SHARD_MIGRATED", `${grouped.size} महिन्यांतील ${migratedEntries} नोंदी Shards मध्ये सुरक्षित वर्ग झाल्या`, userEmail);
+            writeAtomicAuditLog(tx, uid, "CASHBOOK_SHARD_MIGRATED", `${migratedMonths} महिन्यांतील ${migratedEntries} नोंदी Shards मध्ये सुरक्षित वर्ग झाल्या`, userEmail);
         });
     }
-    return { migratedMonths: grouped.size, migratedEntries };
+    return { migratedMonths, migratedEntries };
 }

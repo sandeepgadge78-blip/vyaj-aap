@@ -9,7 +9,7 @@ import { assertSafeFirestorePayload } from "../core/financial-validator.js";
 import { sha256HexFast } from "../core/wasm-engine.js";
 import { buildBorrowerMigrationPatch, CURRENT_SCHEMA_VERSION } from "./migration-engine.js";
 import { computeTouchedMonths, buildPaymentSubdoc } from "./borrowers-repo.js";
-import { readAccountImage, localAccountImage, requireAccount, stableJson, portable, unpack, writeAtomicAuditLog } from "./account-image.js";
+import { readAccountImage, localAccountImage, requireAccount, stableJson, portable, unpack, writeAtomicAuditLog, V4_COLLECTION_NAMES } from "./account-image.js";
 
 const SNAPSHOTS_KEY = "vyaj_aap_auto_snapshot_backups_v2";
 const LAST_META_KEY = "vyaj_aap_settings_live_backup_meta_v2";
@@ -168,7 +168,10 @@ export function verifyBackupPayload(parsedData: any) {
     };
   }
 
-  if (!rawBorrowers.length && !rawUdhaari.length && (!hasCashbook || !parsedData.cashbook.length) && !parsedData.profile && !parsedData.settings && !parsedData.statements?.length) {
+  const hasV4Data = V4_COLLECTION_NAMES.some((k) => Array.isArray(parsedData[k]) && parsedData[k].length > 0)
+    || Boolean(parsedData.capitalLedger)
+    || Boolean(parsedData.cloudIntegrations);
+  if (!rawBorrowers.length && !rawUdhaari.length && (!hasCashbook || !parsedData.cashbook.length) && !parsedData.profile && !parsedData.settings && !parsedData.statements?.length && !hasV4Data) {
     return {
       valid: false,
       errors: ["बॅकअपमध्ये रिस्टोर करण्यासाठी कोणताही डेटा नाही."],
@@ -645,6 +648,11 @@ function restoreOperations(paths: any, payload: any, current: any, verifiedCheck
     if (existing?.closed && stableJson(existing) !== stableJson(row)) throw new Error("बंद स्टेटमेंटवर दुसरी प्रत लिहिता येत नाही.");
   }
   records(payload.statements || [], null, current.statements, paths.monthlyArchives, "स्टेटमेंट", false);
+  for (const colName of V4_COLLECTION_NAMES) {
+    if (Array.isArray(payload[colName]) && payload[colName].length && paths.root?.collection) {
+      records(payload[colName], null, Array.isArray(current[colName]) ? current[colName] : [], paths.root.collection(colName), colName, false);
+    }
+  }
   return ops;
 }
 
@@ -691,6 +699,12 @@ async function prepareRestore(uid: string, payload: any, current: any) {
       ops.push({ ref, before, after: { ...before, entries }, label: "कॅशबुक", guardYms: [...cashbookYms] });
   }
   if (check.cleanSettings) await addMeta(paths.appSettings, check.cleanSettings, "सेटिंग्ज");
+  if (payload.capitalLedger && paths.root?.collection) {
+    await addMeta(paths.root.collection("meta").doc("capitalLedger"), payload.capitalLedger, "भांडवल खातेवही");
+  }
+  if (payload.cloudIntegrations && paths.root?.collection) {
+    await addMeta(paths.root.collection("meta").doc("cloudIntegrations"), payload.cloudIntegrations, "क्लाउड सेटिंग्ज");
+  }
   if (check.cleanProfile || payload.profile) {
     const p = { ...current.profile, ...(check.cleanProfile || payload.profile) };
     const { selfWaNumber: _sw, webhookUrl: _wh, ...bizProfile } = p;
@@ -912,6 +926,39 @@ export async function restoreFromPayload(
       });
     }
 
+    // Batch any remaining deferred months (beyond the per-transaction rule cap) across 4-month chunks
+    // so NO historical months are ever silently dropped during multi-month borrower restore.
+    const remainingByYm = new Map<string, Record<string, any>>();
+    for (const [mk, mv] of Object.entries(deferredBorrowerMaps)) {
+      if (!mv || typeof mv !== "object") continue;
+      for (const [ymKey, ymVal] of Object.entries(mv)) {
+        if (appliedDeferredMonths.has(`${mk}:${ymKey}`)) continue;
+        if (!remainingByYm.has(ymKey)) remainingByYm.set(ymKey, {});
+        remainingByYm.get(ymKey)![`${mk}.${ymKey}`] = ymVal;
+      }
+    }
+    const remainingYms = Array.from(remainingByYm.keys());
+    for (let i = 0; i < remainingYms.length; i += 4) {
+      const batchYms = remainingYms.slice(i, i + 4);
+      await db.runTransaction(async (tx: any) => {
+        requireAccount(uid);
+        const snap = await tx.get(op.ref);
+        const live = readBefore(snap) || {};
+        const batchUpd: Record<string, any> = {
+          docVersion: Number(live.docVersion || 0) + 1
+        };
+        const batchGuardYms: string[] = [];
+        for (const ymKey of batchYms) {
+          Object.assign(batchUpd, remainingByYm.get(ymKey));
+          if (/^\d{4}-(0[1-9]|1[0-2])$/.test(ymKey)) batchGuardYms.push(ymKey);
+        }
+        if (batchGuardYms.length) batchUpd.touchedYms = batchGuardYms;
+        assertSafeFirestorePayload(batchUpd);
+        await guardMonths(tx, uid, batchGuardYms);
+        tx.update(op.ref, unpack(batchUpd));
+      });
+    }
+
     for (let idx = 0; idx < extraUdPays.length; idx++) {
       const p = extraUdPays[idx];
       const pYm = String(p.ym || "").slice(0, 7);
@@ -946,7 +993,7 @@ export async function restoreFromPayload(
 
     if (op.label.startsWith("ग्राहक ")) result.restoredBorrowers++;
     if (op.label.startsWith("उधारी ")) result.restoredUdhaari++;
-    if (op.label === "कॅशबुक") result.restoredCashbook = payload.cashbook.length;
+    if (op.label === "कॅशबुक" && Array.isArray(payload.cashbook)) result.restoredCashbook = payload.cashbook.length;
     if (op.label === "प्रोफाईल") result.restoredProfile = true;
   }
   await db.runTransaction(async (tx: any) => {
@@ -966,7 +1013,9 @@ export const restoreFinancialRow = protectedOperation("restoreFinancialRow", asy
   let ref: any;
   if (parts.length === 2) ref = paths.root;
   else if (parts.length === 4 && ["borrowers", "udhaari", "monthlyArchives"].includes(kind)) ref = paths[kind].doc(safeId(id));
+  else if (parts.length === 4 && (V4_COLLECTION_NAMES as readonly string[]).includes(kind)) ref = paths.root.collection(kind).doc(safeId(id));
   else if (parts.length === 4 && kind === "meta" && ["appSettings", "cashbook"].includes(id)) ref = paths[id];
+  else if (parts.length === 4 && kind === "meta" && ["capitalLedger", "cloudIntegrations"].includes(id)) ref = paths.root.collection("meta").doc(id);
   else if (parts.length === 6 && kind === "borrowers" && nested === "documents") ref = paths.borrowerDocs(safeId(id)).doc(safeId(child));
   else throw new Error("अवैध रिस्टोर विभाग.");
   if (!after || typeof after !== "object" || Array.isArray(after)) throw new Error("अवैध रिस्टोर नोंद.");
@@ -1039,8 +1088,9 @@ export async function restoreFromEncryptedText(uid: string, raw: string, passkey
 export const saveMonthlyArchive = protectedOperation("saveMonthlyArchive", saveMonthlyArchiveLocal);
 async function saveMonthlyArchiveLocal(uid: string, ym?: string, userEmail = "") {
   const targetYm = ym || getIstCurrentYm();
-  const g = globalThis as unknown as { __vyajServer?: unknown };
-  const report = g.__vyajServer ? buildMonthReport(await readAccountImage(uid), targetYm) : getUnifiedMonthReport(targetYm);
+  const report = navigator.onLine
+    ? buildMonthReport(await readAccountImage(uid), targetYm)
+    : getUnifiedMonthReport(targetYm);
   const paths = getUserPaths(uid);
   const snapshot = {
     ym: targetYm,

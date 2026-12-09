@@ -322,10 +322,12 @@ export async function openTeamSecurityCenterModal(initialTab = "team"): Promise<
           btn.addEventListener("click", async () => {
             const isOk = btn.hasAttribute("data-mc-ok");
             const id = btn.getAttribute(isOk ? "data-mc-ok" : "data-mc-no") || "";
+            const selfMember = members.find((m) => m.memberUid === uid || (curSt.user?.email && m.email === curSt.user.email.toLowerCase()));
+            const resolvedRole = selfMember?.role ? String(selfMember.role) : "owner";
             try {
               await reviewMakerRequest(uid, id, {
                 decision: isOk ? "approved" : "rejected",
-                checkerRole: "owner",
+                checkerRole: resolvedRole,
                 note: isOk ? "मॅनेजर/मालक मंजूर" : "नाकारले"
               }, curSt.user?.email || "");
               showToast(isOk ? "✅ नोंद मंजूर झाली!" : "नोंद नाकारली.", "ok");

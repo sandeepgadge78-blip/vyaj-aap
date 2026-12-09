@@ -94,45 +94,110 @@ function additions(before, after, kind, operation) {
 
 // Generate a cash movement from the committed domain record. The owner setting and
 // cashbook are read in the same transaction as the payment, including offline replay.
-async function linkedCash(native,root,name,args,kind,id,before,after,modules) {
-  let row, opt, type = "in";
-  if (["collectMonthlyPayment","payPastDueAmount"].includes(name) && kind === "borrowers") {
-    row = after.paymentHistory.at(-1);
-    if (name === "collectMonthlyPayment") opt = args[1]?.postCashbook ?? args[1]?.autoCashbook;
+async function linkedCash(native, root, name, args, kind, id, before, after, modules, addedIds = []) {
+  const rowsToPost = [];
+  let opt, type = "in";
+  if (["collectMonthlyPayment", "payPastDueAmount"].includes(name) && kind === "borrowers") {
+    const hist = Array.isArray(after.paymentHistory) ? after.paymentHistory : [];
+    const targetIds = new Set(addedIds.length ? addedIds : []);
+    const matched = targetIds.size
+      ? hist.filter((r) => targetIds.has(r?.txId || r?.id))
+      : (hist.length ? [hist.at(-1)] : []);
+    rowsToPost.push(...matched);
+    opt = name === "collectMonthlyPayment"
+      ? (args[1]?.postCashbook ?? args[1]?.autoCashbook)
+      : (args[2]?.postCashbook ?? args[2]?.autoCashbook);
   } else if (name === "collectUdhaariReturn" && kind === "udhaari") {
-    row = after.payments.at(-1);
+    const pays = Array.isArray(after.payments) ? after.payments : [];
+    const targetIds = new Set(addedIds.length ? addedIds : []);
+    const matched = targetIds.size
+      ? pays.filter((r) => targetIds.has(r?.txId || r?.id))
+      : (pays.length ? [pays.at(-1)] : []);
+    rowsToPost.push(...matched);
     opt = args[3]?.postCashbook ?? args[3]?.autoCashbook;
   } else if (name === "topUpUdhaari" && kind === "udhaari") {
-    row = after.additions.at(-1);
+    const prevAdds = Array.isArray(before?.additions) ? before.additions : [];
+    const prevAddIds = new Set(prevAdds.map((a) => a?.id).filter(Boolean));
+    const afterAdds = Array.isArray(after.additions) ? after.additions : [];
+    const newAdds = afterAdds.filter((a) => a?.id && !prevAddIds.has(a.id));
+    if (newAdds.length) rowsToPost.push(...newAdds);
+    else if (afterAdds.length) rowsToPost.push(afterAdds.at(-1));
     opt = args[2]?.postCashbook ?? args[2]?.autoCashbook;
     type = "out";
   } else if (name === "addUdhaari" && kind === "udhaari") {
-    row = { id: "add_" + id, amount: after.amount, date: after.givenDate, mode: after.givenMode };
+    rowsToPost.push({ id: "add_" + id, amount: after.amount, date: after.givenDate, mode: after.givenMode });
     opt = args[0]?.postCashbook ?? args[0]?.autoCashbook;
     type = "out";
   } else if (name === "closeAccount" && kind === "borrowers") {
     const options = args[4] || {};
-    if (!options.postCashbook && !options.autoCashbook) return;
+    if (!options.postCashbook && !options.autoCashbook) return [];
     opt = true;
-    row = {
+    rowsToPost.push({
       id: options.txId || ("close_" + context.getStore().requestId),
       amount: after.settlement?.amount,
       date: options.date || after.settlement?.date,
       mode: options.mode || "Cash"
+    });
+  } else return [];
+
+  const validRows = rowsToPost.filter((r) => r && r.mode !== "Advance Wallet" && modules.finance.toPaise(r.amount) > 0n);
+  if (!validRows.length) return [];
+  if (!(opt ?? (await native.get(root.collection("meta").doc("appSettings"))).get("autoCashbookLink"))) return [];
+
+  const ref = root.collection("meta").doc("cashbook");
+  const prior = (await native.get(ref)).data() || {};
+  let entries = Array.isArray(prior.entries) ? [...prior.entries] : [];
+  const shardWrites = new Map();
+  const receiptPrefix = kind === "borrowers" ? "borrower" : (type === "out" ? "udhaari_out" : "udhaari");
+  let legacyChanged = false;
+
+  for (const row of validRows) {
+    const rawDate = row.date?.toDate ? row.date.toDate().toISOString() : String(row.date || "");
+    const day = rawDate.includes("T") ? modules.finance.getIstParts(new Date(rawDate)).isoDate : rawDate;
+    if (!modules.finance.parseStrictDate(day).valid) fail("Invalid cash movement date");
+    const rowId = String(row.txId || row.id || "");
+    if (!rowId) continue;
+    const receiptKey = [receiptPrefix, id, rowId].join("/");
+    if (entries.some((e) => e.receiptKey === receiptKey)) continue;
+    const ym = day.slice(0, 7);
+    const entry = {
+      id: createHash("sha256").update(receiptKey).digest("hex"),
+      receiptKey,
+      date: day,
+      ym,
+      amount: row.amount,
+      type,
+      mode: row.mode || "Cash",
+      note: after.name || name,
+      createdAt: Date.now()
     };
-  } else return;
-  if (!row || row.mode === "Advance Wallet" || modules.finance.toPaise(row.amount)<=0n) return;
-  if (!(opt ?? (await native.get(root.collection("meta").doc("appSettings"))).get("autoCashbookLink"))) return;
-  const ref=root.collection("meta").doc("cashbook");
-  const prior=(await native.get(ref)).data() || {};
-  const day=row.date?.includes("T") ? modules.finance.getIstParts(new Date(row.date)).isoDate : row.date;
-  if (!modules.finance.parseStrictDate(day).valid) fail("Invalid cash movement date");
-  const receiptKey=[kind === "borrowers"?"borrower":"udhaari",id,row.id].join("/");
-  const entries=prior.entries || [];
-  if (entries.some(e=>e.receiptKey===receiptKey)) return;
-  const entry={id:createHash("sha256").update(receiptKey).digest("hex"),receiptKey,date:day,ym:day.slice(0,7),
-    amount:row.amount,type,mode:row.mode || "Cash",note:after.name || name,createdAt:Date.now()};
-  return {kind:"set",ref,data:{entries:[entry,...entries],updatedAt:Date.now()},options:{merge:true}};
+    entries = [entry, ...entries];
+    legacyChanged = true;
+
+    const shardRef = root.collection("cashbookChunks").doc(ym);
+    if (!shardWrites.has(ym)) {
+      const shardPrior = (await native.get(shardRef)).data() || {};
+      shardWrites.set(ym, Array.isArray(shardPrior.entries) ? [...shardPrior.entries] : []);
+    }
+    const shardList = shardWrites.get(ym);
+    if (!shardList.some((e) => e.receiptKey === receiptKey)) {
+      shardWrites.set(ym, [entry, ...shardList]);
+    }
+  }
+
+  const outWrites = [];
+  if (legacyChanged) {
+    outWrites.push({ kind: "set", ref, data: { entries, updatedAt: Date.now() }, options: { merge: true } });
+    for (const [ym, shardList] of shardWrites.entries()) {
+      outWrites.push({
+        kind: "set",
+        ref: root.collection("cashbookChunks").doc(ym),
+        data: { ym, entries: shardList, updatedAt: Date.now() },
+        options: { merge: true }
+      });
+    }
+  }
+  return outWrites;
 }
 
 async function checkedTransaction(fn) {
@@ -157,6 +222,7 @@ async function checkedTransaction(fn) {
     if (!writes.length) return result;
     const archives = await native.get(root.collection("monthlyArchives").where("closed","==",true));
     const reservations = new Map();
+    const pendingCashWrites = [];
     for (const w of writes) {
       if (!w.ref.path.startsWith(root.path + "/")) fail("Invalid account");
       const key = w.ref.path.slice(root.path.length + 1), [col,id] = key.split("/");
@@ -164,7 +230,7 @@ async function checkedTransaction(fn) {
       if (!originals.has(w.ref.path)) await get(w.ref);
       const before = originals.get(w.ref.path) || null;
       if (col === "monthlyArchives" && before?.closed) fail("Statement is closed");
-      const kind = col === "meta" && id === "cashbook" ? "cashbook" : col;
+      const kind = (col === "meta" && id === "cashbook") || col === "cashbookChunks" ? "cashbook" : col;
       if (!["borrowers","udhaari","cashbook"].includes(kind)) continue;
       const after = projected(before,w);
       if (name === "restoreFinancialRow" && after && before) {
@@ -192,15 +258,17 @@ async function checkedTransaction(fn) {
           if (paid-priorPaid !== sum(after.payments)-sum(before.payments)) fail("Repayment history and balance disagree");
         }
       }
-      const cashWrite=await linkedCash(native,root,name,context.getStore().args,kind,id,before,after,modules);
-      if (cashWrite) writes.push(cashWrite);
-      for (const paymentId of additions(before,after,kind,name)) {
+      const addedIds = additions(before,after,kind,name);
+      const cwList = await linkedCash(native,root,name,context.getStore().args,kind,id,before,after,modules,addedIds);
+      if (cwList.length) pendingCashWrites.push(...cwList);
+      for (const paymentId of addedIds) {
         const hash = createHash("sha256").update(paymentId).digest("hex");
         const ref = root.collection("transactionIds").doc(hash);
         if (reservations.has(hash) || (await native.get(ref)).exists) fail("Payment ID already used");
         reservations.set(hash,{ref,record:{paymentId,account:key,recordedAt:FieldValue.serverTimestamp()}});
       }
     }
+    if (pendingCashWrites.length) writes.push(...pendingCashWrites);
     const revision = root.collection("meta").doc("ledgerRevision");
     if (!writes.some(w=>w.ref.path === revision.path))
       writes.push({kind:"set",ref:revision,data:{version:require("node:crypto").randomUUID()}});

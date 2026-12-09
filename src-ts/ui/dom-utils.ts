@@ -5,6 +5,9 @@ import { getIstParts } from "../core/ledger-v16.js";
 
 const overlayStack: string[] = [];
 const onCloseCallbacks = new Map<string, () => void>();
+const modalFocusMap = new Map<string, HTMLElement | null>();
+let modalEscBound = false;
+let popstateClosing = false;
 
 export function esc(str: unknown): string {
   const map: Record<string, string> = {
@@ -47,21 +50,28 @@ function marathiToRomanSkeleton(str: string): string {
   if (!str) return "";
   const preConjuncts = String(str)
     .toLowerCase()
+    .replace(/gyan/g, "dnyan")
     .replace(/क्ष/g, "ksh")
     .replace(/ज्ञ/g, "dny")
     .replace(/त्र/g, "tr")
     .replace(/श्र/g, "shr");
   const map: Record<string, string> = {
-    "अ":"a","आ":"a","इ":"i","ई":"i","उ":"u","ऊ":"u","ए":"e","ऐ":"ai","ओ":"o","औ":"au",
-    "क":"k","ख":"kh","ग":"g","घ":"gh","च":"ch","छ":"chh","ज":"j","झ":"jh","ट":"t","ठ":"th",
-    "ड":"d","ढ":"dh","ण":"n","त":"t","थ":"th","द":"d","ध":"dh","न":"n","प":"p","फ":"ph",
-    "ब":"b","भ":"bh","म":"m","य":"y","र":"r","ल":"l","व":"v","श":"sh","ष":"sh","स":"s",
-    "ह":"h","ळ":"l","ा":"a","ि":"i","ी":"i","ु":"u","ू":"u",
-    "े":"e","ै":"ai","ो":"o","ौ":"au","ं":"n","्":""
+    "अ": "a", "आ": "a", "इ": "i", "ई": "i", "उ": "u", "ऊ": "u", "ऋ": "ri",
+    "ए": "e", "ऐ": "ai", "ओ": "o", "औ": "au",
+    "क": "k", "ख": "kh", "ग": "g", "घ": "gh", "ङ": "n",
+    "च": "ch", "छ": "chh", "ज": "j", "झ": "jh", "ञ": "n",
+    "ट": "t", "ठ": "th", "ड": "d", "ढ": "dh", "ण": "n",
+    "त": "t", "थ": "th", "द": "d", "ध": "dh", "न": "n",
+    "प": "p", "फ": "ph", "ब": "b", "भ": "bh", "म": "m",
+    "य": "y", "र": "r", "ल": "l", "व": "v", "श": "sh", "ष": "sh", "स": "s", "ह": "h", "ळ": "l",
+    "ा": "a", "ि": "i", "ी": "i", "ु": "u", "ू": "u", "ृ": "ri",
+    "ॅ": "e", "े": "e", "ै": "ai", "ॉ": "o", "ो": "o", "ौ": "au",
+    "ं": "n", "ँ": "n", "ः": "h", "्": "", "़": "",
+    "०": "0", "१": "1", "२": "2", "३": "3", "४": "4", "५": "5", "६": "6", "७": "7", "८": "8", "९": "9"
   };
   let out = "";
   for (const ch of preConjuncts) out += map[ch] !== undefined ? map[ch] : ch;
-  return out.replace(/[aeiou]/g, "");
+  return out.replace(/f/g, "ph").replace(/w/g, "v").replace(/[aeiou\s\-_.,]/g, "");
 }
 
 export function matchesSmartSearch(b: Borrower | Record<string, unknown>, query: string): boolean {
@@ -72,8 +82,8 @@ export function matchesSmartSearch(b: Borrower | Record<string, unknown>, query:
     .map((v) => String(v || "").toLowerCase())
     .join(" ");
   if (hay.includes(q)) return true;
-  const qSkel = q.replace(/f/g, "ph").replace(/w/g, "v").replace(/[aeiou\s]/g, "");
-  const hSkel = marathiToRomanSkeleton(hay).replace(/\s+/g, "");
+  const qSkel = marathiToRomanSkeleton(q);
+  const hSkel = marathiToRomanSkeleton(hay);
   return qSkel.length > 0 && hSkel.includes(qSkel);
 }
 
@@ -105,13 +115,84 @@ export function triggerCall(mobile: unknown): void {
   setTimeout(() => a.remove(), 250);
 }
 
-export function openWhatsApp(mobile: unknown, text: string): void {
+export function openWhatsApp(mobile: unknown, text: string): boolean {
   const num = cleanMobile(mobile);
   const target = num.length === 10 ? `91${num}` : num;
+  const cleanText = String(text || "").trim();
+  if (target.length < 10 && !cleanText) return false;
   const url = target.length >= 10
     ? `https://wa.me/${target}?text=${encodeURIComponent(text)}`
     : `https://wa.me/?text=${encodeURIComponent(text)}`;
-  window.open(url, "_blank", "noopener,noreferrer");
+  try {
+    const win = window.open(url, "_blank", "noopener,noreferrer");
+    // Under strict noopener spec, win is null even when a new tab/intent opened cleanly.
+    void win;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function compressImageFileToDataUrl(
+  file: File,
+  { maxDim = 600, quality = 0.7, maxChars = 240000 }: { maxDim?: number; quality?: number; maxChars?: number } = {}
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (!file) {
+      reject(new Error("कोणतीही इमेज फाईल निवडलेली नाही."));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("फाईल वाचता आली नाही."));
+    reader.onload = (e) => {
+      const img = new Image();
+      img.onerror = () => reject(new Error("अवैध फोटो फॉरमॅट."));
+      img.onload = () => {
+        try {
+          const longest = Math.max(img.width || 1, img.height || 1);
+          const scale = Math.min(1, maxDim / longest);
+          const c = document.createElement("canvas");
+          c.width = Math.max(1, Math.round(img.width * scale));
+          c.height = Math.max(1, Math.round(img.height * scale));
+          const ctx = c.getContext("2d");
+          if (!ctx) throw new Error("Canvas context उपलब्ध नाही");
+          ctx.drawImage(img, 0, 0, c.width, c.height);
+
+          const qualities = [quality, Math.min(quality, 0.52), 0.38];
+          const tryEncode = (mime: string, q: number): string => {
+            try {
+              return c.toDataURL(mime, q);
+            } catch {
+              return "";
+            }
+          };
+
+          let best = "";
+          for (const mime of ["image/webp", "image/jpeg"]) {
+            for (const q of qualities) {
+              const out = tryEncode(mime, q);
+              if (out.startsWith(`data:${mime}`) && out.length <= maxChars) {
+                resolve(out);
+                return;
+              }
+              if (out.startsWith("data:image/") && (!best || out.length < best.length)) {
+                best = out;
+              }
+            }
+          }
+          if (best && best.length <= maxChars) {
+            resolve(best);
+            return;
+          }
+          reject(new Error("फोटो खूप मोठा आहे — कृपया छोटा किंवा कमी रिझोल्यूशन फोटो निवडा."));
+        } catch (err: any) {
+          reject(err instanceof Error ? err : new Error(String(err || "Image compress error")));
+        }
+      };
+      img.src = String(e.target?.result || "");
+    };
+    reader.readAsDataURL(file);
+  });
 }
 
 export interface OpenModalOptions {
@@ -136,16 +217,44 @@ export function openModal(
     modal = document.createElement("div");
     modal.id = modalId;
     modal.className = "modal-backdrop hidden";
-    modal.innerHTML = `<div class="modal-card" style="max-width:${maxWidth};"></div>`;
+    modal.setAttribute?.("role", "dialog");
+    modal.setAttribute?.("aria-modal", "true");
+    modal.innerHTML = `<div class="modal-card" style="max-width:${maxWidth};" tabindex="-1"></div>`;
     document.body.appendChild(modal);
-    modal.addEventListener("click", (ev) => {
+    modal.addEventListener?.("click", (ev) => {
       if (ev.target === modal) closeModal(modalId);
+    });
+  } else {
+    modal.setAttribute?.("role", "dialog");
+    modal.setAttribute?.("aria-modal", "true");
+  }
+
+  if (!modalEscBound && typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    modalEscBound = true;
+    window.addEventListener("keydown", (ev) => {
+      if (ev.key !== "Escape") return;
+      if (document.getElementById("vyajPinOverlay")) return;
+      const topId = overlayStack[overlayStack.length - 1];
+      if (topId) {
+        ev.preventDefault();
+        closeModal(topId);
+      }
     });
   }
 
   overlayStack.forEach((id) => {
     if (id !== modalId) document.getElementById(id)?.classList.add("hidden");
   });
+
+  const alreadyOpen = overlayStack.includes(modalId);
+  if (
+    !alreadyOpen &&
+    typeof document !== "undefined" &&
+    typeof HTMLElement !== "undefined" &&
+    document.activeElement instanceof HTMLElement
+  ) {
+    modalFocusMap.set(modalId, document.activeElement);
+  }
 
   const card = modal.querySelector(".modal-card") as HTMLElement | null;
   if (card && htmlContent !== undefined) {
@@ -155,7 +264,6 @@ export function openModal(
   modal.classList.remove("hidden");
   document.body.style.overflow = "hidden";
 
-  const alreadyOpen = overlayStack.includes(modalId);
   const idx = overlayStack.indexOf(modalId);
   if (idx !== -1) overlayStack.splice(idx, 1);
   overlayStack.push(modalId);
@@ -167,6 +275,12 @@ export function openModal(
     try { history.pushState({ vyajModal: modalId, ts: Date.now() }, ""); } catch {}
   }
   if (typeof onAfterRender === "function") onAfterRender(card, modal);
+  const containsActive = typeof (modal as { contains?: (n: Node | null) => boolean }).contains === "function"
+    && modal.contains(document.activeElement);
+  if (!alreadyOpen && card && !containsActive && typeof card.querySelector === "function") {
+    const firstFocus = card.querySelector<HTMLElement>("button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])");
+    try { (firstFocus || card).focus?.({ preventScroll: true }); } catch {}
+  }
   return modal;
 }
 
@@ -359,25 +473,47 @@ export function closeModal(modalId: string): void {
   const idx = overlayStack.indexOf(modalId);
   if (idx !== -1) overlayStack.splice(idx, 1);
 
+  if (!popstateClosing && typeof history !== "undefined") {
+    try {
+      if ((history.state as { vyajModal?: string } | null)?.vyajModal === modalId && typeof history.replaceState === "function") {
+        history.replaceState(null, "");
+      }
+    } catch { /* ignore */ }
+  }
+
   const cb = onCloseCallbacks.get(modalId);
   if (typeof cb === "function") {
     onCloseCallbacks.delete(modalId);
     try { cb(); } catch {}
   }
 
+  const prevFocus = modalFocusMap.get(modalId);
+  modalFocusMap.delete(modalId);
+
   const topId = overlayStack[overlayStack.length - 1];
   if (topId) {
     document.getElementById(topId)?.classList.remove("hidden");
   } else {
     document.body.style.overflow = "";
+    if (prevFocus && typeof document.body?.contains === "function" && document.body.contains(prevFocus)) {
+      try { prevFocus.focus?.({ preventScroll: true }); } catch {}
+    }
   }
 }
 
 export function closeAllModals(): void {
   const toClose = [...overlayStack];
   overlayStack.length = 0;
+  if (typeof history !== "undefined") {
+    try {
+      if ((history.state as { vyajModal?: string } | null)?.vyajModal && typeof history.replaceState === "function") {
+        history.replaceState(null, "");
+      }
+    } catch { /* ignore */ }
+  }
   toClose.forEach((id) => {
     document.getElementById(id)?.classList.add("hidden");
+    modalFocusMap.delete(id);
     const cb = onCloseCallbacks.get(id);
     if (typeof cb === "function") {
       onCloseCallbacks.delete(id);
@@ -386,6 +522,7 @@ export function closeAllModals(): void {
   });
   for (const [id, cb] of Array.from(onCloseCallbacks.entries())) {
     onCloseCallbacks.delete(id);
+    modalFocusMap.delete(id);
     try { cb(); } catch {}
   }
   document.querySelectorAll(".modal-backdrop").forEach((m) => m.classList.add("hidden"));
@@ -396,7 +533,12 @@ if (typeof window !== "undefined") {
   window.addEventListener("popstate", () => {
     if (overlayStack.length > 0) {
       const topId = overlayStack[overlayStack.length - 1];
-      closeModal(topId);
+      popstateClosing = true;
+      try {
+        closeModal(topId);
+      } finally {
+        popstateClosing = false;
+      }
     }
   });
 }

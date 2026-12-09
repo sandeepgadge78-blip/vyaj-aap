@@ -180,7 +180,16 @@ export function renderBorrowersSection(containerEl: HTMLElement | null, forceRen
       <div id="vyajBorrowersList"></div>
     `;
 
-    containerEl.querySelector("#vyajSearchInput")?.addEventListener("input", (ev) => {
+    let searchComposing = false;
+    const searchInpEl = containerEl.querySelector("#vyajSearchInput") as HTMLInputElement | null;
+    searchInpEl?.addEventListener("compositionstart", () => { searchComposing = true; });
+    searchInpEl?.addEventListener("compositionend", () => {
+      searchComposing = false;
+      openCardId = null;
+      updateFilters({ search: searchInpEl.value });
+    });
+    searchInpEl?.addEventListener("input", (ev) => {
+      if (searchComposing || (ev as InputEvent).isComposing) return;
       openCardId = null;
       updateFilters({ search: (ev.target as HTMLInputElement).value });
     });
@@ -320,6 +329,7 @@ export function renderBorrowersSection(containerEl: HTMLElement | null, forceRen
 }
 
 let lastVirtualKey = "";
+let virtualScrollListenerBound = false;
 let virtualScrollState: {
   listEl: HTMLElement;
   filtered: Array<{ b: Borrower; ledger: LedgerResult }>;
@@ -389,8 +399,8 @@ function renderVirtualizedList(
     (win.bottomSpacerPx > 0 ? `<div style="height:${win.bottomSpacerPx}px;" aria-hidden="true"></div>` : "");
   bindListEvents(listEl, filtered, activeYm);
 
-  if (!listEl.dataset.vyajVirtBound && typeof window !== "undefined") {
-    listEl.dataset.vyajVirtBound = "1";
+  if (!virtualScrollListenerBound && typeof window !== "undefined") {
+    virtualScrollListenerBound = true;
     let rafId = 0;
     window.addEventListener("scroll", () => {
       if (rafId || !virtualScrollState || isUserEditingInList(virtualScrollState.listEl)) return;
@@ -451,7 +461,7 @@ function buildBorrowerCardHtml(
   }
 
   const frontHtml = `
-    <div class="b-card-front" data-toggle-card="${esc(bId)}">
+    <div class="b-card-front" data-toggle-card="${esc(bId)}" role="button" tabindex="0" aria-expanded="${isOpen ? "true" : "false"}">
       <div class="b-card-top">
         <div class="b-card-name">
           <span class="b-num">#${idx + 1}</span>
@@ -470,7 +480,7 @@ function buildBorrowerCardHtml(
         ${riskChipHtml}
         ${overrideChipHtml}
         ${jobTxt ? `<span class="badge">💼 ${esc(jobTxt)}</span>` : ""}
-        <span class="badge" data-act="edit-guar" data-id="${esc(bId)}" style="cursor:pointer;">🤝 ${esc(b.guarantor || "+ जामीनदार")}</span>
+        <span class="badge" data-act="edit-guar" data-id="${esc(bId)}" role="button" tabindex="0" style="cursor:pointer;">🤝 ${esc(b.guarantor || "+ जामीनदार")}</span>
         ${ledger.walletBalance > 0 ? `<span class="badge purple">💼 वॉलेट ${formatRupeesInr(ledger.walletBalance, hide)}</span>` : ""}
         ${b.v18Compound?.enabled ? `<span class="badge partial">🔁 चक्रवाढ ON</span>` : ""}
       </div>
@@ -1230,6 +1240,16 @@ function bindListEvents(listEl: HTMLElement, rows: Array<{ b: Borrower; ledger: 
       renderBorrowersSection(listEl.parentElement, true);
     }
   };
+  listEl.onkeydown = (ev) => {
+    if (ev.key !== "Enter" && ev.key !== " ") return;
+    const target = ev.target as HTMLElement | null;
+    if (!target || /^(INPUT|SELECT|TEXTAREA|BUTTON|A)$/.test(target.tagName)) return;
+    const trigger = target.closest("[data-act],[data-toggle-card]") as HTMLElement | null;
+    if (trigger) {
+      ev.preventDefault();
+      trigger.click();
+    }
+  };
 }
 
 // डॅशबोर्डवरून थेट विशिष्ट ग्राहकाच्या कार्डवर उडी मारण्यासाठी
@@ -1243,7 +1263,10 @@ export function jumpToBorrowerCard(containerEl: HTMLElement | null, borrowerId?:
   updateFilters({ search: "", status: "all", job: "all", account: accMode });
   renderBorrowersSection(containerEl, true);
   setTimeout(() => {
-    const card = containerEl?.querySelector(`[data-card-id="${borrowerId}"]`);
+    const escapedId = typeof CSS !== "undefined" && typeof CSS.escape === "function"
+      ? CSS.escape(borrowerId)
+      : borrowerId.replace(/["\\]/g, "\\$&");
+    const card = containerEl?.querySelector(`[data-card-id="${escapedId}"]`);
     if (card) card.scrollIntoView({ behavior: "smooth", block: "center" });
   }, 90);
 }

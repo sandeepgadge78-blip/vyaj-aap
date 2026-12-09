@@ -39,11 +39,11 @@ async function loadWasmBytes() {
         throw new Error(`Failed to fetch WASM (${res.status})`);
     return await res.arrayBuffer();
 }
-export async function initWasmEngine() {
+export async function initWasmEngine(opts = {}) {
     const cb = getCircuitBreaker("rust_wasm_engine", { failureThreshold: 2, cooldownMs: 60_000 });
     if (cachedExports)
         return true;
-    if (!cb.canExecute())
+    if (!opts._breakerChecked && !cb.canExecute())
         return false;
     if (initPromise)
         return Boolean(await initPromise);
@@ -120,7 +120,9 @@ export function calcInterestFastPaise(params) {
             const p = toPaise(params.principalPaise);
             const r = rateToScaled(params.rate);
             if (p >= -9000000000000000000n && p <= 9000000000000000000n && r <= 9000000000000000000n) {
-                return ex.wasm_calc_interest(p, r, ratePeriodCode(params.ratePeriod), Math.max(0, Math.round(Number(params.days || 0))), params.months === undefined ? 1 : Math.max(0, Math.round(Number(params.months || 0))));
+                return ex.wasm_calc_interest(p, r, ratePeriodCode(params.ratePeriod), Math.max(0, Math.round(Number(params.days || 0))), params.months === undefined || params.months === null || params.months === ""
+                    ? 1
+                    : Math.max(0, Math.round(Number(params.months || 0))));
             }
         }
         catch {
@@ -230,6 +232,10 @@ export function encodeBorrowersBatchBinary(borrowers, targetYm, asOfIso = "") {
                     break;
             }
             const lockCur = locks.find((l) => l.ymPacked === targetYmPacked);
+            const [ymY, ymM] = cleanYm.split("-").map(Number);
+            const ymDays = Number.isInteger(ymY) && Number.isInteger(ymM) && ymM >= 1 && ymM <= 12
+                ? new Date(Date.UTC(ymY, ymM, 0)).getUTCDate()
+                : 30;
             let estIntP = 0n;
             if (lockCur)
                 estIntP = lockCur.interestPaise;
@@ -241,7 +247,7 @@ export function encodeBorrowersBatchBinary(borrowers, targetYm, asOfIso = "") {
                             principalPaise: matchedT.interestType === 1 ? matchedT.flatPrincipal : matchedT.principal,
                             rate: Number(matchedT.rateScaled) / 10000,
                             ratePeriod: matchedT.ratePeriod === 1 ? "daily" : matchedT.ratePeriod === 2 ? "yearly" : "monthly",
-                            days: 30,
+                            days: ymDays,
                             months: 1
                         });
             }
@@ -253,7 +259,7 @@ export function encodeBorrowersBatchBinary(borrowers, targetYm, asOfIso = "") {
                             principalPaise: terms.length ? openingP : baseInterestType === 1 ? openingP : baseP,
                             rate: defaults?.rate || 0,
                             ratePeriod: String(defaults?.ratePeriod || "monthly"),
-                            days: 30,
+                            days: ymDays,
                             months: 1
                         });
             }
@@ -424,7 +430,8 @@ function runWasmBatchWithExports(ex, borrowers, ym, asOfIso) {
             const hasExtraIn = Array.isArray((b.extraIn || {})[ym]) && (b.extraIn || {})[ym].length > 0;
             const paidEntry = (b.paidMonths || {})[ym];
             const isSpecialPaid = Boolean(paidEntry && typeof paidEntry === "object" && (paidEntry.fromCompound || (paidEntry.fromExtra && paidEntry.fromExtra !== ym)));
-            if (!hasExtraIn && !isSpecialPaid && (!b.accountStatus || b.accountStatus !== "closed" || extractYm(b?.settlement?.date || b?.settlement?.closedAt) === ym)) {
+            const settledYm = extractYm(b?.settlement?.date || b?.settlement?.closedAt);
+            if (!hasExtraIn && !isSpecialPaid && (!b.accountStatus || b.accountStatus !== "closed" || (settledYm && settledYm >= ym))) {
                 collectedInMonthPaise += paidThisMonthPaise;
             }
             rows[i] = {
@@ -482,7 +489,9 @@ export async function computeBorrowerLedgersBatchFast(borrowers, targetYm, optio
     const ym = String(targetYm || getIstCurrentYm()).trim().slice(0, 7);
     const asOfIso = options.asOfIso || "";
     const cb = getCircuitBreaker("rust_wasm_engine");
-    if (!options.forceTsFallback && cb.canExecute() && (cachedExports || (await initWasmEngine()))) {
+    const breakerAllowed = !options.forceTsFallback && cb.canExecute();
+    const ready = breakerAllowed && (Boolean(cachedExports) || (await initWasmEngine({ _breakerChecked: true })));
+    if (ready) {
         const ex = cachedExports;
         try {
             const rows = runWasmBatchWithExports(ex, borrowers, ym, asOfIso);
@@ -584,11 +593,28 @@ function callLedgerWorker(payload, timeoutMs = 5000) {
                 return;
             settled = true;
             cleanup();
+            try {
+                w.terminate();
+            }
+            catch { }
+            if (ledgerWorker === w) {
+                ledgerWorker = null;
+                workerEngineKind = "idle";
+            }
             reject(new Error("Worker timeout"));
         }, timeoutMs);
         w.addEventListener("message", onMsg);
         w.addEventListener("error", onErr);
-        w.postMessage({ ...payload, reqId });
+        try {
+            w.postMessage({ ...payload, reqId });
+        }
+        catch (postErr) {
+            if (!settled) {
+                settled = true;
+                cleanup();
+                reject(postErr instanceof Error ? postErr : new Error("Worker postMessage failed"));
+            }
+        }
     });
 }
 /**

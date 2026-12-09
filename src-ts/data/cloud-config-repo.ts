@@ -1,7 +1,7 @@
 // Vyaj Hishob Vahi v4.0 - Unified Firebase, Google Drive, Google Cloud, Payment Gateway & Comms Config Repo (src-ts/data/cloud-config-repo.ts)
 // Layer: data (stores non-secret client config in meta/cloudIntegrations + localStorage cache)
 
-import { db, FIREBASE_CONFIG, getUserPaths } from "../core/firebase.js";
+import { activateAppCheck, auth, db, FIREBASE_CONFIG, getUserPaths } from "../core/firebase.js";
 import { assertSafeFirestorePayload } from "../core/financial-validator.js";
 import { requireAccount, writeAtomicAuditLog } from "./account-image.js";
 
@@ -78,6 +78,7 @@ export async function fetchCloudConfig(uid: string): Promise<CloudIntegrationsCo
     try {
       localStorage.setItem(`${CLOUD_CFG_CACHE}:${uid}`, JSON.stringify(merged));
     } catch {}
+    if (merged.firebaseAppCheckSiteKey) activateAppCheck(merged.firebaseAppCheckSiteKey);
     return merged;
   } catch (err: any) {
     console.warn("Cloud Config Fetch Warning:", err?.message || err);
@@ -102,6 +103,7 @@ export async function saveCloudConfig(uid: string, patch: Partial<CloudIntegrati
   try {
     localStorage.setItem(`${CLOUD_CFG_CACHE}:${uid}`, JSON.stringify(next));
   } catch {}
+  if (next.firebaseAppCheckSiteKey) activateAppCheck(next.firebaseAppCheckSiteKey);
   return next;
 }
 
@@ -127,5 +129,51 @@ export async function fetchWebhookEvents(uid: string): Promise<Array<Record<stri
       .sort((a: any, b: any) => String(b.receivedAt || "").localeCompare(String(a.receivedAt || "")));
   } catch {
     return [];
+  }
+}
+
+export async function callEnterpriseFunctionEndpoint(
+  baseUrl: string,
+  endpointName: string,
+  payload: Record<string, unknown> = {}
+): Promise<{ ok: boolean; status: number; message: string; data?: Record<string, unknown> }> {
+  const cleanBase = String(baseUrl || "").replace(/\/+$/, "");
+  const cleanEndpoint = String(endpointName || "").replace(/^\/+/, "");
+  if (!cleanBase || !cleanEndpoint) {
+    return { ok: false, status: 0, message: "Cloud Functions URL किंवा Endpoint उपलब्ध नाही." };
+  }
+  const user = auth?.currentUser;
+  if (!user || typeof user.getIdToken !== "function") {
+    return { ok: false, status: 401, message: "प्रथम लॉगिन आवश्यक आहे." };
+  }
+  try {
+    const idToken = await user.getIdToken();
+    const res = await fetch(`${cleanBase}/${cleanEndpoint}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${idToken}`
+      },
+      body: JSON.stringify(payload),
+      signal: typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+        ? AbortSignal.timeout(10000)
+        : undefined
+    });
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!res.ok) {
+      return {
+        ok: false,
+        status: res.status,
+        message: String(data?.error || data?.message || `HTTP ${res.status} — Server / Secrets तपासा.`),
+        data
+      };
+    }
+    return { ok: true, status: res.status, message: "यशस्वी!", data };
+  } catch (err: any) {
+    return {
+      ok: false,
+      status: 0,
+      message: `कनेक्शन त्रुटी: ${err?.message || "Functions अद्याप डिप्लॉय नसावेत."}`
+    };
   }
 }

@@ -3,7 +3,7 @@
 import { protectedOperation, isServerManagedAccount } from "./trusted.js";
 import { guardMonths } from "./month-control.js";
 import { db, getUserPaths, FieldValue } from "../core/firebase.js";
-import { getState, setState } from "../core/store.js";
+import { getState, setState, isDemoSandboxActive } from "../core/store.js";
 import { applyRemoteKillSwitches } from "../core/feature-flags.js";
 import { withCircuitBreaker } from "../core/resilience.js";
 import { getIstTodayIso, parseStrictDate, toPaise, paiseToRupees } from "../core/ledger-v16.js";
@@ -42,18 +42,56 @@ export function accountDefaults(uid: string) {
 export async function pullUserMetaAndCashbook(uid: string): Promise<void> {
   if (!uid) return;
   const paths = getUserPaths(uid);
-
-  stopCashbookSync();
-  unsubscribe = paths.cashbook.onSnapshot((snap: any) => {
-    if (getState().user?.uid !== uid || (!snap.exists && snap.metadata?.fromCache)) return;
-    const entries = snap.data()?.entries || [];
+  let legacyCashbookEntries: any[] = [];
+  let shardedCashbookEntries: any[] = [];
+  const mergeAndPublishCashbook = () => {
+    const byId = new Map<string, any>();
+    for (const e of legacyCashbookEntries) {
+      if (e?.id) byId.set(e.id, e);
+    }
+    for (const e of shardedCashbookEntries) {
+      if (e?.id) byId.set(e.id, e);
+    }
+    const entries = Array.from(byId.values()).sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
     setState({ cashbook: entries });
     try { localStorage.setItem(CASHBOOK_KEY + ":" + uid, JSON.stringify(entries)); } catch {}
-  });
+  };
+
+  stopCashbookSync();
+  const unsubLegacy = paths.cashbook.onSnapshot(
+    (snap: any) => {
+      if (getState().user?.uid !== uid || isDemoSandboxActive() || (!snap.exists && snap.metadata?.fromCache)) return;
+      legacyCashbookEntries = snap.data()?.entries || [];
+      mergeAndPublishCashbook();
+    },
+    (err: unknown) => {
+      console.warn("Cashbook Sync Warning:", err);
+    }
+  );
+  const chunksCol = paths.root?.collection?.("cashbookChunks");
+  const unsubShards = typeof chunksCol?.onSnapshot === "function"
+    ? chunksCol.onSnapshot(
+      (snap: any) => {
+        if (getState().user?.uid !== uid || isDemoSandboxActive()) return;
+        const rows: any[] = [];
+        for (const d of snap.docs || []) {
+          const list = d.data()?.entries;
+          if (Array.isArray(list)) rows.push(...list);
+        }
+        shardedCashbookEntries = rows;
+        mergeAndPublishCashbook();
+      },
+      () => {}
+    )
+    : null;
+  unsubscribe = () => {
+    unsubLegacy?.();
+    unsubShards?.();
+  };
 
   try {
     const rootSnap = await paths.root.get();
-    if (getState().user?.uid !== uid) return;
+    if (getState().user?.uid !== uid || isDemoSandboxActive()) return;
     if (rootSnap.exists) {
       const d = rootSnap.data() || {};
       const nextProfile = {
@@ -72,7 +110,7 @@ export async function pullUserMetaAndCashbook(uid: string): Promise<void> {
 
   try {
     const setSnap = await paths.appSettings.get();
-    if (getState().user?.uid !== uid) return;
+    if (getState().user?.uid !== uid || isDemoSandboxActive()) return;
     if (setSnap.exists) {
       const cloud = setSnap.data() || {};
       const local = getState().settings || {};
@@ -114,16 +152,34 @@ export async function pullUserMetaAndCashbook(uid: string): Promise<void> {
 const mutateCashbook = ({ uid, entry, removeId }: Record<string, any>) => writeCashbook(uid, { entry, removeId });
 
 export const writeCashbook = protectedOperation("writeCashbook", async (uid: string, { entry, removeId }: { entry?: any; removeId?: string }) => {
-  const ref = getUserPaths(uid).cashbook;
+  const paths = getUserPaths(uid);
+  const ref = paths.cashbook;
+  const g = globalThis as unknown as { __vyajServer?: unknown };
   await db.runTransaction(async (tx: any) => {
     const snap = await tx.get(ref);
     const rows: any[] = snap.data()?.entries || [];
     if (entry && rows.some((r) => r.id === entry.id || (entry.receiptKey && r.receiptKey === entry.receiptKey))) return;
     const target = entry || rows.find((r) => r.id === removeId);
-    if (!target) return;
-    await guardMonths(tx, uid, [target.ym || target.date.slice(0, 7)]);
-    const entries = entry ? [entry, ...rows] : rows.filter((r) => r.id !== removeId);
-    tx.set(ref, { entries, updatedAt: Date.now() }, { merge: true });
+    const targetYm = String(target?.ym || target?.date?.slice?.(0, 7) || "");
+    const shardRef = !g.__vyajServer && targetYm && /^\d{4}-(0[1-9]|1[0-2])$/.test(targetYm)
+      ? paths.root?.collection?.("cashbookChunks")?.doc?.(targetYm)
+      : null;
+    const shardSnap = shardRef ? await tx.get(shardRef) : null;
+    const shardRows: any[] = shardSnap?.exists && Array.isArray(shardSnap.data()?.entries) ? shardSnap.data().entries : [];
+    const shardHasTarget = Boolean(target || shardRows.some((r) => r.id === removeId));
+    if (!target && !shardHasTarget) return;
+    const ym = targetYm || String(shardRows.find((r) => r.id === removeId)?.ym || "");
+    await guardMonths(tx, uid, ym ? [ym] : []);
+    if (target) {
+      const entries = entry ? [entry, ...rows] : rows.filter((r) => r.id !== removeId);
+      tx.set(ref, { entries, updatedAt: Date.now() }, { merge: true });
+    }
+    if (shardRef && ym) {
+      const nextShard = entry
+        ? (shardRows.some((r) => r.id === entry.id || (entry.receiptKey && r.receiptKey === entry.receiptKey)) ? shardRows : [entry, ...shardRows])
+        : shardRows.filter((r) => r.id !== removeId);
+      tx.set(shardRef, { ym, entries: nextShard, updatedAt: Date.now() }, { merge: true });
+    }
   });
   return { status: "committed" };
 });
@@ -134,7 +190,7 @@ async function submitChange(uid: string, payload: { entry?: any; removeId?: stri
   if (navigator.onLine) {
     try { return await mutateCashbook({ uid, ...payload }); }
     catch (err: any) {
-      if (err?.code !== "unavailable" && err?.code !== "failed-precondition") throw err;
+      if (err?.code !== "unavailable") throw err;
     }
   }
   await enqueueOfflineTx({ uid, action: "CASHBOOK_CHANGE", payload });

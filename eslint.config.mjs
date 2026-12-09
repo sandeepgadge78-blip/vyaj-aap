@@ -20,7 +20,9 @@ export default [
       "no-redeclare": "error",
       "no-unreachable": "error",
       "no-dupe-keys": "error",
-      "no-func-assign": "error"
+      "no-func-assign": "error",
+      "eqeqeq": ["error", "smart"],
+      "no-debugger": "error"
     }
   },
   {
@@ -45,7 +47,10 @@ export default [
       "no-redeclare": "off",
       "no-unreachable": "error",
       "no-dupe-keys": "error",
-      "@typescript-eslint/no-unused-vars": ["warn", { argsIgnorePattern: "^_", varsIgnorePattern: "^_" }]
+      "eqeqeq": ["error", "smart"],
+      "no-debugger": "error",
+      "no-console": ["error", { allow: ["warn", "error", "info"] }],
+      "@typescript-eslint/no-unused-vars": ["error", { argsIgnorePattern: "^_", varsIgnorePattern: "^_" }]
     }
   }
 ];

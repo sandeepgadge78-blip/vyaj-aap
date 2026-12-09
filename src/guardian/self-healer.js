@@ -11,7 +11,12 @@ const PROTECTED_STORAGE_PREFIXES = [
     "vyaj_aap_auto_snapshot_backups",
     "vyaj_recent_tx_ids",
     "vyaj_offline_device_salt",
-    "vyaj_pin_lock"
+    "vyaj_aap_pin_",
+    "vyaj_aap_bio_",
+    "vyaj_legacy_pin_owner",
+    "vyaj_theme_ent",
+    "vyaj_failed_audit_count_v1",
+    "vyaj_gdrive_meta_"
 ];
 // हे तात्पुरते/कॅश कीज खराब (corrupt JSON) झाल्यास सुरक्षितपणे दुरुस्त/रीसेट करता येतात
 const REPAIRABLE_JSON_KEYS = [

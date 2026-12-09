@@ -2,7 +2,7 @@
 import { protectedOperation } from "./trusted.js";
 import { guardMonths } from "./month-control.js";
 import { db, getUserPaths } from "../core/firebase.js";
-import { getState, setState } from "../core/store.js";
+import { getState, setState, isDemoSandboxActive } from "../core/store.js";
 import { recordHealAction, recordOperationOutcome } from "../core/resilience.js";
 import { toPaise, paiseToRupees, getIstTodayIso, getIstParts, getIstCurrentYm, parseStrictDate, extractYm } from "../core/ledger-v16.js";
 import { validateBorrowerCreateInput, assertSafeFirestorePayload, assertNoVersionConflict } from "../core/financial-validator.js";
@@ -33,7 +33,7 @@ export function startUdhaariSync(uid, isRetry = false) {
         udhaariRetryCount = 0;
     const paths = getUserPaths(uid);
     unsubUdhaari = paths.udhaari.onSnapshot((snap) => {
-        if (getState().user?.uid !== uid)
+        if (getState().user?.uid !== uid || isDemoSandboxActive())
             return;
         udhaariRetryCount = 0;
         recordOperationOutcome(true);
@@ -134,7 +134,7 @@ async function addUdhaariLocal(uid, data, userEmail = "") {
         });
     }
     catch (err) {
-        if (!data?._fromOfflineQueue && (err?.code === "unavailable" || err?.code === "failed-precondition")) {
+        if (!data?._fromOfflineQueue && err?.code === "unavailable") {
             return enqueueAdd();
         }
         throw err;
@@ -205,6 +205,10 @@ async function topUpUdhaariLocal(uid, u, addAmount, { date = getIstTodayIso(), m
             }
             const additions = Array.isArray(live.additions) ? live.additions : [];
             if (Object.hasOwn(live.additionIds || {}, safeTxId) || additions.some((a) => a && a.id === safeTxId)) {
+                const prior = additions.find((a) => a && a.id === safeTxId);
+                if (!prior || toPaise(prior.amount) !== addP || prior.ym !== addYm || (prior.mode || "Cash") !== cleanMode) {
+                    throw new Error("हा ID वेगळ्या वाढीव उधारीसाठी वापरला आहे.");
+                }
                 return { status: "duplicate" };
             }
             if (live.givenYm && VALID_YM_RE.test(live.givenYm) && addYm < live.givenYm) {
@@ -253,7 +257,7 @@ async function topUpUdhaariLocal(uid, u, addAmount, { date = getIstTodayIso(), m
         });
     }
     catch (err) {
-        if (!_fromOfflineQueue && (err?.code === "unavailable" || err?.code === "failed-precondition")) {
+        if (!_fromOfflineQueue && err?.code === "unavailable") {
             return enqueueTopUp();
         }
         throw err;
@@ -423,7 +427,7 @@ async function collectUdhaariReturnLocal(uid, u, payAmount, activeYm, { txId, us
         });
     }
     catch (err) {
-        if (!_fromOfflineQueue && (err?.code === "unavailable" || err?.code === "failed-precondition")) {
+        if (!_fromOfflineQueue && err?.code === "unavailable") {
             return enqueueReturn();
         }
         throw err;
@@ -560,6 +564,7 @@ async function convertUdhaariToBorrowerLocal(uid, u, loanInput = {}, userEmail =
             convertedAt: loanDate,
             convertedAmount: principal,
             touchedYms: [startYm],
+            docVersion: Number(live.docVersion || 0) + 1,
             updatedAt: nowIso
         };
         assertSafeFirestorePayload(borrowerDoc);
