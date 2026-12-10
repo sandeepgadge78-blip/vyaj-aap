@@ -234,15 +234,41 @@ function updateHeaderStatus() {
         dueBadge.className = `badge ${cachedBellBadgeCount > 0 ? "pending" : "paid"}`;
     }
 }
-function openSideDrawer() {
-    const st = getState();
-    const drawer = document.getElementById("sideDrawer");
-    const backdrop = document.getElementById("drawerBackdrop");
-    if (!drawer || !backdrop)
+const DRAWER_RECENT_KEY = "vyaj_drawer_recent_v1";
+let drawerSearchQuery = "";
+let drawerActiveIndex = 0;
+function getDrawerRecentIds() {
+    try {
+        const uid = getState().user?.uid || "local";
+        const raw = JSON.parse(localStorage.getItem(`${DRAWER_RECENT_KEY}:${uid}`) || "[]");
+        return Array.isArray(raw) ? raw.filter((x) => typeof x === "string").slice(0, 5) : [];
+    }
+    catch {
+        return [];
+    }
+}
+function recordDrawerRecent(id) {
+    if (!id || id === "logout" || id === "sandbox")
         return;
-    const biz = String(st.profile?.bizName || "व्याज हिशोब वही").trim();
-    const email = st.user?.email || "";
-    const delCnt = (st.borrowers || []).filter((b) => b && b.isDeleted).length;
+    try {
+        const uid = getState().user?.uid || "local";
+        const next = [id, ...getDrawerRecentIds().filter((x) => x !== id)].slice(0, 5);
+        localStorage.setItem(`${DRAWER_RECENT_KEY}:${uid}`, JSON.stringify(next));
+    }
+    catch { /* ignore */ }
+}
+function normalizeDrawerQuery(str) {
+    return String(str || "")
+        .toLowerCase()
+        .replace(/dny/g, "gy")
+        .replace(/aa/g, "a")
+        .replace(/ee/g, "i")
+        .replace(/oo/g, "u")
+        .replace(/[\-_/,()]+/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+}
+function buildDrawerFeatureItems(delCnt) {
     const allowUdhaari = isFeatureEnabled("udhaari");
     const allowVoiceOcr = isFeatureEnabled("voiceAndOcr");
     const allowAnalytics = isFeatureEnabled("analyticsCharts");
@@ -254,174 +280,416 @@ function openSideDrawer() {
     const allowGuardian = isFeatureEnabled("systemGuardian");
     const allowSysInfo = isFeatureEnabled("systemInfo");
     const allowBanking = isFeatureEnabled("bankingV16Controls");
-    drawer.innerHTML = `
-    <div class="meta-box row-between" style="margin-bottom:10px; cursor:pointer;" id="drProfTrigger" role="button" tabindex="0">
-      <div style="min-width:0;">
-        <div style="font-weight:900; font-size:0.95rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(biz)}</div>
-        <div class="muted" style="font-size:0.7rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(st.profile?.ownerName || email || "प्रोफाईल सेट करा")}</div>
-      </div>
-      <span class="badge">प्रोफाईल ${svgIcon("chevronRight", 11)}</span>
-    </div>
-
-    <div class="muted" style="font-size:0.68rem; font-weight:800; margin:8px 2px 5px;">मुख्य साधने</div>
-    <div class="grid-2" style="gap:6px; margin-bottom:10px;">
-      <button type="button" class="primary sm btn-ic-row" data-dr="new">${svgIcon("plus", 14)} नवीन ग्राहक</button>
-      <button type="button" class="success sm btn-ic-row" data-dr="qpay">${svgIcon("zap", 14)} फास्ट वसुली</button>
-      ${allowVoiceOcr ? `<button type="button" class="teal sm btn-ic-row" data-dr="voice">${svgIcon("mic", 14)} Voice जमा</button>` : ""}
-      ${allowVoiceOcr ? `<button type="button" class="primary sm btn-ic-row" data-dr="ocr">${svgIcon("scan", 14)} OCR स्कॅनर</button>` : ""}
-      ${allowUdhaari ? `<button type="button" class="purple sm btn-ic-row" data-dr="udhaari">${svgIcon("handshake", 14)} उधारी</button>` : ""}
-      <button type="button" class="warn sm btn-ic-row" data-dr="usearch">${svgIcon("search", 14)} ग्लोबल शोध</button>
-    </div>
-
-    <div class="muted" style="font-size:0.68rem; font-weight:800; margin:8px 2px 5px;">अहवाल व स्मार्ट साधने</div>
-    <div style="display:flex; flex-direction:column; gap:5px; margin-bottom:10px;">
-      <button type="button" class="success sm btn-ic-left" data-dr="health">${svgIcon("activity", 14)} Business Health Score (0–100)</button>
-      ${allowAudit ? `<button type="button" class="teal sm btn-ic-left" data-dr="audit">${svgIcon("shieldCheck", 14)} स्वतंत्र आर्थिक पडताळणी (Audit)</button>` : ""}
-      ${allowAnalytics ? `<button type="button" class="sm btn-ic-left" data-dr="analytics">${svgIcon("barChart", 14)} वार्षिक Analytics व नफा चार्ट</button>` : ""}
-      <button type="button" class="sm btn-ic-left" data-dr="notifs">${svgIcon("bell", 14)} Smart Notification Center</button>
-      <button type="button" class="sm btn-ic-left" data-dr="customdash">${svgIcon("sliders", 14)} कस्टम डॅशबोर्ड लेआउट</button>
-      ${allowAnalytics ? `<button type="button" class="sm btn-ic-left" data-dr="risk">${svgIcon("target", 14)} Customer Risk Radar (परतफेड इतिहास)</button>` : ""}
-      ${allowPreview ? `<button type="button" class="sm btn-ic-left" data-dr="preview">${svgIcon("calculator", 14)} व्याज अंदाज कॅल्क्युलेटर</button>` : ""}
-      ${allowMonthAct ? `<button type="button" class="sm btn-ic-left" data-dr="mact">${svgIcon("list", 14)} महिना नोंदी (नवीन / मुद्दल / व्याज)</button>` : ""}
-      <button type="button" class="sm btn-ic-left" data-dr="pdf">${svgIcon("printer", 14)} Master A4 Portrait PDF</button>
-      <button type="button" class="sm btn-ic-left" data-dr="excel">${svgIcon("spreadsheet", 14)} महिन्याची Excel / CSV</button>
-      <button type="button" class="sm btn-ic-left" data-dr="xlsx">${svgIcon("spreadsheet", 14)} मल्टी-शीट Excel (.xlsx)</button>
-      <button type="button" class="sm btn-ic-left" data-dr="capital">${svgIcon("wallet", 14)} भांडवल व्यवस्थापन (Capital)</button>
-      <button type="button" class="sm btn-ic-left" data-dr="teamSecurity">${svgIcon("users", 14)} टीम, रोल्स, ब्रांच व एजंट GPS</button>
-      <button type="button" class="sm btn-ic-left" data-dr="loanProducts">${svgIcon("crown", 14)} EMI, सोने गहाण, पिग्मी व गट कर्ज</button>
-      <button type="button" class="sm btn-ic-left" data-dr="kycCrm">${svgIcon("shieldCheck", 14)} KYC, जामीनदार व ग्राहक पोर्टल</button>
-      <button type="button" class="sm btn-ic-left" data-dr="paymentsComms">${svgIcon("whatsapp", 14)} UPI/AutoPay, बँक CSV, WA/SMS व नोटीस</button>
-      <button type="button" class="sm btn-ic-left" data-dr="accountingNpa">${svgIcon("barChart", 14)} डबल-एंट्री GL, P&L, Tally, NPA व ITR</button>
-      <button type="button" class="sm btn-ic-left" data-dr="cloudPlatform">${svgIcon("cloud", 14)} Firebase, Google Drive, Cloud व भाषा</button>
-      <button type="button" class="sm btn-ic-left" data-dr="bulkint">${svgIcon("calculator", 14)} मासिक व्याज आकारणी (Bulk)</button>
-      <button type="button" class="sm btn-ic-left" data-dr="smartnotes">${svgIcon("list", 14)} स्मार्ट नोंदी व करार</button>
-      <button type="button" class="sm btn-ic-left" data-dr="themeCycle">${svgIcon("sliders", 14)} थीम बदला (4 Enterprise Themes)</button>
-      <button type="button" class="sm btn-ic-left" data-dr="sandbox">${svgIcon("zap", 14)} ${isDemoSandboxActive() ? "Demo Sandbox मधून बाहेर पडा" : "Demo Sandbox Mode"}</button>
-      ${allowCashbook ? `<button type="button" class="sm btn-ic-left" data-dr="cashbook">${svgIcon("book", 14)} रोजचा कॅशबुक</button>` : ""}
-      ${allowEmi ? `<button type="button" class="sm btn-ic-left" data-dr="emi">${svgIcon("calculator", 14)} EMI कॅल्क्युलेटर</button>` : ""}
-      <button type="button" class="sm btn-ic-left" data-dr="reminders">${svgIcon("bell", 14)} 10/4/6 Push व WhatsApp रिमाइंडर</button>
-      <button type="button" class="sm btn-ic-left" data-dr="recovery">${svgIcon("whatsapp", 14)} आजची WhatsApp वसुली रांग</button>
-      ${allowVoiceOcr ? `<button type="button" class="sm btn-ic-left" data-dr="smsparse">${svgIcon("scan", 14)} बँक SMS / UPI ऑटो-पार्सर</button>` : ""}
-    </div>
-
-    <div class="muted" style="font-size:0.68rem; font-weight:800; margin:8px 2px 5px;">सुरक्षा, बॅकअप व सिस्टम</div>
-    <div style="display:flex; flex-direction:column; gap:5px;">
-      ${allowGuardian ? `<button type="button" class="warn sm btn-ic-left" data-dr="guardian">${svgIcon("shield", 14)} System Guardian व Crash Monitor</button>` : ""}
-      ${allowSysInfo ? `<button type="button" class="sm btn-ic-left" data-dr="sysinfo">${svgIcon("info", 14)} System Information (तांत्रिक माहिती)</button>` : ""}
-      ${allowBanking ? `<button type="button" class="sm" data-dr="dailyLedger">रोजचा ताळमेळ व पावत्या</button>` : ""}
-      ${allowBanking ? `<button type="button" class="sm" data-dr="statement">महिना बंद व स्टेटमेंट</button>` : ""}
-      <button type="button" class="sm" data-dr="trial">बॅकअपची सराव पुनर्प्राप्ती</button>
-      <button type="button" class="sm btn-ic-left" data-dr="backup">${svgIcon("cloud", 14)} Backup & Recovery Center (Vault)</button>
-      <button type="button" class="sm btn-ic-left" data-dr="settings">${svgIcon("settings", 14)} सेटिंग्ज, PIN / फिंगरप्रिंट व मोड</button>
-      <button type="button" class="sm btn-ic-left" data-dr="recycle">${svgIcon("trash", 14)} Recycle Bin (${delCnt}) व Audit Log</button>
-      <button type="button" class="danger sm btn-ic-left" style="margin-top:4px;" data-dr="logout">${svgIcon("logout", 14)} सुरक्षित लॉगआउट (Sign Out)</button>
-    </div>
-  `;
-    const profTriggerEl = drawer.querySelector("#drProfTrigger");
-    profTriggerEl?.addEventListener("click", () => { closeSideDrawer(); openProfileModal(); });
-    profTriggerEl?.addEventListener("keydown", (ev) => {
-        const ke = ev;
-        if (ke.key === "Enter" || ke.key === " ") {
-            ke.preventDefault();
-            closeSideDrawer();
+    const items = [
+        { id: "profile", category: "system", label: "व्यवसाय प्रोफाईल व UPI", subtitle: "दुकान नाव, मालक नाव, WhatsApp व UPI ID", icon: "users", keywords: "profile business dukan malak owner upi whatsapp name", searchableOnly: true },
+        { id: "new", category: "primary", label: "नवीन ग्राहक", subtitle: "नवीन व्याज खाते उघडा", icon: "plus", btnClass: "primary", keywords: "new borrower customer add grahak navin khate karj loan create" },
+        { id: "qpay", category: "primary", label: "फास्ट वसुली", subtitle: "१-क्लिक झटपट व्याज जमा", icon: "zap", btnClass: "success", keywords: "fast vasuli quick collect pay jama payment recovery cash upi bank" }
+    ];
+    if (allowVoiceOcr) {
+        items.push({ id: "voice", category: "primary", label: "Voice जमा", subtitle: "मराठी बोलून पेमेंट नोंद", icon: "mic", btnClass: "teal", keywords: "voice mic bolun marathi speech audio jama entry" }, { id: "ocr", category: "primary", label: "OCR स्कॅनर", subtitle: "पावती किंवा स्क्रीनशॉट स्कॅन करा", icon: "scan", btnClass: "primary", keywords: "ocr scan scanner photo receipt screenshot upi image camera" });
+    }
+    if (allowUdhaari) {
+        items.push({ id: "udhaari", category: "primary", label: "उधारी", subtitle: "स्वतंत्र उधारी देणे-घेणे वही", icon: "handshake", btnClass: "purple", keywords: "udhaari udhari dene ghene baki personal hand loan credit" });
+    }
+    items.push({ id: "usearch", category: "primary", label: "ग्लोबल शोध", subtitle: "सर्व ग्राहक, मोबाईल व नोंदी शोधा", icon: "search", btnClass: "warn", keywords: "global universal search shodha find customer mobile name number" });
+    // Reports & Smart Tools
+    items.push({ id: "health", category: "reports", label: "Business Health Score (0–100)", subtitle: "व्यवसाय आरोग्य व वसुली स्कोर", icon: "activity", btnClass: "success", keywords: "health score business vyavsay arogya performance rating 100" });
+    if (allowAudit) {
+        items.push({ id: "audit", category: "reports", label: "स्वतंत्र आर्थिक पडताळणी (Audit)", subtitle: "हिशोब चूक व ताळमेळ तपासणी", icon: "shieldCheck", btnClass: "teal", keywords: "audit padtalni verify check error reconciliation arthik hisob" });
+    }
+    if (allowAnalytics) {
+        items.push({ id: "analytics", category: "reports", label: "वार्षिक Analytics व नफा चार्ट", subtitle: "महिनावार उत्पन्न व नफा आलेख", icon: "barChart", keywords: "analytics chart graph yearly varshik nafa profit report income" });
+    }
+    items.push({ id: "notifs", category: "reports", label: "Smart Notification Center", subtitle: "आजचे वायदे व महत्त्वाचे अलर्ट", icon: "bell", keywords: "notification alert bell vayde due reminder suchna center" }, { id: "customdash", category: "reports", label: "कस्टम डॅशबोर्ड लेआउट", subtitle: "डॅशबोर्ड कार्ड्स निवडा व क्रम बदला", icon: "sliders", keywords: "custom dashboard layout cards widget arrange hide show" });
+    if (allowAnalytics) {
+        items.push({ id: "risk", category: "reports", label: "Customer Risk Radar (परतफेड इतिहास)", subtitle: "थकीत व जोखमीचे ग्राहक ओळखा", icon: "target", keywords: "risk radar defaulter overdue customer history paratfed thakit" });
+    }
+    if (allowPreview) {
+        items.push({ id: "preview", category: "reports", label: "व्याज अंदाज कॅल्क्युलेटर", subtitle: "तारीख व दरानुसार व्याज मोजा", icon: "calculator", keywords: "interest preview calculator vyaj andaj byaj rate estimate calc" });
+    }
+    if (allowMonthAct) {
+        items.push({ id: "mact", category: "reports", label: "महिना नोंदी (नवीन / मुद्दल / व्याज)", subtitle: "महिन्यातील सर्व व्यवहार यादी", icon: "list", keywords: "month activity mahina nondi muddal vyaj transactions log list" });
+    }
+    items.push({ id: "pdf", category: "reports", label: "Master A4 Portrait PDF", subtitle: "प्रिंटसाठी संपूर्ण महिन्याचा A4 अहवाल", icon: "printer", keywords: "pdf print a4 master report statement download export" }, { id: "excel", category: "reports", label: "महिन्याची Excel / CSV", subtitle: "महिन्याचा डेटा CSV फाईलमध्ये", icon: "spreadsheet", keywords: "excel csv export sheet download mahina report" }, { id: "xlsx", category: "reports", label: "मल्टी-शीट Excel (.xlsx)", subtitle: "सर्व खात्यांची पूर्ण .xlsx वर्कबुक", icon: "spreadsheet", keywords: "xlsx multi sheet excel workbook export full backup" }, { id: "capital", category: "reports", label: "भांडवल व्यवस्थापन (Capital)", subtitle: "गुंतवणूक, काढलेली रक्कम व नफा", icon: "wallet", keywords: "capital bhandval equity investment draw profit wallet money" }, { id: "teamSecurity", category: "reports", label: "टीम, रोल्स, ब्रांच व एजंट GPS", subtitle: "स्टाफ हक्क, शाखा व फील्ड वसुली", icon: "users", keywords: "team staff role rbac branch agent gps approval maker checker eod" }, { id: "loanProducts", category: "reports", label: "EMI, सोने गहाण, पिग्मी व गट कर्ज", subtitle: "EMI, Gold LTV, Pigmy व Group लोन", icon: "crown", keywords: "loan product emi gold sone gahan collateral ltv pigmy daily weekly group gat karj" }, { id: "kycCrm", category: "reports", label: "KYC, जामीनदार व ग्राहक पोर्टल", subtitle: "PAN, KYC कागदपत्रे व जामीनदार", icon: "shieldCheck", keywords: "kyc crm pan id guarantor jamindar customer portal document" }, { id: "paymentsComms", category: "reports", label: "UPI/AutoPay, बँक CSV, WA/SMS व नोटीस", subtitle: "UPI QR लिंक, ऑटो-पे व कायदेशीर नोटीस", icon: "whatsapp", keywords: "upi qr autopay payment link webhook bank csv whatsapp sms notice legal" }, { id: "accountingNpa", category: "reports", label: "डबल-एंट्री GL, P&L, Tally, NPA व ITR", subtitle: "खातेवही, नफा-तोटा, Tally XML व आयकर", icon: "barChart", keywords: "accounting gl double entry pnl balance sheet tally xml npa dpd itr tax ca" }, { id: "cloudPlatform", category: "reports", label: "Firebase, Google Drive, Cloud व भाषा", subtitle: "क्लाउड सेटअप, Drive व अ‍ॅप भाषा", icon: "cloud", keywords: "cloud firebase google drive gcp language bhasha i18n marathi english hindi saas" }, { id: "bulkint", category: "reports", label: "मासिक व्याज आकारणी (Bulk)", subtitle: "अनेक खात्यांवर एकत्र व्याज प्रक्रिया", icon: "calculator", keywords: "bulk interest masik vyaj akarni batch compound process" }, { id: "smartnotes", category: "reports", label: "स्मार्ट नोंदी व करार", subtitle: "करार मसुदे, नोट्स व महत्त्वाच्या नोंदी", icon: "list", keywords: "smart notes agreement karar draft template memo" }, { id: "themeCycle", category: "reports", label: "थीम बदला (4 Enterprise Themes)", subtitle: "Midnight, Royal Gold, Light, Emerald", icon: "sliders", keywords: "theme dark light mode color midnight royal gold emerald appearance" }, { id: "sandbox", category: "reports", label: isDemoSandboxActive() ? "Demo Sandbox मधून बाहेर पडा" : "Demo Sandbox Mode", subtitle: "नमुना डेटावर सुरक्षित चाचणी मोड", icon: "zap", keywords: "demo sandbox test mode sample practice try", excludeRecent: true });
+    if (allowCashbook) {
+        items.push({ id: "cashbook", category: "reports", label: "रोजचा कॅशबुक", subtitle: "दैनिक आवक-जावक रोख नोंदवही", icon: "book", keywords: "cashbook rokad rokh daily cash in out expense income book" });
+    }
+    if (allowEmi) {
+        items.push({ id: "emi", category: "reports", label: "EMI कॅल्क्युलेटर", subtitle: "मासिक हप्ता व व्याज तक्ता मोजा", icon: "calculator", keywords: "emi calculator hapta installment schedule reducing flat" });
+    }
+    items.push({ id: "reminders", category: "reports", label: "10/4/6 Push व WhatsApp रिमाइंडर", subtitle: "सकाळ १०, दुपार ४, संध्याकाळ ६ अलर्ट", icon: "bell", keywords: "reminder push fcm 10 4 6 whatsapp alert notification schedule" }, { id: "recovery", category: "reports", label: "आजची WhatsApp वसुली रांग", subtitle: "थकीत ग्राहकांना झटपट WhatsApp मेसेज", icon: "whatsapp", keywords: "recovery queue whatsapp vasuli rang pending message follow up" });
+    if (allowVoiceOcr) {
+        items.push({ id: "smsparse", category: "reports", label: "बँक SMS / UPI ऑटो-पार्सर", subtitle: "बँक मेसेज पेस्ट करून जमा नोंदवा", icon: "scan", keywords: "bank sms parser upi utr message paste auto statement" });
+    }
+    // Security, Backup & System
+    if (allowGuardian) {
+        items.push({ id: "guardian", category: "system", label: "System Guardian व Crash Monitor", subtitle: "स्वयं-दुरुस्ती, एरर लॉग व हेल्थ चेक", icon: "shield", btnClass: "warn", keywords: "system guardian crash monitor self heal error diagnostics repair" });
+    }
+    if (allowSysInfo) {
+        items.push({ id: "sysinfo", category: "system", label: "System Information (तांत्रिक माहिती)", subtitle: "आवृत्ती, WASM, कॅश व डिव्हाइस माहिती", icon: "info", keywords: "system info technical version wasm cache storage status" });
+    }
+    if (allowBanking) {
+        items.push({ id: "dailyLedger", category: "system", label: "रोजचा ताळमेळ व पावत्या", subtitle: "दिवसअखेर रोकड ताळमेळ व पावती दुरुस्ती", icon: "book", keywords: "daily ledger reconciliation talmel pavti receipt correction" }, { id: "statement", category: "system", label: "महिना बंद व स्टेटमेंट", subtitle: "महिना लॉक करा व बंद स्टेटमेंट पहा", icon: "calendar", keywords: "month close lock statement archive mahina band" });
+    }
+    items.push({ id: "trial", category: "system", label: "बॅकअपची सराव पुनर्प्राप्ती", subtitle: "मुख्य डेटा न बदलता बॅकअप चाचणी", icon: "shieldCheck", keywords: "restore trial test backup dry run verify recovery" }, { id: "backup", category: "system", label: "Backup & Recovery Center (Vault)", subtitle: "क्लाउड, Drive व एन्क्रिप्टेड बॅकअप", icon: "cloud", keywords: "backup bakap restore recovery vault drive snapshot export import" }, { id: "settings", category: "system", label: "सेटिंग्ज, PIN / फिंगरप्रिंट व मोड", subtitle: "अ‍ॅप लॉक, ऑटो-लॉक, व्याज दर व फीचर्स", icon: "settings", keywords: "settings pin lock password fingerprint biometric security mode config" }, { id: "recycle", category: "system", label: `Recycle Bin (${delCnt}) व Audit Log`, subtitle: "डिलीट खाती परत आणा व बदल इतिहास पहा", icon: "trash", keywords: "recycle bin trash delete restore deleted audit log history" }, { id: "logout", category: "system", label: "सुरक्षित लॉगआउट (Sign Out)", subtitle: "सध्याच्या खात्यातून सुरक्षित बाहेर पडा", icon: "logout", btnClass: "danger", keywords: "logout sign out exit baher lock account", excludeRecent: true });
+    return items;
+}
+function executeDrawerFeature(k) {
+    recordDrawerRecent(k);
+    closeSideDrawer();
+    void runFeatureGuarded(k, () => {
+        if (k === "profile")
             openProfileModal();
+        else if (k === "new")
+            openAddBorrowerModal();
+        else if (k === "qpay")
+            openQuickCollectModal();
+        else if (k === "voice")
+            appActions.onOpenVoice();
+        else if (k === "ocr")
+            appActions.onOpenOcr();
+        else if (k === "udhaari")
+            openUdhaariModal("pending");
+        else if (k === "preview")
+            openInterestPreviewModal();
+        else if (k === "analytics")
+            appActions.onOpenAnalytics("yearly");
+        else if (k === "risk")
+            appActions.onOpenAnalytics("risk");
+        else if (k === "health")
+            appActions.onOpenHealth();
+        else if (k === "audit")
+            appActions.onOpenAudit();
+        else if (k === "notifs")
+            openSmartNotificationCenterModal(appActions);
+        else if (k === "customdash")
+            appActions.onOpenCustomDash();
+        else if (k === "usearch")
+            appActions.onOpenUniversalSearch();
+        else if (k === "mact")
+            openMonthActivityModal();
+        else if (k === "pdf")
+            generateMasterMonthlyPdf();
+        else if (k === "excel")
+            exportMonthlyExcelCsv();
+        else if (k === "xlsx")
+            return import("./features/xlsx-exporter.js").then((m) => m.exportEnterpriseWorkbookXlsx());
+        else if (k === "capital")
+            return import("./features/capital-center.js").then((m) => m.openCapitalCenterModal());
+        else if (k === "teamSecurity")
+            return import("./features/team-security-center.js").then((m) => m.openTeamSecurityCenterModal("team"));
+        else if (k === "loanProducts")
+            return import("./features/loan-products-center.js").then((m) => m.openLoanProductsCenterModal("emi"));
+        else if (k === "kycCrm")
+            return import("./features/kyc-crm-center.js").then((m) => m.openKycCrmCenterModal("kyc"));
+        else if (k === "paymentsComms")
+            return import("./features/payments-comms-center.js").then((m) => m.openPaymentsCommsCenterModal("paylinks"));
+        else if (k === "accountingNpa")
+            return import("./features/accounting-npa-center.js").then((m) => m.openAccountingNpaCenterModal("gl"));
+        else if (k === "cloudPlatform")
+            return import("./features/cloud-platform-center.js").then((m) => m.openCloudPlatformCenterModal("cloud"));
+        else if (k === "bulkint")
+            return import("./features/bulk-interest.js").then((m) => m.openBulkInterestModal(appActions));
+        else if (k === "smartnotes")
+            return import("./features/smart-notes.js").then((m) => m.openSmartNotesModal(appActions));
+        else if (k === "themeCycle")
+            cycleEnterpriseTheme();
+        else if (k === "sandbox")
+            return import("./features/demo-sandbox.js").then((m) => (m.isDemoSandboxActive() ? m.exitDemoSandbox() : m.enterDemoSandbox()));
+        else if (k === "cashbook")
+            openCashbookModal();
+        else if (k === "emi")
+            openEmiModal();
+        else if (k === "reminders")
+            openRemindersModal();
+        else if (k === "recovery")
+            openRecoveryQueueModal(appActions);
+        else if (k === "smsparse")
+            openStatementParserModal(appActions);
+        else if (k === "guardian")
+            appActions.onOpenGuardian();
+        else if (k === "sysinfo")
+            appActions.onOpenSystemInfo();
+        else if (k === "dailyLedger")
+            openDailyLedger();
+        else if (k === "statement")
+            openMonthStatement();
+        else if (k === "trial")
+            openRestoreTrial();
+        else if (k === "backup")
+            openBackupVaultModal(() => { lastNotifKey = ""; renderAll(true); });
+        else if (k === "settings")
+            openSettingsModal();
+        else if (k === "recycle")
+            openRecycleAndAuditModal("recycle");
+        else if (k === "logout")
+            secureSignOut();
+    });
+}
+function launchGlobalSearchWithQuery(query) {
+    const clean = query.trim();
+    closeSideDrawer();
+    appActions.onOpenUniversalSearch();
+    if (!clean)
+        return;
+    setTimeout(() => {
+        const openBackdrop = document.querySelector(".modal-backdrop:not(.hidden)");
+        const inp = openBackdrop?.querySelector('input[type="text"], input[type="search"], input:not([type])');
+        if (inp) {
+            inp.value = clean;
+            inp.dispatchEvent(new Event("input", { bubbles: true }));
+            inp.focus();
+        }
+    }, 60);
+}
+function scoreDrawerItem(item, tokens, recentSet) {
+    if (!tokens.length)
+        return 0;
+    const labelRaw = item.label.toLowerCase();
+    const labelNorm = normalizeDrawerQuery(item.label);
+    const subNorm = normalizeDrawerQuery(item.subtitle);
+    const kwNorm = normalizeDrawerQuery(item.keywords);
+    const idNorm = item.id.toLowerCase();
+    const full = `${labelRaw} ${labelNorm} ${subNorm} ${kwNorm} ${idNorm}`;
+    const words = full.split(/\s+/).filter(Boolean);
+    let score = 0;
+    for (const tok of tokens) {
+        if (!full.includes(tok))
+            return 0;
+        if (idNorm === tok || labelNorm.startsWith(tok) || labelRaw.startsWith(tok))
+            score += 100;
+        else if (words.some((w) => w.startsWith(tok)))
+            score += 70;
+        else if (labelRaw.includes(tok) || labelNorm.includes(tok))
+            score += 55;
+        else if (kwNorm.includes(tok))
+            score += 45;
+        else
+            score += 30;
+    }
+    if (recentSet.has(item.id))
+        score += 8;
+    return score;
+}
+function highlightDrawerText(text, rawQuery) {
+    const rawTokens = rawQuery.trim().split(/\s+/).filter((t) => t.length >= 2);
+    if (!rawTokens.length)
+        return esc(text);
+    const lower = text.toLowerCase();
+    let bestIdx = -1;
+    let bestLen = 0;
+    for (const tok of rawTokens) {
+        const idx = lower.indexOf(tok.toLowerCase());
+        if (idx !== -1 && (bestIdx === -1 || idx < bestIdx)) {
+            bestIdx = idx;
+            bestLen = tok.length;
+        }
+    }
+    if (bestIdx === -1)
+        return esc(text);
+    return `${esc(text.slice(0, bestIdx))}<mark class="dr-hl">${esc(text.slice(bestIdx, bestIdx + bestLen))}</mark>${esc(text.slice(bestIdx + bestLen))}`;
+}
+function openSideDrawer(opts = {}) {
+    const st = getState();
+    const drawer = document.getElementById("sideDrawer");
+    const backdrop = document.getElementById("drawerBackdrop");
+    if (!drawer || !backdrop)
+        return;
+    const biz = String(st.profile?.bizName || "व्याज हिशोब वही").trim();
+    const email = st.user?.email || "";
+    const delCnt = (st.borrowers || []).filter((b) => b && b.isDeleted).length;
+    const allItems = buildDrawerFeatureItems(delCnt);
+    const recentIds = getDrawerRecentIds();
+    const recentSet = new Set(recentIds);
+    drawerSearchQuery = "";
+    drawerActiveIndex = 0;
+    drawer.innerHTML = `
+    <div class="dr-sticky-head">
+      <div class="dr-search-wrap">
+        <span class="dr-search-ic" aria-hidden="true">${svgIcon("search", 15)}</span>
+        <input type="search" id="drSearchInp" class="dr-search-inp" placeholder="फीचर शोधा... (PDF, वसुली, उधारी, PIN)" autocomplete="off" spellcheck="false" aria-label="मेनू फीचर शोधा" />
+        <button type="button" id="drSearchClear" class="dr-search-clear hidden" aria-label="शोध साफ करा">✕</button>
+      </div>
+    </div>
+    <div id="drBody"></div>
+  `;
+    const bodyEl = drawer.querySelector("#drBody");
+    const searchInp = drawer.querySelector("#drSearchInp");
+    const clearBtn = drawer.querySelector("#drSearchClear");
+    let currentMatches = [];
+    const renderDrawerBody = () => {
+        if (!bodyEl)
+            return;
+        const rawQ = drawerSearchQuery.trim();
+        const normTokens = normalizeDrawerQuery(rawQ).split(/\s+/).filter(Boolean);
+        clearBtn?.classList.toggle("hidden", !rawQ);
+        if (normTokens.length > 0) {
+            const scored = allItems
+                .map((item) => ({ item, score: scoreDrawerItem(item, normTokens, recentSet) }))
+                .filter((x) => x.score > 0)
+                .sort((a, b) => b.score - a.score);
+            currentMatches = scored.map((x) => x.item);
+            if (drawerActiveIndex >= currentMatches.length)
+                drawerActiveIndex = 0;
+            const catLabel = {
+                primary: "मुख्य",
+                reports: "अहवाल व साधने",
+                system: "सुरक्षा व सिस्टम"
+            };
+            const resultsHtml = currentMatches.length
+                ? `
+          <div class="row-between" style="margin:2px 2px 6px;">
+            <span class="muted" style="font-size:0.68rem; font-weight:800;">सापडलेले फीचर्स (${currentMatches.length})</span>
+            <span class="muted" style="font-size:0.64rem;">Enter = लगेच उघडा</span>
+          </div>
+          <div class="dr-results-list">
+            ${currentMatches.map((item, idx) => `
+              <button type="button" class="dr-res-btn ${idx === drawerActiveIndex ? "is-focused" : ""}" data-dr="${esc(item.id)}" data-dr-idx="${idx}">
+                <span class="dr-res-ic">${svgIcon(item.icon, 15)}</span>
+                <span class="dr-res-text">
+                  <span class="dr-res-title">${highlightDrawerText(item.label, rawQ)}</span>
+                  <span class="dr-res-sub">${highlightDrawerText(item.subtitle, rawQ)}</span>
+                </span>
+                <span class="dr-res-cat">${esc(catLabel[item.category])}</span>
+              </button>
+            `).join("")}
+          </div>
+        `
+                : `
+          <div class="meta-box" style="text-align:center; padding:14px 10px; margin-bottom:8px;">
+            <div style="font-weight:800; font-size:0.84rem; margin-bottom:4px;">"${esc(rawQ)}" नावाचे फीचर सापडले नाही</div>
+            <div class="muted" style="font-size:0.7rem;">तुम्ही एखाद्या ग्राहकाचे किंवा उधारीचे नाव शोधत आहात का?</div>
+          </div>
+        `;
+            bodyEl.innerHTML = `
+        ${resultsHtml}
+        <button type="button" class="warn sm btn-ic-left dr-fallback-btn" id="drGlobalFallbackBtn" style="width:100%; margin-top:8px;">
+          ${svgIcon("search", 14)} ग्राहक / उधारी मध्ये "${esc(rawQ)}" शोधा
+        </button>
+      `;
+            bodyEl.querySelector("#drGlobalFallbackBtn")?.addEventListener("click", () => launchGlobalSearchWithQuery(rawQ));
+            return;
+        }
+        currentMatches = [];
+        const recentItems = recentIds
+            .map((id) => allItems.find((it) => it.id === id && !it.excludeRecent && !it.searchableOnly))
+            .filter((it) => Boolean(it))
+            .slice(0, 4);
+        const primaryItems = allItems.filter((it) => it.category === "primary" && !it.searchableOnly);
+        const reportItems = allItems.filter((it) => it.category === "reports" && !it.searchableOnly);
+        const systemItems = allItems.filter((it) => it.category === "system" && !it.searchableOnly);
+        const recentHtml = recentItems.length
+            ? `
+        <div class="muted" style="font-size:0.68rem; font-weight:800; margin:2px 2px 5px;">नुकतेच वापरलेले</div>
+        <div class="dr-recent-chips">
+          ${recentItems.map((it) => `<button type="button" class="dr-chip" data-dr="${esc(it.id)}">${svgIcon(it.icon, 12)} <span>${esc(it.label.split("(")[0].trim())}</span></button>`).join("")}
+        </div>
+      `
+            : "";
+        bodyEl.innerHTML = `
+      ${recentHtml}
+      <div class="meta-box row-between" style="margin-bottom:10px; cursor:pointer;" id="drProfTrigger" role="button" tabindex="0">
+        <div style="min-width:0;">
+          <div style="font-weight:900; font-size:0.95rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(biz)}</div>
+          <div class="muted" style="font-size:0.7rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(st.profile?.ownerName || email || "प्रोफाईल सेट करा")}</div>
+        </div>
+        <span class="badge">प्रोफाईल ${svgIcon("chevronRight", 11)}</span>
+      </div>
+
+      <div class="muted" style="font-size:0.68rem; font-weight:800; margin:8px 2px 5px;">मुख्य साधने</div>
+      <div class="grid-2" style="gap:6px; margin-bottom:10px;">
+        ${primaryItems.map((it) => `<button type="button" class="${it.btnClass ? esc(it.btnClass) + " " : ""}sm btn-ic-row" data-dr="${esc(it.id)}">${svgIcon(it.icon, 14)} ${esc(it.label)}</button>`).join("")}
+      </div>
+
+      <div class="muted" style="font-size:0.68rem; font-weight:800; margin:8px 2px 5px;">अहवाल व स्मार्ट साधने</div>
+      <div style="display:flex; flex-direction:column; gap:5px; margin-bottom:10px;">
+        ${reportItems.map((it) => `<button type="button" class="${it.btnClass ? esc(it.btnClass) + " " : ""}sm btn-ic-left" data-dr="${esc(it.id)}">${svgIcon(it.icon, 14)} ${esc(it.label)}</button>`).join("")}
+      </div>
+
+      <div class="muted" style="font-size:0.68rem; font-weight:800; margin:8px 2px 5px;">सुरक्षा, बॅकअप व सिस्टम</div>
+      <div style="display:flex; flex-direction:column; gap:5px;">
+        ${systemItems.map((it) => `<button type="button" class="${it.btnClass ? esc(it.btnClass) + " " : ""}sm btn-ic-left"${it.id === "logout" ? ' style="margin-top:4px;"' : ""} data-dr="${esc(it.id)}">${svgIcon(it.icon, 14)} ${esc(it.label)}</button>`).join("")}
+      </div>
+    `;
+        const profTriggerEl = bodyEl.querySelector("#drProfTrigger");
+        profTriggerEl?.addEventListener("click", () => { closeSideDrawer(); openProfileModal(); });
+        profTriggerEl?.addEventListener("keydown", (ev) => {
+            const ke = ev;
+            if (ke.key === "Enter" || ke.key === " ") {
+                ke.preventDefault();
+                closeSideDrawer();
+                openProfileModal();
+            }
+        });
+    };
+    bodyEl?.addEventListener("click", (ev) => {
+        const target = ev.target?.closest("[data-dr]");
+        if (!target)
+            return;
+        const k = target.getAttribute("data-dr");
+        if (k)
+            executeDrawerFeature(k);
+    });
+    searchInp?.addEventListener("input", () => {
+        drawerSearchQuery = searchInp.value;
+        drawerActiveIndex = 0;
+        renderDrawerBody();
+    });
+    searchInp?.addEventListener("keydown", (ev) => {
+        if (ev.key === "Escape") {
+            ev.preventDefault();
+            if (drawerSearchQuery) {
+                drawerSearchQuery = "";
+                drawerActiveIndex = 0;
+                searchInp.value = "";
+                renderDrawerBody();
+            }
+            else {
+                closeSideDrawer();
+            }
+            return;
+        }
+        if (ev.key === "ArrowDown" && currentMatches.length > 0) {
+            ev.preventDefault();
+            drawerActiveIndex = (drawerActiveIndex + 1) % currentMatches.length;
+            renderDrawerBody();
+            bodyEl?.querySelector(`[data-dr-idx="${drawerActiveIndex}"]`)?.scrollIntoView({ block: "nearest" });
+            return;
+        }
+        if (ev.key === "ArrowUp" && currentMatches.length > 0) {
+            ev.preventDefault();
+            drawerActiveIndex = (drawerActiveIndex - 1 + currentMatches.length) % currentMatches.length;
+            renderDrawerBody();
+            bodyEl?.querySelector(`[data-dr-idx="${drawerActiveIndex}"]`)?.scrollIntoView({ block: "nearest" });
+            return;
+        }
+        if (ev.key === "Enter") {
+            ev.preventDefault();
+            if (currentMatches.length > 0) {
+                executeDrawerFeature(currentMatches[drawerActiveIndex]?.id || currentMatches[0].id);
+            }
+            else if (drawerSearchQuery.trim()) {
+                launchGlobalSearchWithQuery(drawerSearchQuery);
+            }
         }
     });
-    drawer.querySelectorAll("[data-dr]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-            const k = btn.getAttribute("data-dr") || "feature";
-            closeSideDrawer();
-            void runFeatureGuarded(k, () => {
-                if (k === "new")
-                    openAddBorrowerModal();
-                else if (k === "qpay")
-                    openQuickCollectModal();
-                else if (k === "voice")
-                    appActions.onOpenVoice();
-                else if (k === "ocr")
-                    appActions.onOpenOcr();
-                else if (k === "udhaari")
-                    openUdhaariModal("pending");
-                else if (k === "preview")
-                    openInterestPreviewModal();
-                else if (k === "analytics")
-                    appActions.onOpenAnalytics("yearly");
-                else if (k === "risk")
-                    appActions.onOpenAnalytics("risk");
-                else if (k === "health")
-                    appActions.onOpenHealth();
-                else if (k === "audit")
-                    appActions.onOpenAudit();
-                else if (k === "notifs")
-                    openSmartNotificationCenterModal(appActions);
-                else if (k === "customdash")
-                    appActions.onOpenCustomDash();
-                else if (k === "usearch")
-                    appActions.onOpenUniversalSearch();
-                else if (k === "mact")
-                    openMonthActivityModal();
-                else if (k === "pdf")
-                    generateMasterMonthlyPdf();
-                else if (k === "excel")
-                    exportMonthlyExcelCsv();
-                else if (k === "xlsx")
-                    return import("./features/xlsx-exporter.js").then((m) => m.exportEnterpriseWorkbookXlsx());
-                else if (k === "capital")
-                    return import("./features/capital-center.js").then((m) => m.openCapitalCenterModal());
-                else if (k === "teamSecurity")
-                    return import("./features/team-security-center.js").then((m) => m.openTeamSecurityCenterModal("team"));
-                else if (k === "loanProducts")
-                    return import("./features/loan-products-center.js").then((m) => m.openLoanProductsCenterModal("emi"));
-                else if (k === "kycCrm")
-                    return import("./features/kyc-crm-center.js").then((m) => m.openKycCrmCenterModal("kyc"));
-                else if (k === "paymentsComms")
-                    return import("./features/payments-comms-center.js").then((m) => m.openPaymentsCommsCenterModal("paylinks"));
-                else if (k === "accountingNpa")
-                    return import("./features/accounting-npa-center.js").then((m) => m.openAccountingNpaCenterModal("gl"));
-                else if (k === "cloudPlatform")
-                    return import("./features/cloud-platform-center.js").then((m) => m.openCloudPlatformCenterModal("cloud"));
-                else if (k === "bulkint")
-                    return import("./features/bulk-interest.js").then((m) => m.openBulkInterestModal(appActions));
-                else if (k === "smartnotes")
-                    return import("./features/smart-notes.js").then((m) => m.openSmartNotesModal(appActions));
-                else if (k === "themeCycle")
-                    cycleEnterpriseTheme();
-                else if (k === "sandbox")
-                    return import("./features/demo-sandbox.js").then((m) => (m.isDemoSandboxActive() ? m.exitDemoSandbox() : m.enterDemoSandbox()));
-                else if (k === "cashbook")
-                    openCashbookModal();
-                else if (k === "emi")
-                    openEmiModal();
-                else if (k === "reminders")
-                    openRemindersModal();
-                else if (k === "recovery")
-                    openRecoveryQueueModal(appActions);
-                else if (k === "smsparse")
-                    openStatementParserModal(appActions);
-                else if (k === "guardian")
-                    appActions.onOpenGuardian();
-                else if (k === "sysinfo")
-                    appActions.onOpenSystemInfo();
-                else if (k === "dailyLedger")
-                    openDailyLedger();
-                else if (k === "statement")
-                    openMonthStatement();
-                else if (k === "trial")
-                    openRestoreTrial();
-                else if (k === "backup")
-                    openBackupVaultModal(() => { lastNotifKey = ""; renderAll(true); });
-                else if (k === "settings")
-                    openSettingsModal();
-                else if (k === "recycle")
-                    openRecycleAndAuditModal("recycle");
-                else if (k === "logout")
-                    secureSignOut();
-            });
-        });
+    clearBtn?.addEventListener("click", () => {
+        drawerSearchQuery = "";
+        drawerActiveIndex = 0;
+        if (searchInp) {
+            searchInp.value = "";
+            searchInp.focus();
+        }
+        renderDrawerBody();
     });
+    renderDrawerBody();
     backdrop.classList.remove("hidden");
     drawer.classList.remove("hidden");
-    requestAnimationFrame(() => drawer.classList.add("open"));
+    requestAnimationFrame(() => {
+        drawer.classList.add("open");
+        if (opts.focusSearch)
+            searchInp?.focus();
+    });
 }
 function closeSideDrawer() {
     const drawer = document.getElementById("sideDrawer");
@@ -694,7 +962,18 @@ function bindAuthAndShellEvents() {
                 msg.textContent = e?.message || "एरर आला";
         }
     });
-    document.getElementById("menuOpenBtn")?.addEventListener("click", openSideDrawer);
+    document.getElementById("menuOpenBtn")?.addEventListener("click", () => openSideDrawer());
+    window.addEventListener("keydown", (ev) => {
+        if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k") {
+            if (!getState().user)
+                return;
+            const pinEl = document.getElementById("pinOverlay");
+            if (pinEl && !pinEl.classList.contains("hidden"))
+                return;
+            ev.preventDefault();
+            openSideDrawer({ focusSearch: true });
+        }
+    });
     document.getElementById("drawerBackdrop")?.addEventListener("click", closeSideDrawer);
     // १-क्लिक Header Privacy Mode टॉगल
     document.getElementById("headerPrivacyBtn")?.addEventListener("click", () => {
