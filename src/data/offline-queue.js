@@ -366,10 +366,25 @@ async function rememberFailure(item, message) {
     });
 }
 function getOfflineEntityKey(item) {
+    if (item.action === "CASHBOOK_CHANGE")
+        return "cashbook";
     const p = item.payload;
     if (!p || typeof p !== "object")
         return "";
-    const raw = p.borrowerId || p.accountId || p.udhaariId || p._offlineDocId || p.id || "";
+    const raw = p.borrowerId ||
+        p.accountId ||
+        p.udhaariId ||
+        p._offlineDocId ||
+        p.id ||
+        p.input?._offlineDocId ||
+        p.input?.id ||
+        p.input?._txId ||
+        p.data?._offlineDocId ||
+        p.data?.id ||
+        p.data?._txId ||
+        p.borrower?.id ||
+        p.udhaari?.id ||
+        "";
     return typeof raw === "string" ? raw.trim() : "";
 }
 export async function syncPendingQueue(uid) {

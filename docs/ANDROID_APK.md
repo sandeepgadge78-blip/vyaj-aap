@@ -3,7 +3,7 @@
 हा प्रोजेक्ट [`@bubblewrap/cli`](https://github.com/GoogleChromeLabs/bubblewrap) आणि GitHub Actions वापरून थेट **Android Trusted Web Activity (TWA)** स्वरूपात **Signed Release APK** (`app-release-signed.apk`) आणि **Play Store AAB** (`app-release-bundle.aab`) तयार करण्यासाठी सेट केला आहे.
 
 - **Android Package ID:** `io.github.sandeepgadge78_blip.twa`
-- **Live PWA URL:** `https://sandeepgadge78-blip.github.io/vyaj-aap/index.html`
+- **Live PWA URL:** `https://hishob-4b548.web.app/index.html`
 - **TWA Manifest:** [`twa-manifest.json`](../twa-manifest.json)
 - **CI Workflow:** [`.github/workflows/android-apk.yml`](../.github/workflows/android-apk.yml)
 - **Digital Asset Links:** [`.well-known/assetlinks.json`](../.well-known/assetlinks.json)
