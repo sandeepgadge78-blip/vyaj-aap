@@ -422,6 +422,13 @@ async function rememberFailure(item: PendingTxItem, message: string): Promise<vo
   });
 }
 
+function getOfflineEntityKey(item: PendingTxItem): string {
+  const p = item.payload;
+  if (!p || typeof p !== "object") return "";
+  const raw = p.borrowerId || p.accountId || p.udhaariId || p._offlineDocId || p.id || "";
+  return typeof raw === "string" ? raw.trim() : "";
+}
+
 export async function syncPendingQueue(uid: string): Promise<{ synced: number; failed: number }> {
   if (!uid || !navigator.onLine || syncRunning || isDemoSandboxActive()) return { synced: 0, failed: 0 };
   syncRunning = true;
@@ -433,9 +440,15 @@ export async function syncPendingQueue(uid: string): Promise<{ synced: number; f
     if (!items.length) return { synced: 0, failed: 0 };
 
     updateUi({ syncStatus: "Syncing..." });
+    const blockedEntities = new Set<string>();
     for (const item of items) {
       if (getState().user?.uid !== uid) break;
       if (item.isPermanent || item.unreadable) {
+        failed += 1;
+        continue;
+      }
+      const entityKey = getOfflineEntityKey(item);
+      if (entityKey && blockedEntities.has(entityKey)) {
         failed += 1;
         continue;
       }
@@ -466,6 +479,7 @@ export async function syncPendingQueue(uid: string): Promise<{ synced: number; f
         recordOperationOutcome(true);
         synced += 1;
       } catch (err: any) {
+        if (entityKey) blockedEntities.add(entityKey);
         recordOperationOutcome(false);
         await rememberFailure(item, err.message);
         if (getState().user?.uid === uid) updateUi({ syncError: err.message });

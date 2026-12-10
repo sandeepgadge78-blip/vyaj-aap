@@ -22,3 +22,7 @@ crates/**/target/
 *.idsig
 *.keystore
 *.jks
+
+# Local temporary audit files
+v3-phase*.txt
+apply-v3-*.mjs

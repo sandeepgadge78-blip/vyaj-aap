@@ -80,7 +80,7 @@ async function assertCommsAuthorizedAndCountQuota(uid, authToken) {
 }
 
 // 1. Health Check endpoint for the in-app Google Cloud Setup Hub
-exports.enterpriseHealthCheck = onRequest({ cors: true }, (_req, res) => {
+exports.enterpriseHealthCheck = onRequest({ cors: true, maxInstances: 10 }, (_req, res) => {
   res.status(200).json({
     ok: true,
     service: "vyaj-aap-enterprise-v4",
@@ -90,7 +90,7 @@ exports.enterpriseHealthCheck = onRequest({ cors: true }, (_req, res) => {
 });
 
 // 2. Automated Payment Gateway Webhook Receiver (Razorpay / Cashfree / UPI) — Fail-Closed & Idempotent
-exports.paymentWebhook = onRequest({ timeoutSeconds: 60 }, async (req, res) => {
+exports.paymentWebhook = onRequest({ timeoutSeconds: 60, maxInstances: 10 }, async (req, res) => {
   if (req.method !== "POST") {
     res.status(405).json({ error: "POST required" });
     return;
@@ -194,7 +194,7 @@ exports.paymentWebhook = onRequest({ timeoutSeconds: 60 }, async (req, res) => {
 });
 
 // 3. Server-Side WhatsApp Business Cloud API Proxy (App Check + Entitlement + Daily Quota + Server phoneNumberId)
-exports.sendWhatsAppTemplate = onCall({ timeoutSeconds: 30, enforceAppCheck: true }, async (request) => {
+exports.sendWhatsAppTemplate = onCall({ timeoutSeconds: 30, enforceAppCheck: true, maxInstances: 10 }, async (request) => {
   if (!request.auth) throw new HttpsError("unauthenticated", "Login required.");
 
   const token = String(process.env.WHATSAPP_CLOUD_TOKEN || "").trim();
@@ -236,7 +236,7 @@ exports.sendWhatsAppTemplate = onCall({ timeoutSeconds: 30, enforceAppCheck: tru
 });
 
 // 4. Server-Side Indian DLT SMS Gateway Proxy (App Check + Entitlement + Daily Quota + Strict Validation)
-exports.sendDltSms = onCall({ timeoutSeconds: 30, enforceAppCheck: true }, async (request) => {
+exports.sendDltSms = onCall({ timeoutSeconds: 30, enforceAppCheck: true, maxInstances: 10 }, async (request) => {
   if (!request.auth) throw new HttpsError("unauthenticated", "Login required.");
 
   const apiKey = String(process.env.SMS_DLT_API_KEY || "").trim();
