@@ -3,7 +3,7 @@ const { initializeApp, cert } = require("firebase-admin/app");
 const { getFirestore, FieldValue } = require("firebase-admin/firestore");
 const { getMessaging } = require("firebase-admin/messaging");
 
-const APP_LINK = String(process.env.APP_URL || "https://sandeepgadge78-blip.github.io/vyaj-aap/").trim();
+const APP_LINK = String(process.env.APP_URL || "https://hishob-4b548.web.app/").trim();
 let serviceAccount = {};
 try {
   serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT || "{}");

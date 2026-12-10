@@ -803,7 +803,8 @@ service cloud.firestore {
     function validLoanDisbursedGuard(uid, n, o) {
       return isOwner(uid)
         || o.get('stage', '') != 'disbursed'
-        || (!n.diff(o).affectedKeys().hasAny(['principal', 'principalPaise', 'productType', 'customerId'])
+        || (n.get('stage', 'disbursed') in ['disbursed', 'closed']
+            && !n.diff(o).affectedKeys().hasAny(['principal', 'principalPaise', 'productType', 'customerId'])
             && n.get('paidAmount', 0) >= o.get('paidAmount', 0));
     }
 

@@ -138,21 +138,29 @@ async function networkFirst(request, fallbackUrl = null) {
   canonicalUrl.search = "";
   const cacheKey = new Request(canonicalUrl.href);
 
+  const cached = await cache.match(cacheKey, { ignoreSearch: true })
+    || await caches.match(request, { ignoreSearch: true });
+  const controller = cached && typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 4500) : null;
+
   try {
-    const netRes = await fetch(new Request(request, { cache: "no-cache" }));
+    const netRes = await fetch(
+      new Request(request, { cache: "no-cache" }),
+      controller ? { signal: controller.signal } : undefined
+    );
     if (netRes && netRes.status === 200) {
       cache.put(cacheKey, netRes.clone()).catch(() => {});
     }
     return netRes;
   } catch (_) {
-    const cached = await cache.match(cacheKey, { ignoreSearch: true })
-      || await caches.match(request, { ignoreSearch: true });
     if (cached) return cached;
     if (fallbackUrl) {
       const fb = await caches.match(fallbackUrl);
       if (fb) return fb;
     }
     throw new Error("Offline and not cached");
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
