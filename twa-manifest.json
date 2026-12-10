@@ -1,6 +1,6 @@
 {
   "packageId": "io.github.sandeepgadge78_blip.twa",
-  "host": "sandeepgadge78-blip.github.io",
+  "host": "hishob-4b548.web.app",
   "name": "व्याज हिशोब वही (Hishob)",
   "launcherName": "हिशोब वही",
   "display": "standalone",
@@ -12,9 +12,9 @@
   "navigationDividerColorDark": "#090a0d",
   "backgroundColor": "#090a0d",
   "enableNotifications": true,
-  "startUrl": "/vyaj-aap/index.html",
-  "iconUrl": "https://sandeepgadge78-blip.github.io/vyaj-aap/icon-512.png?v=14.45",
-  "maskableIconUrl": "https://sandeepgadge78-blip.github.io/vyaj-aap/icon-512-maskable.png?v=14.45",
+  "startUrl": "/index.html",
+  "iconUrl": "https://hishob-4b548.web.app/icon-512.png?v=3.1.0",
+  "maskableIconUrl": "https://hishob-4b548.web.app/icon-512-maskable.png?v=3.1.0",
   "splashScreenFadeOutDuration": 300,
   "signingKey": {
     "path": "./android.keystore",
@@ -26,18 +26,18 @@
     {
       "name": "नवीन ग्राहक",
       "shortName": "नवीन",
-      "url": "https://sandeepgadge78-blip.github.io/vyaj-aap/index.html?action=new",
-      "chosenIconUrl": "https://sandeepgadge78-blip.github.io/vyaj-aap/icon.png?v=14.44"
+      "url": "https://hishob-4b548.web.app/index.html?action=new",
+      "chosenIconUrl": "https://hishob-4b548.web.app/icon.png?v=3.1.0"
     },
     {
       "name": "फास्ट वसुली",
       "shortName": "वसुली",
-      "url": "https://sandeepgadge78-blip.github.io/vyaj-aap/index.html?action=collect",
-      "chosenIconUrl": "https://sandeepgadge78-blip.github.io/vyaj-aap/icon.png?v=14.44"
+      "url": "https://hishob-4b548.web.app/index.html?action=collect",
+      "chosenIconUrl": "https://hishob-4b548.web.app/icon.png?v=3.1.0"
     }
   ],
   "generatorApp": "bubblewrap-cli",
-  "webManifestUrl": "https://sandeepgadge78-blip.github.io/vyaj-aap/manifest.json",
+  "webManifestUrl": "https://hishob-4b548.web.app/manifest.json",
   "fallbackType": "customtabs",
   "features": {},
   "alphaDependencies": {
@@ -46,7 +46,7 @@
   "enableSiteSettingsShortcut": true,
   "isChromeOSOnly": false,
   "isMetaQuest": false,
-  "fullScopeUrl": "https://sandeepgadge78-blip.github.io/vyaj-aap/",
+  "fullScopeUrl": "https://hishob-4b548.web.app/",
   "minSdkVersion": 24,
   "orientation": "portrait",
   "fingerprints": [

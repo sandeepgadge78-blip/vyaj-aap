@@ -703,13 +703,6 @@ service cloud.firestore {
         && serverPlanMatches(uid, d);
     }
 
-    function isProtectedMetaId(id) {
-      return id in [
-        'saasPlan', 'subscription', 'entitlements', 'billing',
-        'reminderState', 'managedLedger', 'remoteFlags'
-      ] || id.matches('commsQuota_.*');
-    }
-
     function validMonthlyArchive(id, d) {
       return validYm(id)
         && !('closed' in d && d.closed != true)
@@ -799,6 +792,19 @@ service cloud.firestore {
         && d.get('reviewedBy', '') == ''
         && d.get('reviewedAt', '') == ''
         && (!('reviewNote' in d) || (d.reviewNote is string && d.reviewNote.size() <= 500));
+    }
+
+    function validApprovalMakerRole(uid, d) {
+      return isOwner(uid)
+        || !('makerRole' in d)
+        || d.makerRole == get(memberPath(uid)).data.get('role', '');
+    }
+
+    function validLoanDisbursedGuard(uid, n, o) {
+      return isOwner(uid)
+        || o.get('stage', '') != 'disbursed'
+        || (!n.diff(o).affectedKeys().hasAny(['principal', 'principalPaise', 'productType', 'customerId'])
+            && n.get('paidAmount', 0) >= o.get('paidAmount', 0));
     }
 
     function validApprovalUpdate(uid, n, o) {
@@ -940,8 +946,10 @@ service cloud.firestore {
     }
 
     function canWriteKycProfile(uid, existing, incoming) {
-      let needsManager = incoming.get('verificationStatus', 'incomplete') == 'verified'
-        || (existing != null && existing.get('verificationStatus', '') == 'verified');
+      let needsManager = incoming.get('verificationStatus', 'incomplete') in ['verified', 'rejected']
+        || incoming.get('verifiedBy', '') != ''
+        || incoming.get('verifiedAt', '') != ''
+        || (existing != null && existing.get('verificationStatus', '') in ['verified', 'rejected']);
       return isOwner(uid)
         || (needsManager
             ? isTeamMemberWithRole(uid, ['manager'])
@@ -1170,8 +1178,7 @@ service cloud.firestore {
       // created, modified, or deleted by any client.
       match /meta/{id} {
         allow read: if isOwner(uid);
-        allow create, update: if false;
-        allow delete: if !isProtectedMetaId(id) && false;
+        allow create, update, delete: if false;
       }
 
       // ===============================================================
@@ -1181,7 +1188,12 @@ service cloud.firestore {
       // Monthly Sharded Cashbook (Solves 1 MiB Cap, Spark + Blaze safe)
       match /cashbookChunks/{ym} {
         allow read: if isOwner(uid) || isTeamMemberWithRole(uid, ['manager', 'accountant', 'viewer']);
-        allow create, update: if (isOwner(uid) || isTeamMemberWithRole(uid, ['manager', 'accountant']))
+        allow create: if (isOwner(uid) || isTeamMemberWithRole(uid, ['manager', 'accountant']))
+          && openYm(uid, ym)
+          && validCashbookChunk(ym, request.resource.data);
+        allow update: if (isOwner(uid)
+            || (isTeamMemberWithRole(uid, ['manager', 'accountant'])
+                && request.resource.data.entries.size() >= resource.data.get('entries', []).size()))
           && openYm(uid, ym)
           && validCashbookChunk(ym, request.resource.data);
         allow delete: if false;
@@ -1213,7 +1225,8 @@ service cloud.firestore {
       match /approvalQueue/{id} {
         allow read: if isOwner(uid) || isTeamMemberWithRole(uid, ['manager', 'agent', 'accountant']);
         allow create: if (isOwner(uid) || isTeamMemberWithRole(uid, ['manager', 'agent']))
-          && validApprovalCreate(request.resource.data);
+          && validApprovalCreate(request.resource.data)
+          && validApprovalMakerRole(uid, request.resource.data);
         allow update: if (isOwner(uid) || isTeamMemberWithRole(uid, ['manager']))
           && validApprovalUpdate(uid, request.resource.data, resource.data);
         allow delete: if false;
@@ -1234,6 +1247,7 @@ service cloud.firestore {
         allow create: if (isOwner(uid) || isTeamMemberWithRole(uid, ['manager'])) && validLoanProduct(request.resource.data);
         allow update: if (isOwner(uid) || isTeamMemberWithRole(uid, ['manager']))
           && !(resource.data.get('stage', '') in ['closed', 'rejected'])
+          && validLoanDisbursedGuard(uid, request.resource.data, resource.data)
           && validLoanProduct(request.resource.data);
         allow delete: if false;
       }
@@ -1255,7 +1269,12 @@ service cloud.firestore {
       // Double-Entry Sharded Accounting Ledger & Automated Payment Webhooks
       match /accountingLedger/{entryId} {
         allow read: if isOwner(uid) || isTeamMemberWithRole(uid, ['manager', 'accountant', 'viewer']);
-        allow create, update: if (isOwner(uid) || isTeamMemberWithRole(uid, ['accountant']))
+        allow create: if (isOwner(uid) || isTeamMemberWithRole(uid, ['accountant']))
+          && validAccountingLedger(uid, entryId, request.resource.data);
+        allow update: if (isOwner(uid)
+            || (isTeamMemberWithRole(uid, ['accountant'])
+                && (!('entries' in resource.data) || request.resource.data.get('entries', []).size() >= resource.data.entries.size())
+                && (!('journals' in resource.data) || request.resource.data.get('journals', []).size() >= resource.data.journals.size())))
           && validAccountingLedger(uid, entryId, request.resource.data);
         allow delete: if false;
       }

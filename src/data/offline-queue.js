@@ -365,6 +365,13 @@ async function rememberFailure(item, message) {
         tx.onabort = () => reject(tx.error);
     });
 }
+function getOfflineEntityKey(item) {
+    const p = item.payload;
+    if (!p || typeof p !== "object")
+        return "";
+    const raw = p.borrowerId || p.accountId || p.udhaariId || p._offlineDocId || p.id || "";
+    return typeof raw === "string" ? raw.trim() : "";
+}
 export async function syncPendingQueue(uid) {
     if (!uid || !navigator.onLine || syncRunning || isDemoSandboxActive())
         return { synced: 0, failed: 0 };
@@ -376,10 +383,16 @@ export async function syncPendingQueue(uid) {
         if (!items.length)
             return { synced: 0, failed: 0 };
         updateUi({ syncStatus: "Syncing..." });
+        const blockedEntities = new Set();
         for (const item of items) {
             if (getState().user?.uid !== uid)
                 break;
             if (item.isPermanent || item.unreadable) {
+                failed += 1;
+                continue;
+            }
+            const entityKey = getOfflineEntityKey(item);
+            if (entityKey && blockedEntities.has(entityKey)) {
                 failed += 1;
                 continue;
             }
@@ -402,6 +415,8 @@ export async function syncPendingQueue(uid) {
                 synced += 1;
             }
             catch (err) {
+                if (entityKey)
+                    blockedEntities.add(entityKey);
                 recordOperationOutcome(false);
                 await rememberFailure(item, err.message);
                 if (getState().user?.uid === uid)

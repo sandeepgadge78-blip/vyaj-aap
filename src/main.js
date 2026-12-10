@@ -763,8 +763,19 @@ function registerServiceWorkerSilent() {
     else
         window.addEventListener("load", initSw);
 }
+async function ensurePersistentStorage() {
+    try {
+        if (typeof navigator === "undefined" || !navigator.storage?.persist)
+            return;
+        const already = navigator.storage.persisted ? await navigator.storage.persisted() : false;
+        if (!already)
+            await navigator.storage.persist();
+    }
+    catch { /* ignore */ }
+}
 function bootstrap() {
     runSystemSelfHealPass();
+    void ensurePersistentStorage();
     void initWasmEngine();
     void warmupLedgerWorker();
     setInterval(() => {
