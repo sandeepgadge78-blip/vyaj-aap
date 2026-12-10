@@ -949,7 +949,7 @@ service cloud.firestore {
       let needsManager = incoming.get('verificationStatus', 'incomplete') in ['verified', 'rejected']
         || incoming.get('verifiedBy', '') != ''
         || incoming.get('verifiedAt', '') != ''
-        || (existing != null && existing.get('verificationStatus', '') in ['verified', 'rejected']);
+        || existing.get('verificationStatus', '') in ['verified', 'rejected'];
       return isOwner(uid)
         || (needsManager
             ? isTeamMemberWithRole(uid, ['manager'])
@@ -1255,7 +1255,7 @@ service cloud.firestore {
       // Privacy-Strict KYC Profiles & Standalone Guarantors
       match /kycProfiles/{id} {
         allow read: if isOwner(uid) || isTeamMemberWithRole(uid, ['manager', 'accountant', 'agent']);
-        allow create: if validKycProfile(request.resource.data) && canWriteKycProfile(uid, null, request.resource.data);
+        allow create: if validKycProfile(request.resource.data) && canWriteKycProfile(uid, {}, request.resource.data);
         allow update: if validKycProfile(request.resource.data) && canWriteKycProfile(uid, resource.data, request.resource.data);
         allow delete: if false;
       }
