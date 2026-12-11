@@ -8,16 +8,19 @@ import { readMonthlyArchive } from "../../data/month-control.js";
 import { jumpToBorrowerCard } from "../borrowers.js";
 import { isPinEnabled, showPinOverlay } from "../security-pin.js";
 import { buildBiSummaryReply, prefillBatchVasuliInput, showCommittedReceiptQrCard, showMorningPriorityPanel, toggleGuidedBuilderPanel, tryBuildCashbookReply } from "./drawer-extensions.js";
+import { deleteChatSession, formatChatTimestampMr, getChatSessionById, listChatSessions, loadLatestChatSession, saveChatSession } from "./chat-history-store.js";
 import { planTaskDag } from "./task-dag-planner.js";
 import { cancelActionProposal, confirmAndExecuteAction, createActionProposal } from "./action-gateway.js";
 import { routeMarathiCommand } from "./intent-router.js";
 import { buildCommittedPaymentSummary, executeReadOnlyCommand } from "./read-adapters.js";
 const KILL_SWITCH_KEY = "vyaj_mitra_ai_disabled_v1";
-const TTS_PREF_KEY = "vyaj_mitra_tts_enabled_v1";
+const TTS_PREF_KEY = "vyaj_mitra_tts_enabled_v2";
 const LAUNCHER_ID = "vyajMitraFab";
 const HEADER_BTN_ID = "headerVyajMitraBtn";
+const HISTORY_HOST_ID = "vmChatHistoryHost";
 const MAX_CHAT_ENTRIES = 60;
 let sessionGeneration = 1;
+let activeSessionId = null;
 const DRAWER_ID = "vyajMitraDrawer";
 let isMounted = false;
 let isDrawerOpen = false;
@@ -59,6 +62,16 @@ export function setVyajMitraDisabled(disabled) {
         mountVyajMitraUi();
     }
 }
+function stopSpeaking() {
+    try {
+        if (typeof window !== "undefined" && "speechSynthesis" in window) {
+            window.speechSynthesis.cancel();
+        }
+    }
+    catch {
+        // ignore TTS cancel errors
+    }
+}
 function speakMarathi(text) {
     if (!readBoolPref(TTS_PREF_KEY, false))
         return;
@@ -66,7 +79,7 @@ function speakMarathi(text) {
         if (typeof window === "undefined" || !("speechSynthesis" in window))
             return;
         window.speechSynthesis.cancel();
-        const utter = new SpeechSynthesisUtterance(text.slice(0, 320));
+        const utter = new SpeechSynthesisUtterance(text.slice(0, 220));
         utter.lang = "mr-IN";
         utter.rate = 1.0;
         window.speechSynthesis.speak(utter);
@@ -74,6 +87,181 @@ function speakMarathi(text) {
     catch {
         // ignore TTS errors
     }
+}
+function getChatOwnerUid() {
+    return String(getState().user?.uid || "local");
+}
+function persistCurrentChat() {
+    const serialized = chatEntries.map((e, idx) => ({
+        id: e.id || `m_${idx}`,
+        role: e.role,
+        text: e.text,
+        ts: Date.now()
+    }));
+    const saved = saveChatSession(getChatOwnerUid(), activeSessionId, serialized);
+    if (saved) {
+        activeSessionId = saved.id;
+    }
+}
+function hydrateLatestChatIfEmpty() {
+    if (chatEntries.length > 0)
+        return;
+    const latest = loadLatestChatSession(getChatOwnerUid());
+    if (!latest || latest.messages.length === 0)
+        return;
+    activeSessionId = latest.id;
+    chatEntries = latest.messages.map((m) => ({
+        id: m.id,
+        role: m.role,
+        text: m.text
+    }));
+}
+function closeHistoryPanel() {
+    const host = document.getElementById(HISTORY_HOST_ID);
+    if (!host)
+        return;
+    host.classList.add("hidden");
+    host.textContent = "";
+}
+function startNewChatSession() {
+    persistCurrentChat();
+    stopSpeaking();
+    activeSessionId = null;
+    chatEntries = [];
+    convContext = {};
+    closeHistoryPanel();
+    addAssistantMessage("🆕 नवीन चॅट सुरू झाले. सांगा, काय काम करू?", {}, true);
+}
+function loadSavedChatById(sessionId) {
+    persistCurrentChat();
+    stopSpeaking();
+    const found = getChatSessionById(getChatOwnerUid(), sessionId);
+    if (!found)
+        return;
+    activeSessionId = found.id;
+    convContext = {};
+    chatEntries = found.messages.map((m) => ({
+        id: m.id,
+        role: m.role,
+        text: m.text
+    }));
+    closeHistoryPanel();
+    renderMessages();
+}
+function toggleChatHistoryPanel() {
+    const msgList = document.getElementById("vmMessagesList");
+    const parent = msgList?.parentElement;
+    if (!msgList || !parent)
+        return;
+    let host = document.getElementById(HISTORY_HOST_ID);
+    if (!host) {
+        host = document.createElement("div");
+        host.id = HISTORY_HOST_ID;
+        host.className = "vm-history-box hidden";
+        parent.insertBefore(host, msgList);
+    }
+    if (!host.classList.contains("hidden")) {
+        closeHistoryPanel();
+        return;
+    }
+    persistCurrentChat();
+    let query = "";
+    const renderHistory = () => {
+        if (!host)
+            return;
+        host.textContent = "";
+        const head = document.createElement("div");
+        head.className = "vm-ext-head";
+        const title = document.createElement("strong");
+        title.textContent = "💬 माझे सर्व चॅट्स (All)";
+        const closeBtn = document.createElement("button");
+        closeBtn.type = "button";
+        closeBtn.className = "vm-ext-close";
+        closeBtn.textContent = "✕";
+        closeBtn.addEventListener("click", closeHistoryPanel);
+        head.appendChild(title);
+        head.appendChild(closeBtn);
+        host.appendChild(head);
+        const newBtn = document.createElement("button");
+        newBtn.type = "button";
+        newBtn.className = "vm-history-new-btn";
+        newBtn.textContent = "＋ नवीन चॅट (New chat)";
+        newBtn.addEventListener("click", startNewChatSession);
+        host.appendChild(newBtn);
+        const searchEl = document.createElement("input");
+        searchEl.type = "text";
+        searchEl.className = "vm-history-search";
+        searchEl.placeholder = "चॅट शोधा...";
+        searchEl.value = query;
+        searchEl.addEventListener("input", () => {
+            query = searchEl.value.trim().toLowerCase();
+            renderListOnly();
+        });
+        host.appendChild(searchEl);
+        const listEl = document.createElement("div");
+        listEl.className = "vm-history-list";
+        host.appendChild(listEl);
+        const renderListOnly = () => {
+            listEl.textContent = "";
+            const uid = getChatOwnerUid();
+            const sessions = listChatSessions(uid).filter((s) => !query || s.title.toLowerCase().includes(query));
+            if (sessions.length === 0) {
+                const empty = document.createElement("div");
+                empty.className = "vm-ext-note";
+                empty.textContent = "अजून कोणतेही सेव्ह केलेले चॅट नाही.";
+                listEl.appendChild(empty);
+                return;
+            }
+            for (const sess of sessions) {
+                const row = document.createElement("div");
+                row.className = `vm-history-item${sess.id === activeSessionId ? " active" : ""}`;
+                const openBtn = document.createElement("button");
+                openBtn.type = "button";
+                openBtn.className = "vm-history-open";
+                const tEl = document.createElement("div");
+                tEl.className = "vm-history-title";
+                tEl.textContent = sess.title;
+                const mEl = document.createElement("div");
+                mEl.className = "vm-history-meta";
+                mEl.textContent = `${formatChatTimestampMr(sess.updatedAt)} • ${sess.messages.length} मेसेज`;
+                openBtn.appendChild(tEl);
+                openBtn.appendChild(mEl);
+                openBtn.addEventListener("click", () => loadSavedChatById(sess.id));
+                const delBtn = document.createElement("button");
+                delBtn.type = "button";
+                delBtn.className = "vm-history-del";
+                delBtn.textContent = "🗑️";
+                delBtn.title = "चॅट हटवा";
+                delBtn.addEventListener("click", (ev) => {
+                    ev.stopPropagation();
+                    deleteChatSession(uid, sess.id);
+                    if (activeSessionId === sess.id) {
+                        activeSessionId = null;
+                    }
+                    renderListOnly();
+                });
+                row.appendChild(openBtn);
+                row.appendChild(delBtn);
+                listEl.appendChild(row);
+            }
+        };
+        renderListOnly();
+    };
+    host.classList.remove("hidden");
+    renderHistory();
+}
+function buildConciseProposalReply(proposal, hideAmounts) {
+    const amt = proposal.amountPaise !== null ? formatPaiseInr(proposal.amountPaise, false, hideAmounts) : "";
+    if (proposal.actionKind === "collect_payment") {
+        return `🧾 ${proposal.borrowerName} — ${amt} जमा (${proposal.ledgerMonthMr})\nमाध्यम निवडा आणि '✅ हो, जतन करा' वर क्लिक करा.`;
+    }
+    if (proposal.actionKind === "add_extra_principal") {
+        return `💰 ${proposal.borrowerName} — ${amt} वाढीव उधारी (${proposal.paymentDate})\nखात्री करून '✅ हो, जतन करा' वर क्लिक करा.`;
+    }
+    if (proposal.actionKind === "full_settlement") {
+        return `🏁 ${proposal.borrowerName} — ${amt} पूर्ण सेटलमेंट (${proposal.paymentDate})\nखात्री करून '✅ हो, जतन करा' वर क्लिक करा.`;
+    }
+    return `📌 ${proposal.borrowerName} — वचन नोंद (${proposal.promiseDate || proposal.paymentDate})\nखात्री करून '✅ हो, जतन करा' वर क्लिक करा.`;
 }
 function requestPinConfirmation(titleMr) {
     if (!isPinEnabled())
@@ -276,7 +464,7 @@ function jumpAndMinimize(borrowerId) {
     closeDrawer();
     jumpToBorrowerCard(document.getElementById("borrowersRoot"), borrowerId);
 }
-function addAssistantMessage(text, extras = {}) {
+function addAssistantMessage(text, extras = {}, silent = false) {
     msgCounter += 1;
     chatEntries.push({
         id: `vm_m_${msgCounter}`,
@@ -284,18 +472,24 @@ function addAssistantMessage(text, extras = {}) {
         text,
         ...extras
     });
-    if (chatEntries.length > 40) {
-        chatEntries = chatEntries.slice(-40);
+    if (chatEntries.length > MAX_CHAT_ENTRIES) {
+        chatEntries = chatEntries.slice(-MAX_CHAT_ENTRIES);
     }
+    persistCurrentChat();
     renderMessages();
-    speakMarathi(text);
+    if (!silent) {
+        speakMarathi(text);
+    }
 }
 function handleUserCommand(rawText, forcedBorrowerId) {
     const clean = rawText.trim();
     if (!clean)
         return;
+    stopSpeaking();
+    closeHistoryPanel();
     msgCounter += 1;
     chatEntries.push({ id: `vm_u_${msgCounter}`, role: "user", text: clean });
+    persistCurrentChat();
     const state = getState();
     const borrowers = state.borrowers || [];
     // X03: Multi-customer Batch Vasuli DAG -> creates separate verified proposal card per borrower
@@ -364,11 +558,14 @@ function handleUserCommand(rawText, forcedBorrowerId) {
             replyText = built.extraReply;
         }
         else if (proposal) {
-            replyText = response.actionPreview?.summaryMr || (proposal.summaryMr + "\nखात्री करून '✅ हो, जतन करा' वर क्लिक करा.");
+            replyText = buildConciseProposalReply(proposal, Boolean(state.ui?.hideAmounts));
         }
     }
     if (response.shouldOpenAccountId && !proposal && !response.needsDisambiguation) {
         jumpToBorrowerCard(document.getElementById("borrowersRoot"), response.shouldOpenAccountId);
+        if (routed.intent === "OPEN_ACCOUNT") {
+            replyText = `📂 ${routed.borrowerName || "ग्राहक"} यांचे खाते उघडले आहे.`;
+        }
     }
     addAssistantMessage(replyText, {
         response,
@@ -420,7 +617,8 @@ async function handleConfirmProposal(entry) {
             liveBorrower;
         if (freshBorrower) {
             const committedReport = buildCommittedPaymentSummary(freshBorrower, proposal.ledgerMonth, freshState.activeYm || getIstCurrentYm(), proposal.amountPaise, proposal.paymentDate, Boolean(freshState.ui?.hideAmounts), String(freshState.profile?.bizName || "व्याज हिशोब वही"), result.idempotencyKey);
-            addAssistantMessage(committedReport.replyMr, { quickActions: committedReport.actions });
+            const paidStr = formatPaiseInr(proposal.amountPaise, false, Boolean(freshState.ui?.hideAmounts));
+            addAssistantMessage(`✅ ${proposal.borrowerName} — ${paidStr} (${proposal.ledgerMonthMr}, ${proposal.paymentMode}) जतन झाले.`, { quickActions: committedReport.actions });
             showCommittedReceiptQrCard({
                 borrower: freshBorrower,
                 ledgerMonth: proposal.ledgerMonth,
@@ -644,17 +842,19 @@ function openDrawer() {
         return;
     drawer.classList.remove("hidden");
     isDrawerOpen = true;
+    hydrateLatestChatIfEmpty();
     if (chatEntries.length === 0) {
         const ownerName = String(getState().profile?.ownerName || "").trim();
         const greet = ownerName ? `नमस्कार ${ownerName}!` : "नमस्कार!";
-        addAssistantMessage(`${greet} आज आपल्या व्यवसायासाठी मी काय करू?\n` +
-            `उदा. "रमेशचे किती महिने बाकी आहेत?", "रमेशचे खाते उघड आणि नोव्हेंबर २०२५ चे ५०० जमा कर", किंवा "रमेशला कॉल कर".`);
+        addAssistantMessage(`${greet} सांगा, आज कोणते काम करू?`, {}, true);
     }
     else {
         renderMessages();
     }
 }
 function closeDrawer() {
+    stopSpeaking();
+    closeHistoryPanel();
     const drawer = document.getElementById(DRAWER_ID);
     if (drawer)
         drawer.classList.add("hidden");
@@ -692,15 +892,32 @@ function buildDrawerDom() {
     titleWrap.appendChild(sub);
     const headBtns = document.createElement("div");
     headBtns.className = "vm-head-btns";
+    const historyBtn = document.createElement("button");
+    historyBtn.type = "button";
+    historyBtn.className = "vm-head-btn";
+    historyBtn.textContent = "☰ चॅट्स";
+    historyBtn.title = "माझे सर्व सेव्ह केलेले चॅट्स पहा";
+    historyBtn.addEventListener("click", toggleChatHistoryPanel);
+    const newChatBtn = document.createElement("button");
+    newChatBtn.type = "button";
+    newChatBtn.className = "vm-head-btn";
+    newChatBtn.textContent = "+ नवीन";
+    newChatBtn.title = "नवीन चॅट सुरू करा";
+    newChatBtn.addEventListener("click", startNewChatSession);
     const ttsBtn = document.createElement("button");
     ttsBtn.type = "button";
     ttsBtn.className = "vm-head-btn";
     const updateTtsLabel = () => {
-        ttsBtn.textContent = readBoolPref(TTS_PREF_KEY, false) ? "🔊 आवाज सुरू" : "🔇 आवाज बंद";
+        const on = readBoolPref(TTS_PREF_KEY, false);
+        ttsBtn.textContent = on ? "🔊 आवाज" : "🔇 शांत";
+        ttsBtn.title = on ? "आवाज बंद करण्यासाठी क्लिक करा" : "आवाज सुरू करण्यासाठी क्लिक करा";
     };
     updateTtsLabel();
     ttsBtn.addEventListener("click", () => {
-        writeBoolPref(TTS_PREF_KEY, !readBoolPref(TTS_PREF_KEY, false));
+        const next = !readBoolPref(TTS_PREF_KEY, false);
+        writeBoolPref(TTS_PREF_KEY, next);
+        if (!next)
+            stopSpeaking();
         updateTtsLabel();
     });
     const killBtn = document.createElement("button");
@@ -716,6 +933,8 @@ function buildDrawerDom() {
     closeBtn.className = "vm-head-btn";
     closeBtn.textContent = "✕";
     closeBtn.addEventListener("click", closeDrawer);
+    headBtns.appendChild(historyBtn);
+    headBtns.appendChild(newChatBtn);
     headBtns.appendChild(ttsBtn);
     headBtns.appendChild(killBtn);
     headBtns.appendChild(closeBtn);
@@ -806,6 +1025,7 @@ function onKeyDown(ev) {
 }
 function onVisibilityChange() {
     if (typeof document !== "undefined" && document.hidden) {
+        stopSpeaking();
         // F18 + N18: Stop active mic & invalidate pending auth race when app goes to background
         if (activeRecognition) {
             try {
@@ -890,7 +1110,9 @@ export function unmountVyajMitraUi() {
     document.getElementById(DRAWER_ID)?.remove();
     window.removeEventListener("keydown", onKeyDown);
     document.removeEventListener("visibilitychange", onVisibilityChange);
+    stopSpeaking();
     convContext = {};
     chatEntries = [];
+    activeSessionId = null;
     isMounted = false;
 }

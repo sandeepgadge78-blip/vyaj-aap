@@ -105,7 +105,8 @@ const CORE_ASSETS = [
   "./src/features/vyaj-mitra/intelligence-and-audit.js",
   "./src/features/vyaj-mitra/perf-and-search.js",
   "./src/features/vyaj-mitra/governance-and-runtimes.js",
-  "./src/features/vyaj-mitra/drawer-extensions.js"
+  "./src/features/vyaj-mitra/drawer-extensions.js",
+  "./src/features/vyaj-mitra/chat-history-store.js"
 ];
 
 async function precacheResilient() {
