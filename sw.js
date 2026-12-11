@@ -93,7 +93,9 @@ const CORE_ASSETS = [
   "./src/features/vyaj-mitra/intent-router.js",
   "./src/features/vyaj-mitra/read-adapters.js",
   "./src/features/vyaj-mitra/action-gateway.js",
-  "./src/features/vyaj-mitra/ui-controller.js"
+  "./src/features/vyaj-mitra/ui-controller.js",
+  "./src/features/vyaj-mitra/money-and-dates.js",
+  "./src/features/vyaj-mitra/canonical-plan.js"
 ];
 
 async function precacheResilient() {
