@@ -10,6 +10,7 @@ import {
 } from "../../core/ledger-v16.js";
 import type { AppState, Borrower, IsoDate, LedgerResult, Ym } from "../../types/domain.js";
 import type { RoutedIntent } from "./intent-router.js";
+import { decimalStringToPaise } from "./money-and-dates.js";
 
 export interface PendingMonthItem {
   ym: Ym;
@@ -679,6 +680,43 @@ export function checkDuplicatePaymentsReadOnly(
   return duplicates;
 }
 
+// N13 (P1): Separate verified duplicate transaction IDs from suspected same-date/amount entries; never auto-delete
+export function inspectDuplicatePaymentsDetailed(
+  borrowers: Borrower[],
+  targetYm?: Ym | null
+): {
+  verifiedDuplicateIds: Array<{ borrowerId: string; borrowerName: string; txId: string; count: number }>;
+  suspectedSameAmountDate: Array<{ borrowerId: string; borrowerName: string; ym: Ym; date: string; amount: number; count: number }>;
+} {
+  const verifiedDuplicateIds: Array<{ borrowerId: string; borrowerName: string; txId: string; count: number }> = [];
+  for (const b of borrowers) {
+    if (b.isDeleted) continue;
+    const idCounts = new Map<string, number>();
+    for (const p of b.paymentHistory || []) {
+      if (p.isReversed) continue;
+      const ym = String(p.ym || "");
+      if (targetYm && ym !== targetYm) continue;
+      const txId = String(p.txId || p.id || "").trim();
+      if (!txId) continue;
+      idCounts.set(txId, (idCounts.get(txId) || 0) + 1);
+    }
+    for (const [txId, count] of idCounts.entries()) {
+      if (count > 1) {
+        verifiedDuplicateIds.push({
+          borrowerId: String(b.id || ""),
+          borrowerName: String(b.name || "अनामिक"),
+          txId,
+          count
+        });
+      }
+    }
+  }
+  return {
+    verifiedDuplicateIds,
+    suspectedSameAmountDate: checkDuplicatePaymentsReadOnly(borrowers, targetYm)
+  };
+}
+
 export function getDailyVasuliBriefing(
   state: Pick<AppState, "borrowers" | "activeYm" | "ui">,
   todayIso: IsoDate = getIstTodayIso()
@@ -686,6 +724,7 @@ export function getDailyVasuliBriefing(
   activeAccounts: number;
   totalPrincipalPaise: bigint;
   totalMonthlyInterestPaise: bigint;
+  todayCollectedPaise: bigint;
   totalCollectedPaise: bigint;
   totalPendingPaise: bigint;
   todayPromises: Array<{ borrowerId: string; borrowerName: string; note: string }>;
@@ -697,6 +736,7 @@ export function getDailyVasuliBriefing(
   let activeAccounts = 0;
   let totalPrincipalPaise = 0n;
   let totalMonthlyInterestPaise = 0n;
+  let todayCollectedPaise = 0n;
   let totalCollectedPaise = 0n;
   let totalPendingPaise = 0n;
   const todayPromises: Array<{ borrowerId: string; borrowerName: string; note: string }> = [];
@@ -708,6 +748,13 @@ export function getDailyVasuliBriefing(
     totalPrincipalPaise += l.principalPaise;
     totalMonthlyInterestPaise += l.monthlyInterestPaise;
     totalCollectedPaise += l.paidThisMonthPaise;
+    for (const p of b.paymentHistory || []) {
+      if (p.isReversed) continue;
+      if (String(p.date || "").slice(0, 10) === todayIso) {
+        const exact = decimalStringToPaise(String(p.amount ?? ""));
+        if (exact.ok && exact.paise !== null) todayCollectedPaise += exact.paise;
+      }
+    }
     totalPendingPaise += l.totalPayablePaise;
 
     const pDates = [b.promiseDate1, b.promiseDate2, b.promiseDate3].filter(Boolean);
@@ -725,15 +772,23 @@ export function getDailyVasuliBriefing(
   }
 
   const topOverdue = getOverdueBorrowersList(state.borrowers || [], ym, 1, null, hide).slice(0, 5);
+  const isOnline = Boolean(state.ui?.isOnline ?? true);
+  const syncStatusRaw = String(state.ui?.syncStatus || "").trim();
+  const hasRemoteAck = isOnline && /synced|complete|ok|पूर्ण|सिंक/i.test(syncStatusRaw) && !/pending|error|offline|fail|अयशस्वी/i.test(syncStatusRaw);
   const syncNote = state.ui?.pendingOfflineCount
     ? `ऑफलाइन रांगेत ${state.ui.pendingOfflineCount} नोंदी सिंक होणे बाकी आहेत.`
-    : "सर्व नोंदी सिंक आहेत.";
+    : !isOnline
+      ? "अ‍ॅप ऑफलाइन आहे — सर्व्हर सिंक पुष्टी प्रलंबित आहे."
+      : hasRemoteAck
+        ? `सर्व्हर सिंक पुष्टीकृत (${syncStatusRaw}).`
+        : "स्थानिक रांग रिकामी आहे, पण सर्व्हर सिंक पुष्टी प्रलंबित आहे.";
 
   const summaryMr =
     `${fmtYmMr(ym)} व्यवसाय आढावा (${todayIso}): ` +
     `सक्रिय खाती ${activeAccounts}, एकूण मुद्दल ${safeFmt(totalPrincipalPaise, hide)}, ` +
+    `आजची प्रत्यक्ष वसुली (${todayIso}): ${safeFmt(todayCollectedPaise, hide)}, ` +
+    `${fmtYmMr(ym)} महिन्याची एकूण जमा वसुली: ${safeFmt(totalCollectedPaise, hide)}, ` +
     `मासिक व्याज ${safeFmt(totalMonthlyInterestPaise, hide)}, ` +
-    `जमा वसुली ${safeFmt(totalCollectedPaise, hide)}, ` +
     `एकूण बाकी ${safeFmt(totalPendingPaise, hide)}. ` +
     `आजच्या वचन तारखा: ${todayPromises.length}. ${syncNote}`;
 
@@ -741,6 +796,7 @@ export function getDailyVasuliBriefing(
     activeAccounts,
     totalPrincipalPaise,
     totalMonthlyInterestPaise,
+    todayCollectedPaise,
     totalCollectedPaise,
     totalPendingPaise,
     todayPromises,
@@ -840,17 +896,35 @@ export function executeReadOnlyCommand(
   }
 
   if (routed.intent === "AUDIT_CHECK") {
-    const dups = checkDuplicatePaymentsReadOnly(state.borrowers || [], routed.targetYm);
-    const replyMr =
-      dups.length === 0
-        ? "आर्थिक तपासणी पूर्ण: कोणतीही डुप्लिकेट जमा नोंद आढळली नाही."
-        : `सावधान: ${dups.length} संभाव्य डुप्लिकेट नोंदी आढळल्या — ` +
-          dups.slice(0, 5).map((d) => `${d.borrowerName} (${fmtYmMr(d.ym)}, ${d.date}, ₹${d.amount} × ${d.count})`).join("; ");
+    const detail = inspectDuplicatePaymentsDetailed(state.borrowers || [], routed.targetYm);
+    const vCount = detail.verifiedDuplicateIds.length;
+    const sCount = detail.suspectedSameAmountDate.length;
+    let replyMr: string;
+    if (vCount === 0 && sCount === 0) {
+      replyMr = "आर्थिक तपासणी पूर्ण: कोणतीही सत्यापित किंवा संभाव्य डुप्लिकेट जमा नोंद आढळली नाही.";
+    } else {
+      const parts: string[] = [];
+      if (vCount > 0) {
+        parts.push(
+          `सत्यापित डुप्लिकेट ID (${vCount}): ` +
+          detail.verifiedDuplicateIds.slice(0, 4).map((d) => `${d.borrowerName} [${d.txId} × ${d.count}]`).join("; ")
+        );
+      }
+      if (sCount > 0) {
+        parts.push(
+          `संभाव्य समान तारीख/रक्कम नोंदी (${sCount} — तपासणी आवश्यक): ` +
+          detail.suspectedSameAmountDate.slice(0, 4).map((d) => `${d.borrowerName} (${fmtYmMr(d.ym)}, ${d.date}, ₹${d.amount} × ${d.count})`).join("; ")
+        );
+      }
+      parts.push("कोणतीही नोंद आपोआप हटवली जात नाही; कृपया स्वतः खाते तपासून खात्री करा.");
+      replyMr = parts.join("\n");
+    }
+    const openTargets = detail.suspectedSameAmountDate.slice(0, 3);
     return {
       ...base,
       ok: true,
       replyMr,
-      actions: dups.slice(0, 3).map((d) => ({
+      actions: openTargets.map((d) => ({
         type: "open_account",
         labelMr: `${d.borrowerName} तपासा`,
         borrowerId: d.borrowerId
@@ -860,10 +934,17 @@ export function executeReadOnlyCommand(
 
   if (routed.intent === "BACKUP_STATUS") {
     const onlineTxt = base.isOnline ? "ऑनलाइन" : "ऑफलाइन";
+    const rawSync = String(state.ui?.syncStatus || "").trim();
+    const verifiedRemote = base.isOnline && base.pendingOfflineCount === 0 && /synced|complete|ok|पूर्ण|सिंक/i.test(rawSync) && !/pending|error|offline|fail/i.test(rawSync);
+    const ackLabel = verifiedRemote
+      ? `सर्व्हर सिंक पुष्टीकृत (${rawSync})`
+      : base.pendingOfflineCount > 0
+        ? `प्रलंबित ऑफलाइन रांग (${base.pendingOfflineCount} नोंदी)`
+        : "सर्व्हर सिंक पुष्टी प्रलंबित / अपुष्ट (रांग रिकामी आहे पण ताजी पुष्टी नाही)";
     return {
       ...base,
       ok: true,
-      replyMr: `सिंक व बॅकअप स्थिती: अ‍ॅप सध्या ${onlineTxt} आहे. सिंक स्थिती: ${state.ui?.syncStatus || "स्थिर"}. प्रलंबित ऑफलाइन नोंदी: ${base.pendingOfflineCount}.`,
+      replyMr: `सिंक व बॅकअप स्थिती: अ‍ॅप सध्या ${onlineTxt} आहे. ${ackLabel}. प्रलंबित ऑफलाइन नोंदी: ${base.pendingOfflineCount}.`,
       actions: []
     };
   }

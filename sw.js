@@ -95,7 +95,8 @@ const CORE_ASSETS = [
   "./src/features/vyaj-mitra/action-gateway.js",
   "./src/features/vyaj-mitra/ui-controller.js",
   "./src/features/vyaj-mitra/money-and-dates.js",
-  "./src/features/vyaj-mitra/canonical-plan.js"
+  "./src/features/vyaj-mitra/canonical-plan.js",
+  "./css/vyaj-mitra.css"
 ];
 
 async function precacheResilient() {
@@ -138,6 +139,16 @@ self.addEventListener("message", (event) => {
   }
 });
 
+function isValidResponseForPath(pathname, res) {
+  if (!res || res.status !== 200) return false;
+  const ct = (res.headers.get("content-type") || "").toLowerCase();
+  if (pathname.endsWith(".js") && ct.includes("text/html")) return false;
+  if (pathname.endsWith(".css") && ct.includes("text/html")) return false;
+  if (pathname.endsWith(".wasm") && ct.includes("text/html")) return false;
+  if (pathname.endsWith(".json") && ct.includes("text/html")) return false;
+  return true;
+}
+
 async function networkFirst(request, fallbackUrl = null) {
   const cache = await caches.open(CACHE_NAME);
   const url = new URL(request.url);
@@ -151,18 +162,27 @@ async function networkFirst(request, fallbackUrl = null) {
   const timer = controller ? setTimeout(() => controller.abort(), 4500) : null;
 
   try {
-    const netRes = await fetch(
-      new Request(request, { cache: "no-cache" }),
-      controller ? { signal: controller.signal } : undefined
-    );
-    if (netRes && netRes.status === 200) {
+    // Never pass a mode:"navigate" Request into new Request(req, init) — throws TypeError in Chromium mobile!
+    const fetchTarget = request.mode === "navigate" ? url.href : canonicalUrl.href;
+    const netRes = await fetch(fetchTarget, {
+      cache: "no-cache",
+      credentials: "same-origin",
+      signal: controller ? controller.signal : undefined
+    });
+    if (isValidResponseForPath(url.pathname, netRes)) {
       cache.put(cacheKey, netRes.clone()).catch(() => {});
+      return netRes;
+    }
+    if (cached) return cached;
+    if (fallbackUrl) {
+      const fb = await cache.match(fallbackUrl) || await caches.match(fallbackUrl);
+      if (fb) return fb;
     }
     return netRes;
   } catch (_) {
     if (cached) return cached;
     if (fallbackUrl) {
-      const fb = await caches.match(fallbackUrl);
+      const fb = await cache.match(fallbackUrl) || await caches.match(fallbackUrl);
       if (fb) return fb;
     }
     throw new Error("Offline and not cached");

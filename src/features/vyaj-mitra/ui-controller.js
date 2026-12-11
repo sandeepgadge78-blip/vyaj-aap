@@ -12,8 +12,10 @@ import { routeMarathiCommand } from "./intent-router.js";
 import { buildCommittedPaymentSummary, executeReadOnlyCommand } from "./read-adapters.js";
 const KILL_SWITCH_KEY = "vyaj_mitra_ai_disabled_v1";
 const TTS_PREF_KEY = "vyaj_mitra_tts_enabled_v1";
-const STYLE_ID = "vyajMitraAiStyles";
 const LAUNCHER_ID = "vyajMitraFab";
+const HEADER_BTN_ID = "headerVyajMitraBtn";
+const MAX_CHAT_ENTRIES = 60;
+let sessionGeneration = 1;
 const DRAWER_ID = "vyajMitraDrawer";
 let isMounted = false;
 let isDrawerOpen = false;
@@ -72,7 +74,7 @@ function speakMarathi(text) {
 }
 function requestPinConfirmation(titleMr) {
     if (!isPinEnabled())
-        return Promise.resolve(true);
+        return requestExplicitOwnerAuthChallenge(titleMr);
     return new Promise((resolve) => {
         let settled = false;
         const finish = (ok) => {
@@ -95,6 +97,76 @@ function requestPinConfirmation(titleMr) {
         if (document.body) {
             observer.observe(document.body, { childList: true, subtree: false });
         }
+    });
+}
+// N01 (P0): Fail-closed fresh critical-action authentication when PIN lock is disabled (never silent true)
+function requestExplicitOwnerAuthChallenge(reasonMr) {
+    return new Promise((resolve) => {
+        if (typeof document === "undefined") {
+            resolve(false);
+            return;
+        }
+        const code = String(1000 + Math.floor(Math.random() * 9000));
+        const backdrop = document.createElement("div");
+        backdrop.className = "modal-backdrop";
+        backdrop.style.zIndex = "1400";
+        const card = document.createElement("div");
+        card.className = "vm-panel";
+        card.style.maxWidth = "400px";
+        card.style.padding = "16px";
+        card.style.gap = "10px";
+        const heading = document.createElement("div");
+        heading.className = "vm-title";
+        heading.textContent = "🔒 सुरक्षा पडताळणी आवश्यक (PIN बंद आहे)";
+        const desc = document.createElement("div");
+        desc.style.fontSize = "13px";
+        desc.textContent = `${reasonMr}\nखात्री करण्यासाठी खालील ४ अंकी सुरक्षा कोड टाईप करा: ${code}`;
+        const inp = document.createElement("input");
+        inp.type = "text";
+        inp.inputMode = "numeric";
+        inp.className = "vm-input";
+        inp.placeholder = `कोड ${code} टाईप करा`;
+        inp.autocomplete = "off";
+        const errDiv = document.createElement("div");
+        errDiv.style.color = "#f87171";
+        errDiv.style.fontSize = "12px";
+        const row = document.createElement("div");
+        row.className = "vm-actions";
+        const cleanup = (ok) => {
+            backdrop.remove();
+            resolve(ok);
+        };
+        const okBtn = document.createElement("button");
+        okBtn.type = "button";
+        okBtn.className = "vm-act-btn";
+        okBtn.textContent = "✅ पडताळणी करा";
+        okBtn.addEventListener("click", () => {
+            if (inp.value.trim() === code) {
+                cleanup(true);
+            }
+            else {
+                errDiv.textContent = "चुकीचा कोड! कृपया अचूक ४ अंकी कोड टाईप करा.";
+            }
+        });
+        const cancelBtn = document.createElement("button");
+        cancelBtn.type = "button";
+        cancelBtn.className = "vm-act-btn danger";
+        cancelBtn.textContent = "❌ रद्द करा";
+        cancelBtn.addEventListener("click", () => cleanup(false));
+        backdrop.addEventListener("click", (ev) => {
+            if (ev.target === backdrop)
+                cleanup(false);
+        });
+        row.appendChild(okBtn);
+        row.appendChild(cancelBtn);
+        card.appendChild(heading);
+        card.appendChild(desc);
+        card.appendChild(inp);
+        card.appendChild(errDiv);
+        card.appendChild(row);
+        backdrop.appendChild(card);
+        document.body.appendChild(backdrop);
+        inp.focus();
     });
 }
 function buildLiveFinancialExecutor(userEmail) {
@@ -175,6 +247,9 @@ function tryBuildProposalForIntent(routed) {
     if (!actionKind)
         return { proposal: null };
     const created = createActionProposal({
+        sessionGeneration,
+        paymentMode: routed.paymentMode || "Cash",
+        modeExplicitlyConfirmed: Boolean(routed.modeExplicitlySpecified),
         ownerId: uid,
         borrower,
         actionKind,
@@ -192,199 +267,7 @@ function tryBuildProposalForIntent(routed) {
     return { proposal: created.proposal };
 }
 function injectStyles() {
-    if (document.getElementById(STYLE_ID))
-        return;
-    const style = document.createElement("style");
-    style.id = STYLE_ID;
-    style.textContent = `
-    #${LAUNCHER_ID} {
-      position: fixed;
-      right: 16px;
-      bottom: 82px;
-      z-index: 950;
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      padding: 11px 16px;
-      border-radius: 999px;
-      border: 1px solid rgba(255,255,255,0.25);
-      background: linear-gradient(135deg, #0f766e, #0ea5e9);
-      color: #ffffff;
-      font-weight: 700;
-      font-size: 14px;
-      box-shadow: 0 8px 22px rgba(15, 118, 110, 0.38);
-      cursor: pointer;
-    }
-    #${LAUNCHER_ID}:active { transform: scale(0.97); }
-    #${DRAWER_ID} {
-      position: fixed;
-      inset: 0;
-      z-index: 1200;
-      background: rgba(2, 6, 23, 0.62);
-      display: flex;
-      align-items: flex-end;
-      justify-content: center;
-      padding: 10px;
-    }
-    #${DRAWER_ID}.hidden { display: none; }
-    .vm-panel {
-      width: 100%;
-      max-width: 520px;
-      max-height: 86vh;
-      background: var(--card-bg, #ffffff);
-      color: var(--text-main, #0f172a);
-      border-radius: 18px;
-      display: flex;
-      flex-direction: column;
-      overflow: hidden;
-      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.32);
-      border: 1px solid rgba(148, 163, 184, 0.35);
-    }
-    .vm-header {
-      padding: 12px 14px;
-      background: linear-gradient(135deg, #0f766e, #0284c7);
-      color: #ffffff;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-    }
-    .vm-title-wrap { display: flex; flex-direction: column; gap: 2px; }
-    .vm-title { font-size: 16px; font-weight: 800; }
-    .vm-sub { font-size: 11px; opacity: 0.92; }
-    .vm-head-btns { display: flex; align-items: center; gap: 6px; }
-    .vm-head-btn {
-      background: rgba(255,255,255,0.18);
-      color: #ffffff;
-      border: 1px solid rgba(255,255,255,0.28);
-      border-radius: 8px;
-      padding: 5px 8px;
-      font-size: 12px;
-      cursor: pointer;
-    }
-    .vm-chips {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-      padding: 8px 12px;
-      border-bottom: 1px solid rgba(148, 163, 184, 0.25);
-      background: rgba(15, 118, 110, 0.05);
-    }
-    .vm-chip {
-      border: 1px solid rgba(15, 118, 110, 0.35);
-      background: transparent;
-      color: inherit;
-      border-radius: 999px;
-      padding: 5px 10px;
-      font-size: 12px;
-      cursor: pointer;
-    }
-    .vm-messages {
-      flex: 1;
-      overflow-y: auto;
-      padding: 12px;
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-      min-height: 220px;
-    }
-    .vm-msg {
-      max-width: 92%;
-      padding: 10px 12px;
-      border-radius: 14px;
-      font-size: 13.5px;
-      line-height: 1.48;
-      white-space: pre-wrap;
-      word-break: break-word;
-    }
-    .vm-msg-user {
-      align-self: flex-end;
-      background: #0f766e;
-      color: #ffffff;
-      border-bottom-right-radius: 4px;
-    }
-    .vm-msg-assistant {
-      align-self: flex-start;
-      background: rgba(148, 163, 184, 0.14);
-      color: inherit;
-      border: 1px solid rgba(148, 163, 184, 0.28);
-      border-bottom-left-radius: 4px;
-    }
-    .vm-preview-box {
-      margin-top: 8px;
-      padding: 9px 10px;
-      border-radius: 10px;
-      border: 1px solid #0284c7;
-      background: rgba(2, 132, 199, 0.08);
-      font-size: 12.5px;
-    }
-    .vm-actions {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-      margin-top: 8px;
-    }
-    .vm-act-btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      padding: 6px 10px;
-      border-radius: 8px;
-      border: 1px solid #0f766e;
-      background: #0f766e;
-      color: #ffffff;
-      font-size: 12px;
-      font-weight: 600;
-      text-decoration: none;
-      cursor: pointer;
-    }
-    .vm-act-btn.secondary {
-      background: transparent;
-      color: inherit;
-      border-color: rgba(148, 163, 184, 0.6);
-    }
-    .vm-act-btn.danger {
-      background: #b91c1c;
-      border-color: #b91c1c;
-      color: #ffffff;
-    }
-    .vm-input-row {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      padding: 10px 12px;
-      border-top: 1px solid rgba(148, 163, 184, 0.28);
-    }
-    .vm-input {
-      flex: 1;
-      padding: 10px 12px;
-      border-radius: 10px;
-      border: 1px solid rgba(148, 163, 184, 0.55);
-      background: transparent;
-      color: inherit;
-      font-size: 14px;
-    }
-    .vm-mic-btn, .vm-send-btn {
-      padding: 10px 12px;
-      border-radius: 10px;
-      border: none;
-      font-weight: 700;
-      font-size: 14px;
-      cursor: pointer;
-    }
-    .vm-mic-btn { background: #e2e8f0; color: #0f172a; }
-    .vm-mic-btn.listening { background: #dc2626; color: #ffffff; }
-    .vm-send-btn { background: #0f766e; color: #ffffff; }
-    .vm-footer-note {
-      font-size: 11px;
-      opacity: 0.78;
-      padding: 0 12px 8px;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-    }
-  `;
-    document.head.appendChild(style);
+    // Styles are served via CSP-safe external stylesheet ./css/vyaj-mitra.css (S05)
 }
 function jumpAndMinimize(borrowerId) {
     closeDrawer();
@@ -444,7 +327,7 @@ function handleUserCommand(rawText, forcedBorrowerId) {
     }
     let proposal = null;
     let replyText = response.replyMr;
-    if (routed.ok && routed.requiresConfirmation && !routed.needsDisambiguation && routed.borrowerId) {
+    if (routed.ok && routed.validationErrors.length === 0 && routed.requiresConfirmation && !routed.needsDisambiguation && routed.borrowerId) {
         const built = tryBuildProposalForIntent(routed);
         proposal = built.proposal;
         if (built.extraReply && !proposal) {
@@ -473,16 +356,29 @@ async function handleConfirmProposal(entry) {
     const liveBorrower = (state.borrowers || []).find((b) => !b.isDeleted && String(b.id || "") === proposal.borrowerId);
     const result = await confirmAndExecuteAction(proposal, {
         liveOwnerId: uid,
-        liveBorrower,
+        liveBorrower: liveBorrower ?? null,
+        getLiveContext: async () => {
+            const latestState = getState();
+            const latestUid = state.user?.uid || "";
+            const latestBorrower = (latestState.borrowers || []).find((b) => !b.isDeleted && String(b.id || "") === proposal.borrowerId) ?? null;
+            let latestClosed = false;
+            if (proposal.actionKind !== "save_promise") {
+                // N02 (P0): Fail CLOSED if archive status cannot be read
+                const arch = await readMonthlyArchive(latestUid, proposal.ledgerMonth);
+                latestClosed = Boolean(arch);
+            }
+            return {
+                liveOwnerId: latestUid,
+                liveBorrower: latestBorrower,
+                isMonthClosed: latestClosed
+            };
+        },
+        getSessionGeneration: () => sessionGeneration,
         isDemoSandbox: isDemoSandboxActive(),
         isMonthClosed: async (ym) => {
-            try {
-                const arch = await readMonthlyArchive(uid, ym);
-                return Boolean(arch);
-            }
-            catch {
-                return false;
-            }
+            // N02 (P0): Never catch and return false — let archive errors fail closed in gateway
+            const arch = await readMonthlyArchive(uid, ym);
+            return Boolean(arch);
         },
         verifyPin: () => requestPinConfirmation(`व्याज मित्र सुरक्षा पडताळणी — ${proposal.borrowerName}`),
         executor: buildLiveFinancialExecutor(userEmail)
@@ -511,6 +407,10 @@ function renderMessages() {
     const container = document.getElementById("vmMessagesList");
     if (!container)
         return;
+    // N15 (P1): Bound chat history so DOM stays fast on mobile devices
+    if (chatEntries.length > MAX_CHAT_ENTRIES) {
+        chatEntries = chatEntries.slice(chatEntries.length - MAX_CHAT_ENTRIES);
+    }
     container.textContent = "";
     for (const entry of chatEntries) {
         const bubble = document.createElement("div");
@@ -524,9 +424,51 @@ function renderMessages() {
             box.className = "vm-preview-box";
             box.textContent =
                 `स्थिती: ${prop.state === "previewed" ? "कन्फर्मेशन प्रलंबित" : prop.state} | ` +
-                    `हिशोब महिना: ${prop.ledgerMonthMr} | प्रत्यक्ष तारीख: ${prop.paymentDate}` +
-                    (prop.amountPaise !== null ? ` | रक्कम: ${formatPaiseInr(prop.amountPaise, false, Boolean(getState().ui?.hideAmounts))}` : "");
+                    `हिशोब महिना: ${prop.ledgerMonthMr} | तारीख: ${prop.paymentDate}` +
+                    (prop.amountPaise !== null ? ` | रक्कम: ${formatPaiseInr(prop.amountPaise, false, Boolean(getState().ui?.hideAmounts))}` : "") +
+                    ` | माध्यम: ${prop.paymentMode}${prop.modeExplicitlyConfirmed ? "" : " (कृपया खात्री करा)"}`;
             bubble.appendChild(box);
+            if (prop.state === "previewed" && prop.actionKind === "collect_payment") {
+                const modeRow = document.createElement("div");
+                modeRow.className = "vm-mode-row";
+                const modes = [
+                    { key: "Cash", label: "💵 रोख (Cash)" },
+                    { key: "UPI", label: "📱 UPI" },
+                    { key: "Bank", label: "🏦 बँक (Bank)" }
+                ];
+                for (const mItem of modes) {
+                    const mBtn = document.createElement("button");
+                    mBtn.type = "button";
+                    mBtn.className = `vm-mode-btn${prop.paymentMode === mItem.key ? " active" : ""}`;
+                    mBtn.textContent = mItem.label;
+                    mBtn.addEventListener("click", () => {
+                        const liveB = (getState().borrowers || []).find((b) => !b.isDeleted && String(b.id || "") === prop.borrowerId);
+                        if (!liveB)
+                            return;
+                        const rebuilt = createActionProposal({
+                            ownerId: prop.ownerId,
+                            sessionGeneration,
+                            borrower: liveB,
+                            actionKind: prop.actionKind,
+                            ledgerMonth: prop.ledgerMonth,
+                            paymentDate: prop.paymentDate,
+                            asOfDate: prop.asOfDate,
+                            amountPaise: prop.amountPaise,
+                            paymentMode: mItem.key,
+                            modeExplicitlyConfirmed: true,
+                            note: prop.note,
+                            openAccountFirst: prop.openAccountFirst,
+                            hideAmounts: Boolean(getState().ui?.hideAmounts)
+                        });
+                        if (rebuilt.ok && rebuilt.proposal) {
+                            entry.proposal = rebuilt.proposal;
+                            renderMessages();
+                        }
+                    });
+                    modeRow.appendChild(mBtn);
+                }
+                bubble.appendChild(modeRow);
+            }
             if (prop.state === "previewed") {
                 const actRow = document.createElement("div");
                 actRow.className = "vm-actions";
@@ -809,12 +751,32 @@ function onKeyDown(ev) {
         closeDrawer();
     }
 }
+function onVisibilityChange() {
+    if (typeof document !== "undefined" && document.hidden) {
+        // F18 + N18: Stop active mic & invalidate pending auth race when app goes to background
+        if (activeRecognition) {
+            try {
+                activeRecognition.stop();
+            }
+            catch { /* ignore */ }
+            activeRecognition = null;
+            isListening = false;
+        }
+    }
+}
 export function mountVyajMitraUi() {
     if (typeof document === "undefined" || isMounted)
         return;
     if (isVyajMitraDisabled())
         return;
+    sessionGeneration += 1;
     injectStyles();
+    // X01: Wire permanent header AI button so AI is always visible on every mobile/desktop screen
+    const headerBtn = document.getElementById(HEADER_BTN_ID);
+    if (headerBtn) {
+        headerBtn.classList.remove("hidden");
+        headerBtn.addEventListener("click", openDrawer);
+    }
     if (!document.getElementById(LAUNCHER_ID)) {
         const fab = document.createElement("button");
         fab.id = LAUNCHER_ID;
@@ -828,15 +790,22 @@ export function mountVyajMitraUi() {
         document.body.appendChild(buildDrawerDom());
     }
     window.addEventListener("keydown", onKeyDown);
+    document.addEventListener("visibilitychange", onVisibilityChange);
     isMounted = true;
 }
 export function unmountVyajMitraUi() {
     if (typeof document === "undefined")
         return;
+    sessionGeneration += 1;
     closeDrawer();
+    const headerBtn = document.getElementById(HEADER_BTN_ID);
+    if (headerBtn) {
+        headerBtn.removeEventListener("click", openDrawer);
+    }
     document.getElementById(LAUNCHER_ID)?.remove();
     document.getElementById(DRAWER_ID)?.remove();
     window.removeEventListener("keydown", onKeyDown);
+    document.removeEventListener("visibilitychange", onVisibilityChange);
     convContext = {};
     chatEntries = [];
     isMounted = false;

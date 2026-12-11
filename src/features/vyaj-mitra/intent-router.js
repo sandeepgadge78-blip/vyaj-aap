@@ -1,5 +1,6 @@
 // VYAJ MITRA AI - Safe Typo-Tolerant Intent Router, Prompt-Injection Guard & Runtime Schema Validator
 // Supports Marathi, Roman Marathi, English & messy spelling mistakes | Strict Read-Only vs Confirmed-Write separation
+import { extractIsolatedAmounts, parseStrictIsoDate, parseTemporalStrict } from "./money-and-dates.js";
 import { extractMinOverdueMonths, getRomanTokens, hasAnyFuzzyKeyword, matchBorrowersCrossScript, normalizeQueryText, parseMarathiAmount, parseMarathiMonthAndDate } from "./marathi-nlp.js";
 const MAX_INPUT_LEN = 500;
 const INJECTION_PATTERNS = [
@@ -81,9 +82,25 @@ const USER_TAP_INTENTS = new Set([
     "WHATSAPP_REMINDER",
     "SMS_REMINDER"
 ]);
+const NEGATION_WRITE_RX = /(?:करू\s*नको|करू\s*नका|देऊ\s*नको|देऊ\s*नका|जमा\s*नको|बंद\s*नको|\bnako\b|\bnaka\b|\bkaru\s+nako\b|\bkru\s+nko\b|\bmat\s+kar\b|\bdon'?t\b|\bdo\s+not\b|\bnever\b)/i;
+const HYPOTHETICAL_WRITE_RX = /(?:^|\s)(?:(?:जर|समजा|उदाहरणार्थ)(?=\s|$)|\b(?:what\s+if|if\s+i|suppose|jar|samja)\b)/i;
+const QUOTED_SPEECH_RX = /["“”'][^"“”']*(?:जमा|बंद|उधारी|jama|collect|pay|close)[^"“”']*["“”']/i;
+const WRITE_VERB_PRESENT_RX = /(?:जमा|बंद\s*कर|उधारी|सेटलमेंट|jama|collect|deposit|settle|close\s*account)/i;
+export function detectPaymentMode(text) {
+    if (/(?:\bupi\b|\bgpay\b|google\s*pay|phone\s*pe|\bpaytm\b|ऑनलाइन|यूपीआय|फोनपे|ऑनलाईन|\bonline\b)/i.test(text)) {
+        return { mode: "UPI", explicit: true };
+    }
+    if (/(?:\bbank\b|\bneft\b|\brtgs\b|\bimps\b|\bcheque\b|बँक|चेक|खात्यात)/i.test(text)) {
+        return { mode: "Bank", explicit: true };
+    }
+    if (/(?:\bcash\b|रोख|कॅश|नगद|हातात)/i.test(text)) {
+        return { mode: "Cash", explicit: true };
+    }
+    return { mode: "Cash", explicit: false };
+}
 export function validateRoutedIntent(routed) {
     const errs = [];
-    if (!routed.paymentDate || !/^\d{4}-\d{2}-\d{2}$/.test(routed.paymentDate)) {
+    if (!routed.paymentDate || !parseStrictIsoDate(routed.paymentDate).ok) {
         errs.push("अवैध तारीख फॉरमॅट");
     }
     if (routed.targetYm && !/^\d{4}-(0[1-9]|1[0-2])$/.test(routed.targetYm)) {
@@ -133,7 +150,12 @@ export function routeMarathiCommand(rawInput, borrowers, ctx = {}, refDate = new
     }
     const text = sanitized.text;
     const romanTokens = getRomanTokens(text);
-    const parsedAmount = parseMarathiAmount(text);
+    const isoAmount = extractIsolatedAmounts(text);
+    const parsedAmount = isoAmount.ok && isoAmount.amount
+        ? { rupees: isoAmount.amount.safeLegacyRupees, paise: isoAmount.amount.paise, matchedText: isoAmount.amount.matchedText }
+        : parseMarathiAmount(text);
+    const strictTemporal = parseTemporalStrict(text, refDate);
+    const detectedMode = detectPaymentMode(text);
     const minOverdueMonths = extractMinOverdueMonths(text);
     // Resolve borrower first so group queries vs single-borrower queries disambiguate cleanly
     const matches = matchBorrowersCrossScript(text, borrowers);
@@ -301,10 +323,28 @@ export function routeMarathiCommand(rawInput, borrowers, ctx = {}, refDate = new
         intent = "OPEN_ACCOUNT";
         confidence = 0.8;
     }
+    // 003 (P0): Reject negative, hypothetical, or quoted financial write commands
+    const isStrictFinancialWrite = intent === "OPEN_AND_COLLECT_PAYMENT" ||
+        intent === "COLLECT_PAYMENT" ||
+        intent === "ADD_UDHARI_OR_LOAN" ||
+        intent === "FULL_SETTLEMENT";
+    const hasWriteFraming = isStrictFinancialWrite || WRITE_VERB_PRESENT_RX.test(rawInput);
+    let blockedWriteReason;
+    if (hasWriteFraming) {
+        if (NEGATION_WRITE_RX.test(rawInput) || NEGATION_WRITE_RX.test(text)) {
+            blockedWriteReason = "नकारात्मक सूचना आढळली (उदा. 'नको' / 'don't'). आर्थिक नोंद थांबवली आहे.";
+        }
+        else if (HYPOTHETICAL_WRITE_RX.test(rawInput) || HYPOTHETICAL_WRITE_RX.test(text)) {
+            blockedWriteReason = "ही काल्पनिक/उदाहरणार्थ (hypothetical) सूचना आहे. प्रत्यक्ष आर्थिक नोंद केली जाणार नाही.";
+        }
+        else if (QUOTED_SPEECH_RX.test(rawInput)) {
+            blockedWriteReason = "अवतरण चिन्हांतील (quoted) मजकुरावरून थेट आर्थिक नोंद केली जात नाही. कृपया स्पष्ट आदेश द्या.";
+        }
+    }
     const routed = {
-        ok: true,
-        intent,
-        confidence,
+        ok: !blockedWriteReason,
+        intent: blockedWriteReason ? "UNKNOWN" : intent,
+        confidence: blockedWriteReason ? 0 : confidence,
         rawText: rawInput,
         borrowerId,
         borrowerName,
@@ -316,12 +356,29 @@ export function routeMarathiCommand(rawInput, borrowers, ctx = {}, refDate = new
         targetYm: temporal.targetYm ?? (intent === "COLLECT_PAYMENT" && ctx.activeYm ? ctx.activeYm : null),
         targetYear: temporal.targetYear,
         paymentDate: temporal.paymentDate,
+        promiseDate: strictTemporal.promiseDate,
+        paymentMode: detectedMode.mode,
+        modeExplicitlySpecified: detectedMode.explicit,
+        needsDateClarification: strictTemporal.needsDateClarification,
+        clarificationQuestionMr: strictTemporal.clarificationQuestionMr,
         minOverdueMonths,
-        requiresConfirmation: WRITE_INTENTS.has(intent),
-        requiresUserTap: USER_TAP_INTENTS.has(intent),
+        requiresConfirmation: blockedWriteReason ? false : WRITE_INTENTS.has(intent),
+        requiresUserTap: blockedWriteReason ? false : USER_TAP_INTENTS.has(intent),
         usedContextBorrower,
+        blockedReason: blockedWriteReason,
+        rejectedReason: blockedWriteReason,
         validationErrors: []
     };
-    routed.validationErrors = validateRoutedIntent(routed);
+    const errs = validateRoutedIntent(routed);
+    if (blockedWriteReason)
+        errs.push(blockedWriteReason);
+    if (!strictTemporal.ok)
+        errs.push(...strictTemporal.dateErrors);
+    if (!isoAmount.ok && isoAmount.errorMr && WRITE_INTENTS.has(intent))
+        errs.push(isoAmount.errorMr);
+    if (strictTemporal.needsDateClarification && WRITE_INTENTS.has(intent) && strictTemporal.clarificationQuestionMr) {
+        errs.push(strictTemporal.clarificationQuestionMr);
+    }
+    routed.validationErrors = errs;
     return routed;
 }

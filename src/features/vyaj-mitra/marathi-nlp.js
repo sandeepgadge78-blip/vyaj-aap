@@ -1,5 +1,6 @@
 // VYAJ MITRA AI - Pure Offline Typo-Tolerant Marathi, Roman Marathi & English NLP
 // Zero external dependencies | BigInt Paise accurate | Fuzzy spelling tolerant | 100% Offline
+import { extractIsolatedAmounts, parseTemporalStrict } from "./money-and-dates.js";
 const DEVANAGARI_DIGITS = {
     "०": "0",
     "१": "1",
@@ -233,30 +234,6 @@ export function hasAnyFuzzyKeyword(tokens, keywords) {
     }
     return false;
 }
-const MARATHI_PHRASE_AMOUNTS = [
-    [/(?:दीड|dedh|did|deed)\s*(?:लाख|lakh|lkh)/i, 150000],
-    [/(?:सव्वा|savva|sava|sawa)\s*(?:लाख|lakh|lkh)/i, 125000],
-    [/(?:अडीच|adich|adaich|adhich)\s*(?:लाख|lakh|lkh)/i, 250000],
-    [/(?:अर्धा|ardha|aadha|adha)\s*(?:लाख|lakh|lkh)/i, 50000],
-    [/(?:एक|ek)\s*(?:लाख|lakh|lkh)/i, 100000],
-    [/(?:दोन|don)\s*(?:लाख|lakh|lkh)/i, 200000],
-    [/(?:पाच|pach|paach)\s*(?:लाख|lakh|lkh)/i, 500000],
-    [/(?:दीड|dedh|did|deed)\s*(?:हजार|hajar|hazaar|hjar|hzr)/i, 1500],
-    [/(?:सव्वा|savva|sava|sawa)\s*(?:हजार|hajar|hazaar|hjar|hzr)/i, 1250],
-    [/(?:अडीच|adich|adaich|adhich)\s*(?:हजार|hajar|hazaar|hjar|hzr)/i, 2500],
-    [/(?:पावणे\s*दोन|pavne\s*don)\s*(?:हजार|hajar|hazaar|hjar|hzr)/i, 1750],
-    [/(?:साडे\s*तीन|sade\s*teen)\s*(?:हजार|hajar|hazaar|hjar|hzr)/i, 3500],
-    [/(?:अर्धा|ardha)\s*(?:हजार|hajar|hazaar|hjar|hzr)/i, 500],
-    [/(?:पाचशे|पाच\s*शे|pachshe|paachshe|pachsh|pach\s*she)/i, 500],
-    [/(?:दोनशे|दोन\s*शे|donshe|donsh)/i, 200],
-    [/(?:तीनशे|तीन\s*शे|teenshe|tinsh)/i, 300],
-    [/(?:चारशे|चार\s*शे|charshe|charsh)/i, 400],
-    [/(?:सहाशे|सहा\s*शे|sahashe)/i, 600],
-    [/(?:सातशे|सात\s*शे|satshe)/i, 700],
-    [/(?:आठशे|आठ\s*शे|athshe)/i, 800],
-    [/(?:नऊशे|नऊ\s*शे|naushe)/i, 900],
-    [/(?:शंभर|एकशे|shambhar|shmbhar|ekshe)/i, 100]
-];
 const WORD_NUMBERS = {
     "एक": 1,
     "दोन": 2,
@@ -313,76 +290,15 @@ const WORD_NUMBERS = {
     "chalis": 40,
     "pannas": 50
 };
-function makeAmount(rupees, matchedText) {
-    if (!Number.isFinite(rupees) || rupees <= 0)
-        return null;
-    const roundedPaise = BigInt(Math.round(rupees * 100));
-    if (roundedPaise <= 0n)
+export function parseMarathiAmount(rawInput) {
+    const iso = extractIsolatedAmounts(normalizeQueryText(rawInput));
+    if (!iso.ok || !iso.amount)
         return null;
     return {
-        rupees: Number(roundedPaise) / 100,
-        paise: roundedPaise,
-        matchedText
+        rupees: iso.amount.safeLegacyRupees,
+        paise: iso.amount.paise,
+        matchedText: iso.amount.matchedText
     };
-}
-export function parseMarathiAmount(rawInput) {
-    const text = normalizeQueryText(rawInput);
-    if (!text)
-        return null;
-    for (const [pattern, val] of MARATHI_PHRASE_AMOUNTS) {
-        const m = text.match(pattern);
-        if (m)
-            return makeAmount(val, m[0]);
-    }
-    // Word multiplier: e.g. "वीस हजार", "pach hjar", "five thousand", "दहा लाख"
-    const wordMultMatch = text.match(/([a-z\u0900-\u097F]+)\s*(हजार|hajar|hazaar|hjar|hzr|thousand|लाख|lakh|lkh|शे|she|hundred)/i);
-    if (wordMultMatch) {
-        const wKey = wordMultMatch[1].toLowerCase();
-        const unitRaw = wordMultMatch[2].toLowerCase();
-        const base = WORD_NUMBERS[wKey];
-        if (base) {
-            const mult = unitRaw === "लाख" || unitRaw === "lakh" || unitRaw === "lkh"
-                ? 100000
-                : unitRaw === "शे" || unitRaw === "she" || unitRaw === "hundred"
-                    ? 100
-                    : 1000;
-            return makeAmount(base * mult, wordMultMatch[0]);
-        }
-    }
-    // Numeric with unit suffix: "20 हजार", "5 hjar", "1.5 लाख", "5k"
-    const numUnitMatch = text.match(/(?:₹|rs\.?|रुपये|rupye|rupees?)?\s*(\d+(?:,\d+)*(?:\.\d+)?)\s*(k|हजार|hajar|hazaar|hjar|hzr|thousand|लाख|lakh|lkh)\b/i);
-    if (numUnitMatch) {
-        const num = Number(numUnitMatch[1].replace(/,/g, ""));
-        const unit = numUnitMatch[2].toLowerCase();
-        const mult = unit === "लाख" || unit === "lakh" || unit === "lkh" ? 100000 : 1000;
-        return makeAmount(num * mult, numUnitMatch[0].trim());
-    }
-    // Strip 4-digit calendar years (1990-2099), month counts ("3 महिने", "3 mhne"), and 10-digit mobiles
-    const stripped = text
-        .replace(/\b(?:19\d{2}|20\d{2})\b/g, (yr, offset, full) => {
-        const before = full.slice(Math.max(0, offset - 6), offset);
-        if (/(?:₹|rs\.?|रु\.?)\s*$/i.test(before))
-            return yr;
-        return " ";
-    })
-        .replace(/\b\d+\s*(?:महिने|महिन्यांपेक्षा|महिन्यांचे|mahine|mahne|mhine|mnhine|mhne|mnths?|months?|monts?)\b/gi, " ")
-        .replace(/\b\d{10}\b/g, " ");
-    const currencyMatch = stripped.match(/(?:₹|rs\.?|रु\.?)\s*(\d+(?:,\d+)*(?:\.\d+)?)/i);
-    if (currencyMatch) {
-        const num = Number(currencyMatch[1].replace(/,/g, ""));
-        return makeAmount(num, currencyMatch[0].trim());
-    }
-    const suffixCurrencyMatch = stripped.match(/\b(\d+(?:,\d+)*(?:\.\d+)?)\s*(?:rs\.?|रुपये|rupye|rupees?|rup)\b/i);
-    if (suffixCurrencyMatch) {
-        const num = Number(suffixCurrencyMatch[1].replace(/,/g, ""));
-        return makeAmount(num, suffixCurrencyMatch[0].trim());
-    }
-    const plainNumMatch = stripped.match(/\b(\d+(?:,\d+)*(?:\.\d+)?)\b/);
-    if (plainNumMatch) {
-        const num = Number(plainNumMatch[1].replace(/,/g, ""));
-        return makeAmount(num, plainNumMatch[0]);
-    }
-    return null;
 }
 const MONTH_PATTERNS = [
     [1, /(?:जानेवारी|january|\bjan\b|janewari|januari|janwari)/i],
@@ -439,6 +355,13 @@ function shiftMonths(year, month1Based, delta) {
     return { year: nextYear, month: nextMonth };
 }
 export function parseMarathiMonthAndDate(rawInput, refDate = new Date()) {
+    const strict = parseTemporalStrict(rawInput, refDate);
+    if (!strict.ok) {
+        return { targetYm: null, targetYear: null, paymentDate: strict.paymentDate, promiseDate: null, relativeLabel: strict.relativeLabel, needsDateClarification: false, dateErrors: strict.dateErrors };
+    }
+    if (strict.promiseDate || strict.needsDateClarification) {
+        return { targetYm: strict.targetYm, targetYear: strict.targetYear, paymentDate: strict.paymentDate, promiseDate: strict.promiseDate, relativeLabel: strict.relativeLabel, needsDateClarification: strict.needsDateClarification, clarificationQuestionMr: strict.clarificationQuestionMr, dateErrors: [] };
+    }
     const text = normalizeQueryText(rawInput);
     const payDate = new Date(refDate.getFullYear(), refDate.getMonth(), refDate.getDate());
     let relativeLabel = null;

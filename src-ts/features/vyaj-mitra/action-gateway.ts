@@ -1,14 +1,18 @@
-// VYAJ MITRA AI - Phase 4: Security Gateway & Financial Action State Machine
-// Strict state transitions | Idempotency | Revision & Closed-Month Re-Check | Zero Direct DB Writes
+// VYAJ MITRA AI X - Phase 1 Hardened Security Gateway & Action State Machine
+// Enforces: 002, 009, N02, N03, N04, N05, N06, N07, N16, N18, N20
+// Zero direct Firestore writes | Synchronous lock | Durable op journal | Fail-closed auth & archive
 
-import {
-  computeBorrowerLedger,
-  fmtYmMr,
-  formatPaiseInr,
-  getIstTodayIso,
-  paiseToRupees
-} from "../../core/ledger-v16.js";
+import { fmtYmMr, formatPaiseInr } from "../../core/ledger-v16.js";
 import type { Borrower, IsoDate, Ym } from "../../types/domain.js";
+import {
+  createCanonicalPlan,
+  DurableOperationJournal,
+  restoreAndVerifyCanonicalPlan,
+  serializeCanonicalPlan,
+  type CanonicalActionKind,
+  type CanonicalActionPlan
+} from "./canonical-plan.js";
+import { isValidYm, parseStrictIsoDate } from "./money-and-dates.js";
 
 export type ActionKind =
   | "collect_payment"
@@ -16,7 +20,7 @@ export type ActionKind =
   | "full_settlement"
   | "save_promise";
 
-export type ActionState =
+export type ActionLifecycleState =
   | "proposed"
   | "validated"
   | "previewed"
@@ -27,60 +31,69 @@ export type ActionState =
   | "cancelled"
   | "expired";
 
-export interface ActionTransitionLog {
-  state: ActionState;
+export interface ActionStateHistoryEntry {
+  state: ActionLifecycleState;
   atMs: number;
-  noteMr: string;
+  note?: string;
 }
 
 export interface ActionProposal {
-  id: string;
+  proposalId: string;
   idempotencyKey: string;
   ownerId: string;
-  actionKind: ActionKind;
+  sessionGeneration: number;
   borrowerId: string;
   borrowerName: string;
   expectedDocVersion: number;
-  openAccountFirst: boolean;
+  actionKind: ActionKind;
   ledgerMonth: Ym;
   ledgerMonthMr: string;
   paymentDate: IsoDate;
+  asOfDate: IsoDate;
   amountPaise: bigint | null;
   amountRupees: number | null;
-  mode: string;
+  paymentMode: string;
+  modeExplicitlyConfirmed: boolean;
   note: string;
   promiseDate: IsoDate | null;
+  openAccountFirst: boolean;
+  summaryMr: string;
   createdAtMs: number;
   expiresAtMs: number;
-  state: ActionState;
-  summaryMr: string;
-  history: ActionTransitionLog[];
+  state: ActionLifecycleState;
+  history: ActionStateHistoryEntry[];
+  planDigest: string;
+  canonicalPlan?: CanonicalActionPlan;
+  lastErrorMr?: string;
 }
 
-export interface ProposalCreateInput {
+export interface CreateProposalInput {
   ownerId: string;
   borrower: Borrower;
   actionKind: ActionKind;
   ledgerMonth: Ym;
-  paymentDate?: IsoDate;
+  paymentDate: IsoDate;
+  asOfDate?: IsoDate;
   amountPaise?: bigint | null;
-  mode?: string;
+  paymentMode?: string;
+  modeExplicitlyConfirmed?: boolean;
   note?: string;
   promiseDate?: IsoDate | null;
   openAccountFirst?: boolean;
   hideAmounts?: boolean;
+  sessionGeneration?: number;
   nowMs?: number;
   ttlMs?: number;
 }
 
-export interface ProposalCreateResult {
+export interface CreateProposalResult {
   ok: boolean;
   proposal: ActionProposal | null;
   errorMr?: string;
 }
 
-export interface FinancialWriteExecutor {
-  collectMonthlyPayment: (args: {
+export interface LiveFinancialExecutor {
+  collectMonthlyPayment?: (args: {
     ownerId: string;
     borrower: Borrower;
     ym: Ym;
@@ -88,482 +101,673 @@ export interface FinancialWriteExecutor {
     amountPaise: bigint;
     paymentDate: IsoDate;
     mode: string;
+    paymentMode: string;
     idempotencyKey: string;
+    note: string;
   }) => Promise<void>;
   addExtraPrincipal?: (args: {
     ownerId: string;
     borrower: Borrower;
     amountRupees: number;
     amountPaise: bigint;
-    note: string;
+    effectiveDate: IsoDate;
     idempotencyKey: string;
+    note: string;
   }) => Promise<void>;
   closeAccount?: (args: {
     ownerId: string;
     borrower: Borrower;
+    settlementRupees: number;
     settlementAmountRupees: number;
+    settlementPaise: bigint;
+    asOfDate: IsoDate;
     paymentDate: IsoDate;
-    note: string;
     idempotencyKey: string;
+    note: string;
+  }) => Promise<void>;
+  savePromiseNote?: (args: {
+    ownerId: string;
+    borrower: Borrower;
+    expectedDocVersion: number;
+    promiseDate: IsoDate;
+    amountRupees: number | null;
+    idempotencyKey: string;
+    note: string;
   }) => Promise<void>;
   savePromise?: (args: {
     ownerId: string;
     borrower: Borrower;
+    expectedDocVersion: number;
     promiseDate: IsoDate;
     amountRupees: number | null;
-    note: string;
     idempotencyKey: string;
+    note: string;
   }) => Promise<void>;
 }
 
-export interface ExecuteActionOptions {
+export type FinancialWriteExecutor = LiveFinancialExecutor;
+
+export interface LiveContextSnapshot {
+  liveOwnerId: string;
+  liveBorrower: Borrower | null;
+  isMonthClosed?: boolean;
+}
+
+export interface ConfirmExecutionOptions {
   liveOwnerId: string;
   liveBorrower: Borrower | null | undefined;
-  executor: FinancialWriteExecutor;
+  getLiveContext?: () => Promise<LiveContextSnapshot> | LiveContextSnapshot;
   isDemoSandbox?: boolean;
-  isMonthClosed?: (ym: Ym) => boolean | Promise<boolean>;
-  verifyPin?: () => Promise<boolean>;
-  nowMs?: number;
+  isMonthClosed?: (ym: Ym) => Promise<boolean> | boolean;
+  verifyPin?: () => Promise<boolean> | boolean;
+  executor: LiveFinancialExecutor;
   idempotencyStore?: Set<string>;
+  journal?: DurableOperationJournal;
+  isCancelled?: () => boolean;
+  getSessionGeneration?: () => number;
+  nowMs?: number;
+  nowFn?: () => number;
 }
 
-export interface ExecuteActionResult {
+export interface ActionExecutionResult {
   ok: boolean;
-  state: ActionState;
-  idempotencyKey: string;
+  state: ActionLifecycleState;
   messageMr: string;
-  requiresFreshPreview: boolean;
-}
-
-export interface SerializedActionProposal {
-  version: 1;
-  id: string;
   idempotencyKey: string;
-  ownerId: string;
-  actionKind: ActionKind;
-  borrowerId: string;
-  borrowerName: string;
-  expectedDocVersion: number;
-  openAccountFirst: boolean;
-  ledgerMonth: Ym;
-  ledgerMonthMr: string;
-  paymentDate: IsoDate;
-  amountPaiseStr: string | null;
-  amountRupees: number | null;
-  mode: string;
-  note: string;
-  promiseDate: IsoDate | null;
-  createdAtMs: number;
-  expiresAtMs: number;
-  state: ActionState;
-  summaryMr: string;
-  history: ActionTransitionLog[];
+  planDigest?: string;
+  replayed?: boolean;
+  requiresFreshPreview?: boolean;
 }
 
-const DEFAULT_TTL_MS = 120_000; // 2 minutes fresh preview window
-const YM_REGEX = /^\d{4}-(0[1-9]|1[0-2])$/;
-const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
-const globalCommittedKeys = new Set<string>();
-const globalInFlightKeys = new Set<string>();
-let proposalCounter = 0;
+const DEFAULT_TTL_MS = 2 * 60 * 1000;
+const CHECKPOINT_STORAGE_KEY = "vyaj_mitra_pending_proposal_v2";
+const VALID_ACTION_KINDS: ReadonlySet<string> = new Set<ActionKind>([
+  "collect_payment",
+  "add_extra_principal",
+  "full_settlement",
+  "save_promise"
+]);
 
-function makeNonce(nowMs: number): string {
-  proposalCounter += 1;
-  const rand = Math.floor(Math.random() * 0xffffff).toString(16).padStart(6, "0");
-  return `${nowMs.toString(36)}_${proposalCounter}_${rand}`;
+const globalIdempotencySet = new Set<string>();
+const inFlightKeys = new Set<string>();
+let defaultJournal: DurableOperationJournal | null = null;
+
+function getDefaultJournal(): DurableOperationJournal {
+  if (!defaultJournal) {
+    defaultJournal = new DurableOperationJournal();
+  }
+  return defaultJournal;
 }
 
-function pushState(proposal: ActionProposal, state: ActionState, atMs: number, noteMr: string): void {
-  proposal.state = state;
-  proposal.history.push({ state, atMs, noteMr });
+function transitionProposalState(
+  proposal: ActionProposal,
+  nextState: ActionLifecycleState,
+  atMs: number,
+  note?: string
+): void {
+  if (proposal.state !== nextState) {
+    proposal.state = nextState;
+    proposal.history.push(note ? { state: nextState, atMs, note } : { state: nextState, atMs });
+  }
 }
 
-export function createActionProposal(input: ProposalCreateInput): ProposalCreateResult {
+export function createActionProposal(input: CreateProposalInput): CreateProposalResult {
   const nowMs = input.nowMs ?? Date.now();
   const ttlMs = input.ttlMs ?? DEFAULT_TTL_MS;
-  const ownerId = String(input.ownerId || "").trim();
-  const borrower = input.borrower;
-  const borrowerId = String(borrower?.id || "").trim();
-  const borrowerName = String(borrower?.name || "ग्राहक").trim();
-  const paymentDate = input.paymentDate || getIstTodayIso();
-  const hideAmounts = Boolean(input.hideAmounts);
+  const sessionGeneration = Number(input.sessionGeneration ?? 1);
 
-  if (!ownerId) {
-    return { ok: false, proposal: null, errorMr: "आर्थिक नोंद करण्यासाठी लॉगिन असणे आवश्यक आहे." };
+  if (!VALID_ACTION_KINDS.has(input.actionKind)) {
+    return { ok: false, proposal: null, errorMr: "अज्ञात आर्थिक कृती प्रकार." };
   }
-  if (!borrower || !borrowerId || borrower.isDeleted) {
-    return { ok: false, proposal: null, errorMr: "निवडलेले ग्राहक खाते उपलब्ध नाही किंवा हटवलेले आहे." };
+  if (!isValidYm(input.ledgerMonth)) {
+    return { ok: false, proposal: null, errorMr: "हिशोबाचा महिना अवैध आहे." };
   }
-  if (!YM_REGEX.test(input.ledgerMonth)) {
-    return { ok: false, proposal: null, errorMr: "हिशोबाचा महिना अवैध आहे (YYYY-MM आवश्यक)." };
-  }
-  if (!ISO_DATE_REGEX.test(paymentDate)) {
-    return { ok: false, proposal: null, errorMr: "प्रत्यक्ष जमा तारीख अवैध आहे (YYYY-MM-DD आवश्यक)." };
+  const dateCheck = parseStrictIsoDate(input.paymentDate);
+  if (!dateCheck.ok || !dateCheck.iso) {
+    return { ok: false, proposal: null, errorMr: dateCheck.errorMr || "तारीख अवैध आहे." };
   }
 
-  const requiresAmount = input.actionKind !== "save_promise";
-  const amountPaise = input.amountPaise ?? null;
-  if (requiresAmount && (amountPaise === null || amountPaise <= 0n)) {
-    return { ok: false, proposal: null, errorMr: "रक्कम शून्यापेक्षा जास्त असणे आवश्यक आहे." };
-  }
-  if (input.actionKind === "save_promise") {
-    if (!input.promiseDate || !ISO_DATE_REGEX.test(input.promiseDate)) {
-      return { ok: false, proposal: null, errorMr: "वचन तारीख स्पष्ट (YYYY-MM-DD) असणे आवश्यक आहे." };
-    }
+  const canonical = createCanonicalPlan({
+    ownerId: input.ownerId,
+    sessionGeneration,
+    borrower: input.borrower,
+    actionKind: input.actionKind as CanonicalActionKind,
+    ledgerMonth: input.ledgerMonth,
+    paymentDate: dateCheck.iso,
+    asOfDate: input.asOfDate || dateCheck.iso,
+    amountPaise: input.amountPaise ?? null,
+    paymentMode: input.paymentMode || "Cash",
+    modeExplicitlyConfirmed: Boolean(input.modeExplicitlyConfirmed),
+    note: input.note || "",
+    promiseDate: input.promiseDate ?? null,
+    openAccountFirst: Boolean(input.openAccountFirst),
+    hideAmounts: Boolean(input.hideAmounts),
+    nowMs,
+    ttlMs
+  });
+
+  if (!canonical.ok || !canonical.plan) {
+    return { ok: false, proposal: null, errorMr: canonical.errorMr || "प्रिव्ह्यू तयार करता आला नाही." };
   }
 
-  const ledger = computeBorrowerLedger(borrower, input.ledgerMonth);
-  if (input.actionKind !== "save_promise") {
-    if (ledger.isClosed) {
-      return { ok: false, proposal: null, errorMr: `${borrowerName} यांचे हे खाते आधीच बंद (Closed) आहे.` };
-    }
-    if (ledger.isLocked && input.actionKind === "collect_payment") {
-      return {
-        ok: false,
-        proposal: null,
-        errorMr: `${fmtYmMr(input.ledgerMonth)} हा महिना लॉक आहे; त्यात थेट बदल करता येणार नाही.`
-      };
-    }
-  }
-
-  const amountRupees = amountPaise !== null ? paiseToRupees(amountPaise) : null;
-  const nonce = makeNonce(nowMs);
-  const id = `vmp_${nonce}`;
-  const idempotencyKey = `vmtx_${input.actionKind}_${borrowerId}_${input.ledgerMonth}_${amountPaise !== null ? amountPaise.toString() : "0"}_${nonce}`;
-  const ledgerMonthMr = fmtYmMr(input.ledgerMonth);
-  const amtText = amountPaise !== null ? formatPaiseInr(amountPaise, false, hideAmounts) : "";
-
-  let summaryMr = "";
-  if (input.actionKind === "collect_payment") {
-    summaryMr =
-      `जमा प्रिव्ह्यू: ${borrowerName} | रक्कम: ${amtText} | हिशोबाचा महिना: ${ledgerMonthMr} | प्रत्यक्ष तारीख: ${paymentDate}`;
-  } else if (input.actionKind === "add_extra_principal") {
-    summaryMr =
-      `वाढीव उधारी/मुद्दल प्रिव्ह्यू: ${borrowerName} | रक्कम: ${amtText} | तारीख: ${paymentDate}`;
-  } else if (input.actionKind === "full_settlement") {
-    summaryMr =
-      `खाते पूर्ण बंद (Settlement) प्रिव्ह्यू: ${borrowerName} | अंतिम रक्कम: ${amtText} | तारीख: ${paymentDate}`;
-  } else {
-    summaryMr =
-      `वचन तारीख नोंद प्रिव्ह्यू: ${borrowerName} | तारीख: ${input.promiseDate || paymentDate}`;
-  }
+  const plan = canonical.plan;
+  const hide = Boolean(input.hideAmounts);
+  const amountText = plan.amountPaise !== null ? formatPaiseInr(plan.amountPaise, false, hide) : "";
+  const summaryMr =
+    plan.actionKind === "collect_payment"
+      ? `${plan.borrowerName} यांचे ${plan.ledgerMonthMr} चे ${amountText} (${plan.paymentMode}) जमा (तारीख: ${plan.paymentDate})`
+      : plan.actionKind === "add_extra_principal"
+        ? `${plan.borrowerName} यांना ${amountText} वाढीव उधारी / मुद्दल (तारीख: ${plan.paymentDate})`
+        : plan.actionKind === "full_settlement"
+          ? `${plan.borrowerName} खाते पूर्ण सेटलमेंट व बंद — ${amountText} (हिशोब तारीख: ${plan.asOfDate})`
+          : `${plan.borrowerName} वचन नोंद — तारीख ${plan.promiseDate}: ${plan.note || "पैसे देण्याचे वचन"}`;
 
   const proposal: ActionProposal = {
-    id,
-    idempotencyKey,
-    ownerId,
+    proposalId: plan.planId,
+    idempotencyKey: plan.idempotencyKey,
+    ownerId: plan.ownerId,
+    sessionGeneration: plan.sessionGeneration,
+    borrowerId: plan.borrowerId,
+    borrowerName: plan.borrowerName,
+    expectedDocVersion: plan.expectedDocVersion,
     actionKind: input.actionKind,
-    borrowerId,
-    borrowerName,
-    expectedDocVersion: Number(borrower.docVersion || 0),
-    openAccountFirst: Boolean(input.openAccountFirst),
-    ledgerMonth: input.ledgerMonth,
-    ledgerMonthMr,
-    paymentDate,
-    amountPaise,
-    amountRupees,
-    mode: String(input.mode || "Cash"),
-    note: String(input.note || "").trim(),
-    promiseDate: input.promiseDate ?? null,
-    createdAtMs: nowMs,
-    expiresAtMs: nowMs + Math.max(10_000, ttlMs),
-    state: "previewed",
+    ledgerMonth: plan.ledgerMonth,
+    ledgerMonthMr: fmtYmMr(plan.ledgerMonth),
+    paymentDate: plan.paymentDate,
+    asOfDate: plan.asOfDate,
+    amountPaise: plan.amountPaise,
+    amountRupees: plan.safeLegacyRupees,
+    paymentMode: plan.paymentMode,
+    modeExplicitlyConfirmed: plan.modeExplicitlyConfirmed,
+    note: plan.note,
+    promiseDate: plan.promiseDate,
+    openAccountFirst: plan.openAccountFirst,
     summaryMr,
+    createdAtMs: plan.createdAtMs,
+    expiresAtMs: plan.expiresAtMs,
+    state: "previewed",
     history: [
-      { state: "proposed", atMs: nowMs, noteMr: "विनंती प्राप्त झाली" },
-      { state: "validated", atMs: nowMs, noteMr: "स्कीमा व नियम तपासणी यशस्वी" },
-      { state: "previewed", atMs: nowMs, noteMr: "वापरकर्त्याच्या कन्फर्मेशनसाठी प्रिव्ह्यू तयार" }
-    ]
+      { state: "proposed", atMs: nowMs },
+      { state: "validated", atMs: nowMs },
+      { state: "previewed", atMs: nowMs }
+    ],
+    planDigest: plan.planDigest,
+    canonicalPlan: plan
   };
 
   return { ok: true, proposal };
 }
 
-export function cancelActionProposal(proposal: ActionProposal, nowMs = Date.now()): ActionProposal {
-  if (proposal.state === "previewed" || proposal.state === "proposed" || proposal.state === "validated") {
-    pushState(proposal, "cancelled", nowMs, "वापरकर्त्याने कृती रद्द केली");
+export function cancelActionProposal(proposal: ActionProposal, nowMs: number = Date.now()): ActionProposal {
+  if (proposal.state !== "committed" && proposal.state !== "executing") {
+    transitionProposalState(proposal, "cancelled", nowMs, "cancelled_by_user");
   }
   return proposal;
 }
 
+// 009 (P0): Durable checkpoint uses signed/digested CanonicalActionPlan only
+export function serializePendingProposal(proposal: ActionProposal): string {
+  if (proposal.canonicalPlan) {
+    return serializeCanonicalPlan(proposal.canonicalPlan);
+  }
+  return JSON.stringify({
+    ...proposal,
+    amountPaise: proposal.amountPaise !== null ? proposal.amountPaise.toString() : null
+  });
+}
+
+export function savePendingProposal(
+  proposal: ActionProposal,
+  storage?: { setItem: (k: string, v: string) => void }
+): void {
+  const target = storage || (typeof window !== "undefined" ? window.localStorage : undefined);
+  if (!target || !proposal.canonicalPlan) return;
+  try {
+    target.setItem(CHECKPOINT_STORAGE_KEY, serializePendingProposal(proposal));
+  } catch {
+    // Ignore storage quota errors safely
+  }
+}
+
+export function clearPendingProposal(storage?: { removeItem: (k: string) => void }): void {
+  const target = storage || (typeof window !== "undefined" ? window.localStorage : undefined);
+  if (!target) return;
+  try {
+    target.removeItem(CHECKPOINT_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors safely
+  }
+}
+
+function planToRestoredProposal(plan: CanonicalActionPlan, state: ActionLifecycleState): ActionProposal {
+  return {
+    proposalId: plan.planId,
+    idempotencyKey: plan.idempotencyKey,
+    ownerId: plan.ownerId,
+    sessionGeneration: plan.sessionGeneration,
+    borrowerId: plan.borrowerId,
+    borrowerName: plan.borrowerName,
+    expectedDocVersion: plan.expectedDocVersion,
+    actionKind: plan.actionKind as ActionKind,
+    ledgerMonth: plan.ledgerMonth,
+    ledgerMonthMr: plan.ledgerMonthMr,
+    paymentDate: plan.paymentDate,
+    asOfDate: plan.asOfDate,
+    amountPaise: plan.amountPaise,
+    amountRupees: plan.safeLegacyRupees,
+    paymentMode: plan.paymentMode,
+    modeExplicitlyConfirmed: plan.modeExplicitlyConfirmed,
+    note: plan.note,
+    promiseDate: plan.promiseDate,
+    openAccountFirst: plan.openAccountFirst,
+    summaryMr: plan.summaryMr,
+    createdAtMs: plan.createdAtMs,
+    expiresAtMs: plan.expiresAtMs,
+    state,
+    history: [
+      { state: "proposed", atMs: plan.createdAtMs },
+      { state: "validated", atMs: plan.createdAtMs },
+      { state, atMs: plan.createdAtMs }
+    ],
+    planDigest: plan.planDigest,
+    canonicalPlan: plan
+  };
+}
+
+// 009 (P0): Strict restored-proposal validation — rejects wrong owner, tampered digest, invalid schema/enum, or expiry
+export function restorePendingProposal(
+  ownerOrRawOrStorage?: string | { getItem: (k: string) => string | null; removeItem: (k: string) => void },
+  storageOrNow?: { getItem: (k: string) => string | null; removeItem: (k: string) => void } | number,
+  nowMsArg?: number
+): ActionProposal | null {
+  try {
+    // Mode A: Direct serialized JSON string restore (e.g. restorePendingProposal(rawJson, nowMs))
+    if (typeof ownerOrRawOrStorage === "string" && ownerOrRawOrStorage.trim().startsWith("{")) {
+      const rawJson = ownerOrRawOrStorage;
+      const nowMs = typeof storageOrNow === "number" ? storageOrNow : (nowMsArg ?? Date.now());
+      const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+      const parsedOwner = String(parsed?.ownerId || "");
+      const createdAtMs = Number(parsed?.createdAtMs || 0);
+      if (!parsedOwner || !Number.isFinite(createdAtMs)) return null;
+
+      const freshVerify = restoreAndVerifyCanonicalPlan(rawJson, parsedOwner, nowMs);
+      if (freshVerify.ok && freshVerify.plan && VALID_ACTION_KINDS.has(freshVerify.plan.actionKind)) {
+        return planToRestoredProposal(freshVerify.plan, "previewed");
+      }
+
+      const integrityOnly = restoreAndVerifyCanonicalPlan(rawJson, parsedOwner, createdAtMs);
+      if (
+        integrityOnly.ok &&
+        integrityOnly.plan &&
+        VALID_ACTION_KINDS.has(integrityOnly.plan.actionKind) &&
+        nowMs > integrityOnly.plan.expiresAtMs
+      ) {
+        return planToRestoredProposal(integrityOnly.plan, "expired");
+      }
+      return null;
+    }
+
+    // Mode B: Storage-backed restore with strict ownerId check
+    const isOwnerArg = typeof ownerOrRawOrStorage === "string";
+    const target = isOwnerArg
+      ? (typeof storageOrNow === "object" && storageOrNow ? storageOrNow : (typeof window !== "undefined" ? window.localStorage : undefined))
+      : (ownerOrRawOrStorage || (typeof window !== "undefined" ? window.localStorage : undefined));
+    const nowMs = isOwnerArg
+      ? (nowMsArg ?? Date.now())
+      : (typeof storageOrNow === "number" ? storageOrNow : Date.now());
+
+    if (!target) return null;
+    if (isOwnerArg && !ownerOrRawOrStorage.trim()) return null;
+
+    const raw = target.getItem(CHECKPOINT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsedOwner = isOwnerArg
+      ? ownerOrRawOrStorage
+      : String((JSON.parse(raw) as Record<string, unknown>)?.ownerId || "");
+    if (!parsedOwner) {
+      target.removeItem(CHECKPOINT_STORAGE_KEY);
+      return null;
+    }
+
+    const verified = restoreAndVerifyCanonicalPlan(raw, parsedOwner, nowMs);
+    if (!verified.ok || !verified.plan || !VALID_ACTION_KINDS.has(verified.plan.actionKind)) {
+      target.removeItem(CHECKPOINT_STORAGE_KEY);
+      return null;
+    }
+    return planToRestoredProposal(verified.plan, "previewed");
+  } catch {
+    return null;
+  }
+}
+
+function failResult(
+  proposal: ActionProposal,
+  state: ActionLifecycleState,
+  messageMr: string,
+  atMs: number,
+  extra: { replayed?: boolean; requiresFreshPreview?: boolean } = {}
+): ActionExecutionResult {
+  transitionProposalState(proposal, state, atMs, messageMr);
+  proposal.lastErrorMr = messageMr;
+  return {
+    ok: false,
+    state,
+    messageMr,
+    idempotencyKey: proposal.idempotencyKey,
+    planDigest: proposal.planDigest,
+    replayed: extra.replayed,
+    requiresFreshPreview: extra.requiresFreshPreview
+  };
+}
+
+function checkSessionAndCancel(
+  proposal: ActionProposal,
+  options: ConfirmExecutionOptions
+): string | null {
+  if (proposal.state === "cancelled" || options.isCancelled?.()) {
+    return "ही कृती वापरकर्त्याने रद्द केली आहे.";
+  }
+  if (
+    typeof options.getSessionGeneration === "function" &&
+    options.getSessionGeneration() !== proposal.sessionGeneration
+  ) {
+    return "लॉगिन सत्र बदलले किंवा लॉक झाले आहे. सुरक्षिततेसाठी ही नोंद थांबवली आहे.";
+  }
+  return null;
+}
+
 export async function confirmAndExecuteAction(
   proposal: ActionProposal,
-  options: ExecuteActionOptions
-): Promise<ExecuteActionResult> {
-  const nowMs = options.nowMs ?? Date.now();
-  const committedSet = options.idempotencyStore ?? globalCommittedKeys;
+  options: ConfirmExecutionOptions
+): Promise<ActionExecutionResult> {
+  const getNow = (): number => (options.nowFn ? options.nowFn() : options.nowMs ?? Date.now());
+  const idemStore = options.idempotencyStore ?? globalIdempotencySet;
+  const journal = options.journal ?? getDefaultJournal();
+  const key = proposal.idempotencyKey;
 
-  if (proposal.state !== "previewed") {
-    return {
-      ok: false,
-      state: proposal.state,
-      idempotencyKey: proposal.idempotencyKey,
-      messageMr: "हा प्रिव्ह्यू आधीच वापरलेला, रद्द केलेला किंवा कालबाह्य आहे. कृपया नवीन प्रिव्ह्यू तयार करा.",
-      requiresFreshPreview: true
-    };
-  }
-
-  if (nowMs > proposal.expiresAtMs) {
-    pushState(proposal, "expired", nowMs, "प्रिव्ह्यूची वेळ (२ मिनिटे) संपली");
-    return {
-      ok: false,
-      state: "expired",
-      idempotencyKey: proposal.idempotencyKey,
-      messageMr: "प्रिव्ह्यूची वेळ संपली आहे. सुरक्षेसाठी कृपया पुन्हा नवीन प्रिव्ह्यू तपासा.",
-      requiresFreshPreview: true
-    };
-  }
-
-  if (committedSet.has(proposal.idempotencyKey) || globalInFlightKeys.has(proposal.idempotencyKey)) {
-    return {
-      ok: false,
-      state: "committed",
-      idempotencyKey: proposal.idempotencyKey,
-      messageMr: "ही नोंद आधीच प्रक्रिया किंवा जतन केली गेली आहे (डुप्लिकेट संरक्षण सक्रिय).",
-      requiresFreshPreview: false
-    };
-  }
-
+  // 1. Synchronous pre-flight checks BEFORE any await
   if (options.isDemoSandbox) {
-    return {
-      ok: false,
-      state: proposal.state,
-      idempotencyKey: proposal.idempotencyKey,
-      messageMr: "डेमो सँडबॉक्स मोडमध्ये खरा डेटा बदलता येत नाही.",
-      requiresFreshPreview: false
-    };
+    return failResult(proposal, "failed", "डेमो मोडमध्ये प्रत्यक्ष आर्थिक बदल करता येत नाहीत.", getNow());
   }
 
-  const liveOwnerId = String(options.liveOwnerId || "").trim();
-  if (!liveOwnerId || liveOwnerId !== proposal.ownerId) {
-    pushState(proposal, "failed", nowMs, "खाते मालक (Owner) जुळत नाही");
-    return {
-      ok: false,
-      state: "failed",
-      idempotencyKey: proposal.idempotencyKey,
-      messageMr: "सुरक्षा त्रुटी: खाते मालक सत्र जुळत नाही. कृपया पुन्हा लॉगिन करून प्रयत्न करा.",
-      requiresFreshPreview: true
-    };
+  const cancelPre = checkSessionAndCancel(proposal, options);
+  if (cancelPre) {
+    return failResult(proposal, "cancelled", cancelPre, getNow());
   }
 
-  const liveBorrower = options.liveBorrower;
-  if (!liveBorrower || liveBorrower.isDeleted || String(liveBorrower.id || "") !== proposal.borrowerId) {
-    pushState(proposal, "failed", nowMs, "ग्राहक खाते सापडले नाही");
-    return {
-      ok: false,
-      state: "failed",
-      idempotencyKey: proposal.idempotencyKey,
-      messageMr: "हे ग्राहक खाते आता उपलब्ध नाही किंवा हटवले गेले आहे.",
-      requiresFreshPreview: true
-    };
+  if (proposal.state === "committed" || idemStore.has(key)) {
+    return failResult(
+      proposal,
+      "committed",
+      "ही नोंद यापूर्वीच सुरक्षितपणे जतन झाली आहे (डुप्लिकेट प्रतिबंध सक्रिय).",
+      getNow(),
+      { replayed: true }
+    );
   }
 
-  const liveDocVersion = Number(liveBorrower.docVersion || 0);
-  if (liveDocVersion !== proposal.expectedDocVersion) {
-    pushState(proposal, "failed", nowMs, "खात्यात दरम्यान इतर बदल झाला (docVersion conflict)");
-    return {
-      ok: false,
-      state: "failed",
-      idempotencyKey: proposal.idempotencyKey,
-      messageMr: "या खात्यात दरम्यान दुसरा बदल झाला आहे. कृपया अद्ययावत रक्कम पाहून नवीन प्रिव्ह्यू तयार करा.",
-      requiresFreshPreview: true
-    };
+  if (proposal.state !== "previewed" && proposal.state !== "confirmed") {
+    return failResult(
+      proposal,
+      proposal.state,
+      "हा प्रिव्ह्यू आता सक्रिय नाही. कृपया नवीन आदेश द्या.",
+      getNow(),
+      { requiresFreshPreview: true }
+    );
   }
 
-  if (proposal.actionKind !== "save_promise") {
-    const freshLedger = computeBorrowerLedger(liveBorrower, proposal.ledgerMonth);
-    if (freshLedger.isClosed) {
-      pushState(proposal, "failed", nowMs, "खाते बंद आढळले");
-      return {
-        ok: false,
-        state: "failed",
-        idempotencyKey: proposal.idempotencyKey,
-        messageMr: "हे खाते आधीच बंद झालेले आहे.",
-        requiresFreshPreview: true
-      };
-    }
-    if (freshLedger.isLocked && proposal.actionKind === "collect_payment") {
-      pushState(proposal, "failed", nowMs, "महिना लॉक आढळला");
-      return {
-        ok: false,
-        state: "failed",
-        idempotencyKey: proposal.idempotencyKey,
-        messageMr: `${proposal.ledgerMonthMr} हा महिना लॉक आहे.`,
-        requiresFreshPreview: true
-      };
-    }
-    if (options.isMonthClosed) {
-      const closed = await options.isMonthClosed(proposal.ledgerMonth);
-      if (closed) {
-        pushState(proposal, "failed", nowMs, "महिना बंद (Archived) आहे");
-        return {
-          ok: false,
-          state: "failed",
-          idempotencyKey: proposal.idempotencyKey,
-          messageMr: `${proposal.ledgerMonthMr} हा महिना बंद (Month Closed) आहे; त्यात नोंद करता येणार नाही.`,
-          requiresFreshPreview: true
-        };
-      }
-    }
+  // N20: Verify canonical plan integrity digest
+  if (proposal.canonicalPlan && proposal.canonicalPlan.planDigest !== proposal.planDigest) {
+    return failResult(
+      proposal,
+      "failed",
+      "प्रिव्ह्यू अखंडता (digest) जुळत नाही. कृपया नवीन प्रिव्ह्यू तयार करा.",
+      getNow(),
+      { requiresFreshPreview: true }
+    );
   }
 
-  if (options.verifyPin) {
-    const pinOk = await options.verifyPin();
-    if (!pinOk) {
-      pushState(proposal, "cancelled", nowMs, "PIN पडताळणी रद्द किंवा अयशस्वी");
-      return {
-        ok: false,
-        state: "cancelled",
-        idempotencyKey: proposal.idempotencyKey,
-        messageMr: "PIN पडताळणी पूर्ण झाली नाही. कोणताही बदल केलेला नाही.",
-        requiresFreshPreview: false
-      };
+  // N05: Initial TTL check
+  if (getNow() > proposal.expiresAtMs) {
+    return failResult(
+      proposal,
+      "expired",
+      "प्रिव्ह्यूची वेळ (२ मिनिटे) संपली आहे. सुरक्षिततेसाठी कृपया पुन्हा आदेश द्या.",
+      getNow(),
+      { requiresFreshPreview: true }
+    );
+  }
+
+  // Cross-owner security boundary (initial)
+  if (!options.liveOwnerId || options.liveOwnerId !== proposal.ownerId) {
+    return failResult(proposal, "failed", "सुरक्षा त्रुटी: खाते मालक ओळख (ownerId) जुळत नाही.", getNow());
+  }
+
+  // N03 + N06 (P0): SYNCHRONOUS lock & durable journal reservation BEFORE ANY AWAIT!
+  if (inFlightKeys.has(key)) {
+    return failResult(
+      proposal,
+      "executing",
+      "ही नोंद आधीच प्रक्रिया सुरू आहे (डबल-टॅप प्रतिबंध).",
+      getNow(),
+      { replayed: true }
+    );
+  }
+  if (proposal.canonicalPlan) {
+    const reserved = journal.reserveSync(proposal.canonicalPlan, getNow());
+    if (!reserved.ok) {
+      const alreadyDone = reserved.existing?.status === "committed";
+      return failResult(
+        proposal,
+        alreadyDone ? "committed" : "executing",
+        alreadyDone
+          ? "ही नोंद यापूर्वीच जतन झाली आहे (Durable Journal डुप्लिकेट प्रतिबंध)."
+          : "ही नोंद आधीच प्रक्रियेत आहे.",
+        getNow(),
+        { replayed: true }
+      );
     }
   }
+  inFlightKeys.add(key);
 
-  pushState(proposal, "confirmed", nowMs, "वापरकर्त्याने कृतीला स्पष्ट मंजुरी दिली");
-  pushState(proposal, "executing", nowMs, "प्रमाणित आर्थिक सेवेद्वारे नोंद सुरू");
-  globalInFlightKeys.add(proposal.idempotencyKey);
+  const abortAndRelease = (
+    state: ActionLifecycleState,
+    msg: string,
+    extra: { replayed?: boolean; requiresFreshPreview?: boolean } = {}
+  ): ActionExecutionResult => {
+    const t = getNow();
+    inFlightKeys.delete(key);
+    journal.releaseFailedReservation(key, msg, t);
+    return failResult(proposal, state, msg, t, extra);
+  };
 
   try {
+    // Validate initial borrower snapshot
+    const initialBorrower = options.liveBorrower;
+    if (!initialBorrower || initialBorrower.isDeleted || String(initialBorrower.id || "") !== proposal.borrowerId) {
+      return abortAndRelease("failed", "ग्राहक खाते उपलब्ध नाही किंवा हटवलेले आहे.", { requiresFreshPreview: true });
+    }
+    if (Number(initialBorrower.docVersion || 0) !== proposal.expectedDocVersion) {
+      return abortAndRelease(
+        "failed",
+        "खात्यात नुकताच दुसरा बदल झाला आहे (version conflict). कृपया ताजी माहिती पाहून पुन्हा प्रयत्न करा.",
+        { requiresFreshPreview: true }
+      );
+    }
+
+    // N02 (P0): Closed-month guard — FAIL CLOSED whenever archive reader throws!
+    if (proposal.actionKind !== "save_promise" && typeof options.isMonthClosed === "function") {
+      let closedBeforePin = true;
+      try {
+        closedBeforePin = Boolean(await options.isMonthClosed(proposal.ledgerMonth));
+      } catch {
+        return abortAndRelease(
+          "failed",
+          `${proposal.ledgerMonthMr} महिन्याच्या बंद स्थितीची खात्री करता आली नाही (archive error). सुरक्षिततेसाठी नोंद थांबवली आहे.`
+        );
+      }
+      if (closedBeforePin) {
+        return abortAndRelease(
+          "failed",
+          `${proposal.ledgerMonthMr} हा महिना अधिकृतपणे बंद (Archived/Closed) आहे. त्यात बदल करता येणार नाही.`
+        );
+      }
+    }
+
+    // N18: Check cancel/session before PIN prompt
+    const cancelBeforePin = checkSessionAndCancel(proposal, options);
+    if (cancelBeforePin) {
+      return abortAndRelease("cancelled", cancelBeforePin);
+    }
+
+    // Fresh critical-action authentication (PIN / Biometric / Re-auth)
+    transitionProposalState(proposal, "confirmed", getNow());
+    if (typeof options.verifyPin === "function") {
+      let pinOk = false;
+      try {
+        pinOk = Boolean(await options.verifyPin());
+      } catch {
+        pinOk = false;
+      }
+      if (!pinOk) {
+        return abortAndRelease("cancelled", "सुरक्षा पडताळणी (PIN/Auth) रद्द किंवा अयशस्वी झाल्यामुळे नोंद थांबवली.");
+      }
+    }
+
+    // N18 (P0): Re-check cancellation & session generation AFTER async PIN await
+    const cancelAfterPin = checkSessionAndCancel(proposal, options);
+    if (cancelAfterPin) {
+      return abortAndRelease("cancelled", cancelAfterPin);
+    }
+
+    // N05 (P0): Re-check approval TTL IMMEDIATELY BEFORE COMMIT (after PIN wait!)
+    if (getNow() > proposal.expiresAtMs) {
+      return abortAndRelease(
+        "expired",
+        "पडताळणीदरम्यान प्रिव्ह्यूची वेळ मर्यादा संपली आहे. कृपया नवीन प्रिव्ह्यू तयार करा.",
+        { requiresFreshPreview: true }
+      );
+    }
+
+    // N04 (P0): Re-read live owner, borrower docVersion & month closure AFTER PIN right before commit!
+    let commitBorrower: Borrower | null = options.liveBorrower ?? null;
+    if (typeof options.getLiveContext === "function") {
+      const freshCtx = await options.getLiveContext();
+      if (!freshCtx.liveOwnerId || freshCtx.liveOwnerId !== proposal.ownerId) {
+        return abortAndRelease("failed", "पडताळणीनंतर खाते मालक बदलला आहे. नोंद थांबवली.");
+      }
+      commitBorrower = freshCtx.liveBorrower ?? null;
+      if (proposal.actionKind !== "save_promise" && freshCtx.isMonthClosed === true) {
+        return abortAndRelease("failed", `${proposal.ledgerMonthMr} हा महिना नुकताच बंद झाला आहे. नोंद थांबवली.`);
+      }
+    }
+
+    if (!commitBorrower || commitBorrower.isDeleted || String(commitBorrower.id || "") !== proposal.borrowerId) {
+      return abortAndRelease("failed", "पडताळणीनंतर ग्राहक खाते उपलब्ध नाही.", { requiresFreshPreview: true });
+    }
+    if (Number(commitBorrower.docVersion || 0) !== proposal.expectedDocVersion) {
+      return abortAndRelease(
+        "failed",
+        "पडताळणीदरम्यान खात्यात दुसरा बदल झाला आहे (stale revision). कृपया नवीन प्रिव्ह्यू घ्या.",
+        { requiresFreshPreview: true }
+      );
+    }
+
+    // N02 (P0): Second fail-closed month check after PIN when getLiveContext is not supplied
+    if (
+      proposal.actionKind !== "save_promise" &&
+      typeof options.getLiveContext !== "function" &&
+      typeof options.isMonthClosed === "function"
+    ) {
+      try {
+        const closedAfterPin = Boolean(await options.isMonthClosed(proposal.ledgerMonth));
+        if (closedAfterPin) {
+          return abortAndRelease("failed", `${proposal.ledgerMonthMr} हा महिना बंद झाला आहे.`);
+        }
+      } catch {
+        return abortAndRelease("failed", "बंद महिन्याची पडताळणी अयशस्वी (fail-closed). नोंद थांबवली.");
+      }
+    }
+
+    // Execute through verified repo service with full operation ID propagation (N07)
+    transitionProposalState(proposal, "executing", getNow());
+    journal.updateStatus(key, "executing", { nowMs: getNow() });
+
+    const opTag = `[op:${key}]`;
     if (proposal.actionKind === "collect_payment") {
-      if (proposal.amountPaise === null || proposal.amountRupees === null) {
-        throw new Error("रक्कम उपलब्ध नाही");
+      if (!options.executor.collectMonthlyPayment || proposal.amountPaise === null || proposal.amountRupees === null) {
+        throw new Error("जमा सेवा उपलब्ध नाही.");
       }
       await options.executor.collectMonthlyPayment({
-        ownerId: liveOwnerId,
-        borrower: liveBorrower,
+        ownerId: proposal.ownerId,
+        borrower: commitBorrower,
         ym: proposal.ledgerMonth,
         amountRupees: proposal.amountRupees,
         amountPaise: proposal.amountPaise,
         paymentDate: proposal.paymentDate,
-        mode: proposal.mode,
-        idempotencyKey: proposal.idempotencyKey
+        mode: proposal.paymentMode,
+        paymentMode: proposal.paymentMode,
+        idempotencyKey: key,
+        note: `${proposal.note || `व्याज मित्र AI (${proposal.paymentMode})`} ${opTag}`.trim()
       });
     } else if (proposal.actionKind === "add_extra_principal") {
       if (!options.executor.addExtraPrincipal || proposal.amountPaise === null || proposal.amountRupees === null) {
-        throw new Error("वाढीव उधारी सेवा उपलब्ध नाही");
+        throw new Error("वाढीव उधारी सेवा उपलब्ध नाही.");
       }
       await options.executor.addExtraPrincipal({
-        ownerId: liveOwnerId,
-        borrower: liveBorrower,
+        ownerId: proposal.ownerId,
+        borrower: commitBorrower,
         amountRupees: proposal.amountRupees,
         amountPaise: proposal.amountPaise,
-        note: proposal.note || "व्याज मित्र AI वाढीव उधारी",
-        idempotencyKey: proposal.idempotencyKey
+        effectiveDate: proposal.paymentDate,
+        idempotencyKey: key,
+        note: `${proposal.note || "व्याज मित्र AI वाढीव उधारी"} ${opTag}`.trim()
       });
     } else if (proposal.actionKind === "full_settlement") {
-      if (!options.executor.closeAccount || proposal.amountRupees === null) {
-        throw new Error("खाते बंद सेवा उपलब्ध नाही");
+      if (!options.executor.closeAccount || proposal.amountPaise === null || proposal.amountRupees === null) {
+        throw new Error("सेटलमेंट सेवा उपलब्ध नाही.");
       }
       await options.executor.closeAccount({
-        ownerId: liveOwnerId,
-        borrower: liveBorrower,
+        ownerId: proposal.ownerId,
+        borrower: commitBorrower,
+        settlementRupees: proposal.amountRupees,
         settlementAmountRupees: proposal.amountRupees,
+        settlementPaise: proposal.amountPaise,
+        asOfDate: proposal.asOfDate,
         paymentDate: proposal.paymentDate,
-        note: proposal.note || "व्याज मित्र AI सेटलमेंट",
-        idempotencyKey: proposal.idempotencyKey
+        idempotencyKey: key,
+        note: `${proposal.note || "व्याज मित्र AI पूर्ण सेटलमेंट"} ${opTag}`.trim()
       });
     } else if (proposal.actionKind === "save_promise") {
-      if (!options.executor.savePromise || !proposal.promiseDate) {
-        throw new Error("वचन तारीख सेवा उपलब्ध नाही");
+      const saveFn = options.executor.savePromiseNote || options.executor.savePromise;
+      if (!saveFn || !proposal.promiseDate) {
+        throw new Error("वचन नोंद सेवा उपलब्ध नाही.");
       }
-      await options.executor.savePromise({
-        ownerId: liveOwnerId,
-        borrower: liveBorrower,
+      await saveFn({
+        ownerId: proposal.ownerId,
+        borrower: commitBorrower,
+        expectedDocVersion: proposal.expectedDocVersion,
         promiseDate: proposal.promiseDate,
         amountRupees: proposal.amountRupees,
-        note: proposal.note || "व्याज मित्र AI वचन नोंद",
-        idempotencyKey: proposal.idempotencyKey
+        idempotencyKey: key,
+        note: `${proposal.note || "वचन तारीख"} ${opTag}`.trim()
       });
     }
 
-    committedSet.add(proposal.idempotencyKey);
-    pushState(proposal, "committed", Date.now(), "नोंद सुरक्षितपणे जतन झाली");
+    const doneMs = getNow();
+    idemStore.add(key);
+    transitionProposalState(proposal, "committed", doneMs);
+    journal.updateStatus(key, "committed", { receiptId: key, nowMs: doneMs });
+    inFlightKeys.delete(key);
+
     return {
       ok: true,
       state: "committed",
-      idempotencyKey: proposal.idempotencyKey,
-      messageMr: `✅ यशस्वी! ${proposal.borrowerName} यांची नोंद सुरक्षितपणे जतन झाली.`,
-      requiresFreshPreview: false
+      messageMr: `यशस्वी! ${proposal.summaryMr} सुरक्षितपणे जतन झाले.`,
+      idempotencyKey: key,
+      planDigest: proposal.planDigest
     };
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err || "अज्ञात त्रुटी");
-    pushState(proposal, "failed", Date.now(), errMsg);
-    return {
-      ok: false,
-      state: "failed",
-      idempotencyKey: proposal.idempotencyKey,
-      messageMr: `नोंद जतन करताना अडचण आली: ${errMsg}`,
-      requiresFreshPreview: true
-    };
-  } finally {
-    globalInFlightKeys.delete(proposal.idempotencyKey);
-  }
-}
-
-export function serializePendingProposal(proposal: ActionProposal): string {
-  const payload: SerializedActionProposal = {
-    version: 1,
-    id: proposal.id,
-    idempotencyKey: proposal.idempotencyKey,
-    ownerId: proposal.ownerId,
-    actionKind: proposal.actionKind,
-    borrowerId: proposal.borrowerId,
-    borrowerName: proposal.borrowerName,
-    expectedDocVersion: proposal.expectedDocVersion,
-    openAccountFirst: proposal.openAccountFirst,
-    ledgerMonth: proposal.ledgerMonth,
-    ledgerMonthMr: proposal.ledgerMonthMr,
-    paymentDate: proposal.paymentDate,
-    amountPaiseStr: proposal.amountPaise !== null ? proposal.amountPaise.toString() : null,
-    amountRupees: proposal.amountRupees,
-    mode: proposal.mode,
-    note: proposal.note,
-    promiseDate: proposal.promiseDate,
-    createdAtMs: proposal.createdAtMs,
-    expiresAtMs: proposal.expiresAtMs,
-    state: proposal.state,
-    summaryMr: proposal.summaryMr,
-    history: proposal.history
-  };
-  return JSON.stringify(payload);
-}
-
-export function restorePendingProposal(rawJson: string, nowMs = Date.now()): ActionProposal | null {
-  try {
-    const parsed = JSON.parse(rawJson) as SerializedActionProposal;
-    if (!parsed || parsed.version !== 1 || !parsed.idempotencyKey || !parsed.ownerId) {
-      return null;
-    }
-    const restored: ActionProposal = {
-      id: parsed.id,
-      idempotencyKey: parsed.idempotencyKey,
-      ownerId: parsed.ownerId,
-      actionKind: parsed.actionKind,
-      borrowerId: parsed.borrowerId,
-      borrowerName: parsed.borrowerName,
-      expectedDocVersion: parsed.expectedDocVersion,
-      openAccountFirst: Boolean(parsed.openAccountFirst),
-      ledgerMonth: parsed.ledgerMonth,
-      ledgerMonthMr: parsed.ledgerMonthMr,
-      paymentDate: parsed.paymentDate,
-      amountPaise: parsed.amountPaiseStr !== null ? BigInt(parsed.amountPaiseStr) : null,
-      amountRupees: parsed.amountRupees,
-      mode: parsed.mode,
-      note: parsed.note,
-      promiseDate: parsed.promiseDate,
-      createdAtMs: parsed.createdAtMs,
-      expiresAtMs: parsed.expiresAtMs,
-      state: parsed.state,
-      summaryMr: parsed.summaryMr,
-      history: Array.isArray(parsed.history) ? parsed.history : []
-    };
-    if (restored.state === "previewed" && nowMs > restored.expiresAtMs) {
-      pushState(restored, "expired", nowMs, "अ‍ॅप पुन्हा सुरू झाल्यावर जुना प्रिव्ह्यू कालबाह्य ठरला");
-    }
-    return restored;
-  } catch {
-    return null;
+    return abortAndRelease("failed", `नोंद जतन करताना अडचण आली: ${errMsg}`);
   }
 }
