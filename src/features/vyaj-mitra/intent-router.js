@@ -38,7 +38,7 @@ const PRONOUN_RX = /(?:त्याचे|त्याचा|त्याची|
 const INTENT_RULES = {
     openAccount: /(?:खाते\s*उघड|अकाउंट\s*उघड|अकाऊंट\s*उघड|account\s*open|khate\s*ughad|माहिती\s*दाखव|तपशील\s*दाखव)/i,
     collectPayment: /(?:जमा\s*कर|जमा\s*करा|जमा\s*झाले|आले\s*ते\s*जमा|पैसे\s*आले|वसुली\s*नोंद|jama\s*kr|jama\s*kar|jama\s*kara|payment\s*add)/i,
-    pendingMonths: /(?:किती\s*महिने\s*बाकी|कोणत्या\s*(?:कोणत्या\s*)?महिन्या|कोणत्या\s*वर्षा|मागील\s*बाकी|बाकी\s*महिने|kiti\s*months?\s*baki|kontya\s*months?|magil.*baki)/i,
+    pendingMonths: /(?:बाकी\s*व्याज|व्याज\s*बाकी|baki\s*vyaj|vyaj\s*baki|किती\s*महिने\s*बाकी|कोणत्या\s*(?:कोणत्या\s*)?महिन्या|कोणत्या\s*वर्षा|मागील\s*बाकी|बाकी\s*महिने|kiti\s*months?\s*baki|kontya\s*months?|magil.*baki)/i,
     specificMonth: /(?:महिना\s*उघड|महिन्याचा\s*तपशील|महिन्याचे\s*किती|month\s*open|details\s*check)/i,
     callBorrower: /(?:कॉल\s*कर|कॉल\s*लाव|फोन\s*कर|फोन\s*लाव|call\s*kr|call\s*kar|phone\s*lav)/i,
     whatsapp: /(?:व्हॉट्सअॅप|व्हाट्सअॅप|whatsapp|\bwa\b|पावती\s*पाठव|रिमाइंडर\s*पाठव)/i,
@@ -202,10 +202,14 @@ export function routeMarathiCommand(rawInput, borrowers, ctx = {}, refDate = new
         hasAnyFuzzyKeyword(romanTokens, FUZZY_LEXICON.whatsapp);
     const hasSms = INTENT_RULES.sms.test(text) ||
         hasAnyFuzzyKeyword(romanTokens, FUZZY_LEXICON.sms);
+    const hasExplicitBand = romanTokens.some((t) => t === "band" || t === "bnd" || t === "banda" || t === "bandh");
     const hasSettlement = INTENT_RULES.settlement.test(text) ||
         hasAnyFuzzyKeyword(romanTokens, ["settlement", "foreclose"]) ||
-        (hasAnyFuzzyKeyword(romanTokens, ["close", "band", "bnd"]) && (hasOpen || hasBorrowerInQuery || hasPronoun));
+        ((hasExplicitBand || hasAnyFuzzyKeyword(romanTokens, ["close"])) &&
+            !hasCollect &&
+            (hasOpen || hasBorrowerInQuery || hasPronoun));
     const hasAddLoan = INTENT_RULES.addLoan.test(text) ||
+        (/\b(?:loan|udhari|udhaari)\b/i.test(text) && parsedAmount !== null) ||
         (hasAnyFuzzyKeyword(romanTokens, FUZZY_LEXICON.addLoan) &&
             (hasAnyFuzzyKeyword(romanTokens, FUZZY_LEXICON.giveWord) || parsedAmount !== null));
     const hasPromise = INTENT_RULES.promiseNote.test(text) ||
@@ -214,10 +218,20 @@ export function routeMarathiCommand(rawInput, borrowers, ctx = {}, refDate = new
         hasAnyFuzzyKeyword(romanTokens, FUZZY_LEXICON.audit);
     const hasBackup = INTENT_RULES.backupStatus.test(text) ||
         hasAnyFuzzyKeyword(romanTokens, FUZZY_LEXICON.backup);
-    const hasOverdueGroup = INTENT_RULES.overdueList.test(text) ||
+    const hasExplicitGroupOverdue = !hasBorrowerInQuery &&
+        (minOverdueMonths !== null ||
+            INTENT_RULES.overdueList.test(text) ||
+            /(?:थकबाकीदार|यादी|ज्यांचे|कोणाचे|कोणाकोणाचे|overdue|defaulters|list|yadi)/i.test(text));
+    const hasOverdueGroup = hasExplicitGroupOverdue ||
+        INTENT_RULES.overdueList.test(text) ||
         hasAnyFuzzyKeyword(romanTokens, FUZZY_LEXICON.overdueGroup) ||
         (minOverdueMonths !== null && !hasBorrowerInQuery && !hasPronoun);
-    const hasPendingSignal = INTENT_RULES.pendingMonths.test(text) ||
+    const hasExplicitPendingMonthPhrase = /(?:कोणते|कोणकोणते|किती)\s*(?:महिने|महिना)/u.test(text) ||
+        /(?:महिने|महिन्यांचे|महिन्याचं|महिन्याचे|महिन्यांची|महिन्यांचीच|महिना)\s*(?:बाकी|थकीत|शिल्लक|प्रलंबित)/u.test(text);
+    const hasPendingSignal = hasExplicitPendingMonthPhrase ||
+        ((hasBorrowerInQuery || hasPronoun) &&
+            /(?:बाकी\s*व्याज|व्याज\s*बाकी|baki\s*vyaj|vyaj\s*baki)/i.test(text)) ||
+        INTENT_RULES.pendingMonths.test(text) ||
         (hasAnyFuzzyKeyword(romanTokens, FUZZY_LEXICON.pending) &&
             (hasAnyFuzzyKeyword(romanTokens, FUZZY_LEXICON.monthWord) || hasBorrowerInQuery || hasPronoun));
     const hasSpecificMonthSignal = Boolean(temporal.targetYm) &&
@@ -239,6 +253,10 @@ export function routeMarathiCommand(rawInput, borrowers, ctx = {}, refDate = new
     else if (hasCall) {
         intent = "CALL_BORROWER";
         confidence = 0.95;
+    }
+    else if (hasSms && !/(?:whatsapp|watsap|whtsap|whatsap|\bwp\b|व्हॉट्स|वॉट्स)/i.test(text)) {
+        intent = "SMS_REMINDER";
+        confidence = 0.92;
     }
     else if (hasWhatsapp) {
         intent = "WHATSAPP_REMINDER";
@@ -272,7 +290,11 @@ export function routeMarathiCommand(rawInput, borrowers, ctx = {}, refDate = new
         intent = "BACKUP_STATUS";
         confidence = 0.92;
     }
-    else if (hasOverdueGroup && !hasBorrowerInQuery && !hasPronoun) {
+    else if (hasExplicitGroupOverdue) {
+        intent = "OVERDUE_LIST";
+        confidence = 0.92;
+    }
+    else if (hasOverdueGroup && !hasBorrowerInQuery && !hasPronoun && !hasExplicitPendingMonthPhrase) {
         intent = "OVERDUE_LIST";
         confidence = 0.91;
     }

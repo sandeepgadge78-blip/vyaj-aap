@@ -241,9 +241,14 @@ export function extractIsolatedAmounts(rawInput) {
     work = maskWithSpaces(work, /\b\d{1,2}\s*(?:जानेवारी|फेब्रुवारी|मार्च|एप्रिल|मे|जून|जुलै|ऑगस्ट|सप्टेंबर|ऑक्टोबर|नोव्हेंबर|डिसेंबर|january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)(?=$|[\s,.;:!?()'"/-])/gi);
     work = maskWithSpaces(work, /\b(?:जानेवारी|फेब्रुवारी|मार्च|एप्रिल|मे|जून|जुलै|ऑगस्ट|सप्टेंबर|ऑक्टोबर|नोव्हेंबर|डिसेंबर|january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\s+\d{1,2}\b/gi);
     work = work.replace(/\b(?:19\d{2}|20\d{2})\b/g, (yr, offset, full) => {
-        const before = full.slice(Math.max(0, offset - 8), offset);
-        const after = full.slice(offset + yr.length, offset + yr.length + 12);
-        if (/(?:₹|rs\.?|रु\.?)\s*$/i.test(before) || /^\s*(?:रुपये|rupye|rupees?|rs\.?|₹)/i.test(after)) {
+        const before = full.slice(Math.max(0, offset - 18), offset);
+        const after = full.slice(offset + yr.length, offset + yr.length + 18);
+        const hasYearMarkerBefore = /(?:जानेवारी|फेब्रुवारी|मार्च|एप्रिल|मे|जून|जुलै|ऑगस्ट|सप्टेंबर|ऑक्टोबर|नोव्हेंबर|डिसेंबर|january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|year|सन|वर्ष)\s*$/i.test(before);
+        if (yr === "2000" && !hasYearMarkerBefore) {
+            return yr;
+        }
+        if (/(?:₹|rs\.?|रु\.?|deposit|collect|pay|paid|amount|give|udhari|loan|जमा|दे|द्या)\s*$/i.test(before) ||
+            /^\s*(?:रुपये|rupye|rupees?|rs\.?|₹|upi|यूपीआय|bank|बँक|cash|रोख|कॅश|jama|jma|जमा|collect|deposit|udhari|उधारी)(?=$|[\s,.;:!?()'"/-])/i.test(after)) {
             return yr;
         }
         return " ".repeat(yr.length);

@@ -96,7 +96,15 @@ const CORE_ASSETS = [
   "./src/features/vyaj-mitra/ui-controller.js",
   "./src/features/vyaj-mitra/money-and-dates.js",
   "./src/features/vyaj-mitra/canonical-plan.js",
-  "./css/vyaj-mitra.css"
+  "./css/vyaj-mitra.css",
+  "./src/features/vyaj-mitra/capability-registry.js",
+  "./src/features/vyaj-mitra/context-and-confidence.js",
+  "./src/features/vyaj-mitra/task-dag-planner.js",
+  "./src/features/vyaj-mitra/guided-builder.js",
+  "./src/features/vyaj-mitra/financial-control-engine.js",
+  "./src/features/vyaj-mitra/intelligence-and-audit.js",
+  "./src/features/vyaj-mitra/perf-and-search.js",
+  "./src/features/vyaj-mitra/governance-and-runtimes.js"
 ];
 
 async function precacheResilient() {

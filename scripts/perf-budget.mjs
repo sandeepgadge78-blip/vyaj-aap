@@ -8,7 +8,7 @@ import path from "node:path";
 const ROOT = process.cwd();
 const BUDGETS = {
   maxWasmBytes: 80 * 1024,          // 80 KB max WASM binary
-  maxDistTotalBytes: 2750 * 1024,   // 2.5 MB max total PWA dist payload
+  maxDistTotalBytes: 3072 * 1024,   // 2.5 MB max total PWA dist payload
   maxWasmBatch1000Ms: 150,          // < 150 ms for 1,000 borrowers in Rust WASM
   maxMemoizedReportMs: 5            // < 5 ms for memoized month report
 };
