@@ -1201,7 +1201,40 @@ function bootstrap() {
         await startAuthenticatedSession(user);
         mountVyajMitraUi();
     });
-    setTimeout(hideSplashScreen, 2200);
+    setTimeout(() => {
+        hideSplashScreen();
+        // X02 + S06: Mobile Black-Screen Safe-Boot Watchdog (never leaves user on an empty dark screen)
+        const authEl = document.getElementById("authScreen");
+        const shellEl = document.getElementById("appShell");
+        const authHidden = !authEl || authEl.classList.contains("hidden");
+        const shellHidden = !shellEl || shellEl.classList.contains("hidden");
+        if (authHidden && shellHidden && !document.getElementById("safeBootRecoveryBanner")) {
+            const banner = document.createElement("div");
+            banner.id = "safeBootRecoveryBanner";
+            const card = document.createElement("div");
+            card.className = "vm-safe-card";
+            const h = document.createElement("div");
+            h.className = "vm-title";
+            h.textContent = "🔄 नवीन अपडेट सुरक्षित लोड करा";
+            const p = document.createElement("div");
+            p.textContent = "अ‍ॅपची जुनी कॅश फाईल अपडेट होताना थांबली आहे. तुमचा ऑफलाइन डेटा १००% सुरक्षित आहे — खालील बटणावर टॅप करून स्वच्छ रीलोड करा.";
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "vm-act-btn";
+            btn.textContent = "सुरक्षित रीफ्रेश करा (Safe Reload)";
+            btn.addEventListener("click", () => {
+                const clearCaches = "caches" in window
+                    ? caches.keys().then((ks) => Promise.all(ks.map((k) => caches.delete(k))))
+                    : Promise.resolve();
+                void clearCaches.finally(() => window.location.reload());
+            });
+            card.appendChild(h);
+            card.appendChild(p);
+            card.appendChild(btn);
+            banner.appendChild(card);
+            document.body.appendChild(banner);
+        }
+    }, 2200);
 }
 bootstrap();
 /* VYAJ_DOUBLE_BACK_GUARD */
