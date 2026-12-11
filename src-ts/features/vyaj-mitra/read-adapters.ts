@@ -1,4 +1,4 @@
-// VYAJ MITRA AI - Phase 3: Verified Read-Only Ledger Engine Adapters & Safe Previews
+// VYAJ MITRA AI - Phase 3+5C: Verified Read-Only Ledger Engine Adapters, Smart Post-Payment Breakdown & Safe Previews
 // Uses ONLY existing BigInt ledger-v16 engine | Zero direct Firestore or storage writes
 
 import {
@@ -69,6 +69,35 @@ export interface AutoSplitPreview {
   summaryMr: string;
 }
 
+export interface PostPaymentBreakdown {
+  borrowerId: string;
+  borrowerName: string;
+  targetYm: Ym;
+  targetYmLabelMr: string;
+  activeYm: Ym;
+  inputAmountPaise: bigint;
+  targetMonthlyInterestPaise: bigint;
+  targetPaidBeforePaise: bigint;
+  targetPaidAfterPaise: bigint;
+  targetRemainingAfterPaise: bigint;
+  excessPaise: bigint;
+  otherPendingMonths: PendingMonthItem[];
+  otherPendingTotalPaise: bigint;
+  otherPendingYears: number[];
+  grandTotalPendingPaise: bigint;
+  grandTotalPendingMonths: number;
+  principalPaise: bigint;
+  alreadyAppliedInLedger: boolean;
+  previewSummaryMr: string;
+  committedSummaryMr: string;
+}
+
+export interface CommittedPaymentReport {
+  breakdown: PostPaymentBreakdown;
+  replyMr: string;
+  actions: AssistantActionLink[];
+}
+
 export interface CommunicationPreview {
   ok: boolean;
   kind: "call" | "whatsapp" | "sms";
@@ -95,6 +124,7 @@ export interface ActionPreviewCard {
   amountText: string;
   currentPayablePaise: bigint;
   projectedPayablePaise: bigint | null;
+  postPaymentBreakdown?: PostPaymentBreakdown;
   isMonthLocked: boolean;
   isAccountClosed: boolean;
   warningsMr: string[];
@@ -216,6 +246,195 @@ export function getBorrowerPendingMonthsReport(
     totalPendingPaise,
     totalPendingText,
     summaryMr
+  };
+}
+
+export function buildPostPaymentBreakdown(
+  borrower: Borrower,
+  targetYm: Ym,
+  activeYm: Ym,
+  amountPaise: bigint,
+  paymentDate: IsoDate = getIstTodayIso(),
+  hideAmounts = false,
+  idempotencyKey?: string
+): PostPaymentBreakdown {
+  const bId = String(borrower.id || "");
+  const bName = String(borrower.name || "ग्राहक");
+  const targetYmLabelMr = fmtYmMr(targetYm);
+  const effectiveActiveYm = activeYm >= targetYm ? activeYm : targetYm;
+
+  const alreadyAppliedInLedger = Boolean(
+    idempotencyKey &&
+      (borrower.paymentIds?.[idempotencyKey] ||
+        (Array.isArray(borrower.processedTxIds) && borrower.processedTxIds.includes(idempotencyKey)) ||
+        (Array.isArray(borrower.paymentHistory) &&
+          borrower.paymentHistory.some(
+            (p) => !p.isReversed && (p.txId === idempotencyKey || p.id === idempotencyKey)
+          )))
+  );
+
+  const targetLedger = computeBorrowerLedger(borrower, targetYm);
+  const activeLedger =
+    effectiveActiveYm === targetYm ? targetLedger : computeBorrowerLedger(borrower, effectiveActiveYm);
+  const pendingNow = getBorrowerPendingMonthsReport(borrower, effectiveActiveYm, hideAmounts);
+
+  let targetPaidBeforePaise: bigint;
+  let targetPaidAfterPaise: bigint;
+  let targetRemainingAfterPaise: bigint;
+  let excessPaise = 0n;
+
+  if (alreadyAppliedInLedger) {
+    targetPaidAfterPaise = targetLedger.paidThisMonthPaise;
+    targetPaidBeforePaise =
+      targetPaidAfterPaise >= amountPaise ? targetPaidAfterPaise - amountPaise : 0n;
+    targetRemainingAfterPaise = targetLedger.remainingThisMonthPaise;
+  } else {
+    targetPaidBeforePaise = targetLedger.paidThisMonthPaise;
+    const dueBefore = targetLedger.remainingThisMonthPaise;
+    const appliedToTarget = amountPaise >= dueBefore ? dueBefore : amountPaise;
+    excessPaise = amountPaise > dueBefore ? amountPaise - dueBefore : 0n;
+    targetPaidAfterPaise = targetPaidBeforePaise + appliedToTarget;
+    targetRemainingAfterPaise = dueBefore - appliedToTarget;
+  }
+
+  const otherPendingMonths = pendingNow.months.filter((m) => m.ym !== targetYm && m.remainingPaise > 0n);
+  const otherYearsSet = new Set<number>();
+  let otherPendingTotalPaise = 0n;
+  for (const m of otherPendingMonths) {
+    if (m.year > 0) otherYearsSet.add(m.year);
+    otherPendingTotalPaise += m.remainingPaise;
+  }
+  const otherPendingYears = Array.from(otherYearsSet).sort((a, b) => a - b);
+
+  const grandTotalPendingPaise = targetRemainingAfterPaise + otherPendingTotalPaise;
+  const grandTotalPendingMonths =
+    otherPendingMonths.length + (targetRemainingAfterPaise > 0n ? 1 : 0);
+
+  const thisMonthLine =
+    targetRemainingAfterPaise > 0n
+      ? `• या महिन्याचे (${targetYmLabelMr}) व्याज: ${safeFmt(targetLedger.monthlyInterestPaise, hideAmounts)} | ` +
+        `जमा: ${safeFmt(targetPaidAfterPaise, hideAmounts)} | अजून बाकी: ${safeFmt(targetRemainingAfterPaise, hideAmounts)}`
+      : `• या महिन्याचे (${targetYmLabelMr}) व्याज: ${safeFmt(targetLedger.monthlyInterestPaise, hideAmounts)} | पूर्ण जमा झाले ✅`;
+
+  const excessLine =
+    excessPaise > 0n
+      ? `\n• अतिरिक्त रक्कम: ${safeFmt(excessPaise, hideAmounts)} (मागील थकबाकी / अॅडव्हान्स वॉलेटमध्ये समायोजित)`
+      : "";
+
+  const otherMonthsLine =
+    otherPendingMonths.length === 0
+      ? "• मागील इतर बाकी महिने: काहीही बाकी नाही ✅"
+      : `• मागील इतर बाकी (${otherPendingMonths.length} महिने${otherPendingYears.length ? ` — वर्षे: ${otherPendingYears.join(", ")}` : ""}): ` +
+        otherPendingMonths.map((m) => `${m.labelMr} (${m.remainingText})`).join(", ") +
+        ` | मागील एकूण: ${safeFmt(otherPendingTotalPaise, hideAmounts)}`;
+
+  const grandLine =
+    `• एकूण उरलेले देय व्याज: ${safeFmt(grandTotalPendingPaise, hideAmounts)} (${grandTotalPendingMonths} महिने) | ` +
+    `चालू मुद्दल: ${safeFmt(activeLedger.principalPaise, hideAmounts)}`;
+
+  const previewSummaryMr =
+    `🧾 जमा प्रिव्ह्यू — ${bName}\n` +
+    `• जमा रक्कम: ${safeFmt(amountPaise, hideAmounts)} | हिशोबाचा महिना: ${targetYmLabelMr} | तारीख: ${paymentDate}\n` +
+    `${thisMonthLine}${excessLine}\n` +
+    `${otherMonthsLine}\n` +
+    `${grandLine}`;
+
+  const committedSummaryMr =
+    `✅ यशस्वी! ${bName} यांचे ${safeFmt(amountPaise, hideAmounts)} जमा झाले (${targetYmLabelMr} | तारीख: ${paymentDate})\n` +
+    `${thisMonthLine}${excessLine}\n` +
+    `${otherMonthsLine}\n` +
+    `${grandLine}`;
+
+  return {
+    borrowerId: bId,
+    borrowerName: bName,
+    targetYm,
+    targetYmLabelMr,
+    activeYm: effectiveActiveYm,
+    inputAmountPaise: amountPaise,
+    targetMonthlyInterestPaise: targetLedger.monthlyInterestPaise,
+    targetPaidBeforePaise,
+    targetPaidAfterPaise,
+    targetRemainingAfterPaise,
+    excessPaise,
+    otherPendingMonths,
+    otherPendingTotalPaise,
+    otherPendingYears,
+    grandTotalPendingPaise,
+    grandTotalPendingMonths,
+    principalPaise: activeLedger.principalPaise,
+    alreadyAppliedInLedger,
+    previewSummaryMr,
+    committedSummaryMr
+  };
+}
+
+export function buildCommittedPaymentSummary(
+  borrower: Borrower,
+  targetYm: Ym,
+  activeYm: Ym,
+  amountPaise: bigint,
+  paymentDate: IsoDate,
+  hideAmounts = false,
+  bizName = "व्याज हिशोब वही",
+  idempotencyKey?: string
+): CommittedPaymentReport {
+  const breakdown = buildPostPaymentBreakdown(
+    borrower,
+    targetYm,
+    activeYm,
+    amountPaise,
+    paymentDate,
+    hideAmounts,
+    idempotencyKey
+  );
+
+  const bId = breakdown.borrowerId;
+  const bName = breakdown.borrowerName;
+  const mobile = normalizeIndianMobile(borrower.mobile);
+  const actions: AssistantActionLink[] = [
+    { type: "open_account", labelMr: `${bName} खाते पहा`, borrowerId: bId }
+  ];
+
+  if (mobile) {
+    const otherListText = breakdown.otherPendingMonths.length
+      ? ` मागील बाकी: ${breakdown.otherPendingMonths.map((m) => `${m.labelMr} (${m.remainingText})`).join(", ")}.`
+      : "";
+    const thisRemText =
+      breakdown.targetRemainingAfterPaise > 0n
+        ? `${breakdown.targetYmLabelMr} चे अजून ${safeFmt(breakdown.targetRemainingAfterPaise, hideAmounts)} बाकी आहेत.`
+        : `${breakdown.targetYmLabelMr} चे व्याज पूर्ण जमा झाले आहे.`;
+    const receiptMsg =
+      `नमस्कार ${bName}, ${bizName} कडून पावती: आज (${paymentDate}) ${breakdown.targetYmLabelMr} साठी ${safeFmt(amountPaise, hideAmounts)} जमा झाले. ` +
+      `${thisRemText}${otherListText} एकूण उरलेले व्याज: ${safeFmt(breakdown.grandTotalPendingPaise, hideAmounts)}. धन्यवाद.`;
+
+    const encoded = encodeURIComponent(receiptMsg);
+    actions.unshift(
+      {
+        type: "whatsapp",
+        labelMr: "💬 पावती WhatsApp वर पाठवा",
+        borrowerId: bId,
+        uri: `https://wa.me/91${mobile}?text=${encoded}`
+      },
+      {
+        type: "sms",
+        labelMr: "✉️ SMS पावती",
+        borrowerId: bId,
+        uri: `sms:+91${mobile}?body=${encoded}`
+      },
+      {
+        type: "call",
+        labelMr: "📞 कॉल करा",
+        borrowerId: bId,
+        uri: `tel:+91${mobile}`
+      }
+    );
+  }
+
+  return {
+    breakdown,
+    replyMr: breakdown.committedSummaryMr,
+    actions
   };
 }
 
@@ -738,7 +957,6 @@ export function executeReadOnlyCommand(
     };
   }
 
-  // Write intents -> Phase 3 builds a verified READ-ONLY Action Preview Card (Zero DB mutations!)
   if (routed.intent === "OPEN_AND_COLLECT_PAYMENT" || routed.intent === "COLLECT_PAYMENT") {
     if (routed.validationErrors.length > 0 || routed.amountPaise === null) {
       return {
@@ -754,9 +972,14 @@ export function executeReadOnlyCommand(
     if (ledger.isLocked) warningsMr.push(`${fmtYmMr(ledgerMonth)} हा महिना बंद/लॉक आहे; त्यात थेट बदल करता येणार नाही.`);
     if (ledger.isClosed) warningsMr.push("हे खाते आधीच बंद (Closed) आहे.");
 
-    const projected = ledger.totalPayablePaise >= routed.amountPaise
-      ? ledger.totalPayablePaise - routed.amountPaise
-      : 0n;
+    const postPaymentBreakdown = buildPostPaymentBreakdown(
+      borrower,
+      ledgerMonth,
+      activeYm,
+      routed.amountPaise,
+      routed.paymentDate,
+      hide
+    );
 
     const preview: ActionPreviewCard = {
       kind: "collect_payment",
@@ -770,15 +993,14 @@ export function executeReadOnlyCommand(
       amountPaise: routed.amountPaise,
       amountText: safeFmt(routed.amountPaise, hide),
       currentPayablePaise: ledger.totalPayablePaise,
-      projectedPayablePaise: projected,
+      projectedPayablePaise: postPaymentBreakdown.grandTotalPendingPaise,
+      postPaymentBreakdown,
       isMonthLocked: ledger.isLocked,
       isAccountClosed: ledger.isClosed,
       warningsMr,
       summaryMr:
-        `जमा प्रिव्ह्यू — ग्राहक: ${bName} | रक्कम: ${safeFmt(routed.amountPaise, hide)} | ` +
-        `हिशोबाचा महिना: ${fmtYmMr(ledgerMonth)} | प्रत्यक्ष जमा तारीख: ${routed.paymentDate} | ` +
-        `सध्याची बाकी ${safeFmt(ledger.totalPayablePaise, hide)} → अंदाजित नवी बाकी ${safeFmt(projected, hide)}.` +
-        (warningsMr.length ? ` ⚠️ ${warningsMr.join(" ")}` : " खात्री करून 'हो, जमा करा' वर क्लिक करा."),
+        postPaymentBreakdown.previewSummaryMr +
+        (warningsMr.length ? `\n⚠️ ${warningsMr.join(" ")}` : "\nखात्री करून '✅ हो, जतन करा' वर क्लिक करा."),
       requiresConfirmation: true
     };
 
@@ -797,7 +1019,7 @@ export function executeReadOnlyCommand(
   return {
     ...base,
     ok: true,
-    replyMr: `${bName} साठी ही कृती सुरक्षित प्रिव्ह्यू टप्प्यात (Phase 4) कन्फर्मेशनसह जोडली जाईल.`,
+    replyMr: `${bName} साठी प्रिव्ह्यू तयार आहे.`,
     actions: [{ type: "open_account", labelMr: `${bName} खाते उघडा`, borrowerId: bId }]
   };
 }

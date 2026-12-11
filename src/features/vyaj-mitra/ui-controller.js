@@ -9,7 +9,7 @@ import { jumpToBorrowerCard } from "../borrowers.js";
 import { isPinEnabled, showPinOverlay } from "../security-pin.js";
 import { cancelActionProposal, confirmAndExecuteAction, createActionProposal } from "./action-gateway.js";
 import { routeMarathiCommand } from "./intent-router.js";
-import { executeReadOnlyCommand } from "./read-adapters.js";
+import { buildCommittedPaymentSummary, executeReadOnlyCommand } from "./read-adapters.js";
 const KILL_SWITCH_KEY = "vyaj_mitra_ai_disabled_v1";
 const TTS_PREF_KEY = "vyaj_mitra_tts_enabled_v1";
 const STYLE_ID = "vyajMitraAiStyles";
@@ -451,7 +451,7 @@ function handleUserCommand(rawText, forcedBorrowerId) {
             replyText = built.extraReply;
         }
         else if (proposal) {
-            replyText = proposal.summaryMr + "\nखात्री करून 'हो, जतन करा' वर क्लिक करा.";
+            replyText = response.actionPreview?.summaryMr || (proposal.summaryMr + "\nखात्री करून '✅ हो, जतन करा' वर क्लिक करा.");
         }
     }
     if (response.shouldOpenAccountId && !proposal && !response.needsDisambiguation) {
@@ -488,7 +488,21 @@ async function handleConfirmProposal(entry) {
         executor: buildLiveFinancialExecutor(userEmail)
     });
     renderMessages();
-    addAssistantMessage(result.messageMr);
+    if (result.ok && proposal.actionKind === "collect_payment" && proposal.amountPaise !== null) {
+        const freshState = getState();
+        const freshBorrower = (freshState.borrowers || []).find((b) => !b.isDeleted && String(b.id || "") === proposal.borrowerId) ||
+            liveBorrower;
+        if (freshBorrower) {
+            const committedReport = buildCommittedPaymentSummary(freshBorrower, proposal.ledgerMonth, freshState.activeYm || getIstCurrentYm(), proposal.amountPaise, proposal.paymentDate, Boolean(freshState.ui?.hideAmounts), String(freshState.profile?.bizName || "व्याज हिशोब वही"), result.idempotencyKey);
+            addAssistantMessage(committedReport.replyMr, { quickActions: committedReport.actions });
+        }
+        else {
+            addAssistantMessage(result.messageMr);
+        }
+    }
+    else {
+        addAssistantMessage(result.messageMr);
+    }
     if (result.ok && proposal.openAccountFirst) {
         jumpToBorrowerCard(document.getElementById("borrowersRoot"), proposal.borrowerId);
     }
@@ -544,10 +558,13 @@ function renderMessages() {
                 bubble.appendChild(actRow);
             }
         }
-        else if (entry.response && entry.response.actions.length > 0) {
+        else if ((entry.quickActions && entry.quickActions.length > 0) || (entry.response && entry.response.actions.length > 0)) {
             const actRow = document.createElement("div");
             actRow.className = "vm-actions";
-            for (const act of entry.response.actions) {
+            const actionList = entry.quickActions && entry.quickActions.length > 0
+                ? entry.quickActions
+                : (entry.response?.actions || []);
+            for (const act of actionList) {
                 if (act.type === "call" || act.type === "whatsapp" || act.type === "sms") {
                     if (!act.uri)
                         continue;

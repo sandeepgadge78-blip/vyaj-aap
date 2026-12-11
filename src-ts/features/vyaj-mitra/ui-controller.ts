@@ -34,7 +34,9 @@ import {
   type RoutedIntent
 } from "./intent-router.js";
 import {
+  buildCommittedPaymentSummary,
   executeReadOnlyCommand,
+  type AssistantActionLink,
   type AssistantResponse
 } from "./read-adapters.js";
 
@@ -75,6 +77,7 @@ interface ChatEntry {
   role: "user" | "assistant";
   text: string;
   response?: AssistantResponse;
+  quickActions?: AssistantActionLink[];
   proposal?: ActionProposal | null;
   pendingQueryForDisambiguation?: string;
 }
@@ -524,7 +527,7 @@ function handleUserCommand(rawText: string, forcedBorrowerId?: string): void {
     if (built.extraReply && !proposal) {
       replyText = built.extraReply;
     } else if (proposal) {
-      replyText = proposal.summaryMr + "\nखात्री करून 'हो, जतन करा' वर क्लिक करा.";
+      replyText = response.actionPreview?.summaryMr || (proposal.summaryMr + "\nखात्री करून '✅ हो, जतन करा' वर क्लिक करा.");
     }
   }
 
@@ -565,7 +568,30 @@ async function handleConfirmProposal(entry: ChatEntry): Promise<void> {
   });
 
   renderMessages();
-  addAssistantMessage(result.messageMr);
+
+  if (result.ok && proposal.actionKind === "collect_payment" && proposal.amountPaise !== null) {
+    const freshState = getState();
+    const freshBorrower =
+      (freshState.borrowers || []).find((b) => !b.isDeleted && String(b.id || "") === proposal.borrowerId) ||
+      liveBorrower;
+    if (freshBorrower) {
+      const committedReport = buildCommittedPaymentSummary(
+        freshBorrower,
+        proposal.ledgerMonth,
+        freshState.activeYm || getIstCurrentYm(),
+        proposal.amountPaise,
+        proposal.paymentDate,
+        Boolean(freshState.ui?.hideAmounts),
+        String(freshState.profile?.bizName || "व्याज हिशोब वही"),
+        result.idempotencyKey
+      );
+      addAssistantMessage(committedReport.replyMr, { quickActions: committedReport.actions });
+    } else {
+      addAssistantMessage(result.messageMr);
+    }
+  } else {
+    addAssistantMessage(result.messageMr);
+  }
 
   if (result.ok && proposal.openAccountFirst) {
     jumpToBorrowerCard(document.getElementById("borrowersRoot"), proposal.borrowerId);
@@ -629,11 +655,14 @@ function renderMessages(): void {
         actRow.appendChild(viewBtn);
         bubble.appendChild(actRow);
       }
-    } else if (entry.response && entry.response.actions.length > 0) {
+    } else if ((entry.quickActions && entry.quickActions.length > 0) || (entry.response && entry.response.actions.length > 0)) {
       const actRow = document.createElement("div");
       actRow.className = "vm-actions";
+      const actionList = entry.quickActions && entry.quickActions.length > 0
+        ? entry.quickActions
+        : (entry.response?.actions || []);
 
-      for (const act of entry.response.actions) {
+      for (const act of actionList) {
         if (act.type === "call" || act.type === "whatsapp" || act.type === "sms") {
           if (!act.uri) continue;
           const link = document.createElement("a");

@@ -537,7 +537,7 @@ export function parseMarathiMonthAndDate(rawInput: string, refDate: Date = new D
     };
   }
 
-  if (/(?:हा\s*महिना|या\s*महिन्या|चालू\s*महिना|hya\s*m[ah]*h*in|chalu\s*m[ah]*h*in|this\s*m[on]*th|current\s*m[on]*th)/i.test(text)) {
+  if (/(?:हा\s*महिना|या\s*महिन्या|चालू\s*महिना|hya\s*m(?:onths?|o?th[ae]?|[ah]*h*in[ae]?|nths?)|ya\s*m(?:onths?|o?th[ae]?|[ah]*h*in[ae]?|nths?)|chalu\s*m[ah]*h*in|this\s*m[on]*th|current\s*m[on]*th)/i.test(text)) {
     const yr = refDate.getFullYear();
     return {
       targetYm: `${yr}-${pad2(refDate.getMonth() + 1)}`,
@@ -564,7 +564,7 @@ const STOP_WORDS = new Set([
   "पाठव", "पाठवा", "पावती", "बंद", "आज", "काल", "परवा", "आले", "ते", "तपशील", "चेक",
   "account", "acount", "akount", "khate", "khat", "open", "opan", "ughad", "kar", "kara", "kr",
   "krun", "ani", "and", "madhe", "mdi", "mde", "mdhe", "month", "months", "mnth", "mnths", "mhne",
-  "mnhine", "mahine", "mahina", "che", "cha", "chi", "chya", "la", "ne", "jama", "jma", "paise",
+  "mnhine", "mahine", "mahina", "che", "cha", "chi", "chya", "ch", "ya", "hya", "moth", "motha", "ajun", "aajun", "urlele", "sarv", "sarva", "mag", "magche", "vayaj", "customer", "cotsome", "costomer", "grahak", "la", "ne", "jama", "jma", "paise",
   "pise", "rupye", "rupees", "rs", "baki", "bki", "kiti", "kt", "sanga", "sang", "sng", "dakhav",
   "dkhav", "dakhva", "show", "tell", "give", "call", "cal", "col", "phone", "fone", "lav", "ring",
   "whatsapp", "watsap", "whatsap", "wa", "sms", "msg", "message", "meseg", "reminder", "rimaindr",
