@@ -1,6 +1,6 @@
-// VYAJ MITRA AI - Safe Intent Router, Prompt-Injection Guard & Runtime Schema Validator
-// Strict Read-Only vs Confirmed-Write separation | Zero Direct DB Writes
-import { extractMinOverdueMonths, matchBorrowersCrossScript, normalizeQueryText, parseMarathiAmount, parseMarathiMonthAndDate } from "./marathi-nlp.js";
+// VYAJ MITRA AI - Safe Typo-Tolerant Intent Router, Prompt-Injection Guard & Runtime Schema Validator
+// Supports Marathi, Roman Marathi, English & messy spelling mistakes | Strict Read-Only vs Confirmed-Write separation
+import { extractMinOverdueMonths, getRomanTokens, hasAnyFuzzyKeyword, matchBorrowersCrossScript, normalizeQueryText, parseMarathiAmount, parseMarathiMonthAndDate } from "./marathi-nlp.js";
 const MAX_INPUT_LEN = 500;
 const INJECTION_PATTERNS = [
     /<\s*script\b/i,
@@ -13,7 +13,7 @@ const INJECTION_PATTERNS = [
 export function sanitizeAssistantInput(raw) {
     const normalized = normalizeQueryText(raw);
     if (!normalized) {
-        return { ok: false, text: "", blockedReason: "कृपया मराठीत बोला किंवा लिहा." };
+        return { ok: false, text: "", blockedReason: "कृपया मराठी, Roman Marathi किंवा English मध्ये बोला किंवा लिहा." };
     }
     if (normalized.length > MAX_INPUT_LEN) {
         return {
@@ -33,7 +33,7 @@ export function sanitizeAssistantInput(raw) {
     }
     return { ok: true, text: normalized };
 }
-const PRONOUN_RX = /(?:त्याचे|त्याचा|त्याची|त्याला|त्यात|त्यातले|तिचे|तिला|याचे|याला|tyache|tyacha|tyachi|tyala|tyat|tiche|tila)/i;
+const PRONOUN_RX = /(?:त्याचे|त्याचा|त्याची|त्याला|त्यात|त्यातले|तिचे|तिला|याचे|याला|\btyach[aei]?\b|\btyala\b|\btyla\b|\btyat\b|\btich[ei]?\b|\btila\b|\bhis\b|\bher\b|\bhim\b|\btheir\b)/i;
 const INTENT_RULES = {
     openAccount: /(?:खाते\s*उघड|अकाउंट\s*उघड|अकाऊंट\s*उघड|account\s*open|khate\s*ughad|माहिती\s*दाखव|तपशील\s*दाखव)/i,
     collectPayment: /(?:जमा\s*कर|जमा\s*करा|जमा\s*झाले|आले\s*ते\s*जमा|पैसे\s*आले|वसुली\s*नोंद|jama\s*kr|jama\s*kar|jama\s*kara|payment\s*add)/i,
@@ -49,6 +49,25 @@ const INTENT_RULES = {
     promiseNote: /(?:वचन|देतो\s*सांगितले|देणार\s*आहे|लक्षात\s*ठेव|आठवण\s*कर|promise|vachan)/i,
     auditCheck: /(?:डुप्लिकेट|duplicate|हिशोब\s*तपास|आर्थिक\s*तपास|audit|चूक\s*आहे\s*का|problem\s*aahe\s*ka)/i,
     backupStatus: /(?:बॅकअप|सिंक\s*स्थिती|ऑफलाइन\s*रांग|backup|sync\s*status)/i
+};
+const FUZZY_LEXICON = {
+    open: ["open", "opan", "ughad", "account", "khate", "profile", "ledger"],
+    collect: ["jama", "jma", "collect", "deposit", "received", "pay", "payment"],
+    pending: ["baki", "bki", "pending", "due", "dues", "remaining", "balance", "unpaid"],
+    monthWord: ["mahine", "mhne", "mnhine", "months", "month", "mnths", "varsh", "varshatle", "years"],
+    call: ["call", "col", "cal", "phone", "fone", "dial", "ring"],
+    whatsapp: ["whatsapp", "wa", "reminder", "receipt", "pavati"],
+    sms: ["sms", "message", "meseg", "mesej", "mesaj", "msg", "text"],
+    addLoan: ["udhari", "udari", "loan", "karja", "extra", "principal"],
+    giveWord: ["de", "dya", "give", "add", "new", "navin", "vadhiv"],
+    settlement: ["settlement", "foreclose", "close", "band", "bnd"],
+    daily: ["dashboard", "briefing", "summary", "sthiti", "vasuli", "radar", "report", "status"],
+    todayWord: ["aaj", "aajchi", "aajcha", "today", "tday", "business", "vyavsay"],
+    overdueGroup: ["overdue", "thakbakidar", "konache", "list", "yadi", "defaulters", "whose", "who"],
+    promise: ["promise", "vachan", "vchan", "deto", "denar"],
+    audit: ["duplicate", "audit", "reconcile", "mismatch", "problem", "error", "chuka"],
+    backup: ["backup", "sync", "synk", "offline", "queue"],
+    detailWord: ["details", "check", "history", "dakhav", "show", "tell", "sanga", "sng", "kiti", "hisob"]
 };
 const WRITE_INTENTS = new Set([
     "OPEN_AND_COLLECT_PAYMENT",
@@ -113,74 +132,10 @@ export function routeMarathiCommand(rawInput, borrowers, ctx = {}, refDate = new
         };
     }
     const text = sanitized.text;
+    const romanTokens = getRomanTokens(text);
     const parsedAmount = parseMarathiAmount(text);
     const minOverdueMonths = extractMinOverdueMonths(text);
-    // Determine intent priority (compound commands first)
-    let intent = "UNKNOWN";
-    let confidence = 0.25;
-    const hasOpen = INTENT_RULES.openAccount.test(text);
-    const hasCollect = INTENT_RULES.collectPayment.test(text);
-    if (hasOpen && hasCollect) {
-        intent = "OPEN_AND_COLLECT_PAYMENT";
-        confidence = 0.96;
-    }
-    else if (INTENT_RULES.callBorrower.test(text)) {
-        intent = "CALL_BORROWER";
-        confidence = 0.95;
-    }
-    else if (INTENT_RULES.whatsapp.test(text)) {
-        intent = "WHATSAPP_REMINDER";
-        confidence = 0.93;
-    }
-    else if (INTENT_RULES.sms.test(text)) {
-        intent = "SMS_REMINDER";
-        confidence = 0.92;
-    }
-    else if (INTENT_RULES.settlement.test(text)) {
-        intent = "FULL_SETTLEMENT";
-        confidence = 0.93;
-    }
-    else if (hasCollect) {
-        intent = "COLLECT_PAYMENT";
-        confidence = 0.92;
-    }
-    else if (INTENT_RULES.addLoan.test(text)) {
-        intent = "ADD_UDHARI_OR_LOAN";
-        confidence = 0.91;
-    }
-    else if (INTENT_RULES.promiseNote.test(text)) {
-        intent = "PROMISE_NOTE";
-        confidence = 0.89;
-    }
-    else if (INTENT_RULES.pendingMonths.test(text)) {
-        intent = "CHECK_PENDING_MONTHS";
-        confidence = 0.94;
-    }
-    else if (INTENT_RULES.specificMonth.test(text) && (temporal.targetYm || temporal.targetYear)) {
-        intent = "CHECK_SPECIFIC_MONTH";
-        confidence = 0.9;
-    }
-    else if (INTENT_RULES.overdueList.test(text) || (minOverdueMonths !== null && /(?:बाकी|baki|यादी)/i.test(text))) {
-        intent = "OVERDUE_LIST";
-        confidence = 0.91;
-    }
-    else if (INTENT_RULES.auditCheck.test(text)) {
-        intent = "AUDIT_CHECK";
-        confidence = 0.92;
-    }
-    else if (INTENT_RULES.backupStatus.test(text)) {
-        intent = "BACKUP_STATUS";
-        confidence = 0.92;
-    }
-    else if (INTENT_RULES.dailyBriefing.test(text)) {
-        intent = "DAILY_BRIEFING";
-        confidence = 0.91;
-    }
-    else if (hasOpen) {
-        intent = "OPEN_ACCOUNT";
-        confidence = 0.9;
-    }
-    // Resolve borrower (direct cross-script match or follow-up pronoun context)
+    // Resolve borrower first so group queries vs single-borrower queries disambiguate cleanly
     const matches = matchBorrowersCrossScript(text, borrowers);
     let borrowerId = null;
     let borrowerName = null;
@@ -211,13 +166,134 @@ export function routeMarathiCommand(rawInput, borrowers, ctx = {}, refDate = new
             needsDisambiguation = true;
         }
     }
-    else if (ctx.activeBorrowerId && (PRONOUN_RX.test(text) || intent === "CHECK_PENDING_MONTHS" || intent === "CHECK_SPECIFIC_MONTH")) {
-        const ctxBorrower = borrowers.find((b) => !b.isDeleted && String(b.id || "") === ctx.activeBorrowerId);
-        if (ctxBorrower) {
-            borrowerId = String(ctxBorrower.id || "");
-            borrowerName = String(ctxBorrower.name || ctx.activeBorrowerName || "");
-            borrowerMobile = String(ctxBorrower.mobile || "").trim() || null;
-            usedContextBorrower = true;
+    const hasBorrowerInQuery = Boolean(borrowerId || needsDisambiguation);
+    const hasPronoun = PRONOUN_RX.test(text);
+    // Fuzzy + Regex signal detection (handles Marathi, Roman Marathi, English & spelling mistakes)
+    const hasOpen = INTENT_RULES.openAccount.test(text) ||
+        hasAnyFuzzyKeyword(romanTokens, ["open", "opan", "ughad", "account", "khate"]);
+    const hasCollect = INTENT_RULES.collectPayment.test(text) ||
+        hasAnyFuzzyKeyword(romanTokens, ["jama", "jma", "collect", "deposit", "received"]) ||
+        (hasAnyFuzzyKeyword(romanTokens, ["payment", "pay"]) && parsedAmount !== null);
+    const hasCall = INTENT_RULES.callBorrower.test(text) ||
+        hasAnyFuzzyKeyword(romanTokens, FUZZY_LEXICON.call);
+    const hasWhatsapp = INTENT_RULES.whatsapp.test(text) ||
+        hasAnyFuzzyKeyword(romanTokens, FUZZY_LEXICON.whatsapp);
+    const hasSms = INTENT_RULES.sms.test(text) ||
+        hasAnyFuzzyKeyword(romanTokens, FUZZY_LEXICON.sms);
+    const hasSettlement = INTENT_RULES.settlement.test(text) ||
+        hasAnyFuzzyKeyword(romanTokens, ["settlement", "foreclose"]) ||
+        (hasAnyFuzzyKeyword(romanTokens, ["close", "band", "bnd"]) && (hasOpen || hasBorrowerInQuery || hasPronoun));
+    const hasAddLoan = INTENT_RULES.addLoan.test(text) ||
+        (hasAnyFuzzyKeyword(romanTokens, FUZZY_LEXICON.addLoan) &&
+            (hasAnyFuzzyKeyword(romanTokens, FUZZY_LEXICON.giveWord) || parsedAmount !== null));
+    const hasPromise = INTENT_RULES.promiseNote.test(text) ||
+        hasAnyFuzzyKeyword(romanTokens, FUZZY_LEXICON.promise);
+    const hasAudit = INTENT_RULES.auditCheck.test(text) ||
+        hasAnyFuzzyKeyword(romanTokens, FUZZY_LEXICON.audit);
+    const hasBackup = INTENT_RULES.backupStatus.test(text) ||
+        hasAnyFuzzyKeyword(romanTokens, FUZZY_LEXICON.backup);
+    const hasOverdueGroup = INTENT_RULES.overdueList.test(text) ||
+        hasAnyFuzzyKeyword(romanTokens, FUZZY_LEXICON.overdueGroup) ||
+        (minOverdueMonths !== null && !hasBorrowerInQuery && !hasPronoun);
+    const hasPendingSignal = INTENT_RULES.pendingMonths.test(text) ||
+        (hasAnyFuzzyKeyword(romanTokens, FUZZY_LEXICON.pending) &&
+            (hasAnyFuzzyKeyword(romanTokens, FUZZY_LEXICON.monthWord) || hasBorrowerInQuery || hasPronoun));
+    const hasSpecificMonthSignal = Boolean(temporal.targetYm) &&
+        (INTENT_RULES.specificMonth.test(text) ||
+            hasAnyFuzzyKeyword(romanTokens, FUZZY_LEXICON.detailWord) ||
+            hasOpen ||
+            hasBorrowerInQuery);
+    const hasDailyBriefing = INTENT_RULES.dailyBriefing.test(text) ||
+        hasAnyFuzzyKeyword(romanTokens, ["dashboard", "briefing", "summary", "vasuli", "radar"]) ||
+        (hasAnyFuzzyKeyword(romanTokens, FUZZY_LEXICON.daily) &&
+            (hasAnyFuzzyKeyword(romanTokens, FUZZY_LEXICON.todayWord) || !hasBorrowerInQuery));
+    // Intent priority resolution
+    let intent = "UNKNOWN";
+    let confidence = 0.25;
+    if (hasOpen && hasCollect) {
+        intent = "OPEN_AND_COLLECT_PAYMENT";
+        confidence = 0.96;
+    }
+    else if (hasCall) {
+        intent = "CALL_BORROWER";
+        confidence = 0.95;
+    }
+    else if (hasWhatsapp) {
+        intent = "WHATSAPP_REMINDER";
+        confidence = 0.93;
+    }
+    else if (hasSms) {
+        intent = "SMS_REMINDER";
+        confidence = 0.92;
+    }
+    else if (hasSettlement) {
+        intent = "FULL_SETTLEMENT";
+        confidence = 0.93;
+    }
+    else if (hasCollect) {
+        intent = "COLLECT_PAYMENT";
+        confidence = 0.92;
+    }
+    else if (hasAddLoan) {
+        intent = "ADD_UDHARI_OR_LOAN";
+        confidence = 0.91;
+    }
+    else if (hasPromise) {
+        intent = "PROMISE_NOTE";
+        confidence = 0.89;
+    }
+    else if (hasAudit) {
+        intent = "AUDIT_CHECK";
+        confidence = 0.92;
+    }
+    else if (hasBackup) {
+        intent = "BACKUP_STATUS";
+        confidence = 0.92;
+    }
+    else if (hasOverdueGroup && !hasBorrowerInQuery && !hasPronoun) {
+        intent = "OVERDUE_LIST";
+        confidence = 0.91;
+    }
+    else if (hasPendingSignal && !temporal.targetYm) {
+        intent = "CHECK_PENDING_MONTHS";
+        confidence = 0.93;
+    }
+    else if (hasSpecificMonthSignal) {
+        intent = "CHECK_SPECIFIC_MONTH";
+        confidence = 0.9;
+    }
+    else if (hasPendingSignal) {
+        intent = "CHECK_PENDING_MONTHS";
+        confidence = 0.91;
+    }
+    else if (hasOverdueGroup) {
+        intent = "OVERDUE_LIST";
+        confidence = 0.89;
+    }
+    else if (hasDailyBriefing) {
+        intent = "DAILY_BRIEFING";
+        confidence = 0.9;
+    }
+    else if (hasOpen) {
+        intent = "OPEN_ACCOUNT";
+        confidence = 0.9;
+    }
+    // Context fallback for follow-up commands ("tyla col kr", "his pending months", "call him")
+    if (!borrowerId && !needsDisambiguation && ctx.activeBorrowerId) {
+        const needsBorrowerContext = hasPronoun ||
+            intent === "CHECK_PENDING_MONTHS" ||
+            intent === "CHECK_SPECIFIC_MONTH" ||
+            intent === "CALL_BORROWER" ||
+            intent === "WHATSAPP_REMINDER" ||
+            intent === "SMS_REMINDER";
+        if (needsBorrowerContext) {
+            const ctxBorrower = borrowers.find((b) => !b.isDeleted && String(b.id || "") === ctx.activeBorrowerId);
+            if (ctxBorrower) {
+                borrowerId = String(ctxBorrower.id || "");
+                borrowerName = String(ctxBorrower.name || ctx.activeBorrowerName || "");
+                borrowerMobile = String(ctxBorrower.mobile || "").trim() || null;
+                usedContextBorrower = true;
+            }
         }
     }
     // If user only typed a borrower's name with high match, default to OPEN_ACCOUNT

@@ -1,5 +1,5 @@
-// VYAJ MITRA AI - Pure Offline Marathi NLP, Number/Date Parser & Cross-Script Search
-// Zero external dependencies | BigInt Paise accurate | 100% Offline
+// VYAJ MITRA AI - Pure Offline Typo-Tolerant Marathi, Roman Marathi & English NLP
+// Zero external dependencies | BigInt Paise accurate | Fuzzy spelling tolerant | 100% Offline
 
 import type { Borrower, IsoDate, Ym } from "../../types/domain.js";
 
@@ -174,6 +174,7 @@ export function phoneticKey(input: string): string {
     .split(" ")
     .map((tok) => {
       let s = tok;
+      s = s.replace(/wh/g, "v");
       s = s.replace(/ph/g, "f");
       s = s.replace(/w/g, "v");
       s = s.replace(/z/g, "j");
@@ -216,29 +217,71 @@ export function levenshteinDistance(a: string, b: string): number {
   return prev[n];
 }
 
+export function getRomanTokens(rawInput: string): string[] {
+  const roman = transliterateDevanagariToRoman(normalizeQueryText(rawInput))
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return roman ? roman.split(" ").filter(Boolean) : [];
+}
+
+export function isFuzzyTokenMatch(rawToken: string, target: string): boolean {
+  const a = rawToken.toLowerCase().trim();
+  const b = target.toLowerCase().trim();
+  if (!a || !b) return false;
+  if (a === b) return true;
+  if (b.length <= 3 || a.length < 3) return false;
+
+  const dist = levenshteinDistance(a, b);
+  if (b.length <= 5) {
+    return dist <= 1 && (a[0] === b[0] || phoneticKey(a)[0] === phoneticKey(b)[0]);
+  }
+
+  const pkA = phoneticKey(a);
+  const pkB = phoneticKey(b);
+
+  if (b.length <= 7) {
+    if (pkA && pkB && pkA === pkB && pkA.length >= 3 && dist <= 3) return true;
+    return dist <= 2 && (a[0] === b[0] || (pkA[0] !== undefined && pkA[0] === pkB[0]));
+  }
+
+  if (pkA && pkB && pkA === pkB && dist <= 3) return true;
+  return dist <= 2 && (a[0] === b[0] || (pkA[0] !== undefined && pkA[0] === pkB[0]));
+}
+
+export function hasAnyFuzzyKeyword(tokens: string[], keywords: readonly string[]): boolean {
+  for (const tok of tokens) {
+    if (/^\d+$/.test(tok)) continue;
+    for (const kw of keywords) {
+      if (isFuzzyTokenMatch(tok, kw)) return true;
+    }
+  }
+  return false;
+}
+
 const MARATHI_PHRASE_AMOUNTS: Array<[RegExp, number]> = [
-  [/(?:दीड|dedh|did)\s*(?:लाख|lakh)/i, 150000],
-  [/(?:सव्वा|savva|sava)\s*(?:लाख|lakh)/i, 125000],
-  [/(?:अडीच|adich|adaich)\s*(?:लाख|lakh)/i, 250000],
-  [/(?:अर्धा|ardha|aadha)\s*(?:लाख|lakh)/i, 50000],
-  [/(?:एक|ek)\s*(?:लाख|lakh)/i, 100000],
-  [/(?:दोन|don)\s*(?:लाख|lakh)/i, 200000],
-  [/(?:पाच|pach|paach)\s*(?:लाख|lakh)/i, 500000],
-  [/(?:दीड|dedh|did)\s*(?:हजार|hajar|hazaar)/i, 1500],
-  [/(?:सव्वा|savva|sava)\s*(?:हजार|hajar|hazaar)/i, 1250],
-  [/(?:अडीच|adich|adaich)\s*(?:हजार|hajar|hazaar)/i, 2500],
-  [/(?:पावणे\s*दोन|pavne\s*don)\s*(?:हजार|hajar|hazaar)/i, 1750],
-  [/(?:साडे\s*तीन|sade\s*teen)\s*(?:हजार|hajar|hazaar)/i, 3500],
-  [/(?:अर्धा|ardha)\s*(?:हजार|hajar|hazaar)/i, 500],
-  [/(?:पाचशे|पाच\s*शे|pachshe|paachshe|pach\s*she)/i, 500],
-  [/(?:दोनशे|दोन\s*शे|donshe)/i, 200],
-  [/(?:तीनशे|तीन\s*शे|teenshe)/i, 300],
-  [/(?:चारशे|चार\s*शे|charshe)/i, 400],
+  [/(?:दीड|dedh|did|deed)\s*(?:लाख|lakh|lkh)/i, 150000],
+  [/(?:सव्वा|savva|sava|sawa)\s*(?:लाख|lakh|lkh)/i, 125000],
+  [/(?:अडीच|adich|adaich|adhich)\s*(?:लाख|lakh|lkh)/i, 250000],
+  [/(?:अर्धा|ardha|aadha|adha)\s*(?:लाख|lakh|lkh)/i, 50000],
+  [/(?:एक|ek)\s*(?:लाख|lakh|lkh)/i, 100000],
+  [/(?:दोन|don)\s*(?:लाख|lakh|lkh)/i, 200000],
+  [/(?:पाच|pach|paach)\s*(?:लाख|lakh|lkh)/i, 500000],
+  [/(?:दीड|dedh|did|deed)\s*(?:हजार|hajar|hazaar|hjar|hzr)/i, 1500],
+  [/(?:सव्वा|savva|sava|sawa)\s*(?:हजार|hajar|hazaar|hjar|hzr)/i, 1250],
+  [/(?:अडीच|adich|adaich|adhich)\s*(?:हजार|hajar|hazaar|hjar|hzr)/i, 2500],
+  [/(?:पावणे\s*दोन|pavne\s*don)\s*(?:हजार|hajar|hazaar|hjar|hzr)/i, 1750],
+  [/(?:साडे\s*तीन|sade\s*teen)\s*(?:हजार|hajar|hazaar|hjar|hzr)/i, 3500],
+  [/(?:अर्धा|ardha)\s*(?:हजार|hajar|hazaar|hjar|hzr)/i, 500],
+  [/(?:पाचशे|पाच\s*शे|pachshe|paachshe|pachsh|pach\s*she)/i, 500],
+  [/(?:दोनशे|दोन\s*शे|donshe|donsh)/i, 200],
+  [/(?:तीनशे|तीन\s*शे|teenshe|tinsh)/i, 300],
+  [/(?:चारशे|चार\s*शे|charshe|charsh)/i, 400],
   [/(?:सहाशे|सहा\s*शे|sahashe)/i, 600],
   [/(?:सातशे|सात\s*शे|satshe)/i, 700],
   [/(?:आठशे|आठ\s*शे|athshe)/i, 800],
   [/(?:नऊशे|नऊ\s*शे|naushe)/i, 900],
-  [/(?:शंभर|एकशे|shambhar|ekshe)/i, 100]
+  [/(?:शंभर|एकशे|shambhar|shmbhar|ekshe)/i, 100]
 ];
 
 const WORD_NUMBERS: Record<string, number> = {
@@ -265,19 +308,29 @@ const WORD_NUMBERS: Record<string, number> = {
   "ऐंशी": 80,
   "नव्वद": 90,
   "ek": 1,
+  "one": 1,
   "don": 2,
+  "two": 2,
   "teen": 3,
   "tin": 3,
+  "three": 3,
   "char": 4,
+  "four": 4,
   "pach": 5,
   "paach": 5,
+  "five": 5,
   "saha": 6,
+  "six": 6,
   "sat": 7,
   "saat": 7,
+  "seven": 7,
   "ath": 8,
   "aath": 8,
+  "eight": 8,
   "nau": 9,
+  "nine": 9,
   "daha": 10,
+  "ten": 10,
   "pandhra": 15,
   "vis": 20,
   "vees": 20,
@@ -308,41 +361,52 @@ export function parseMarathiAmount(rawInput: string): ParsedAmount | null {
     if (m) return makeAmount(val, m[0]);
   }
 
-  // Word multiplier: e.g. "वीस हजार", "pach hajar", "दहा लाख"
-  const wordMultMatch = text.match(/([a-z\u0900-\u097F]+)\s*(हजार|hajar|hazaar|लाख|lakh|शे|she)/i);
+  // Word multiplier: e.g. "वीस हजार", "pach hjar", "five thousand", "दहा लाख"
+  const wordMultMatch = text.match(/([a-z\u0900-\u097F]+)\s*(हजार|hajar|hazaar|hjar|hzr|thousand|लाख|lakh|lkh|शे|she|hundred)/i);
   if (wordMultMatch) {
     const wKey = wordMultMatch[1].toLowerCase();
     const unitRaw = wordMultMatch[2].toLowerCase();
     const base = WORD_NUMBERS[wKey];
     if (base) {
-      const mult = unitRaw === "लाख" || unitRaw === "lakh" ? 100000 : unitRaw === "शे" || unitRaw === "she" ? 100 : 1000;
+      const mult =
+        unitRaw === "लाख" || unitRaw === "lakh" || unitRaw === "lkh"
+          ? 100000
+          : unitRaw === "शे" || unitRaw === "she" || unitRaw === "hundred"
+            ? 100
+            : 1000;
       return makeAmount(base * mult, wordMultMatch[0]);
     }
   }
 
-  // Numeric with unit suffix: "20 हजार", "1.5 लाख", "5k"
-  const numUnitMatch = text.match(/(?:₹|rs\.?|रुपये)?\s*(\d+(?:,\d+)*(?:\.\d+)?)\s*(k|हजार|hajar|hazaar|लाख|lakh)\b/i);
+  // Numeric with unit suffix: "20 हजार", "5 hjar", "1.5 लाख", "5k"
+  const numUnitMatch = text.match(/(?:₹|rs\.?|रुपये|rupye|rupees?)?\s*(\d+(?:,\d+)*(?:\.\d+)?)\s*(k|हजार|hajar|hazaar|hjar|hzr|thousand|लाख|lakh|lkh)\b/i);
   if (numUnitMatch) {
     const num = Number(numUnitMatch[1].replace(/,/g, ""));
     const unit = numUnitMatch[2].toLowerCase();
-    const mult = unit === "लाख" || unit === "lakh" ? 100000 : 1000;
+    const mult = unit === "लाख" || unit === "lakh" || unit === "lkh" ? 100000 : 1000;
     return makeAmount(num * mult, numUnitMatch[0].trim());
   }
 
-  // Strip 4-digit calendar years (1990-2099) unless explicitly currency-prefixed, and strip month counts ("3 महिने")
+  // Strip 4-digit calendar years (1990-2099), month counts ("3 महिने", "3 mhne"), and 10-digit mobiles
   const stripped = text
     .replace(/\b(?:19\d{2}|20\d{2})\b/g, (yr, offset: number, full: string) => {
       const before = full.slice(Math.max(0, offset - 6), offset);
       if (/(?:₹|rs\.?|रु\.?)\s*$/i.test(before)) return yr;
       return " ";
     })
-    .replace(/\b\d+\s*(?:महिने|महिन्यांपेक्षा|महिन्यांचे|mahine|months?)\b/gi, " ")
+    .replace(/\b\d+\s*(?:महिने|महिन्यांपेक्षा|महिन्यांचे|mahine|mahne|mhine|mnhine|mhne|mnths?|months?|monts?)\b/gi, " ")
     .replace(/\b\d{10}\b/g, " ");
 
   const currencyMatch = stripped.match(/(?:₹|rs\.?|रु\.?)\s*(\d+(?:,\d+)*(?:\.\d+)?)/i);
   if (currencyMatch) {
     const num = Number(currencyMatch[1].replace(/,/g, ""));
     return makeAmount(num, currencyMatch[0].trim());
+  }
+
+  const suffixCurrencyMatch = stripped.match(/\b(\d+(?:,\d+)*(?:\.\d+)?)\s*(?:rs\.?|रुपये|rupye|rupees?|rup)\b/i);
+  if (suffixCurrencyMatch) {
+    const num = Number(suffixCurrencyMatch[1].replace(/,/g, ""));
+    return makeAmount(num, suffixCurrencyMatch[0].trim());
   }
 
   const plainNumMatch = stripped.match(/\b(\d+(?:,\d+)*(?:\.\d+)?)\b/);
@@ -355,19 +419,47 @@ export function parseMarathiAmount(rawInput: string): ParsedAmount | null {
 }
 
 const MONTH_PATTERNS: Array<[number, RegExp]> = [
-  [1, /(?:जानेवारी|january|\bjan\b|janewari|januari)/i],
-  [2, /(?:फेब्रुवारी|february|\bfeb\b|februwari)/i],
-  [3, /(?:मार्च|march|\bmar\b)/i],
-  [4, /(?:एप्रिल|april|\bapr\b|epril)/i],
-  [5, /(?:मे(?:\s|$|च|चे|चा|ची)|may\b)/i],
+  [1, /(?:जानेवारी|january|\bjan\b|janewari|januari|janwari)/i],
+  [2, /(?:फेब्रुवारी|february|\bfeb\b|februwari|februari)/i],
+  [3, /(?:मार्च|march|\bmar\b|mrch)/i],
+  [4, /(?:एप्रिल|april|\bapr\b|epril|aprl)/i],
+  [5, /(?:मे(?:\s|$|च|चे|चा|ची)|\bmay\b)/i],
   [6, /(?:जून|june|\bjun\b)/i],
   [7, /(?:जुलै|july|\bjul\b|julai)/i],
-  [8, /(?:ऑगस्ट|अगस्ट|august|\baug\b|ogast)/i],
-  [9, /(?:सप्टेंबर|september|\bsept?\b|saptember)/i],
-  [10, /(?:ऑक्टोबर|अक्टोबर|october|\boct\b|oktober)/i],
-  [11, /(?:नोव्हेंबर|नोव्हेम्बर|november|\bnov\b|novhember)/i],
-  [12, /(?:डिसेंबर|december|\bdec\b|disember)/i]
+  [8, /(?:ऑगस्ट|अगस्ट|august|\baug\b|ogast|agast|agust)/i],
+  [9, /(?:सप्टेंबर|september|\bsept?\b|saptember|septembar|septmber)/i],
+  [10, /(?:ऑक्टोबर|अक्टोबर|october|\boct\b|oktober|oktobar|octobar)/i],
+  [11, /(?:नोव्हेंबर|नोव्हेम्बर|november|\bnov\b|novhember|novembar|novmber|novmbr)/i],
+  [12, /(?:डिसेंबर|december|\bdec\b|disember|disembar|desember|decembar|decmber)/i]
 ];
+
+const FUZZY_MONTH_NAMES: Array<[number, string[]]> = [
+  [1, ["january", "janewari", "januari"]],
+  [2, ["february", "februwari", "februari"]],
+  [3, ["march"]],
+  [4, ["april", "epril"]],
+  [8, ["august", "ogast"]],
+  [9, ["september", "saptember"]],
+  [10, ["october", "oktober"]],
+  [11, ["november", "novhember"]],
+  [12, ["december", "disember"]]
+];
+
+function detectFuzzyMonth(text: string): number | null {
+  for (const [mNum, regex] of MONTH_PATTERNS) {
+    if (regex.test(text)) return mNum;
+  }
+  const tokens = getRomanTokens(text);
+  for (const tok of tokens) {
+    if (tok.length < 4) continue;
+    for (const [mNum, names] of FUZZY_MONTH_NAMES) {
+      if (names.some((n) => isFuzzyTokenMatch(tok, n))) {
+        return mNum;
+      }
+    }
+  }
+  return null;
+}
 
 function pad2(n: number): string {
   return n < 10 ? `0${n}` : String(n);
@@ -392,10 +484,10 @@ export function parseMarathiMonthAndDate(rawInput: string, refDate: Date = new D
   if (/(?:परवा|parva|parwa)/i.test(text)) {
     payDate.setDate(payDate.getDate() - 2);
     relativeLabel = "परवा";
-  } else if (/(?:काल|kal\b|yesterday)/i.test(text)) {
+  } else if (/(?:काल|\bkal\b|yesterday|ystrday|yestarday)/i.test(text)) {
     payDate.setDate(payDate.getDate() - 1);
     relativeLabel = "काल";
-  } else if (/(?:आज|aaj|today)/i.test(text)) {
+  } else if (/(?:आज|\baaj\b|\btoday\b|\btday\b)/i.test(text)) {
     relativeLabel = "आज";
   }
 
@@ -417,18 +509,11 @@ export function parseMarathiMonthAndDate(rawInput: string, refDate: Date = new D
   const yearMatch = text.match(/\b(20\d{2})\b/);
   if (yearMatch) {
     explicitYear = Number(yearMatch[1]);
-  } else if (/(?:गेल्या\s*वर्षी|मागच्या\s*वर्षी|last\s*year|magchya\s*varshi|gelya\s*varshi)/i.test(text)) {
+  } else if (/(?:गेल्या\s*वर्षी|मागच्या\s*वर्षी|last\s*year|prev(?:ious)?\s*year|magchya\s*varsh|gelya\s*varsh)/i.test(text)) {
     explicitYear = refDate.getFullYear() - 1;
   }
 
-  let detectedMonth: number | null = null;
-  for (const [mNum, regex] of MONTH_PATTERNS) {
-    if (regex.test(text)) {
-      detectedMonth = mNum;
-      break;
-    }
-  }
-
+  const detectedMonth = detectFuzzyMonth(text);
   if (detectedMonth !== null) {
     let yr = explicitYear ?? refDate.getFullYear();
     if (explicitYear === null && detectedMonth > refDate.getMonth() + 1) {
@@ -442,7 +527,7 @@ export function parseMarathiMonthAndDate(rawInput: string, refDate: Date = new D
     };
   }
 
-  if (/(?:मागचा\s*महिना|मागच्या\s*महिन्या|गेला\s*महिना|गेल्या\s*महिन्या|magcha\s*mahina|magchya\s*mahiny|last\s*month)/i.test(text)) {
+  if (/(?:मागचा\s*महिना|मागच्या\s*महिन्या|गेला\s*महिना|गेल्या\s*महिन्या|magch[ya]*\s*m[ah]*h*in|last\s*m[on]*th|prev(?:ious)?\s*m[on]*th)/i.test(text)) {
     const prev = shiftMonths(refDate.getFullYear(), refDate.getMonth() + 1, -1);
     return {
       targetYm: `${prev.year}-${pad2(prev.month)}`,
@@ -452,7 +537,7 @@ export function parseMarathiMonthAndDate(rawInput: string, refDate: Date = new D
     };
   }
 
-  if (/(?:हा\s*महिना|या\s*महिन्या|चालू\s*महिना|hya\s*mahiny|chalu\s*mahina|this\s*month)/i.test(text)) {
+  if (/(?:हा\s*महिना|या\s*महिन्या|चालू\s*महिना|hya\s*m[ah]*h*in|chalu\s*m[ah]*h*in|this\s*m[on]*th|current\s*m[on]*th)/i.test(text)) {
     const yr = refDate.getFullYear();
     return {
       targetYm: `${yr}-${pad2(refDate.getMonth() + 1)}`,
@@ -477,20 +562,40 @@ const STOP_WORDS = new Set([
   "कोणत्या", "वर्षातले", "वर्षाचे", "पैसे", "रुपये", "जमा", "कर", "करा", "दे", "द्या",
   "उधारी", "कर्ज", "व्याज", "थकबाकी", "कॉल", "फोन", "लाव", "लावा", "व्हॉट्सअॅप", "रिमाइंडर",
   "पाठव", "पाठवा", "पावती", "बंद", "आज", "काल", "परवा", "आले", "ते", "तपशील", "चेक",
-  "account", "open", "kar", "kara", "krun", "ani", "madhe", "mdi", "month", "months", "che",
-  "cha", "chi", "la", "jama", "paise", "baki", "kiti", "sanga", "sang", "dakhav", "call",
-  "phone", "lav", "whatsapp", "sms", "reminder", "udhari", "vyaj", "byaj", "details", "check",
-  "band", "close", "settlement", "today", "aaj", "kal", "magil", "kontya", "year", "mdle",
+  "account", "acount", "akount", "khate", "khat", "open", "opan", "ughad", "kar", "kara", "kr",
+  "krun", "ani", "and", "madhe", "mdi", "mde", "mdhe", "month", "months", "mnth", "mnths", "mhne",
+  "mnhine", "mahine", "mahina", "che", "cha", "chi", "chya", "la", "ne", "jama", "jma", "paise",
+  "pise", "rupye", "rupees", "rs", "baki", "bki", "kiti", "kt", "sanga", "sang", "sng", "dakhav",
+  "dkhav", "dakhva", "show", "tell", "give", "call", "cal", "col", "phone", "fone", "lav", "ring",
+  "whatsapp", "watsap", "whatsap", "wa", "sms", "msg", "message", "meseg", "reminder", "rimaindr",
+  "pathav", "pathv", "send", "udhari", "udari", "loan", "vyaj", "byaj", "interest", "intrest",
+  "details", "detels", "check", "chek", "band", "bnd", "close", "settlement", "setlment", "setlmnt",
+  "today", "tday", "aaj", "aajchi", "aajcha", "kal", "magil", "kontya", "konty", "year", "years",
+  "vrsh", "varsh", "vrshatle", "mdle", "pending", "panding", "overdue", "balance", "balnce",
+  "amount", "amnt", "payment", "pyment", "collect", "add", "status", "stiti", "sthiti", "statis",
+  "dashboard", "dashbord", "briefing", "summary", "vasuli", "vasli", "hishob", "hisob", "list",
+  "yadi", "konache", "konach", "jast", "more", "than", "duplicate", "dupliket", "audit", "backup",
+  "bekap", "sync", "synk", "offline", "promise", "prmise", "vachan", "vchan", "note", "history",
+  "ahe", "aahe", "aahet", "ahet", "ho", "na", "plz", "pls", "please", "bro", "sir", "mala", "maza",
+  "mazha", "how", "many", "much", "which", "who", "whose", "all", "for", "from", "of", "the",
+  "to", "in", "is", "are", "was", "has", "have", "him", "her", "his", "their", "them", "this",
+  "that", "tya", "tyach", "tyache", "tyacha", "tyachi", "tyala", "tyla", "fhktha", "phakt",
   "चे", "चा", "ची", "च्या", "ला", "ने", "मध्ये", "मधे", "वर", "कडून", "कडे", "पासून", "पर्यंत",
   "मला", "माझे", "कृपया", "जरा", "लगेच", "थेट", "पूर्ण", "एकूण", "अजून", "असतील", "होते", "झाले",
   "केले", "करायचे", "करून", "घे", "घ्या", "बघ", "बघा", "पहा", "सांगितले", "येईल", "मिळून", "यात",
   "याचा", "याची", "याचे", "याला", "आपण", "आपल्या", "हवे", "असेल", "मग", "तर", "पण"
 ]);
 
+const FUZZY_COMMAND_NOISE = [
+  "account", "open", "jama", "baki", "mahine", "months", "pending", "overdue", "balance",
+  "payment", "collect", "interest", "details", "status", "sthiti", "vasuli", "hishob",
+  "whatsapp", "reminder", "message", "pathav", "dakhav", "sanga", "udhari", "settlement",
+  "duplicate", "backup", "promise", "vachan", "dashboard", "summary", "konache", "varshatle"
+];
+
 function stripMarathiSuffix(token: string): string {
   const clean = token.trim();
   if (clean.length <= 2) return clean;
-  // Strip common Marathi case suffixes (विभक्ती प्रत्यय)
   const devStripped = clean.replace(/(?:कडून|कडे|च्या|चे|चा|ची|ला|ने|त)$/u, "");
   if (devStripped.length >= 2 && devStripped !== clean) {
     return devStripped;
@@ -516,8 +621,10 @@ export function extractCandidateNameTokens(rawInput: string): string[] {
     const lowStripped = stripped.toLowerCase();
     if (!lowStripped || STOP_WORDS.has(lowStripped)) continue;
     if (MONTH_PATTERNS.some(([, rx]) => rx.test(lowStripped))) continue;
+    if (FUZZY_MONTH_NAMES.some(([, names]) => names.some((n) => isFuzzyTokenMatch(lowStripped, n)))) continue;
     if (WORD_NUMBERS[lowStripped]) continue;
-    if (/(?:हजार|लाख|शे|hajar|lakh|she|पाचशे|दीड|सव्वा|अडीच)/i.test(lowStripped)) continue;
+    if (/(?:हजार|लाख|शे|hajar|hjar|lakh|lkh|she|पाचशे|दीड|सव्वा|अडीच|thousand|hundred)/i.test(lowStripped)) continue;
+    if (FUZZY_COMMAND_NOISE.some((kw) => isFuzzyTokenMatch(lowStripped, kw))) continue;
     out.push(stripped);
   }
   return out;
@@ -612,12 +719,12 @@ export function matchBorrowersCrossScript(
 
 export function extractMinOverdueMonths(rawInput: string): number | null {
   const text = normalizeQueryText(rawInput);
-  const numMatch = text.match(/\b(\d+)\s*(?:महिने|महिन्यांपेक्षा|महिन्यांचे|mahine|months?)/i);
+  const numMatch = text.match(/\b(\d+)\s*(?:महिने|महिन्यांपेक्षा|महिन्यांचे|mahine|mahne|mhine|mnhine|mhne|mnths?|months?|monts?)/i);
   if (numMatch) {
     const v = Number(numMatch[1]);
     return Number.isFinite(v) && v > 0 ? v : null;
   }
-  const wordMatch = text.match(/([a-z\u0900-\u097F]+)\s*(?:महिने|महिन्यांपेक्षा|महिन्यांचे|mahine|months?)/i);
+  const wordMatch = text.match(/([a-z\u0900-\u097F]+)\s*(?:महिने|महिन्यांपेक्षा|महिन्यांचे|mahine|mahne|mhine|mnhine|mhne|mnths?|months?|monts?)/i);
   if (wordMatch) {
     const val = WORD_NUMBERS[wordMatch[1].toLowerCase()];
     if (val) return val;

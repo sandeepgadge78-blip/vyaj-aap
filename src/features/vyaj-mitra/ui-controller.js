@@ -748,7 +748,7 @@ function buildDrawerDom() {
     const inputEl = document.createElement("input");
     inputEl.type = "text";
     inputEl.className = "vm-input";
-    inputEl.placeholder = "मराठीत बोला किंवा लिहा...";
+    inputEl.placeholder = "मराठी, Roman Marathi किंवा English मध्ये लिहा/बोला...";
     inputEl.autocomplete = "off";
     const micBtn = document.createElement("button");
     micBtn.type = "button";
