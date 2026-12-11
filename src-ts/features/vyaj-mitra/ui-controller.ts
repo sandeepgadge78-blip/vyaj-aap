@@ -128,6 +128,7 @@ export function setVyajMitraDisabled(disabled: boolean): void {
   writeBoolPref(KILL_SWITCH_KEY, disabled);
   if (disabled) {
     unmountVyajMitraUi();
+    syncHeaderAiButton(true);
   } else {
     mountVyajMitraUi();
   }
@@ -960,19 +961,58 @@ function onVisibilityChange(): void {
   }
 }
 
+function handleHeaderAiClick(): void {
+  const remoteKilled = getRemoteKillSwitchStatus().killed.includes("vyajMitraAi");
+  if (remoteKilled) {
+    syncHeaderAiButton(true);
+    return;
+  }
+  if (isVyajMitraDisabled()) {
+    setVyajMitraDisabled(false);
+  } else if (!isMounted) {
+    mountVyajMitraUi();
+  }
+  openDrawer();
+}
+
+function syncHeaderAiButton(attached: boolean): void {
+  if (typeof document === "undefined") return;
+  const headerBtn = document.getElementById(HEADER_BTN_ID);
+  if (!headerBtn) return;
+
+  headerBtn.removeEventListener("click", openDrawer);
+  headerBtn.removeEventListener("click", handleHeaderAiClick);
+
+  if (!attached) {
+    headerBtn.classList.remove("vm-header-off");
+    return;
+  }
+
+  const disabled = isVyajMitraDisabled();
+  headerBtn.classList.remove("hidden");
+  headerBtn.textContent = disabled ? "🤖 AI (बंद)" : "🤖 AI";
+  headerBtn.classList.toggle("vm-header-off", disabled);
+  headerBtn.title = disabled
+    ? "व्याज मित्र AI बंद आहे — पुन्हा सुरू करण्यासाठी टॅप करा"
+    : "व्याज मित्र AI सहाय्यक उघडा";
+  headerBtn.setAttribute(
+    "aria-label",
+    disabled ? "व्याज मित्र AI पुन्हा सुरू करा" : "व्याज मित्र AI उघडा"
+  );
+  headerBtn.addEventListener("click", handleHeaderAiClick);
+}
+
 export function mountVyajMitraUi(): void {
-  if (typeof document === "undefined" || isMounted) return;
+  if (typeof document === "undefined") return;
+
+  // X01: Always wire permanent header AI button so users can open OR re-enable AI in 1 tap
+  syncHeaderAiButton(true);
+
+  if (isMounted) return;
   if (isVyajMitraDisabled()) return;
 
   sessionGeneration += 1;
   injectStyles();
-
-  // X01: Wire permanent header AI button so AI is always visible on every mobile/desktop screen
-  const headerBtn = document.getElementById(HEADER_BTN_ID);
-  if (headerBtn) {
-    headerBtn.classList.remove("hidden");
-    headerBtn.addEventListener("click", openDrawer);
-  }
 
   if (!document.getElementById(LAUNCHER_ID)) {
     const fab = document.createElement("button");
@@ -997,10 +1037,7 @@ export function unmountVyajMitraUi(): void {
   if (typeof document === "undefined") return;
   sessionGeneration += 1;
   closeDrawer();
-  const headerBtn = document.getElementById(HEADER_BTN_ID);
-  if (headerBtn) {
-    headerBtn.removeEventListener("click", openDrawer);
-  }
+  syncHeaderAiButton(false);
   document.getElementById(LAUNCHER_ID)?.remove();
   document.getElementById(DRAWER_ID)?.remove();
   window.removeEventListener("keydown", onKeyDown);

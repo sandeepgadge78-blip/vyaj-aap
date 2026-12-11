@@ -9,7 +9,7 @@ import {
 
 test("v3.3.0: package version bumped, mobile FAB overlap fixed, and drawer extensions wired CSP-safely", () => {
   const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
-  assert.equal(pkg.version, "3.3.0");
+  assert.equal(pkg.version, "3.3.1");
 
   const css = fs.readFileSync("css/vyaj-mitra.css", "utf8");
   assert.ok(css.includes("#borrowersRoot"));
@@ -22,6 +22,9 @@ test("v3.3.0: package version bumped, mobile FAB overlap fixed, and drawer exten
   assert.ok(ui.includes("showMorningPriorityPanel("));
   assert.ok(ui.includes("showCommittedReceiptQrCard("));
   assert.ok(ui.includes("planTaskDag("));
+  assert.ok(ui.includes("handleHeaderAiClick"));
+  assert.ok(ui.includes("syncHeaderAiButton"));
+  assert.ok(css.includes("display: none !important;"));
 
   const ext = fs.readFileSync("src-ts/features/vyaj-mitra/drawer-extensions.ts", "utf8");
   assert.equal(/\binnerHTML\b/.test(ext), false, "drawer-extensions.ts must never use innerHTML");
