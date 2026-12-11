@@ -88,7 +88,9 @@ const CORE_ASSETS = [
   "./src/features/kyc-crm-center.js",
   "./src/features/payments-comms-center.js",
   "./src/features/accounting-npa-center.js",
-  "./src/features/cloud-platform-center.js"
+  "./src/features/cloud-platform-center.js",
+  "./src/features/vyaj-mitra/marathi-nlp.js",
+  "./src/features/vyaj-mitra/intent-router.js"
 ];
 
 async function precacheResilient() {
