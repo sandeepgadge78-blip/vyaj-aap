@@ -18,6 +18,7 @@ import { esc, showToast, openModal, closeModal, closeAllModals } from "./ui/dom-
 import { svgIcon } from "./ui/icons.js";
 import { renderDashboard } from "./features/dashboard.js";
 import { renderBorrowersSection, jumpToBorrowerCard, openAddBorrowerModal, openDrillListModal } from "./features/borrowers.js";
+import { mountVyajMitraUi, unmountVyajMitraUi } from "./features/vyaj-mitra/ui-controller.js";
 import { openUdhaariModal } from "./features/udhaari.js";
 import { openMonthActivityModal } from "./features/month-activity.js";
 import { generateMasterMonthlyPdf, exportMonthlyExcelCsv } from "./features/pdf-reports.js";
@@ -1153,6 +1154,7 @@ function bootstrap() {
             cachedBellBadgeCount = 0;
             closeAllModals();
             dismissPinOverlay();
+            unmountVyajMitraUi();
             reloadFeatureFlagsForUser("");
             resetStoreForUser(null);
             updateUi({ syncStatus: "Locked", pendingOfflineCount: 0, syncError: "" });
@@ -1188,10 +1190,16 @@ function bootstrap() {
             authScreen?.classList.add("hidden");
             appShell?.classList.add("hidden");
             hideSplashScreen();
-            showPinOverlay({ mode: "unlock", onVerified: () => startAuthenticatedSession(user) });
+            showPinOverlay({
+                mode: "unlock",
+                onVerified: () => {
+                    void startAuthenticatedSession(user).then(() => mountVyajMitraUi());
+                }
+            });
             return;
         }
         await startAuthenticatedSession(user);
+        mountVyajMitraUi();
     });
     setTimeout(hideSplashScreen, 2200);
 }
