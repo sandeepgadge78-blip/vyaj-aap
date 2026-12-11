@@ -90,7 +90,8 @@ const CORE_ASSETS = [
   "./src/features/accounting-npa-center.js",
   "./src/features/cloud-platform-center.js",
   "./src/features/vyaj-mitra/marathi-nlp.js",
-  "./src/features/vyaj-mitra/intent-router.js"
+  "./src/features/vyaj-mitra/intent-router.js",
+  "./src/features/vyaj-mitra/read-adapters.js"
 ];
 
 async function precacheResilient() {
