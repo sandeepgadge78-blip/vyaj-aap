@@ -21,6 +21,15 @@ import { readMonthlyArchive } from "../../data/month-control.js";
 import { jumpToBorrowerCard } from "../borrowers.js";
 import { isPinEnabled, showPinOverlay } from "../security-pin.js";
 import {
+  buildBiSummaryReply,
+  prefillBatchVasuliInput,
+  showCommittedReceiptQrCard,
+  showMorningPriorityPanel,
+  toggleGuidedBuilderPanel,
+  tryBuildCashbookReply
+} from "./drawer-extensions.js";
+import { planTaskDag } from "./task-dag-planner.js";
+import {
   cancelActionProposal,
   confirmAndExecuteAction,
   createActionProposal,
@@ -379,6 +388,38 @@ function handleUserCommand(rawText: string, forcedBorrowerId?: string): void {
   const state = getState();
   const borrowers = state.borrowers || [];
 
+  // X03: Multi-customer Batch Vasuli DAG -> creates separate verified proposal card per borrower
+  if (!forcedBorrowerId) {
+    const dagPlan = planTaskDag(clean, borrowers, { ...convContext, activeYm: state.activeYm });
+    if (dagPlan.isBatchVasuli && dagPlan.nodes.length >= 2) {
+      addAssistantMessage(
+        `📦 ${dagPlan.summaryMr}\nप्रत्येक ग्राहकाची रक्कम व माध्यम तपासून स्वतंत्रपणे '✅ हो, जतन करा' वर क्लिक करा.`
+      );
+      for (const node of dagPlan.nodes) {
+        if (node.routed.ok && node.routed.validationErrors.length === 0 && node.routed.borrowerId) {
+          const built = tryBuildProposalForIntent(node.routed);
+          if (built.proposal) {
+            addAssistantMessage(
+              `${node.index + 1}) ${built.proposal.summaryMr}`,
+              { proposal: built.proposal }
+            );
+          } else {
+            addAssistantMessage(`${node.index + 1}) ${built.extraReply || node.errorMr || "प्रिव्ह्यू तयार झाला नाही."}`);
+          }
+        } else {
+          addAssistantMessage(`${node.index + 1}) ${node.errorMr || node.routed.blockedReason || "या ग्राहकाची ओळख स्पष्ट करा."}`);
+        }
+      }
+      return;
+    }
+
+    const cashbookMsg = tryBuildCashbookReply(clean, state);
+    if (cashbookMsg) {
+      addAssistantMessage(cashbookMsg);
+      return;
+    }
+  }
+
   let routed: RoutedIntent;
   if (forcedBorrowerId) {
     const chosen = borrowers.find((b) => !b.isDeleted && String(b.id || "") === forcedBorrowerId);
@@ -495,6 +536,14 @@ async function handleConfirmProposal(entry: ChatEntry): Promise<void> {
         result.idempotencyKey
       );
       addAssistantMessage(committedReport.replyMr, { quickActions: committedReport.actions });
+      showCommittedReceiptQrCard({
+        borrower: freshBorrower,
+        ledgerMonth: proposal.ledgerMonth,
+        paymentDate: proposal.paymentDate,
+        paidAmountPaise: proposal.amountPaise,
+        idempotencyKey: result.idempotencyKey,
+        state: freshState
+      });
     } else {
       addAssistantMessage(result.messageMr);
     }
@@ -807,6 +856,28 @@ function buildDrawerDom(): HTMLElement {
 
   const chipsBar = document.createElement("div");
   chipsBar.className = "vm-chips";
+  const addActionChip = (label: string, onClick: () => void): void => {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "vm-chip";
+    chip.textContent = label;
+    chip.addEventListener("click", onClick);
+    chipsBar.appendChild(chip);
+  };
+
+  addActionChip("🌅 वसुली प्राधान्य", () => {
+    showMorningPriorityPanel(getState(), (bid) => jumpAndMinimize(bid));
+  });
+  addActionChip("✨ स्मार्ट बिल्डर", () => {
+    toggleGuidedBuilderPanel(getState(), (cmd) => handleUserCommand(cmd));
+  });
+  addActionChip("📦 बॅच वसुली", () => {
+    prefillBatchVasuliInput(getState());
+  });
+  addActionChip("📈 BI आढावा", () => {
+    addAssistantMessage(buildBiSummaryReply(getState()));
+  });
+
   const quickChips: Array<[string, string]> = [
     ["📊 आजची स्थिती", "आजची स्थिती सांग"],
     ["⏳ ३+ महिने बाकी", "ज्यांचे 3 महिन्यांपेक्षा जास्त व्याज बाकी आहे त्यांची यादी दाखव"],
@@ -814,12 +885,7 @@ function buildDrawerDom(): HTMLElement {
     ["💾 बॅकअप व सिंक", "बॅकअप आणि सिंक स्थिती सांग"]
   ];
   for (const [label, cmd] of quickChips) {
-    const chip = document.createElement("button");
-    chip.type = "button";
-    chip.className = "vm-chip";
-    chip.textContent = label;
-    chip.addEventListener("click", () => handleUserCommand(cmd));
-    chipsBar.appendChild(chip);
+    addActionChip(label, () => handleUserCommand(cmd));
   }
 
   const msgList = document.createElement("div");

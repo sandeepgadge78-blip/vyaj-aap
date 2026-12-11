@@ -313,3 +313,176 @@
   flex-direction: column;
   gap: 12px;
 }
+/* v3.3.0 Mobile FAB Overlap Fix + Phase 3-6 Interactive Drawer Extensions */
+#borrowersRoot {
+  padding-bottom: 96px;
+}
+
+@media (max-width: 768px) {
+  #vyajMitraFab {
+    bottom: 14px;
+    right: 14px;
+    padding: 10px 14px;
+    font-size: 13px;
+    box-shadow: 0 6px 18px rgba(14, 165, 233, 0.35);
+  }
+}
+
+.vm-guided-box,
+.vm-tools-box {
+  margin: 8px 12px 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.92);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  max-height: 250px;
+  overflow-y: auto;
+  flex-shrink: 0;
+}
+
+.vm-ext-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 13px;
+  color: #e2e8f0;
+}
+
+.vm-ext-close {
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(30, 41, 59, 0.9);
+  color: #e2e8f0;
+  border-radius: 8px;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+
+.vm-guided-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 7px;
+}
+
+.vm-guided-pill {
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(30, 41, 59, 0.85);
+  color: #e2e8f0;
+  border-radius: 999px;
+  padding: 5px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.vm-guided-pill.active {
+  background: #0284c7;
+  border-color: #38bdf8;
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.vm-guided-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(148, 163, 184, 0.2);
+}
+
+.vm-guided-preview {
+  font-size: 12px;
+  color: #7dd3fc;
+  flex: 1;
+}
+
+.vm-priority-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.vm-priority-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  background: rgba(30, 41, 59, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+}
+
+.vm-priority-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: #f8fafc;
+}
+
+.vm-priority-meta {
+  font-size: 11px;
+  color: #fbbf24;
+}
+
+.vm-priority-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.vm-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  background: rgba(15, 23, 42, 0.9);
+  color: #e2e8f0;
+  font-size: 11px;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.vm-mini-btn.wa {
+  border-color: rgba(34, 197, 94, 0.55);
+  background: rgba(20, 83, 45, 0.75);
+  color: #dcfce7;
+}
+
+.vm-receipt-pre {
+  margin: 0 0 8px;
+  padding: 8px;
+  border-radius: 8px;
+  background: rgba(2, 6, 23, 0.75);
+  color: #e2e8f0;
+  font-size: 12px;
+  white-space: pre-wrap;
+  font-family: inherit;
+}
+
+.vm-qr-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.vm-qr-img {
+  width: 96px;
+  height: 96px;
+  border-radius: 8px;
+  background: #ffffff;
+  padding: 4px;
+}
+
+.vm-ext-note {
+  font-size: 12px;
+  color: #cbd5e1;
+}
+.vm-qr-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
