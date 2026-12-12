@@ -14,7 +14,7 @@ import {
   previewCombinedAdjustments,
   resolveAppNavigationTarget,
   runWhatIfSimulator
-} from "../src/features/vyaj-mitra/financial-control-engine.js";
+} from "../src/features/ai-next/projections.js";
 import {
   buildMorningRecoveryPriorityList,
   buildOfflineReceiptWithUpiQr,
@@ -23,30 +23,7 @@ import {
   explainBorrowerOutstanding,
   reconcileBankEntries,
   runDataQualityAndIntegrityAudit
-} from "../src/features/vyaj-mitra/intelligence-and-audit.js";
-import {
-  detectHardwareProfile,
-  LocalSemanticSearchIndex,
-  RealLatencyTelemetry,
-  RevisionKeyedLedgerCache,
-  runNonBlockingTask
-} from "../src/features/vyaj-mitra/perf-and-search.js";
-import {
-  createSafeBiometricBridge,
-  evaluateBackupHealth,
-  evaluateComplianceAndDpdp,
-  MASTER_COVERAGE_MATRIX,
-  OptInCloudAiSecurityGateway,
-  RedactedAuditTimeline,
-  redactSensitiveText,
-  runIsolatedRestoreDrill,
-  SafeLocalAliasStore,
-  summarizeOfflineOperationCenter,
-  verifyOptionalModelBeforeEnable
-} from "../src/features/vyaj-mitra/governance-and-runtimes.js";
-import { computeCanonicalDigest } from "../src/features/vyaj-mitra/canonical-plan.js";
-
-// Synthetic borrower reproducing Master PDF Page 12 scenario cleanly:
+} from "../src/features/ai-next/insights.js";
 // Monthly interest = Rs 1,000 (Rs 50,000 @ 2%), start 2025-07, active 2025-11 (5 months = Rs 5,000 total accrued).
 // July paid Rs 500 -> July remaining Rs 500; Aug Rs 1,000; Sep Rs 1,000; Oct Rs 1,000; Nov Rs 500 paid -> Nov remaining Rs 500.
 // Total outstanding = 500 + 1000 + 1000 + 1000 + 500 = Rs 4,000!
@@ -239,180 +216,9 @@ test("F02, F03, F04, F10, F13, F15, F25, F26, S15, X04, X06: BI, Explainability,
   assert.ok(rcpt.qrSvgDataUrl?.startsWith("data:image/svg+xml"));
 });
 
-test("F09, F21, S10, X09-X12 (High-Performance Architecture): 500-borrower scale benchmark, revision cache, worker dispatch & hardware tiers", async () => {
-  const synth500 = [];
-  for (let i = 1; i <= 500; i += 1) {
-    synth500.push({
-      id: `b_${i}`,
-      name: i === 387 ? "Suresh Deshmukh" : `Customer Marathi ${i}`,
-      mobile: `9820${String(100000 + i).slice(-6)}`,
-      principal: 25000 + i * 100,
-      rate: 2,
-      ratePeriod: "monthly",
-      interestType: "reducing",
-      startYm: "2025-08",
-      loanDate: "2025-08-01",
-      accountStatus: "active",
-      docVersion: 1,
-      paymentHistory: [{ id: `tx_${i}`, txId: `tx_${i}`, ym: "2025-11", date: "2025-11-10", amount: 500 }]
-    });
-  }
-
-  const idx = new LocalSemanticSearchIndex();
-  idx.indexBatch("uid_sandeep", synth500);
-  assert.equal(idx.size(), 500);
-
-  const telemetry = new RealLatencyTelemetry();
-  const t0 = performance.now();
-  const hits = idx.search("uid_sandeep", "deshmukh");
-  const searchMs = performance.now() - t0;
-  telemetry.recordMs("fts_search_500", searchMs);
-  assert.equal(hits[0]?.borrowerId, "b_387");
-  assert.ok(searchMs < 100, `Expected <100ms indexed search over 500 borrowers, got ${searchMs.toFixed(2)}ms`);
-
-  // Cross-owner isolation in local index
-  assert.equal(idx.search("uid_other", "deshmukh").length, 0);
-  // O(1) txId lookup
-  assert.equal(idx.search("uid_sandeep", "tx_387")[0]?.borrowerId, "b_387");
-
-  // X09 Revision-keyed cache hit rate
-  const cache = new RevisionKeyedLedgerCache();
-  for (const b of synth500) cache.getOrCompute(b, "2025-11");
-  for (const b of synth500) cache.getOrCompute(b, "2025-11");
-  const stats = cache.getStats();
-  assert.equal(stats.hits, 500);
-  assert.equal(stats.misses, 500);
-  assert.equal(stats.hitRatePercent, 50);
-
-  // X11 Hardware profiler tiers
-  assert.equal(detectHardwareProfile({ deviceMemoryGb: 4, cpuCores: 4, wasmSupported: true }).tier, "lite");
-  assert.equal(detectHardwareProfile({ deviceMemoryGb: 6, cpuCores: 6, wasmSupported: true }).tier, "pro");
-  assert.equal(detectHardwareProfile({ deviceMemoryGb: 12, cpuCores: 8, wasmSupported: true }).tier, "ultra");
-
-  // X10 Non-blocking task & X12 Telemetry summary
-  const bgCount = await runNonBlockingTask(() => synth500.length);
-  assert.equal(bgCount, 500);
-  assert.equal(telemetry.summarize("fts_search_500").count, 1);
-});
-
-test("008, F17, F19, F24, F27, F28, S08, S09, S11-S14, S18, X08: Governance, Redaction, Restore Drill, Model Integrity, Cloud AI Gateway & 113-ID Coverage Matrix", async () => {
-  // F17 + S09 Redaction
-  const cleanLog = redactSensitiveText("Call 9820111222 PAN ABCDE1234F ID 1234 5678 9012 paid ₹500", true);
-  assert.equal(cleanLog.includes("9820111222"), false);
-  assert.equal(cleanLog.includes("ABCDE1234F"), false);
-  assert.equal(cleanLog.includes("1234 5678 9012"), false);
-  assert.equal(cleanLog.includes("₹500"), false);
-
-  const timeline = new RedactedAuditTimeline();
-  timeline.record({
-    atMs: 1_000,
-    ownerId: "uid_sandeep",
-    category: "write",
-    action: "payment.create",
-    planDigest: "abc",
-    rawMessage: "9820111222 ₹500"
-  }, true);
-  assert.equal(timeline.listForOwner("uid_sandeep").length, 1);
-  assert.equal(timeline.listForOwner("uid_other").length, 0);
-
-  // 008 + S18 Backup health & Isolated Restore Drill
-  const bkpHealth = evaluateBackupHealth({ verifiedAtIso: "2026-12-10", checksum: "0123456789abcdef", lastDrillPassed: true }, "2026-12-11");
-  assert.equal(bkpHealth.ok, true);
-
-  const payload = { borrowers: [PDF_SYNTHETIC_BORROWER] };
-  const checksum = computeCanonicalDigest(JSON.stringify(payload));
-  const rawBackup = JSON.stringify({ schemaVersion: 4, ownerId: "uid_sandeep", checksum, payload });
-  const drillOk = runIsolatedRestoreDrill(rawBackup, "uid_sandeep");
-  assert.equal(drillOk.ok, true);
-  assert.equal(drillOk.borrowersCount, 1);
-  assert.equal(drillOk.liveStoreModified, false);
-  assert.equal(runIsolatedRestoreDrill(rawBackup, "uid_wrong").ok, false);
-
-  // F19 Offline Operation Center
-  const opSummary = summarizeOfflineOperationCenter([
-    { idempotencyKey: "k1", ownerId: "u", actionKind: "collect_payment", borrowerId: "b", planDigest: "d", status: "queued", createdAtMs: 1, updatedAtMs: 1 },
-    { idempotencyKey: "k2", ownerId: "u", actionKind: "collect_payment", borrowerId: "b", planDigest: "d", status: "committed", createdAtMs: 1, updatedAtMs: 1 }
-  ]);
-  assert.equal(opSummary.queued, 1);
-  assert.equal(opSummary.committed, 1);
-  assert.equal(opSummary.hasUnverifiedReceipts, true);
-
-  // F27 Local alias store
-  const aliasStore = new SafeLocalAliasStore();
-  assert.equal(aliasStore.learnAlias("uid_sandeep", "patel", "Ramesh Patil", false), false);
-  assert.equal(aliasStore.learnAlias("uid_sandeep", "patel", "Ramesh Patil", true), true);
-  assert.equal(aliasStore.resolveAlias("uid_sandeep", "patel"), "Ramesh Patil");
-
-  // F28 Signed model checksum check
-  const mCheck = verifyOptionalModelBeforeEnable(
-    {
-      modelId: "whisper-tiny-mr",
-      runtime: "whisper.cpp",
-      version: "1.0.0",
-      license: "MIT",
-      sizeMb: 75,
-      minRamGb: 6,
-      sha256Checksum: "deadbeef12345678",
-      featureFlag: "vyaj_mitra_local_asr"
-    },
-    { featureEnabled: true, deviceRamGb: 12, actualChecksum: "deadbeef12345678" }
-  );
-  assert.equal(mCheck.ok, true);
-
-  // X08 Safe Biometric Bridge fallback
-  const bio = createSafeBiometricBridge();
-  assert.equal(await bio.isHardwareBiometricAvailable(), false);
-  assert.equal((await bio.authenticateCriticalAction("Test")).method, "fallback_pin");
-
-  // S13 + S14 Opt-in Cloud AI Security Gateway
-  const cloudGw = new OptInCloudAiSecurityGateway();
-  const pseudo = cloudGw.pseudonymizePrompt("Ramesh Patil 9820111222 pending?", [PDF_SYNTHETIC_BORROWER]);
-  assert.equal(pseudo.sanitizedPrompt.includes("Ramesh Patil"), false);
-  assert.equal(pseudo.sanitizedPrompt.includes("9820111222"), false);
-  assert.ok(pseudo.sanitizedPrompt.includes("BORROWER_1"));
-  assert.equal(
-    cloudGw.validateCloudToolCall(
-      { toolId: "dashboard.audit", args: {}, stepIndex: 0 },
-      { optInConsentGiven: false, appCheckVerified: true, isOnline: true }
-    ).ok,
-    false
-  );
-  assert.equal(
-    cloudGw.validateCloudToolCall(
-      { toolId: "unknown.drop_db", args: {}, stepIndex: 0 },
-      { optInConsentGiven: true, appCheckVerified: true, isOnline: true }
-    ).ok,
-    false
-  );
-
-  // S11 + S12 Configurable Compliance & DPDP Guard
-  const comp = evaluateComplianceAndDpdp(
-    {
-      licenceNumber: "MH-ML-2026-001",
-      licenceValidUntilIso: "2027-03-31",
-      configuredMaxMonthlyRatePercent: 3,
-      dpdpConsentRecordedAtIso: "2026-12-01",
-      legalReviewDisclaimerMr: "Qualified Maharashtra legal review required."
-    },
-    [PDF_SYNTHETIC_BORROWER],
-    "2026-12-11"
-  );
-  assert.equal(comp.ok, true);
-  assert.equal(comp.requiresQualifiedLegalReview, true);
-
-  // S08 Complete 101 Master PDF IDs + 12 Ultra Addons (X01-X12) = 113 Tracked IDs, ZERO missed
-  const allIds = new Set(MASTER_COVERAGE_MATRIX.map((e) => e.id));
-  assert.equal(allIds.size, 113);
-  for (let i = 1; i <= 9; i += 1) assert.ok(allIds.has(`00${i}`), `Missing 00${i}`);
-  for (let i = 1; i <= 20; i += 1) assert.ok(allIds.has(`N${String(i).padStart(2, "0")}`), `Missing N${i}`);
-  for (let i = 1; i <= 28; i += 1) assert.ok(allIds.has(`F${String(i).padStart(2, "0")}`), `Missing F${i}`);
-  for (let i = 1; i <= 26; i += 1) assert.ok(allIds.has(`C${String(i).padStart(2, "0")}`), `Missing C${i}`);
-  for (let i = 1; i <= 18; i += 1) assert.ok(allIds.has(`S${String(i).padStart(2, "0")}`), `Missing S${i}`);
-  for (let i = 1; i <= 12; i += 1) assert.ok(allIds.has(`X${String(i).padStart(2, "0")}`), `Missing X${i}`);
-});
 test("AI month-specific correction intents never become principal additions; exact receipt deltas", async () => {
-  const { routeMarathiCommand } = await import("../src/features/vyaj-mitra/intent-router.js");
-  const { planReceiptAdjustment } = await import("../src/features/vyaj-mitra/financial-control-engine.js");
+  const { routeMarathiCommand } = await import("../src/features/ai-next/intent.js");
+  const { planReceiptAdjustment } = await import("../src/features/ai-next/projections.js");
   const b = { ...PDF_SYNTHETIC_BORROWER, name: "Patel", startYm: "2026-11",
     partialPayments: { "2026-11": 800 }, paymentHistory: [
       { id: "r1", ym: "2026-11", amount: 800, type: "PARTIAL_INTEREST", mode: "Cash" }
@@ -440,4 +246,21 @@ test("AI month-specific correction intents never become principal additions; exa
   assert.equal(reversal.deltaPaise, -80000n);
   assert.equal(planReceiptAdjustment({ ...b, paymentHistory: [...b.paymentHistory, { ...b.paymentHistory[0], id: "r2" }] }, "2026-11", "decrease_payment", 50000n).ok, false);
   assert.equal(planReceiptAdjustment({ ...b, receiptCorrections: [{ originalId: "r1" }] }, "2026-11", "decrease_payment", 50000n).ok, false);
+});
+
+test("Warm lookup over 500 and 5,000 synthetic records has p95 under 200 ms",async()=>{
+  const {matchBorrowersCrossScript}=await import("../src/features/ai-next/intent.js");
+  for(const n of [500,5000]){
+    const data=Array.from({length:n},(_,i)=>({id:"b_"+i,name:i===387?"Suresh Deshmukh":"Example Customer "+i}));
+    const times=[];
+    for(let i=0;i<22;i++){
+      const start=performance.now();
+      const found=matchBorrowersCrossScript("Deshmukh",data);
+      if(i>=2)times.push(performance.now()-start);
+      assert.equal(found[0]?.borrower.id,"b_387");
+    }
+    times.sort((a,b)=>a-b);
+    assert.ok(times[18]<(n===500?100:200));
+    console.info("Lookup",n,"p50",times[9],"p95",times[18]);
+  }
 });

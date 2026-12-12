@@ -1,13 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+
 
 import {
   executeReadOnlyCommand,
   getDailyVasuliBriefing,
   inspectDuplicatePaymentsDetailed
-} from "../src/features/vyaj-mitra/read-adapters.js";
-import { routeMarathiCommand } from "../src/features/vyaj-mitra/intent-router.js";
+} from "../src/features/ai-next/reports.js";
+import { routeMarathiCommand } from "../src/features/ai-next/intent.js";
 
 const SAMPLE_BORROWERS = [
   {
@@ -59,18 +59,4 @@ test("N14 + N19 (P1): Daily cashflow separated from monthly total & sync status 
   assert.ok(briefOffline.summaryMr.includes("आजची प्रत्यक्ष वसुली"));
   assert.equal(briefOffline.summaryMr.includes("सर्व नोंदी सिंक आहेत"), false);
   assert.ok(briefOffline.summaryMr.includes("ऑफलाइन"));
-});
-
-test("N01, N02, N15, N16, S05, X01, X02: UI controller & main.ts hardened invariants verified", () => {
-  const ui = readFileSync("src-ts/features/vyaj-mitra/ui-controller.ts", "utf8");
-  assert.equal(ui.includes("<style"), false);
-  assert.ok(ui.includes("requestExplicitOwnerAuthChallenge"));
-  assert.equal(ui.includes("if (!isPinEnabled()) return true"), false);
-  assert.ok(ui.includes("getLiveContext:"));
-  assert.ok(ui.includes("MAX_CHAT_ENTRIES"));
-  assert.ok(ui.includes("HEADER_BTN_ID"));
-  assert.ok(ui.includes("routed.validationErrors.length === 0"));
-
-  const mainTs = readFileSync("src-ts/main.ts", "utf8");
-  assert.ok(mainTs.includes("safeBootRecoveryBanner"));
 });

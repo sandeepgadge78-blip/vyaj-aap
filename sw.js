@@ -1,5 +1,5 @@
-// व्याज Infinity X - Anti-Loop Network-First Service Worker (v6.4 • Enterprise 360 v4.0 + TypeScript + Rust WASM + Web Worker + Self-Healing)
-const CACHE_NAME = "vyaj-infinity-cache-v6-9";
+// Pin the module graph to one verified release until all previous clients have closed.
+const CACHE_NAME = "vyaj-infinity-cache-v3-5-2";
 const SDK_ASSETS = ["app", "auth", "firestore", "messaging", "app-check"].map(
   (name) => "https://www.gstatic.com/firebasejs/13.4.0/firebase-" + name + "-compat.js"
 );
@@ -89,64 +89,38 @@ const CORE_ASSETS = [
   "./src/features/payments-comms-center.js",
   "./src/features/accounting-npa-center.js",
   "./src/features/cloud-platform-center.js",
-  "./src/features/vyaj-mitra/marathi-nlp.js",
-  "./src/features/vyaj-mitra/intent-router.js",
-  "./src/features/vyaj-mitra/read-adapters.js",
-  "./src/features/vyaj-mitra/action-gateway.js",
-  "./src/features/vyaj-mitra/ui-controller.js",
-  "./src/features/vyaj-mitra/money-and-dates.js",
-  "./src/features/vyaj-mitra/canonical-plan.js",
-  "./css/vyaj-mitra.css",
-  "./src/features/vyaj-mitra/capability-registry.js",
-  "./src/features/vyaj-mitra/context-and-confidence.js",
-  "./src/features/vyaj-mitra/task-dag-planner.js",
-  "./src/features/vyaj-mitra/guided-builder.js",
-  "./src/features/vyaj-mitra/financial-control-engine.js",
-  "./src/features/vyaj-mitra/intelligence-and-audit.js",
-  "./src/features/vyaj-mitra/perf-and-search.js",
-  "./src/features/vyaj-mitra/governance-and-runtimes.js",
-  "./src/features/vyaj-mitra/gemini-assistant.js",
-  "./src/features/vyaj-mitra/drawer-extensions.js",
-  "./src/features/vyaj-mitra/chat-history-store.js"
+  "./css/ai-next.css",
+  "./src/data/ai-journal.js",
+  "./src/data/ai-operations.js",
+  "./src/data/ai-plan.js",
+  "./src/features/ai-next/entry.js",
+  "./src/features/ai-next/intent.js",
+  "./src/features/ai-next/projections.js",
+  "./src/features/ai-next/insights.js",
+  "./src/features/ai-next/provider.js",
+  "./src/features/ai-next/reports.js",
+  "./src/features/ai-next/tools.js"
 ];
 
-async function precacheResilient() {
+const appCache = name => /^vyaj-(infinity|hishob)-cache-v/.test(name);
+async function installAssets() {
   const cache = await caches.open(CACHE_NAME);
-  await Promise.allSettled(
-    CORE_ASSETS.map(async (url) => {
-      try {
-        const res = await fetch(new Request(url, { cache: "no-cache" }));
-        if (res && (res.ok || res.type === "opaque")) {
-          await cache.put(url, res);
-        }
-      } catch (_) {
-        // Ignore single transient asset failure so install never gets stuck in a retry loop
-      }
-    })
-  );
+  await Promise.all(CORE_ASSETS.map(async path => {
+    const response = await fetch(new Request(path, {cache:"reload"}));
+    if (!isValidResponseForPath(path, response)) throw new Error("Missing app asset: " + path);
+    await cache.put(path, response);
+  }));
 }
 
-self.addEventListener("install", (event) => {
-  event.waitUntil(precacheResilient().then(() => self.skipWaiting()));
+self.addEventListener("install", event => event.waitUntil(installAssets()));
+self.addEventListener("activate", event => {
+  event.waitUntil(caches.keys().then(keys => Promise.all(
+    keys.filter(k => appCache(k) && k !== CACHE_NAME).map(k => caches.delete(k))
+  )).then(() => self.clients.claim()));
 });
-
-// Wipe ALL older caches (including legacy vyaj-hishob-cache-* & older vyaj-infinity-cache-*)
-self.addEventListener("activate", (event) => {
-  event.waitUntil(
-    caches.keys()
-      .then((keys) => Promise.all(keys.map((k) => (k !== CACHE_NAME ? caches.delete(k) : null))))
-      .then(() => self.clients.claim())
-  );
-});
-
-self.addEventListener("message", (event) => {
-  if (!event.data) return;
-  if (event.data.type === "SKIP_WAITING") {
-    self.skipWaiting();
-  } else if (event.data.type === "CLEAR_ALL_CACHES") {
-    event.waitUntil(
-      caches.keys().then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
-    );
+self.addEventListener("message", event => {
+  if (event.data?.type === "CLEAR_ALL_CACHES") {
+    event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(appCache).map(k => caches.delete(k)))));
   }
 });
 
@@ -168,7 +142,7 @@ async function networkFirst(request, fallbackUrl = null) {
   const cacheKey = new Request(canonicalUrl.href);
 
   const cached = await cache.match(cacheKey, { ignoreSearch: true })
-    || await caches.match(request, { ignoreSearch: true });
+    || null;
   const controller = cached && typeof AbortController !== "undefined" ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), 4500) : null;
 
@@ -186,14 +160,14 @@ async function networkFirst(request, fallbackUrl = null) {
     }
     if (cached) return cached;
     if (fallbackUrl) {
-      const fb = await cache.match(fallbackUrl) || await caches.match(fallbackUrl);
+      const fb = await cache.match(fallbackUrl);
       if (fb) return fb;
     }
     return netRes;
   } catch (_) {
     if (cached) return cached;
     if (fallbackUrl) {
-      const fb = await cache.match(fallbackUrl) || await caches.match(fallbackUrl);
+      const fb = await cache.match(fallbackUrl);
       if (fb) return fb;
     }
     throw new Error("Offline and not cached");
@@ -221,6 +195,13 @@ self.addEventListener("fetch", (event) => {
   }
 
   if (url.origin !== self.location.origin) return;
+
+  // Keep the HTML and module graph pinned together while a new worker is waiting.
+  const core = CORE_ASSETS.find(path => new URL(path, self.registration.scope).pathname === url.pathname);
+  if (core) {
+    event.respondWith(caches.open(CACHE_NAME).then(async cache => (await cache.match(core)) || networkFirst(event.request)));
+    return;
+  }
 
   const isHtmlNav = event.request.mode === "navigate"
     || url.pathname.endsWith("/")

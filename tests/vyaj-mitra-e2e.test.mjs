@@ -1,13 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { routeMarathiCommand } from "../src/features/vyaj-mitra/intent-router.js";
-import { executeReadOnlyCommand } from "../src/features/vyaj-mitra/read-adapters.js";
-import {
-  confirmAndExecuteAction,
-  createActionProposal
-} from "../src/features/vyaj-mitra/action-gateway.js";
-
+import { routeMarathiCommand } from "../src/features/ai-next/intent.js";
+import { executeReadOnlyCommand } from "../src/features/ai-next/reports.js";
 const E2E_BORROWERS = [
   {
     id: "b_ramesh",
@@ -32,7 +27,7 @@ const E2E_STATE = {
   ui: { hideAmounts: false, isOnline: true, syncStatus: "Synced", pendingOfflineCount: 0 }
 };
 
-test("E2E Marathi compound flow: voice command -> preview -> PIN -> verified repo commit", async () => {
+test("E2E Marathi compound flow: voice command -> historical preview -> no direct posting", async () => {
   const refDate = new Date(2026, 0, 15);
 
   // Step 1: User speaks compound Marathi command
@@ -53,41 +48,11 @@ test("E2E Marathi compound flow: voice command -> preview -> PIN -> verified rep
   assert.equal(previewRes.shouldOpenAccountId, "b_ramesh");
   assert.equal(previewRes.actionPreview?.ledgerMonth, "2025-11");
 
-  // Step 3: Security Gateway creates bounded proposal
-  const created = createActionProposal({
-    ownerId: "uid_sandeep",
-    borrower: E2E_BORROWERS[0],
-    actionKind: "collect_payment",
-    ledgerMonth: routed.targetYm,
-    paymentDate: routed.paymentDate,
-    amountPaise: routed.amountPaise,
-    openAccountFirst: true
-  });
-  assert.equal(created.ok, true);
-  assert.ok(created.proposal);
-
-  // Step 4: User confirms + PIN passes -> verified executor receives exact args
-  const committedCalls = [];
-  const res = await confirmAndExecuteAction(created.proposal, {
-    liveOwnerId: "uid_sandeep",
-    liveBorrower: E2E_BORROWERS[0],
-    isDemoSandbox: false,
-    isMonthClosed: async () => false,
-    verifyPin: async () => true,
-    idempotencyStore: new Set(),
-    executor: {
-      collectMonthlyPayment: async (args) => {
-        committedCalls.push(args);
-      }
-    }
-  });
-
-  assert.equal(res.ok, true);
-  assert.equal(res.state, "committed");
-  assert.equal(committedCalls.length, 1);
-  assert.equal(committedCalls[0].ym, "2025-11");
-  assert.equal(committedCalls[0].amountRupees, 500);
-  assert.equal(committedCalls[0].paymentDate, "2026-01-15");
+  // Historical receipts must go through manual review. The current-month server path
+  // is exercised through the Functions + Auth emulator in authenticated_browser.py.
+  const {preview}=await import("../src/data/ai-plan.js");
+  await assert.rejects(preview(E2E_BORROWERS[0],{ownerId:"owner",ledgerMonth:"2025-11",amountPaise:"50000",
+    sessionGeneration:crypto.randomUUID(),ledgerRevision:"r1",paymentMode:"Cash"},refDate.getTime()));
 });
 
 test("E2E multi-turn Marathi conversation: check pending months -> follow-up call", () => {

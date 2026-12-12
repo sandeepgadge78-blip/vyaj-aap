@@ -455,24 +455,27 @@ service cloud.firestore {
         && (!('paymentHistory' in changed) || validPaymentAppend(uid, id, n, o));
     }
 
-    function borrowerPromiseUpdate(n, o, changed) {
-      let oVer = o.get('docVersion', 0);
-      return changed.hasOnly([
-          'promiseList', 'promiseDate1', 'promiseDate2', 'promiseDate3', 'followUps', 'updatedAt', 'docVersion'
-        ])
-        && n.get('promiseList', []) is list && n.get('promiseList', []).size() <= 100
-        && n.get('followUps', []) is list && n.get('followUps', []).size() <= 200
-        && n.get('docVersion', 0) in [oVer, oVer + 1];
-    }
-
     function validBorrowerUpdate(uid, id, n, o) {
       let changed = n.diff(o).affectedKeys();
-      return borrowerPromiseUpdate(n, o, changed)
-        || (legacy(uid) && borrowerSharedScalarsOk(n, changed) && (
-             borrowerBasicUpdate(n, o, changed)
-             || ('migratedAt' in changed && borrowerMigrationUpdate(n, o, changed))
-             || borrowerLedgerUpdate(uid, id, n, o, changed)
-           ));
+      // These sets are disjoint. A migration cannot also be a ledger edit.
+      // Dispatch first so failed validations do not expand every other branch.
+      let promiseOnly = changed.hasOnly([
+        'promiseList', 'promiseDate1', 'promiseDate2', 'promiseDate3', 'followUps', 'updatedAt', 'docVersion'
+      ]);
+      return promiseOnly && borrowerPromiseFields(n, o)
+        ? true
+        : legacy(uid) && borrowerSharedScalarsOk(n, changed) && (
+          'migratedAt' in changed
+            ? borrowerMigrationUpdate(n, o, changed)
+            : borrowerBasicUpdate(n, o, changed) || borrowerLedgerUpdate(uid, id, n, o, changed)
+        );
+    }
+
+    function borrowerPromiseFields(n, o) {
+      let oVer = o.get('docVersion', 0);
+      return n.get('promiseList', []) is list && n.get('promiseList', []).size() <= 100
+        && n.get('followUps', []) is list && n.get('followUps', []).size() <= 200
+        && n.get('docVersion', 0) in [oVer, oVer + 1];
     }
 
     function validBorrowerDocument(d) {
@@ -1291,7 +1294,7 @@ service cloud.firestore {
           'borrowers', 'udhaari', 'auditLogs', 'backupSeals', 'cloudBackups', 'monthlyArchives',
           'proBackups', 'cashbookChunks', 'teamMembers', 'branches', 'sessions', 'approvalQueue',
           'agentCollections', 'loanProducts', 'kycProfiles', 'guarantors', 'accountingLedger',
-          'webhookEvents', 'meta', 'commandReceipts', 'transactionIds'
+          'webhookEvents', 'meta', 'commandReceipts', 'transactionIds', 'aiApprovals'
         ]);
         allow write: if false;
       }

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { routeMarathiCommand } from "../src/features/vyaj-mitra/intent-router.js";
+import { routeMarathiCommand } from "../src/features/ai-next/intent.js";
 import {
   buildAutoSplitPreview,
   buildSafeCommunicationPreview,
@@ -11,7 +11,7 @@ import {
   getBorrowerSpecificMonthDetails,
   getDailyVasuliBriefing,
   getOverdueBorrowersList
-} from "../src/features/vyaj-mitra/read-adapters.js";
+} from "../src/features/ai-next/reports.js";
 
 const BORROWERS = [
   {

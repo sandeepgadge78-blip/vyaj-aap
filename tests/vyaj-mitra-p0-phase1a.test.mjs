@@ -2,35 +2,18 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  decimalStringToPaise,
+  parseMarathiAmount,
+  parseTemporalStrict,
   extractIsolatedAmounts,
-  isValidGregorianDate,
-  multiplyDecimalStringToPaise,
-  parseStrictIsoDate,
-  parseTemporalStrict
-} from "../src/features/vyaj-mitra/money-and-dates.js";
-import {
-  createCanonicalPlan,
-  DurableOperationJournal,
-  restoreAndVerifyCanonicalPlan,
-  serializeCanonicalPlan
-} from "../src/features/vyaj-mitra/canonical-plan.js";
-
-const SAMPLE_BORROWER = {
-  id: "b1",
-  name: "Ramesh Patil",
-  mobile: "9820111222",
-  principal: 50000,
-  rate: 3,
-  ratePeriod: "monthly",
-  interestType: "reducing",
-  startYm: "2025-10",
-  loanDate: "2025-10-01",
-  accountStatus: "active",
-  docVersion: 5,
-  paidMonths: { "2025-10": true }
+} from "../src/features/ai-next/intent.js";
+import { parseStrictDate } from "../src/core/ledger-v16.js";
+const decimalStringToPaise = (value) => {
+  const result = parseMarathiAmount(value);
+  return { ok: !!result, ...result };
 };
-
+const multiplyDecimalStringToPaise = (value, scale) => ({ paise: decimalStringToPaise(value).paise * scale });
+const parseStrictIsoDate = (value) => ({ ok: parseStrictDate(value).valid });
+const isValidGregorianDate = (y, m, d) => parseStrictDate([y, m, d].join("-")).valid;
 test("001 (P0): Exact decimal-string to BigInt paise avoids float drift & enforces safe boundaries", () => {
   assert.equal(decimalStringToPaise("19.99").paise, 1999n);
   assert.equal(decimalStringToPaise("५००.५०").paise, 50050n);
@@ -94,69 +77,4 @@ test("N10 (P0): Span-isolated amount extraction ignores phones, dates, rates, ye
   const neg = extractIsolatedAmounts("रमेशचे -500 जमा कर");
   assert.equal(neg.ok, false);
   assert.equal(neg.negativeRejected, true);
-});
-
-test("N20 + 009 (P0): Single canonical immutable plan, tamper rejection & strict restore verification", () => {
-  const created = createCanonicalPlan({
-    ownerId: "uid_sandeep",
-    sessionGeneration: 3,
-    borrower: SAMPLE_BORROWER,
-    actionKind: "collect_payment",
-    ledgerMonth: "2025-11",
-    paymentDate: "2026-01-15",
-    amountPaise: 50000n,
-    paymentMode: "UPI",
-    modeExplicitlyConfirmed: true,
-    nowMs: 1_000_000,
-    ttlMs: 120_000
-  });
-  assert.equal(created.ok, true);
-  assert.ok(created.plan);
-  assert.equal(created.plan.beforeSnapshot.remainingThisMonthPaise, 150000n);
-  assert.equal(created.plan.projectedAfterSnapshot.remainingThisMonthPaise, 100000n);
-
-  const raw = serializeCanonicalPlan(created.plan);
-  const validRestore = restoreAndVerifyCanonicalPlan(raw, "uid_sandeep", 1_010_000);
-  assert.equal(validRestore.ok, true);
-  assert.equal(validRestore.plan?.planDigest, created.plan.planDigest);
-
-  // Wrong owner rejected
-  assert.equal(restoreAndVerifyCanonicalPlan(raw, "uid_other", 1_010_000).ok, false);
-  // Expired rejected
-  assert.equal(restoreAndVerifyCanonicalPlan(raw, "uid_sandeep", 1_200_000).ok, false);
-  // Tampered amount rejected by digest check
-  const tampered = raw.replace('"50000"', '"90000"').replace('"500"', '"900"');
-  assert.equal(restoreAndVerifyCanonicalPlan(tampered, "uid_sandeep", 1_010_000).ok, false);
-});
-
-test("002 + N06 (P0): DurableOperationJournal blocks duplicate execution across simulated reload", () => {
-  const backing = new Map();
-  const fakeStorage = {
-    getItem: (k) => backing.get(k) ?? null,
-    setItem: (k, v) => backing.set(k, v)
-  };
-
-  const created = createCanonicalPlan({
-    ownerId: "uid_sandeep",
-    sessionGeneration: 1,
-    borrower: SAMPLE_BORROWER,
-    actionKind: "collect_payment",
-    ledgerMonth: "2025-11",
-    paymentDate: "2026-01-15",
-    amountPaise: 50000n,
-    nowMs: 2_000_000
-  });
-  assert.ok(created.plan);
-
-  const journal1 = new DurableOperationJournal(fakeStorage);
-  assert.equal(journal1.reserveSync(created.plan, 2_000_000).ok, true);
-  // Synchronous double-tap blocked immediately
-  assert.equal(journal1.reserveSync(created.plan, 2_000_010).ok, false);
-  journal1.updateStatus(created.plan.idempotencyKey, "committed", { receiptId: "rcpt_1" });
-
-  // Simulate full browser reload with brand-new journal instance
-  const journalAfterReload = new DurableOperationJournal(fakeStorage);
-  const replay = journalAfterReload.reserveSync(created.plan, 2_005_000);
-  assert.equal(replay.ok, false);
-  assert.equal(replay.existing?.status, "committed");
 });

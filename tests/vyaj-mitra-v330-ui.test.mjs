@@ -1,106 +1,144 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
+import { readFileSync, existsSync, readdirSync } from "node:fs";
+const read = (p) => readFileSync(p, "utf8");
 
-import {
-  buildBiSummaryReply,
-  tryBuildCashbookReply
-} from "../src/features/vyaj-mitra/drawer-extensions.js";
-
-test("v3.3.0: package version bumped, mobile FAB overlap fixed, and drawer extensions wired CSP-safely", () => {
-  const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
-  assert.equal(pkg.version, "3.4.0");
-
-  const css = fs.readFileSync("css/vyaj-mitra.css", "utf8");
-  assert.ok(css.includes("#borrowersRoot"));
-  assert.ok(css.includes("padding-bottom: 96px"));
-  assert.ok(css.includes(".vm-guided-box"));
-  assert.ok(css.includes(".vm-qr-card"));
-
-  const ui = fs.readFileSync("src-ts/features/vyaj-mitra/ui-controller.ts", "utf8");
-  assert.ok(ui.includes("toggleGuidedBuilderPanel("));
-  assert.ok(ui.includes("showMorningPriorityPanel("));
-  assert.ok(ui.includes("showCommittedReceiptQrCard("));
-  assert.ok(ui.includes("planTaskDag("));
-  assert.ok(ui.includes("handleHeaderAiClick"));
-  assert.ok(ui.includes("syncHeaderAiButton"));
-  assert.ok(css.includes("display: none !important;"));
-
-  const ext = fs.readFileSync("src-ts/features/vyaj-mitra/drawer-extensions.ts", "utf8");
-  assert.equal(/\binnerHTML\b/.test(ext), false, "drawer-extensions.ts must never use innerHTML");
+test("retire old source and generated JS, CSS, SW and distribution references", () => {
+  for (const root of ["src-ts", "src", ...(existsSync("dist") ? ["dist/src"] : [])]) {
+    assert.equal(existsSync(root + "/features/vyaj-mitra"), false);
+    for (const f of readdirSync(root, { recursive: true }).filter((f) => /\.[jt]s$/.test(f)))
+      assert.doesNotMatch(
+        read(root + "/" + f),
+        /vyaj-mitra\/|mountVyajMitraUi|requestGeminiHelp|headerVyajMitraBtn/,
+      );
+  }
+  for (const prefix of ["", ...(existsSync("dist") ? ["dist/"] : [])]) {
+    const worker = read(prefix + "sw.js"),
+      html = read(prefix + "index.html");
+    assert.equal(existsSync(prefix + "css/vyaj-mitra.css"), false);
+    assert.doesNotMatch(worker + html, /vyaj-mitra|SKIP_WAITING|skipWaiting/);
+    assert.equal(html.match(/id="assistantOpen"/g)?.length, 1);
+    assert.match(html, /css\/ai-next.css/);
+    assert.match(worker, /css\/ai-next.css/);
+    assert.match(worker, /isValidResponseForPath/);
+    assert.doesNotMatch(worker, /new Request\(request, \{ cache: "no-cache" \}\)/);
+    for (const f of readdirSync("src/features/ai-next"))
+      assert.ok(worker.includes("./src/features/ai-next/" + f));
+  }
+  assert.equal(JSON.parse(read("package.json")).version, "3.5.2");
+});
+test("single lazy mount behind auth, kill switch and external CSS, no active HTML or global actions", () => {
+  const ui = read("src-ts/features/ai-next/entry.ts"),
+    main = read("src-ts/main.ts");
+  assert.doesNotMatch(ui, /innerHTML|<style|eval\(|document\.write|window\.open/);
+  for (const term of [
+    "unmountAssistant",
+    "isUnlockedInSession",
+    "isPinEnabled",
+    "showPinOverlay",
+    "sessionGeneration",
+    "visibilitychange",
+    "provider.clear",
+    "AbortController",
+    "textContent",
+    "getRemoteKillSwitchStatus",
+  ])
+    assert.ok(ui.includes(term), term);
+  assert.ok(main.includes("safeBootRecoveryBanner"));
+  assert.ok(
+    main.indexOf("void startAssistant(authUser.uid") > main.indexOf("const startAuthenticatedSession"),
+  );
 });
 
-test("v3.3.0: BI summary and Voice Cashbook drawer helpers return exact Marathi responses", () => {
-  const sampleState = {
-    activeYm: "2026-12",
-    borrowers: [
-      {
-        id: "b1",
-        name: "Ramesh Patil",
-        mobile: "9820111222",
-        principal: 50000,
-        rate: 2,
-        ratePeriod: "monthly",
-        interestType: "reducing",
-        startYm: "2026-10",
-        loanDate: "2026-10-01",
-        accountStatus: "active",
-        docVersion: 1
+test("31 owner-scoped tools map to concrete routes and all 113 baseline IDs are accounted for", async () => {
+  const { tools, lookup } = await import("../src/features/ai-next/tools.js");
+  const rows = new Map(
+    read("docs/ai-next-coverage.md")
+      .split("\n")
+      .filter((line) => /^\| [A-Z0-9]{3} \|/.test(line))
+      .map((line) => [line.split("|")[1].trim(), line]),
+  );
+  assert.equal(rows.size, 113);
+  for (const [prefix, count] of [
+    ["0", 9],
+    ["N", 20],
+    ["F", 28],
+    ["C", 26],
+    ["S", 18],
+    ["X", 12],
+  ]) {
+    for (let i = 1; i <= count; i++) assert.ok(rows.has(prefix + String(i).padStart(2, "0")));
+  }
+  assert.equal(new Set(tools.map((t) => t.name)).size, 31);
+  assert.equal(new Set(tools.map((t) => t.id)).size, 31);
+  for (const t of tools) {
+    assert.ok(rows.get(t.id).includes(t.name));
+    assert.equal(lookup(t.name, "", ""), undefined);
+    assert.equal(lookup(t.name, "a", "b"), undefined);
+    assert.equal(lookup(t.name, "a", "a"), t);
+    assert.equal(t.tap, true);
+    assert.equal(t.execution, "manual");
+    assert.ok(read("src-ts/main.ts").includes('"' + t.screen + '"'));
+  }
+  assert.equal(lookup("db.raw_delete_all", "a", "a"), undefined);
+});
+
+test("worker fails incomplete installs, waits for old tabs, preserves unrelated caches and serves offline modules", async () => {
+  const vm = await import("node:vm");
+  const events = {},
+    deleted = [],
+    assets = new Map(),
+    scope = "https://example.test/app/";
+  const cache = { put: async (key, res) => assets.set(key, res), match: async (key) => assets.get(key) };
+  const caches = {
+    open: async () => cache,
+    keys: async () => ["vyaj-infinity-cache-v3-4-0", "vyaj-infinity-cache-v3-5-2", "other-app"],
+    delete: async (name) => deleted.push(name),
+  };
+  const self = {
+    addEventListener: (key, fn) => (events[key] = fn),
+    registration: { scope },
+    location: new URL(scope),
+    clients: { claim: async () => {} },
+  };
+  let offline = false,
+    missing = true;
+  const fetch = async (req) => {
+    if (offline) throw Error("offline");
+    return new Response("fixture", {
+      headers: {
+        "content-type": missing && req.url.endsWith("intent.js") ? "text/html" : "application/javascript",
+      },
+    });
+  };
+  vm.runInNewContext(read("sw.js"), {
+    self,
+    caches,
+    URL,
+    fetch,
+    Request: class {
+      constructor(path) {
+        this.url = new URL(path, scope).href;
       }
-    ],
-    ui: { hideAmounts: false },
-    profile: { bizName: "व्याज हिशोब वही" }
-  };
-
-  const biText = buildBiSummaryReply(sampleState);
-  assert.ok(biText.includes("BI आढावा"));
-  assert.ok(biText.includes("50,000"));
-
-  const cb = tryBuildCashbookReply("आज ३०० पेट्रोल खर्च लिहून ठेव", sampleState);
-  assert.ok(cb && cb.includes("300"));
-  assert.equal(tryBuildCashbookReply("रमेश पाटीलचे खाते उघड", sampleState), null);
-});
-import {
-  deleteChatSession,
-  listChatSessions,
-  loadLatestChatSession,
-  saveChatSession
-} from "../src/features/vyaj-mitra/chat-history-store.js";
-
-test("v3.4.0: Gemini-style persistent chat history saves, reloads, switches, and deletes per UID without innerHTML", () => {
-  const mem = new Map();
-  const mockStorage = {
-    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
-    setItem: (k, v) => { mem.set(k, v); }
-  };
-
-  const s1 = saveChatSession("uid_1", null, [
-    { id: "u1", role: "user", text: "हर्षद पटेलचे ५०० जमा करा", ts: 1000 },
-    { id: "a1", role: "assistant", text: "🧾 हर्षद पटेल — ₹500 जमा", ts: 1001 }
-  ], mockStorage);
-  assert.ok(s1 && s1.id);
-  assert.ok(s1.title.includes("हर्षद पटेल"));
-
-  const s2 = saveChatSession("uid_1", null, [
-    { id: "u2", role: "user", text: "आजची स्थिती सांग", ts: 2000 }
-  ], mockStorage);
-  assert.ok(s2 && s2.id !== s1.id);
-
-  const list = listChatSessions("uid_1", mockStorage);
-  assert.equal(list.length, 2);
-  assert.equal(loadLatestChatSession("uid_1", mockStorage)?.id, s2.id);
-
-  const afterDel = deleteChatSession("uid_1", s2.id, mockStorage);
-  assert.equal(afterDel.length, 1);
-  assert.equal(afterDel[0].id, s1.id);
-
-  const storeSrc = fs.readFileSync("src-ts/features/vyaj-mitra/chat-history-store.ts", "utf8");
-  assert.equal(/\binnerHTML\b/.test(storeSrc), false, "chat-history-store.ts must never use innerHTML");
-
-  const uiSrc = fs.readFileSync("src-ts/features/vyaj-mitra/ui-controller.ts", "utf8");
-  assert.ok(uiSrc.includes("vyaj_mitra_tts_enabled_v2"));
-  assert.ok(uiSrc.includes("function stopSpeaking("));
-  assert.ok(uiSrc.includes("function buildConciseProposalReply("));
-  assert.ok(uiSrc.includes("function toggleChatHistoryPanel("));
-  assert.ok(uiSrc.includes("function startNewChatSession("));
+    },
+  });
+  const fire = (type) =>
+    new Promise((resolve, reject) => events[type]({ waitUntil: (p) => p.then(resolve, reject) }));
+  await assert.rejects(fire("install"), /Missing app asset/);
+  missing = false;
+  await fire("install");
+  await fire("activate");
+  assert.deepEqual(deleted, ["vyaj-infinity-cache-v3-4-0"]);
+  offline = true;
+  for (const path of [
+    "index.html",
+    "src/features/ai-next/intent.js",
+    "src/features/ai-next/entry.js",
+    "src/data/ai-journal.js",
+  ]) {
+    const result = await new Promise((resolve) =>
+      events.fetch({ request: { method: "GET", url: scope + path }, respondWith: resolve }),
+    );
+    assert.equal(result.status, 200);
+  }
 });
