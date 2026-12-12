@@ -48,7 +48,7 @@ with sync_playwright() as pw:
     old.goto(origin + '/synthetic')
     old.evaluate("""async()=>{
       await caches.open('other-app');
-      await caches.open('vyaj-infinity-cache-v3-4-0');
+      await (await caches.open('vyaj-infinity-cache-v3-5-2')).put('./src/features/ai-next/entry.js',new Response('old'));
       localStorage.setItem("synthetic-retained", "intact");
       await navigator.serviceWorker.register('./previous.js');
     }""")
@@ -70,26 +70,27 @@ with sync_playwright() as pw:
     }""")
     old.close()
     assert other.evaluate("navigator.serviceWorker.controller.scriptURL.endsWith('previous.js')")
-    assert other.evaluate("caches.has('vyaj-infinity-cache-v3-4-0')")
+    assert other.evaluate("caches.has('vyaj-infinity-cache-v3-5-2')")
     other.close()
     page = ctx.new_page()
     page.goto(origin + '/synthetic')
     page.wait_for_function("navigator.serviceWorker.controller?.scriptURL.endsWith('/sw.js')")
-    assert not page.evaluate("caches.has('vyaj-infinity-cache-v3-4-0')")
+    assert not page.evaluate("caches.has('vyaj-infinity-cache-v3-5-2')")
     assert page.evaluate("caches.has('other-app')")
+    assert page.evaluate("async()=>!(await caches.match('./src/features/ai-next/entry.js'))")
     assert page.evaluate("localStorage.getItem('synthetic-retained')") == 'intact'
     ctx.set_offline(True)
     result = page.evaluate("""async()=>{
-      const paths=['./index.html','./css/ai-next.css','./src/features/ai-next/entry.js',
-        './src/data/ai-operations.js','./src/data/ai-journal.js','./src/core/wasm/vyaj_engine.wasm'];
+      const paths=['./index.html','./css/design-system.css','./src/main.js',
+        './src/data/borrowers-repo.js','./src/data/receipt-book.js','./src/core/wasm/vyaj_engine.wasm'];
       for (const path of paths) {
         const res=await fetch(path);
         if(!res.ok||!(await res.arrayBuffer()).byteLength)throw Error(path);
       }
-      const {routeMarathiCommand}=await import('./src/features/ai-next/intent.js');
-      return routeMarathiCommand("ram che 5000 muddl jama kr",[{id:"1",name:"Ram"}]).intent;
+      const {toPaise}=await import('./src/core/ledger-v16.js');
+      return String(toPaise("9007199254740993.07"));
     }""")
-    assert result == 'PRINCIPAL_RECEIPT', result
+    assert result == '900719925474099307', result
     print('Worker waited for two clients, preserved local data and served the offline release.')
     browser.close()
 server.shutdown()

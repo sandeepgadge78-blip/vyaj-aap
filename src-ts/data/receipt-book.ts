@@ -77,7 +77,7 @@ export function reconcileDay(data: { borrowers?: any[]; udhaari?: any[]; cashboo
 export const correctReceipt = protectedOperation("correctReceipt", correctReceiptLocal);
 
 // Different operation name makes older deployed Functions fail closed instead of
-// silently ignoring the AI's mandatory optimistic concurrency proof.
+// silently ignoring the required receipt revision check.
 export const correctReceiptAtRevision = protectedOperation("correctReceiptAtRevision", async (
   uid: string, receipt: any, revised: unknown, reason: string, userEmail = ""
 ) => {

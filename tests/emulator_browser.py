@@ -178,6 +178,9 @@ with sync_playwright() as p:
               "settings":"settingsModal","recycle":"recycleAuditModal","reminders":"remindersModal"}
     for width in [390,1280]:
         page.set_viewport_size({"width":width,"height":844})
+        assert page.locator("#assistantOpen, #headerVyajMitraBtn, dialog.ax").count() == 0
+        for control in ("headerPrivacyBtn", "headerVoiceBtn", "headerBellBtn"):
+            assert page.locator("#"+control).count() == 1
         for action,target in routes.items():
             page.evaluate("document.querySelector('#menuOpenBtn').click()")
             page.locator(f'[data-dr="{action}"]').dispatch_event('click')

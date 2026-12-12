@@ -1,5 +1,5 @@
 // Pin the module graph to one verified release until all previous clients have closed.
-const CACHE_NAME = "vyaj-infinity-cache-v3-5-2";
+const CACHE_NAME = "vyaj-infinity-cache-v3-5-3";
 const SDK_ASSETS = ["app", "auth", "firestore", "messaging", "app-check"].map(
   (name) => "https://www.gstatic.com/firebasejs/13.4.0/firebase-" + name + "-compat.js"
 );
@@ -88,18 +88,7 @@ const CORE_ASSETS = [
   "./src/features/kyc-crm-center.js",
   "./src/features/payments-comms-center.js",
   "./src/features/accounting-npa-center.js",
-  "./src/features/cloud-platform-center.js",
-  "./css/ai-next.css",
-  "./src/data/ai-journal.js",
-  "./src/data/ai-operations.js",
-  "./src/data/ai-plan.js",
-  "./src/features/ai-next/entry.js",
-  "./src/features/ai-next/intent.js",
-  "./src/features/ai-next/projections.js",
-  "./src/features/ai-next/insights.js",
-  "./src/features/ai-next/provider.js",
-  "./src/features/ai-next/reports.js",
-  "./src/features/ai-next/tools.js"
+  "./src/features/cloud-platform-center.js"
 ];
 
 const appCache = name => /^vyaj-(infinity|hishob)-cache-v/.test(name);

@@ -4,7 +4,6 @@ const {isDeepStrictEqual: equal} = require("node:util");
 const {createHash} = require("node:crypto");
 const {getFirestore,FieldValue,Timestamp} = require("firebase-admin/firestore");
 const {HttpsError} = require("firebase-functions/v2/https");
-const approval = require("./ai-approval");
 const context = new AsyncLocalStorage();
 const transforms = new WeakMap();
 const mark = (sentinel, value) => { transforms.set(sentinel,value); return sentinel; };
@@ -210,8 +209,6 @@ async function checkedTransaction(fn) {
       if (previous.fingerprint !== fingerprint) fail("Command ID is bound to another request");
       throw new Replay(previous.result);
     }
-    const {aiPlan, proof} = context.getStore();
-    const grant = aiPlan ? await approval.verify(native, root, aiPlan, proof) : null;
     const writes = [], originals = new Map();
     const get = async ref => {
       const snap = await native.get(ref);
@@ -222,25 +219,6 @@ async function checkedTransaction(fn) {
       set:(ref,data,options)=>writes.push({kind:"set",ref,data,options}),
       delete:ref=>writes.push({kind:"delete",ref})};
     const result = await fn(tx);
-    if (aiPlan) {
-      const receipt = writes.find(w => w.ref.path === root.path + "/borrowers/" + aiPlan.borrowerId + "/payments/" + requestId);
-      const account = writes.find(w => w.ref.path === root.path + "/borrowers/" + aiPlan.borrowerId);
-      if (!receipt || !account || !equal(account.data.touchedYms, aiPlan.touchedYms) ||
-          result?.status !== "committed" || result.transfers?.length || receipt.data.txId !== requestId ||
-          receipt.data.mode !== aiPlan.paymentMode || receipt.data.ym !== aiPlan.ledgerMonth ||
-          receipt.data.createdAt !== new Date(aiPlan.createdAtMs).toISOString() ||
-          String(modules.finance.toPaise(receipt.data.amount)) !== aiPlan.amountPaise)
-        fail("Receipt or allocation mismatch");
-      const applied = projected(originals.get(account.ref.path),account);
-      const ledger = modules.finance.computeBorrowerLedger(applied,aiPlan.ledgerMonth,{asOfIso:aiPlan.asOfDate});
-      const expected = aiPlan.projectedAfterSnapshot;
-      if (applied.docVersion !== aiPlan.expectedDocVersion + 1 || !applied.paymentIds?.[requestId] ||
-          String(ledger.principalPaise) !== expected.principal || String(ledger.monthlyInterestPaise) !== expected.interest ||
-          String(ledger.paidThisMonthPaise) !== expected.paid || String(ledger.totalPayablePaise) !== expected.due)
-        fail("Ledger result differs from the approved preview");
-      receipt.data.planDigest = aiPlan.planDigest;
-      receipt.data.aiSchema = 3;
-    }
     if (!writes.length) return result;
     const archives = await native.get(root.collection("monthlyArchives").where("closed","==",true));
     const reservations = new Map();
@@ -302,9 +280,6 @@ async function checkedTransaction(fn) {
       writes.push({kind:"set",ref:revision,data:{version:require("node:crypto").randomUUID()}});
     const managed = root.collection("meta").doc("managedLedger");
     if (!(await native.get(managed)).exists) native.create(managed,{since:FieldValue.serverTimestamp()});
-    if (aiPlan && (Date.now() >= aiPlan.expiresAtMs || Date.now() - proof.authTime > 120000))
-      fail("Approval expired");
-    if (grant) native.delete(grant);
     for (const {ref,record} of reservations.values()) native.create(ref,record);
     for (const w of writes) {
       if (w.kind === "delete") native.delete(w.ref);
@@ -316,7 +291,7 @@ async function checkedTransaction(fn) {
     const response = created ? created.ref.id : result ?? (name === "writeCashbook" ? {status:"committed"} : null);
     native.create(command,{fingerprint,result:JSON.parse(JSON.stringify(response,(_,v)=>typeof v === "bigint"?v.toString():v)),
       recordedAt:FieldValue.serverTimestamp()});
-    native.create(root.collection("auditLogs").doc(),{action:name,by:uid,...(aiPlan ? {source:"ai-v3",planDigest:aiPlan.planDigest,txId:requestId} : {}),details:writes.filter(w=>w.ref.parent.id !== "meta").map(w=>w.ref.id).join(", "),ts:new Date().toISOString(),
+    native.create(root.collection("auditLogs").doc(),{action:name,by:uid,details:writes.filter(w=>w.ref.parent.id !== "meta").map(w=>w.ref.id).join(", "),ts:new Date().toISOString(),
       recordedAt:FieldValue.serverTimestamp()});
     return result;
   });
@@ -333,7 +308,7 @@ async function loadModules() {
     import("../src/data/cashbook-repo.js"),import("../src/data/month-control.js"),import("../src/core/ledger-v16.js"),
     import("../src/core/store.js"),import("../src/data/backup-vault.js"),import("../src/data/migration-engine.js")
   ]);
-  return {borrowers,udhaari,receipts,cash,months,finance,store,vault,migration,plan:await import("../src/data/ai-plan.js")};
+  return {borrowers,udhaari,receipts,cash,months,finance,store,vault,migration};
 }
 
 const names = {
@@ -345,40 +320,11 @@ const commands = new Map(Object.entries(names).flatMap(([group,methods])=>method
 
 async function execute(request) {
   if (!request.auth?.uid) throw new HttpsError("unauthenticated","Sign in to use the ledger");
-  const uid = segment(request.auth.uid);
-  let {name,args,ym,requestId} = request.data || {};
-  if (name === "verifyLegacyReceipt") {
-    await approval.identify(request,uid);
-    if (!Array.isArray(args) || args.length !== 2) fail("Invalid receipt lookup");
-    return approval.legacyReceipt(uid,segment(args[0]),segment(args[1]));
-  }
-  let aiPlan, proof, approvedArgs;
-  if (name === "prepareInterestV3" || name === "confirmInterestV3") {
-    const preparing = name === "prepareInterestV3";
-    const authTime = await approval.identify(request, uid);
-    if (!Array.isArray(args) || args.length !== (preparing ? 2 : 4)) fail("Invalid approval");
-    aiPlan = args[0];
-    const device = args[1];
-    if (!aiPlan || aiPlan.ownerId !== uid || typeof device !== "string" || !/^dev_[0-9a-f-]{36}$/.test(device) ||
-        requestId !== aiPlan.planId || !/^[0-9a-f-]{36}$/.test(requestId) || !month.test(ym) || ym !== aiPlan.ledgerMonth)
-      fail("Invalid proposal");
-    segment(aiPlan.borrowerId);
-    if (preparing) return approval.prepare(uid, aiPlan, device, authTime);
-    if (aiPlan.planDigest !== args[2] || typeof args[3] !== "string" || !/^[0-9a-f-]{36}$/.test(args[3]) ||
-        Date.now() - authTime > 120000) fail("Fresh owner approval required");
-    proof = {device, authTime, nonce:args[3]};
-    approvedArgs = args;
-    const {rupees} = await import("../src/data/ai-plan.js");
-    name = "collectMonthlyPayment";
-    args = [{id:segment(aiPlan.borrowerId),docVersion:aiPlan.expectedDocVersion},
-      {ym,txId:requestId,amount:rupees(aiPlan.amountPaise),mode:aiPlan.paymentMode,
-        recordedAt:new Date(aiPlan.createdAtMs).toISOString()}];
-  }
+  const uid = segment(request.auth.uid), {name,args,ym,requestId} = request.data || {};
   const group = commands.get(name);
   if (!group || !Array.isArray(args) || !month.test(ym) || !/^[0-9a-f-]{36}$/.test(requestId)) fail("Invalid ledger operation");
+  const fingerprint = createHash("sha256").update(JSON.stringify([name,args,ym])).digest("hex");
   const modules = await (loaded ||= loadModules());
-  const payload = aiPlan ? modules.plan.canonical(["confirmInterestV3",approvedArgs]) : JSON.stringify([name,args,ym]);
-  const fingerprint = createHash("sha256").update(payload).digest("hex");
   if (["addBorrower","addUdhaari"].includes(name) && args[0]?._offlineDocId) segment(args[0]._offlineDocId);
   if (name === "updateBorrower" && (!args[1] || !Object.keys(args[1]).every(k => editFields.has(k))))
     fail("Unsupported borrower edit");
@@ -398,7 +344,7 @@ async function execute(request) {
     args[0] = {...snap.data(),id:snap.id,docVersion:client.docVersion,updatedAt:client.updatedAt};
   }
   if (name === "closeMonth" && !month.test(args[0])) fail("Invalid month");
-  return context.run({uid,user:{uid},aiPlan,proof,name,activeYm:ym,modules,requestId,fingerprint,args},async()=>{
+  return context.run({uid,user:{uid},name,activeYm:ym,modules,requestId,fingerprint,args},async()=>{
     try {
       const result = await modules[group][name](uid,...args);
       return result === undefined ? null : JSON.parse(JSON.stringify(result,(_,v)=>typeof v==="bigint"?v.toString():v));
