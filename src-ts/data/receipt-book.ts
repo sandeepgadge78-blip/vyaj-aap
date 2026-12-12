@@ -76,6 +76,16 @@ export function reconcileDay(data: { borrowers?: any[]; udhaari?: any[]; cashboo
 
 export const correctReceipt = protectedOperation("correctReceipt", correctReceiptLocal);
 
+// Different operation name makes older deployed Functions fail closed instead of
+// silently ignoring the AI's mandatory optimistic concurrency proof.
+export const correctReceiptAtRevision = protectedOperation("correctReceiptAtRevision", async (
+  uid: string, receipt: any, revised: unknown, reason: string, userEmail = ""
+) => {
+  if (receipt?.kind !== "borrower" || !Number.isSafeInteger(receipt.expectedDocVersion) ||
+      receipt.expectedDocVersion < 0) throw new Error("वैध खाते आवृत्ती आवश्यक आहे.");
+  return correctReceiptLocal(uid, receipt, revised, reason, userEmail);
+});
+
 async function correctReceiptLocal(uid: string, receipt: any, revised: unknown, reason: string, userEmail = "") {
   requireAccount(uid);
   const reasonText = String(reason || "").trim();

@@ -307,7 +307,7 @@ async function loadModules() {
 
 const names = {
   borrowers:"addBorrower updateBorrower syncInterestToCurrentRate softDeleteBorrower restoreBorrower permanentDeleteBorrower closeAccount reopenAccount collectMonthlyPayment resetMonthPayment payPastDueAmount saveManualPastDue deleteManualPastDue addExtraPrincipal reducePrincipal saveHistoricalTerms toggleOptInCompound runOptInCompound creditAdvanceWallet applyAdvanceWalletToMonth",
-  udhaari:"addUdhaari collectUdhaariReturn deleteUdhaari topUpUdhaari updateUdhaari convertUdhaariToBorrower", receipts:"correctReceipt", cash:"writeCashbook",
+  udhaari:"addUdhaari collectUdhaariReturn deleteUdhaari topUpUdhaari updateUdhaari convertUdhaariToBorrower", receipts:"correctReceipt correctReceiptAtRevision", cash:"writeCashbook",
   months:"closeMonth", vault:"restoreFinancialRow saveMonthlyArchive", migration:"migrateBorrower"
 };
 const commands = new Map(Object.entries(names).flatMap(([group,methods])=>methods.split(" ").map(name=>[name,group])));
@@ -329,7 +329,7 @@ async function execute(request) {
         !["in","out"].includes(e.type) || typeof e.amount !== "number" || !Number.isFinite(e.amount) ||
         modules.finance.toPaise(e.amount) <= 0n) fail("Invalid cashbook entry");
   }
-  if (name === "correctReceipt") segment(args[0]?.accountId);
+  if (name === "correctReceipt" || name === "correctReceiptAtRevision") segment(args[0]?.accountId);
   if (["borrowers","udhaari"].includes(group) && !["addBorrower","addUdhaari"].includes(name)) {
     const client = args[0], ref = getFirestore().collection("users").doc(uid).collection(group).doc(segment(client?.id));
     const snap = await ref.get();

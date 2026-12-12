@@ -5,7 +5,7 @@ import { getRemoteKillSwitchStatus } from "../../core/feature-flags.js";
 import { computeBorrowerLedger, computeProRataForeclosurePaise, fmtYmMr, formatPaiseInr, getIstCurrentYm, getIstTodayIso, toPaise } from "../../core/ledger-v16.js";
 import { getState, isDemoSandboxActive } from "../../core/store.js";
 import { addExtraPrincipal, reducePrincipal, closeAccount, collectMonthlyPayment, saveUnifiedPromises } from "../../data/borrowers-repo.js";
-import { correctReceipt, listReceipts } from "../../data/receipt-book.js";
+import { correctReceiptAtRevision, listReceipts } from "../../data/receipt-book.js";
 import { isReceiptAdjustment, planReceiptAdjustment } from "./financial-control-engine.js";
 import { readMonthlyArchive } from "../../data/month-control.js";
 import { jumpToBorrowerCard } from "../borrowers.js";
@@ -362,7 +362,7 @@ function buildLiveFinancialExecutor(userEmail) {
             const receipts = listReceipts({ borrowers: [borrower] }).filter(r => r.id === targetTxId && r.canCorrect && r.ym === ym);
             if (receipts.length !== 1 || toPaise(receipts[0].currentAmount) !== oldPaise)
                 throw new Error("मूळ पावती उपलब्ध नाही किंवा बदलली आहे.");
-            const result = await correctReceipt(ownerId, { ...receipts[0], expectedDocVersion: Number(borrower.docVersion || 0) }, formatPaiseExactString(newPaise), note, userEmail);
+            const result = await correctReceiptAtRevision(ownerId, { ...receipts[0], expectedDocVersion: Number(borrower.docVersion || 0) }, formatPaiseExactString(newPaise), note, userEmail);
             if (!result || result.originalId !== targetTxId || toPaise(result.newAmount) !== newPaise)
                 throw new Error("पावती दुरुस्तीची पुष्टी मिळाली नाही.");
         },

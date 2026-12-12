@@ -69,6 +69,16 @@ with sync_playwright() as pw:
       check('payment posted',(await borrower()).partialPayments[ym]===40);
       check('same payment replay',(await br.collectMonthlyPayment(uid,b,{amount:40,ym,mode:'Cash',txId:'repeat'})).status==='duplicate');
       await reject('conflicting replay',()=>br.collectMonthlyPayment(uid,b,{amount:41,ym,mode:'Cash',txId:'repeat'}));
+      const correctionBorrower=await borrower();
+      const interestReceipt=r.listReceipts({borrowers:[correctionBorrower]}).find(x=>x.id==='repeat');
+      check('AI original receipt available',!!interestReceipt);
+      await reject('AI missing revision',()=>r.correctReceiptAtRevision(uid,interestReceipt,30,'missing revision'));
+      await reject('AI stale revision',()=>r.correctReceiptAtRevision(uid,{...interestReceipt,expectedDocVersion:correctionBorrower.docVersion-1},30,'stale revision'));
+      check('stale AI correction leaves principal and history untouched',(await borrower()).docVersion===correctionBorrower.docVersion);
+      const aiCorrection=await r.correctReceiptAtRevision(uid,{...interestReceipt,expectedDocVersion:correctionBorrower.docVersion},30,'AI correction');
+      const corrected=await borrower();
+      check('AI signed correction exact',aiCorrection.delta===-10 && aiCorrection.newAmount===30 && corrected.principal===correctionBorrower.principal);
+      await reject('AI correction stale retry',()=>r.correctReceiptAtRevision(uid,{...interestReceipt,expectedDocVersion:correctionBorrower.docVersion},30,'retry'));
       window.id=await ud.addUdhaari(uid,{name:'Emulator credit',amount:100,givenDate:today});
       const pay=(amt,txId)=>ud.collectUdhaariReturn(uid,{id},amt,ym,{txId});
       await Promise.all([pay(10,'first'),pay(15,'second')]);
