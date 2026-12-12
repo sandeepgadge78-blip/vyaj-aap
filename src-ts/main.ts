@@ -72,25 +72,21 @@ let cachedBellBadgeCount = 0;
 initErrorMonitor();
 
 /* VYAJ_ENT_THEMES_INIT */
-const VYAJ_ENTERPRISE_THEMES = ["midnight", "royal-gold", "pro-light", "emerald", "auto"] as const;
+const VYAJ_ENTERPRISE_THEMES = ["midnight", "royal-gold", "pro-light", "emerald"] as const;
 const VYAJ_THEME_LABELS: Record<string, string> = {
   midnight: "Midnight Enterprise",
   "royal-gold": "Royal Black & Gold",
   "pro-light": "Professional Light",
-  emerald: "Emerald Business",
-  auto: "System"
+  emerald: "Emerald Business"
 };
-const systemTheme = window.matchMedia?.("(prefers-color-scheme: light)");
-function applyEnterpriseTheme(themeId: string, save = true): string {
+function applyEnterpriseTheme(themeId: string): string {
   const clean = (VYAJ_ENTERPRISE_THEMES as readonly string[]).includes(themeId) ? themeId : "midnight";
-  const selected = clean === "auto" ? (systemTheme?.matches ? "pro-light" : "midnight") : clean;
   document.body.classList.remove("light-mode", "theme-midnight", "theme-royal-gold", "theme-pro-light", "theme-emerald");
-  document.body.classList.add("theme-" + selected);
-  if (selected === "pro-light") document.body.classList.add("light-mode");
-  if (!save) return clean;
+  document.body.classList.add("theme-" + clean);
+  if (clean === "pro-light") document.body.classList.add("light-mode");
   try {
     localStorage.setItem("vyaj_theme_ent", clean);
-    localStorage.setItem("vyaj_theme", selected === "pro-light" ? "light" : "dark");
+    localStorage.setItem("vyaj_theme", clean === "pro-light" ? "light" : "dark");
   } catch {}
   return clean;
 }
@@ -107,8 +103,8 @@ function applySavedTheme(): void {
     applyEnterpriseTheme(savedEnt);
     return;
   }
-  const theme = localStorage.getItem("vyaj_theme");
-  applyEnterpriseTheme(!theme ? "auto" : theme === "light" ? "pro-light" : "midnight");
+  const theme = localStorage.getItem("vyaj_theme") || "dark";
+  applyEnterpriseTheme(theme === "light" ? "pro-light" : "midnight");
 }
 
 function hideSplashScreen(): void {
@@ -365,7 +361,7 @@ function buildDrawerFeatureItems(delCnt: number): DrawerFeatureItem[] {
     { id: "cloudPlatform", category: "reports", label: "Firebase, Google Drive, Cloud व भाषा", subtitle: "क्लाउड सेटअप, Drive व अ‍ॅप भाषा", icon: "cloud", keywords: "cloud firebase google drive gcp language bhasha i18n marathi english hindi saas" },
     { id: "bulkint", category: "reports", label: "मासिक व्याज आकारणी (Bulk)", subtitle: "अनेक खात्यांवर एकत्र व्याज प्रक्रिया", icon: "calculator", keywords: "bulk interest masik vyaj akarni batch compound process" },
     { id: "smartnotes", category: "reports", label: "स्मार्ट नोंदी व करार", subtitle: "करार मसुदे, नोट्स व महत्त्वाच्या नोंदी", icon: "list", keywords: "smart notes agreement karar draft template memo" },
-    { id: "themeCycle", category: "reports", label: "थीम बदला (5 Themes)", subtitle: "Midnight, Royal Gold, Light, Emerald, System", icon: "sliders", keywords: "theme dark light mode color midnight royal gold emerald appearance" },
+    { id: "themeCycle", category: "reports", label: "थीम बदला (4 Enterprise Themes)", subtitle: "Midnight, Royal Gold, Light, Emerald", icon: "sliders", keywords: "theme dark light mode color midnight royal gold emerald appearance" },
     { id: "sandbox", category: "reports", label: isDemoSandboxActive() ? "Demo Sandbox मधून बाहेर पडा" : "Demo Sandbox Mode", subtitle: "नमुना डेटावर सुरक्षित चाचणी मोड", icon: "zap", keywords: "demo sandbox test mode sample practice try", excludeRecent: true }
   );
   if (allowCashbook) {
@@ -1067,9 +1063,6 @@ function bootstrap(): void {
     } catch {}
   }, 300_000);
   applySavedTheme();
-  systemTheme?.addEventListener?.("change", () => {
-    if (localStorage.getItem("vyaj_theme_ent") === "auto") applyEnterpriseTheme("auto", false);
-  });
   bindAuthAndShellEvents();
   initSecurityWatcher();
   initOfflineQueueWatcher(() => getState().user?.uid);
