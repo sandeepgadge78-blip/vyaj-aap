@@ -237,11 +237,14 @@ with sync_playwright() as p:
           inp.dispatchEvent(new Event('input',{bubbles:true}));
           const searchMs=Math.round((performance.now()-t1)*100)/100;
           const filteredCards=root.querySelectorAll('#vyajBorrowersList > *').length;
-          return {renderMs,searchMs,totalCards,filteredCards};
+          const mounted = [...root.querySelectorAll('#vyajBorrowersList article[data-card-id]')];
+          const matching = mounted.every(card => Number(card.dataset.cardId.split('_')[1]) % 2 === 0);
+          return {renderMs,searchMs,totalCards,filteredCards,mounted:mounted.length,matching};
         }""")
         print(f"200-borrower UI benchmark @{width}px:",bench,flush=True)
         assert bench['renderMs']<2500 and bench['searchMs']<1000,bench
         assert bench['totalCards']>=200 and bench['filteredCards']==100,bench
+        assert 0 < bench['mounted'] < 35 and bench['matching'],bench
     assert not errors, errors
     browser.close()
 srv.shutdown()

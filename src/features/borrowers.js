@@ -8,7 +8,6 @@ import { computeCustomerRisk } from "./analytics-pro.js";
 import { openForeclosureModal } from "./foreclosure.js";
 import { buildPassbookData, openPassbookModal, openDigitalReceiptModal, openVachanChitthiModal, openDocsModal, openDrillListModal } from "./borrowers-modals.js";
 import { esc, cleanMobile, fmtDateShort, matchesSmartSearch, showToast, triggerCall, openWhatsApp, openModal, closeModal, openConfirmDialog, openPromptDialog } from "../ui/dom-utils.js";
-import { computeVirtualWindow } from "../ui/virtual-list.js";
 let openCardId = null;
 const activeTabByCard = new Map(); // borrowerId -> ledger | loan | contact | tools
 const busyPayIds = new Set(); // Double-Tap Payment Guard
@@ -237,7 +236,7 @@ export function renderBorrowersSection(containerEl, forceRender = false) {
         f.search, f.status, f.job, f.account,
         openCardId || "", openTab
     ].join("|");
-    const rowsSig = filtered.map(({ b, ledger }) => [
+    const rowKeys = filtered.map(({ b, ledger }) => [
         b.id,
         b.docVersion || 0,
         b.updatedAt || "",
@@ -270,8 +269,9 @@ export function renderBorrowersSection(containerEl, forceRender = false) {
         b.promiseDate1 || "",
         b.promiseDate2 || "",
         b.promiseDate3 || ""
-    ].join("~")).join(";");
-    const fullSig = `${scopeSig}##${rowsSig}`;
+    ].join("~"));
+    const rowsSig = rowKeys.join(";");
+    const fullSig = `${st.user?.uid || ""}##${scopeSig}##${rowsSig}`;
     if (!forceRender && fullSig === lastBorrowersSig && listEl.children.length > 0) {
         return;
     }
@@ -287,80 +287,125 @@ export function renderBorrowersSection(containerEl, forceRender = false) {
         deferredFlushTimer = null;
     }
     if (!filtered.length) {
-        lastVirtualKey = "";
-        virtualScrollState = null;
+        sizeObserver?.disconnect();
+        sizeObserver = null;
+        cardObserver?.disconnect();
+        cardObserver = null;
         listEl.innerHTML = `<div class="card-box muted" style="text-align:center; padding:22px;">कोणतेही ग्राहक खाते आढळले नाही.</div>`;
         return;
     }
-    lastVirtualKey = "";
-    renderVirtualizedList(listEl, filtered, report.ym, hide, todayIso);
+    const context = JSON.stringify([report.ym, hide, v16Enabled, todayIso, st.user?.uid]);
+    renderVirtualizedList(listEl, filtered.length, filtered.findIndex(row => row.b.id === openCardId), (index) => {
+        const { b, ledger } = filtered[index];
+        return buildBorrowerCardHtml(b, ledger, index, report.ym, hide, todayIso);
+    }, (index) => JSON.stringify([context, index, rowKeys[index], filtered[index].b.id === openCardId ? openTab : null]), forceRender);
+    bindListEvents(listEl, filtered, report.ym);
 }
-let lastVirtualKey = "";
-let virtualScrollListenerBound = false;
-let virtualScrollState = null;
-function renderVirtualizedList(listEl, filtered, activeYm, hide, todayIso) {
-    const VIRTUAL_THRESHOLD = 250;
-    if (filtered.length <= VIRTUAL_THRESHOLD) {
-        lastVirtualKey = "";
-        virtualScrollState = null;
-        listEl.innerHTML = filtered.map(({ b, ledger }, idx) => buildBorrowerCardHtml(b, ledger, idx, activeYm, hide, todayIso)).join("");
-        bindListEvents(listEl, filtered, activeYm);
-        return;
-    }
-    const listTop = typeof listEl.getBoundingClientRect === "function"
-        ? Math.max(0, -(listEl.getBoundingClientRect().top || 0))
-        : 0;
-    const vpHeight = typeof window !== "undefined" ? (window.innerHeight || 800) : 800;
-    let win = computeVirtualWindow({
-        totalCount: filtered.length,
-        scrollTop: listTop,
-        viewportHeight: vpHeight,
-        estimatedItemHeight: 162,
-        overscan: 8
-    });
-    if (openCardId) {
-        const openIdx = filtered.findIndex(({ b }) => b.id === openCardId);
-        if (openIdx !== -1 && (openIdx < win.startIndex || openIdx >= win.endIndex)) {
-            const startIndex = Math.max(0, openIdx - 10);
-            const endIndex = Math.min(filtered.length, openIdx + 12);
-            win = {
-                startIndex,
-                endIndex,
-                topSpacerPx: startIndex * 162,
-                bottomSpacerPx: Math.max(0, (filtered.length - endIndex) * 162),
-                totalHeightPx: filtered.length * 162
-            };
+let cardObserver = null;
+let sizeObserver = null;
+let measuredWidth = 0;
+let measuredHeight = 0;
+const cardKeys = new WeakMap();
+// Keep native scroll anchoring. A visible slot grows with its contents, including
+// expanded forms. When it leaves the viewport retain its measured height.
+function renderVirtualizedList(list, count, openIndex, build, key, force) {
+    sizeObserver?.disconnect();
+    sizeObserver = null;
+    cardObserver?.disconnect();
+    cardObserver = null;
+    const batch = count > 400 ? 8 : 1;
+    const size = Math.ceil(count / batch);
+    const previous = Array.from(list.children);
+    const estimate = (list.clientWidth === measuredWidth && measuredHeight) || 194;
+    const viewport = window.innerHeight || 800;
+    const top = list.getBoundingClientRect().top;
+    const pinned = Math.floor(openIndex / batch);
+    const canObserve = typeof IntersectionObserver !== "undefined" && count > Math.ceil(viewport / estimate) + 4;
+    function mount(slot, group, refreshOpen = false) {
+        const start = group * batch;
+        const end = Math.min(count, start + batch);
+        slot.style.height = "";
+        for (let i = start; i < end; i++) {
+            const old = slot.children[i - start];
+            const signature = key(i);
+            if (old && cardKeys.get(old) === signature && !(refreshOpen && i === openIndex))
+                continue;
+            if (old)
+                old.outerHTML = build(i);
+            else
+                slot.insertAdjacentHTML("beforeend", build(i));
+            cardKeys.set(slot.children[i - start], signature);
         }
     }
-    const vKey = `${win.startIndex}:${win.endIndex}:${filtered.length}`;
-    if (vKey === lastVirtualKey && virtualScrollState?.filtered === filtered) {
-        return;
-    }
-    lastVirtualKey = vKey;
-    virtualScrollState = { listEl, filtered, activeYm, hide, todayIso };
-    const visibleSlice = filtered.slice(win.startIndex, win.endIndex);
-    const cardsHtml = visibleSlice
-        .map(({ b, ledger }, offset) => buildBorrowerCardHtml(b, ledger, win.startIndex + offset, activeYm, hide, todayIso))
-        .join("");
-    listEl.innerHTML =
-        (win.topSpacerPx > 0 ? `<div style="height:${win.topSpacerPx}px;" aria-hidden="true"></div>` : "") +
-            cardsHtml +
-            (win.bottomSpacerPx > 0 ? `<div style="height:${win.bottomSpacerPx}px;" aria-hidden="true"></div>` : "");
-    bindListEvents(listEl, filtered, activeYm);
-    if (!virtualScrollListenerBound && typeof window !== "undefined") {
-        virtualScrollListenerBound = true;
-        let rafId = 0;
-        window.addEventListener("scroll", () => {
-            if (rafId || !virtualScrollState || isUserEditingInList(virtualScrollState.listEl))
+    if (canObserve) {
+        cardObserver = new IntersectionObserver((entries, observer) => {
+            if (observer !== cardObserver || !list.isConnected)
                 return;
-            rafId = requestAnimationFrame(() => {
-                rafId = 0;
-                const s = virtualScrollState;
-                if (s && document.body.contains(s.listEl)) {
-                    renderVirtualizedList(s.listEl, s.filtered, s.activeYm, s.hide, s.todayIso);
+            for (const entry of entries) {
+                const slot = entry.target;
+                const group = Number(slot.dataset.group);
+                if (entry.isIntersecting)
+                    mount(slot, group);
+                else if (group !== pinned && slot.childElementCount && !slot.contains(document.activeElement)) {
+                    const height = slot.getBoundingClientRect().height;
+                    if (height > 0) {
+                        slot.style.height = height + "px";
+                        slot.replaceChildren();
+                    }
+                }
+            }
+        }, { rootMargin: "600px 0px" });
+    }
+    const first = Math.max(0, Math.floor(-top / (batch * estimate)) - Math.ceil(3 / batch));
+    const last = Math.max(1, Math.ceil((viewport - top + 600) / (batch * estimate)));
+    for (let group = 0; group < size; group++) {
+        const length = Math.min(batch, count - group * batch);
+        let slot = previous[group];
+        if (slot?.dataset.length !== String(length)) {
+            const fresh = document.createElement("div");
+            fresh.dataset.group = String(group);
+            fresh.dataset.length = String(length);
+            fresh.style.display = "flow-root";
+            fresh.style.height = length * estimate + "px";
+            if (slot)
+                slot.replaceWith(fresh);
+            else
+                list.append(fresh);
+            slot = fresh;
+        }
+        if (!canObserve || group === pinned || slot.childElementCount || (group >= first && group < last))
+            mount(slot, group, force);
+        cardObserver?.observe(slot);
+    }
+    for (const stale of previous.slice(size))
+        stale.remove();
+    // Sample collapsed rows after layout. Re-estimate empty slots when wrapping
+    // changes on rotation. Never assign a fixed height to a mounted payment form.
+    if (canObserve && typeof ResizeObserver !== "undefined") {
+        sizeObserver = new ResizeObserver(([entry], observer) => {
+            if (observer !== sizeObserver || !list.isConnected || !entry)
+                return;
+            const width = list.clientWidth;
+            if (!width || (width === measuredWidth && measuredHeight))
+                return;
+            const heights = Array.from(list.querySelectorAll(".b-card"))
+                .filter(card => card.querySelector('[data-toggle-card][aria-expanded="false"]'))
+                .map(card => card.getBoundingClientRect().height + (parseFloat(getComputedStyle(card).marginBottom) || 0))
+                .filter(height => height > 0).sort((a, b) => a - b);
+            if (!heights.length)
+                return;
+            // Defer writes so a height change cannot re-enter the resize delivery loop.
+            requestAnimationFrame(() => {
+                if (observer !== sizeObserver || !list.isConnected || list.clientWidth !== width)
+                    return;
+                measuredWidth = width;
+                measuredHeight = heights[Math.floor(heights.length / 2)];
+                for (const slot of list.querySelectorAll(":scope > [data-length]:empty")) {
+                    slot.style.height = Number(slot.dataset.length) * measuredHeight + "px";
                 }
             });
-        }, { passive: true });
+        });
+        sizeObserver.observe(list);
     }
 }
 function buildBorrowerCardHtml(b, ledger, idx, activeYm, hide, todayIso = getIstTodayIso(0)) {

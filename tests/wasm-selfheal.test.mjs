@@ -263,3 +263,56 @@ test("index.html CSP explicitly allows wasm-unsafe-eval for browser WebAssembly"
   assert.ok(cspMatch, "CSP meta tag missing");
   assert.ok(cspMatch[1].includes("'wasm-unsafe-eval'"), "CSP script-src must include 'wasm-unsafe-eval'");
 });
+
+test("Only isolated search and filter updates bypass the dashboard", async () => {
+  const store = await import("../src/core/store.js");
+  const original = store.getState();
+  const events = [];
+  const unsubscribe = store.subscribeStore((state, filtersOnly) => events.push([state.filters.search, filtersOnly]));
+  try {
+    store.updateFilters({ search: "patil" });
+    store.updateFilters({ job: "govt" });
+    store.updateUi({ hideAmounts: true });
+    store.setState({ borrowers: [], filters: original.filters });
+    assert.deepEqual(events, [["patil", true], ["patil", true], ["patil", false], [original.filters.search, false]]);
+  } finally {
+    unsubscribe();
+    store.setState(original);
+  }
+});
+
+test("Monthly cache reuses unchanged ledgers and matches independent totals after edits and account changes", async () => {
+  const store = await import("../src/core/store.js");
+  const original = store.getState();
+  const ym = "2026-06";
+  const borrowers = ["a", "b"].map(id => ({ id, startYm: "2026-05", principal: 10001, rate: 2, partialPayments: {} }));
+  const read = (month = ym) => {
+    const report = store.getUnifiedMonthReport(month);
+    assert.deepEqual(report, store.buildMonthReport(store.getState(), month));
+    return report.rows.map(row => row.ledger);
+  };
+  try {
+    store.resetStoreForUser({ uid: "owner1" });
+    store.setState({ borrowers });
+    const before = read();
+    const may = read("2026-05");
+    const next = structuredClone(borrowers);
+    next[0].partialPayments[ym] = 12.34;
+    store.setState({ borrowers: next });
+    const after = read();
+    assert.notEqual(before[0], after[0]);
+    assert.equal(before[1], after[1]);
+    assert.equal(read("2026-05")[1], may[1]);
+    next[0].partialPayments[ym] = 45.67;
+    store.setState({ borrowers: next });
+    assert.notEqual(read()[0], after[0]);
+    store.setState({ udhaari: [{ id: "u", amount: 100, givenYm: ym }] });
+    assert.equal(read()[1], before[1]);
+    store.setState({ borrowers: [next[1]] });
+    assert.equal(read().length, 1);
+    store.setState({ user: { uid: "owner2" } });
+    assert.notEqual(read()[0], before[1]);
+  } finally {
+    store.setState(original);
+  }
+});
