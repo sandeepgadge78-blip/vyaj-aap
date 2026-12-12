@@ -1,5 +1,4 @@
 // व्याज Infinity X - 4-Tab Fintech ग्राहक कार्ड, Smart Diff + Typing Protection, BigInt पेमेंट, V16 बँकिंग कंट्रोल्स, Customer Risk बॅज, 1-Click Rate Sync, Offline UPI QR, Passbook व स्मार्ट वायदा Modal (src-ts/features/borrowers.ts)
-import { svgIcon } from "../ui/icons.js";
 import { getState, updateFilters, getUnifiedMonthReport } from "../core/store.js";
 import { isFeatureEnabled } from "../core/feature-flags.js";
 import { formatRupeesInr, formatPaiseInr, fmtYmMr, getIstTodayIso, getIstCurrentYm, getIstParts, parseStrictDate, nextYm, prevYm, MONTHS_MR, evaluateCompound, toPaise, paiseToRupees, calcInterestPaise, daysInMonth } from "../core/ledger-v16.js";
@@ -138,7 +137,7 @@ export function renderBorrowersSection(containerEl, forceRender = false) {
     if (!containerEl.querySelector("#bFilterShell")) {
         containerEl.innerHTML = `
       <div id="bFilterShell">
-        <label class="account-search">${svgIcon("search", 17)}<input type="search" autocomplete="off" id="vyajSearchInput" class="search-input" aria-label="खाते शोधा" placeholder="नाव, मोबाईल किंवा जामीनदार शोधा" value="${esc(f.search)}" /></label>
+        <input type="text" id="vyajSearchInput" class="search-input" placeholder="🔍 नाव (मराठी/इंग्रजी), मोबाईल किंवा जामीनदार शोधा..." value="${esc(f.search)}" />
         <div class="pill-strip" id="vyajFilterPills">
           <button type="button" class="pill-btn" data-f-status="all">सर्व खाती</button>
           <button type="button" class="pill-btn" data-f-job="govt">Govt</button>
@@ -424,7 +423,7 @@ function buildBorrowerCardHtml(b, ledger, idx, activeYm, hide, todayIso = getIst
                 ? `<span class="badge partial">🔒 व्याज लॉक</span>`
                 : (hasPrincipalMismatch ? `<span class="badge partial">⚠️ मुद्दल नियम फरक</span>` : "")))
         : "";
-    let cardPromHtml = `<span class="muted" style="font-size:0.71rem;">${svgIcon("calendar", 13)} नाही</span>`;
+    let cardPromHtml = `<span class="muted" style="font-size:0.71rem;">📅 नाही</span>`;
     if (cardProm) {
         if (cardProm.isOverdue) {
             cardPromHtml = `<span class="err" style="font-size:0.71rem; font-weight:800;">⚠️ ${esc(fmtDateShort(cardProm.date))}</span>`;
@@ -433,7 +432,7 @@ function buildBorrowerCardHtml(b, ledger, idx, activeYm, hide, todayIso = getIst
             cardPromHtml = `<span class="warn-text" style="font-size:0.71rem; font-weight:800;">🔔 आज (${esc(fmtDateShort(cardProm.date))})</span>`;
         }
         else {
-            cardPromHtml = `<span style="font-size:0.71rem; color:var(--accent); font-weight:700;">${svgIcon("calendar", 13)} ${esc(fmtDateShort(cardProm.date))}</span>`;
+            cardPromHtml = `<span style="font-size:0.71rem; color:var(--accent); font-weight:700;">📅 ${esc(fmtDateShort(cardProm.date))}</span>`;
         }
     }
     const frontHtml = `
@@ -446,8 +445,8 @@ function buildBorrowerCardHtml(b, ledger, idx, activeYm, hide, todayIso = getIst
         </div>
         <div class="row" style="gap:5px; flex-shrink:0;">
           ${mob.length >= 10
-        ? `<button type="button" class="success xs" data-act="call" data-mob="${esc(mob)}">${svgIcon("phone", 14)} Call</button>`
-        : `<button type="button" class="xs" data-act="edit-mob" data-id="${esc(bId)}">${svgIcon("phone", 14)} +नंबर</button>`}
+        ? `<button type="button" class="success xs" data-act="call" data-mob="${esc(mob)}">📞 Call</button>`
+        : `<button type="button" class="xs" data-act="edit-mob" data-id="${esc(bId)}">📞 +नंबर</button>`}
           <span class="muted" style="font-size:0.8rem;">${isOpen ? "▴" : "▾"}</span>
         </div>
       </div>
@@ -455,9 +454,9 @@ function buildBorrowerCardHtml(b, ledger, idx, activeYm, hide, todayIso = getIst
       <div class="b-chips">
         ${riskChipHtml}
         ${overrideChipHtml}
-        ${jobTxt ? `<span class="badge">${svgIcon("users", 13)} ${esc(jobTxt)}</span>` : ""}
-        <span class="badge" data-act="edit-guar" data-id="${esc(bId)}" role="button" tabindex="0" style="cursor:pointer;">${svgIcon("handshake", 13)} ${esc(b.guarantor || "+ जामीनदार")}</span>
-        ${ledger.walletBalance > 0 ? `<span class="badge purple">${svgIcon("wallet", 13)} वॉलेट ${formatRupeesInr(ledger.walletBalance, hide)}</span>` : ""}
+        ${jobTxt ? `<span class="badge">💼 ${esc(jobTxt)}</span>` : ""}
+        <span class="badge" data-act="edit-guar" data-id="${esc(bId)}" role="button" tabindex="0" style="cursor:pointer;">🤝 ${esc(b.guarantor || "+ जामीनदार")}</span>
+        ${ledger.walletBalance > 0 ? `<span class="badge purple">💼 वॉलेट ${formatRupeesInr(ledger.walletBalance, hide)}</span>` : ""}
         ${b.v18Compound?.enabled ? `<span class="badge partial">🔁 चक्रवाढ ON</span>` : ""}
       </div>
 
@@ -481,13 +480,13 @@ function buildBorrowerCardHtml(b, ledger, idx, activeYm, hide, todayIso = getIst
           ${ledger.isClosed
         ? `<span class="muted">✓ खाते बंद (${formatRupeesInr(Number(b.settlement?.amount || 0), hide)})</span>`
         : ledger.pastDue > 0
-            ? `<span class="err" style="font-weight:800;">${svgIcon("alertTriangle", 14)} मागील बाकी: ${formatRupeesInr(ledger.pastDue, hide)}${pastMonthsCount ? ` (${pastMonthsCount} म.)` : ""}</span>`
-            : `<span class="ok" style="font-weight:800;">${svgIcon("checkCircle", 14)} मागील बाकी: ${formatRupeesInr(0, hide)}</span>`}
+            ? `<span class="err" style="font-weight:800;">⚠️ मागील बाकी: ${formatRupeesInr(ledger.pastDue, hide)}${pastMonthsCount ? ` (${pastMonthsCount} म.)` : ""}</span>`
+            : `<span class="ok" style="font-weight:800;">✅ मागील बाकी: ${formatRupeesInr(0, hide)}</span>`}
         </div>
         <div class="row" style="gap:6px;">
           ${cardPromHtml}
           ${!ledger.isClosed && ledger.remainingThisMonth > 0
-        ? `<button type="button" class="success xs" data-act="quick-focus-pay" data-id="${esc(bId)}">${svgIcon("zap", 14)} जमा</button>`
+        ? `<button type="button" class="success xs" data-act="quick-focus-pay" data-id="${esc(bId)}">⚡ जमा</button>`
         : ""}
         </div>
       </div>
@@ -718,7 +717,7 @@ function buildExpandedTabsHtml(b, ledger, activeYm, tab, promises, hide, risk = 
         </div>
         <div class="row" style="gap:6px;">
           <button type="button" class="xs" data-act="edit-mob" data-id="${esc(bId)}">✏️ नंबर</button>
-          ${mob.length >= 10 ? `<button type="button" class="success xs" data-act="call" data-mob="${esc(mob)}">${svgIcon("phone", 14)} Call</button>` : ""}
+          ${mob.length >= 10 ? `<button type="button" class="success xs" data-act="call" data-mob="${esc(mob)}">📞 Call</button>` : ""}
           <button type="button" class="teal xs" data-act="wa-receipt" data-id="${esc(bId)}">💬 WA पावती</button>
           <button type="button" class="warn xs" data-act="wa-remind" data-id="${esc(bId)}">🔔 WA रिमाइंडर</button>
         </div>

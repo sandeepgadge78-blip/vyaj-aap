@@ -3,7 +3,7 @@
 /* Compact Mobile Scaling for Android PWA / TWA */
 @media (max-width: 480px) {
   html {
-    font-size: 93.75%;
+    font-size: 13.5px;
   }
   .header-brand {
     font-size: 0.92rem;
@@ -16,12 +16,12 @@
 
 /* Theme 1: Midnight Enterprise (default dark in design-system.css) */
 body.theme-midnight {
-  --bg: #000000;
-  --surface: #0b111c;
-  --card: #101b2b;
-  --card-2: #192a3e;
-  --meta-bg: #0b1421;
-  --accent: #79d2ff;
+  --bg: #090a0d;
+  --surface: #13151b;
+  --card: #161922;
+  --card-2: #1f2330;
+  --meta-bg: #0f1117;
+  --accent: #7dd3fc;
   --accent-2: #4ade80;
   --gold: #eab676;
 }
@@ -74,93 +74,4 @@ body.theme-emerald {
   --accent-2: #6ee7b7;
   --gold: #fbbf24;
   --border: rgba(52, 211, 153, 0.2);
-}
-
-/* Consistent surfaces and actions across all four palettes. */
-@media screen {
-  body {
-    --shadow: 0 2px 8px rgb(0 0 0 / 9%);
-    --tint: color-mix(in srgb, var(--accent) 10%, var(--card));
-    font-variant-numeric: tabular-nums;
-    padding-bottom: calc(84px + env(safe-area-inset-bottom));
-  }
-  .app-header, .bottom-nav { background:var(--surface); box-shadow:none; }
-  .app-header { padding:9px 12px; }
-  .header-brand { font-size:1.04rem; }
-  .header-status-sub .badge { font-size:.66rem; border:none; padding:1px 4px; }
-  .header-icon-btn, .ham-btn { min-width:40px; height:40px; background:var(--card); }
-  .ham-btn { padding:10px 9px; }
-  .bottom-nav { padding-bottom:calc(7px + env(safe-area-inset-bottom)); }
-  .bottom-nav button { min-height:46px; font-size:.73rem; }
-  .bottom-nav .bn-add-btn { background:var(--accent) !important; box-shadow:none; }
-  .container { margin:12px auto; padding-inline:12px; }
-  #dashboardRoot .month-hero-card {
-    text-align:left; padding:14px; margin-bottom:10px; border-radius:20px;
-    border-color:color-mix(in srgb,var(--accent) 23%,var(--card));
-    background:radial-gradient(ellipse at top right,var(--tint),transparent 72%),var(--card);
-  }
-  .overview-heading, .overview-heading span { display:flex; align-items:center; gap:6px; }
-  .overview-heading { justify-content:space-between; flex-wrap:wrap; color:var(--accent); font-weight:700; font-size:.87rem; }
-  .overview-heading .month-hero-title { background:var(--meta-bg); font-size:.85rem; min-height:38px; margin:0; padding:6px 10px; }
-  .overview-total { display:block; font-size:clamp(1.65rem,7.2vw,2.25rem); font-weight:760; overflow-wrap:anywhere; margin:3px 0 10px; }
-  .overview-fee { color:var(--warn); font-size:.8rem; margin-bottom:10px; }
-  .overview-pair { display:grid; grid-template-columns:1fr 1fr; color:var(--muted); font-size:.8rem; }
-  .overview-pair strong { display:block; color:var(--text); font-size:1rem; overflow-wrap:anywhere; }
-  .overview-pair span+span { border-left:1px solid var(--border); padding-left:14px; }
-  .hero-prog-wrap { margin:14px 0; background:none; border:0; padding:0; }
-  .hero-prog-head { flex-wrap:wrap; gap:4px; font-size:.76rem; color:var(--muted); }
-  .hero-prog-fill { background:var(--accent-2); }
-  .hero-action-grid { margin:0; gap:6px; }
-  #dashboardRoot :is(.hero-action-grid,.pro-strip-grid,.dashboard-tools) button {
-    min-height:48px; background:var(--tint); border:1px solid var(--border);
-    font-size:.74rem; color:var(--text); border-radius:12px; gap:4px; white-space:normal;
-  }
-  #dashboardRoot :is(.hero-action-grid,.pro-strip-grid,.dashboard-tools) .ic { color:var(--accent); width:17px; height:17px; }
-  #dashboardRoot .dashboard-tools button { flex-direction:column; }
-  #dashboardRoot #dashOpenRiskBtn.danger .ic { color:var(--danger); }
-  .mode-strip { background:transparent; border:none; box-shadow:none; padding:0; }
-  .mode-pills { gap:5px; }
-  .mode-pills .mode-pill { min-height:36px; border-radius:10px !important; font-size:.74rem !important; }
-  #dashboardRoot .mode-pill.is-active, #bFilterShell .pill-btn.active {
-    background:var(--tint) !important; color:var(--accent) !important; border-color:var(--accent) !important;
-  }
-  .stat-tile, .split-bar, .alert-bar, .b-card, .card-box { border-radius:15px; }
-  .stat-tile { padding:11px; border-top-width:1px; }
-  .stat-tile-lbl, .split-head, .split-lbl, .b-kpi-lbl { font-size:.76rem; }
-  .split-sub { font-size:.72rem; }
-  .stat-tile-val, .split-amt, .b-kpi-val, .b-card-name, .b-chips .badge { overflow-wrap:anywhere; white-space:normal; }
-  .split-tile { padding:10px; flex-wrap:wrap; }
-  .split-lbl { white-space:normal; }
-  .split-head, .b-card-foot { flex-wrap:wrap; }
-  .account-search { position:relative; display:block; }
-  .account-search .ic { position:absolute; left:13px; top:14px; color:var(--muted); }
-  .account-search input { min-height:46px; padding-left:39px; font-size:.94rem; }
-  .account-search input::placeholder { color:var(--muted); }
-  .pill-strip { flex-wrap:nowrap; overflow-x:auto; padding:3px 1px; }
-  .pill-strip .pill-btn { flex:none; min-height:38px; padding-inline:12px; font-size:.8rem; }
-  .b-card { border-left-width:3px; scroll-margin:80px 0; }
-  .b-card-front { padding:12px; }
-  .b-card-name { font-size:1rem; }
-  .b-kpi-3 { grid-template-columns:repeat(3,minmax(0,1fr)); padding:10px 4px; margin-top:10px; border:none; }
-  .b-kpi-val { font-size:.95rem; }
-  .b-card-foot { font-size:.82rem; border-top:none; }
-  .b-card-front button.xs, .b-tab-btn { min-height:40px; font-size:.79rem; }
-  .b-card-front button[data-act=call] { color:var(--accent); background:var(--tint); border-color:var(--border); }
-  .b-card-front button[data-act=quick-focus-pay] { padding-inline:16px; }
-  .modal-card, .side-drawer { overscroll-behavior:contain; }
-  input, textarea, select, [data-toggle-card] { scroll-margin-block:84px; }
-  @media (max-width:370px) {
-    .app-header { padding-inline:6px; gap:4px; }
-    .header-right { gap:3px; }
-    .header-icon-btn, .ham-btn { min-width:36px; padding-inline:5px !important; }
-    .header-status-sub { gap:1px; flex-wrap:wrap; }
-    .container { padding-inline:7px; }
-    .stat-tile-lbl { flex-wrap:wrap; }
-    .hero-action-grid { gap:3px; }
-    .pro-strip-grid, .dashboard-tools { grid-template-columns:repeat(2,minmax(0,1fr)); }
-  }
-  @media (prefers-reduced-motion:reduce) {
-    button, .side-drawer, #splashScreen { transition:none; }
-    button:active { transform:none; }
-  }
 }

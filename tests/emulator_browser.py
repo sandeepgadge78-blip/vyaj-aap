@@ -254,15 +254,18 @@ with sync_playwright() as p:
       store.setState({activeYm:'2024-02',borrowers:[row]});
       store.updateUi({hideAmounts:false});
       const {summary:s}=store.getUnifiedMonthReport();
-      const total=document.querySelector('.overview-total');
-      const fee=document.querySelector('.overview-fee');
+      if (!document.querySelector('.month-hero-sub') || document.querySelector('.overview-heading') ||
+          !document.querySelector('#dashExcelBtn.success') || !document.querySelector('#dashTodaySummaryBtn.purple'))
+        throw Error('Original dashboard controls missing');
+      const total=document.querySelector('#pendingInterestTotal');
+      const fee=document.querySelector('#pendingFeeSummary');
       if (!s.lateFeeTotal || !fee || !fee.textContent.includes(formatRupeesInr(s.totalPending))
         || total.textContent!==formatPaiseInr(toPaise(s.currentPending)+toPaise(s.pastPending)))
         throw Error('Incorrect interest or fee summary');
       const parts=[...document.querySelectorAll('#dashCurPendTile .ring-txt,#dashPastPendTile .ring-txt')];
       if(parts.reduce((n,x)=>n+parseInt(x.textContent),0)!==100) throw Error('Incorrect pending split');
       store.updateUi({hideAmounts:true});
-      if (/₹[0-9]/.test(document.querySelector('.month-hero-card').textContent)) throw Error('Privacy leak');
+      if (/₹[0-9]/.test(Array.from(document.querySelectorAll('.month-hero-card,#pendingInterestTotal,#pendingFeeSummary')).map(x=>x.textContent).join(' '))) throw Error('Privacy leak');
       store.updateUi({hideAmounts:false});
     }""")
     assert not errors, errors

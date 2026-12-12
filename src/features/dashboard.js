@@ -1004,17 +1004,18 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
     `,
         monthHero: `
       <section class="month-hero-card">
-        <div class="overview-heading">
-          <span>${svgIcon("wallet", 18)} एकूण बाकी व्याज</span>
-          <button type="button" class="month-hero-title" id="dashMonthPickerBtn" aria-label="महिना बदला, ${esc(fmtYmMr(report.ym))}">
-            ${esc(fmtYmMr(report.ym))} ${svgIcon("chevronDown", 15)}
-          </button>
+        <div class="month-hero-sub">चालू खातेवही महिना</div>
+        <div class="month-hero-title" id="dashMonthPickerBtn" title="महिना बदलण्यासाठी टॅप करा">
+          <span>${esc(fmtYmMr(report.ym))}</span>
+          <span style="color:var(--accent); display:inline-flex;">${svgIcon("chevronDown", 16)}</span>
         </div>
-        <strong class="overview-total">${formatPaiseInr(pendingInterest, false, hide)}</strong>
-        ${s.lateFeeTotal > 0 ? `<div class="overview-fee">विलंब शुल्क ${formatRupeesInr(s.lateFeeTotal, hide)} · एकूण देय ${formatRupeesInr(s.totalPending, hide)}</div>` : ""}
-        <div class="overview-pair">
-          <span>चालू महिना<strong>${formatRupeesInr(s.currentPending, hide)}</strong></span>
-          <span>मागील महिने<strong>${formatRupeesInr(s.pastPending, hide)}</strong></span>
+        <!-- 5 Compact Action Buttons (मोठ्या वेगळ्या बटनाऐवजी एकाच स्वच्छ ओळीत) -->
+        <div class="hero-action-grid">
+          <button type="button" class="primary" id="dashPdfBtn">${svgIcon("printer", 14)}<span>PDF</span></button>
+          <button type="button" class="success" id="dashExcelBtn">${svgIcon("spreadsheet", 14)}<span>Excel</span></button>
+          <button type="button" style="background:#1d4ed8; color:#fff; border-color:rgba(125,211,252,0.45);" id="dashMonthActBtn">${svgIcon("list", 14)}<span>नोंदी</span></button>
+          <button type="button" class="teal" id="dashPreviewBtn">${svgIcon("calculator", 14)}<span>अंदाज</span></button>
+          <button type="button" class="purple" id="dashTodaySummaryBtn">${svgIcon("calendar", 14)}<span>दिवस</span></button>
         </div>
         <div class="hero-prog-wrap">
           <div class="hero-prog-head">
@@ -1022,13 +1023,6 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
             <span class="ok">${s.collectionPct}% (${formatRupeesInr(s.collectedInterest, hide)} / ${formatRupeesInr(s.expectedInterest, hide)})</span>
           </div>
           <div class="hero-prog-track"><div class="hero-prog-fill" style="width:${s.collectionPct}%;"></div></div>
-        </div>
-        <div class="hero-action-grid">
-          <button type="button" class="primary" id="dashPdfBtn">${svgIcon("printer", 14)}<span>PDF</span></button>
-          <button type="button" class="success" id="dashExcelBtn">${svgIcon("spreadsheet", 14)}<span>Excel</span></button>
-          <button type="button" id="dashMonthActBtn">${svgIcon("list", 14)}<span>नोंदी</span></button>
-          <button type="button" class="teal" id="dashPreviewBtn">${svgIcon("calculator", 14)}<span>अंदाज</span></button>
-          <button type="button" class="purple" id="dashTodaySummaryBtn">${svgIcon("calendar", 14)}<span>दिवस</span></button>
         </div>
       </section>
     `,
@@ -1102,7 +1096,7 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
               <span class="split-amt" style="color:var(--accent);">${formatRupeesInr(s.expectedInterest, hide)}</span>
               <span class="split-sub">${s.activeCount} खाती${esc(zeroHint)}</span>
             </div>
-            ${buildRingSvg(s.expectedInterest > 0 ? 100 : 0, "var(--accent)")}
+            ${buildRingSvg(s.expectedInterest > 0 ? 100 : 0, "#7dd3fc")}
           </div>
           <div class="split-tile green" id="dashCollectedTile">
             <div class="split-info">
@@ -1110,7 +1104,7 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
               <span class="split-amt ok">${formatRupeesInr(s.collectedInterest, hide)}</span>
               <span class="split-sub">${s.paidCount} खाती जमा</span>
             </div>
-            ${buildRingSvg(s.collectionPct, "var(--accent-2)")}
+            ${buildRingSvg(s.collectionPct, "#4ade80")}
           </div>
         </div>
       </section>
@@ -1118,9 +1112,10 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
         pendingRing: `
       <section class="split-bar">
         <div class="split-head">
-          <span>बाकी व्याज विभागणी <span class="badge pending">एकूण ${formatPaiseInr(pendingInterest, false, hide)}</span></span>
+          <span>बाकी व्याज विभागणी <span class="badge pending">एकूण <span id="pendingInterestTotal">${formatPaiseInr(pendingInterest, false, hide)}</span></span></span>
           <span>यादी पहा ${svgIcon("chevronRight", 11)}</span>
         </div>
+        ${s.lateFeeTotal > 0 ? `<div class="muted" id="pendingFeeSummary">विलंब शुल्क ${formatRupeesInr(s.lateFeeTotal, hide)} · एकूण देय ${formatRupeesInr(s.totalPending, hide)}</div>` : ""}
         <div class="split-grid">
           <div class="split-tile red" id="dashCurPendTile">
             <div class="split-info">
@@ -1128,7 +1123,7 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
               <span class="split-amt err">${formatRupeesInr(s.currentPending, hide)}</span>
               <span class="split-sub">${s.curPendingCount} खाती बाकी</span>
             </div>
-            ${buildRingSvg(curPendPct, "var(--danger)")}
+            ${buildRingSvg(curPendPct, "#f07178")}
           </div>
           <div class="split-tile orange" id="dashPastPendTile">
             <div class="split-info">
@@ -1136,7 +1131,7 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
               <span class="split-amt warn-text">${formatRupeesInr(s.pastPending, hide)}</span>
               <span class="split-sub">${s.pastPendingCount} खाती थकीत</span>
             </div>
-            ${buildRingSvg(pastPendPct, "var(--warn)")}
+            ${buildRingSvg(pastPendPct, "#e5a952")}
           </div>
         </div>
       </section>
@@ -1149,7 +1144,7 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
         ${isFeatureEnabled("systemGuardian") ? `<button type="button" class="warn" id="dashOpenGuardianBtn">${svgIcon("shield", 13)}<span>Guardian</span></button>` : ""}
       </section>
 
-      <section class="grid-4 dashboard-tools" style="margin-bottom:8px;">
+      <section class="grid-4" style="margin-bottom:8px;">
         <button type="button" class="primary xs btn-ic-row" id="dashOpenAnalyticsBtn" style="padding:7px 2px;">${svgIcon("barChart", 12)} Analytics</button>
         <button type="button" class="${highRiskCount > 0 ? "danger" : "success"} xs btn-ic-row" id="dashOpenRiskBtn" style="padding:7px 2px;">${svgIcon("target", 12)} Risk (${highRiskCount})</button>
         <button type="button" class="teal xs btn-ic-row" id="dashOpenAuditBtn" style="padding:7px 2px;">${svgIcon("shieldCheck", 12)} Audit</button>
