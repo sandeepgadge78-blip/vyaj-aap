@@ -100,4 +100,53 @@ async function verify(tx, root, plan, { device, nonce, authTime }) {
   if (!registered.isEqual(grant.registered)) deny();
   return ref;
 }
-module.exports = { identify, prepare, verify };
+// V2 receipts predate plan hashes in payment documents. Only the shared
+// transaction registry can attest which account actually received this ID.
+// This lookup never creates receipts, edits journals or executes an old plan.
+async function legacyReceipt(uid, borrowerId, txId) {
+  const prefix = "vmop_collect_payment_" + borrowerId + "_";
+  if (
+    !txId.startsWith(prefix) ||
+    !/^\d{4}-(0[1-9]|1[0-2])_[a-z0-9]+_\d+_[a-f0-9]{6}$/.test(txId.slice(prefix.length))
+  )
+    deny();
+  const db = getFirestore();
+  const root = db.collection("users").doc(uid);
+  const account = root.collection("borrowers").doc(borrowerId);
+  const { toPaise } = await import("../src/core/ledger-v16.js");
+  return db.runTransaction(
+    async (tx) => {
+      const [reservation, borrower, receipt] = await tx.getAll(
+        root.collection("transactionIds").doc(hash(txId)),
+        account,
+        account.collection("payments").doc(txId),
+      );
+      const payment = receipt.data(),
+        ledger = borrower.data(),
+        record = reservation.data();
+      const rows = ledger?.paymentHistory?.filter((row) => row.txId === txId);
+      const row = rows?.[0];
+      const matched =
+        record?.paymentId === txId &&
+        record.account === "borrowers/" + borrowerId &&
+        ledger?.paymentIds?.[txId] === true &&
+        rows?.length === 1 &&
+        row.id === txId &&
+        payment?.txId === txId &&
+        payment.id === txId &&
+        !("aiSchema" in payment) &&
+        !("planDigest" in payment) &&
+        payment.ym === txId.slice(prefix.length, prefix.length + 7) &&
+        payment.ym === row.ym &&
+        payment.createdAt === row.date &&
+        payment.mode === row.mode &&
+        payment.type === row.type &&
+        typeof payment.amount === "number" &&
+        toPaise(payment.amount) > 0n &&
+        toPaise(payment.amount) === toPaise(row.amount);
+      return { matched, txId };
+    },
+    { readOnly: true },
+  );
+}
+module.exports = { identify, prepare, verify, legacyReceipt };

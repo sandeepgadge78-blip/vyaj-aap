@@ -281,3 +281,97 @@ test("live approval requires the configured project, verified App Check app and 
     }
   }
 });
+
+test("V2 metadata survives owner filtering and future journal versions cannot masquerade as V2", () => {
+  const row = {
+    ownerId: "owner",
+    borrowerId: "b",
+    actionKind: "collect_payment",
+    idempotencyKey: "vmop_collect_payment_b_2026-01_mzy000_1_abc001",
+    planDigest: "a".repeat(32),
+    status: "unknown",
+  };
+  const source = JSON.stringify([{ ...row, schemaVersion: 4 }, row]);
+  const result = legacyOperations("owner", { getItem: () => source });
+  assert.equal(result.quarantine, 1);
+  assert.equal(result.rows.length, 1);
+  assert.equal(result.rows[0].actionKind, row.actionKind);
+  assert.equal(result.rows[0].legacy, true);
+});
+
+test("fresh HTTPS browser loads the configured site key and checks identity again before sending", async (t) => {
+  const original = new Map();
+  const inject = (name, value) => {
+    original.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    Object.defineProperty(globalThis, name, { configurable: true, value });
+  };
+  t.after(() => {
+    for (const [key, descriptor] of original) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
+  });
+  let configured = "",
+    siteKey = "",
+    calls = 0,
+    live = true,
+    switchOwner = false;
+  const user = { uid: "owner", getIdToken: async () => "synthetic-id-token" };
+  const store = {
+    collection: () => store,
+    doc: () => store,
+    get: async (options) => {
+      assert.equal(options.source, "server");
+      if (switchOwner) live = false;
+      return { data: () => ({ firebaseAppCheckSiteKey: siteKey }) };
+    },
+  };
+  const appCheck = {
+    activate: (key) => {
+      configured = key;
+    },
+    getToken: async () => ({ token: "synthetic-attestation" }),
+  };
+  const app = { options: {} };
+  inject("window", {
+    firebase: {
+      apps: [app],
+      app: () => app,
+      auth: () => ({ currentUser: user }),
+      firestore: () => store,
+      appCheck: () => appCheck,
+    },
+  });
+  inject("navigator", { onLine: true });
+  inject("location", { protocol: "https:", hostname: "example.test" });
+  inject("localStorage", { getItem: () => null, setItem: () => {} });
+  inject("fetch", async (url, req) => {
+    calls++;
+    assert.equal(url, "https://us-central1-hishob-4b548.cloudfunctions.net/ledgerOperation");
+    assert.equal(req.headers["X-Firebase-AppCheck"], "synthetic-attestation");
+    assert.equal(req.headers.Authorization, "Bearer synthetic-id-token");
+    assert.equal(JSON.parse(req.body).data.name, "prepareInterestV3");
+    return {
+      ok: true,
+      json: async () => ({ result: { nonce: crypto.randomUUID(), reauthAfter: Date.now() + 1000 } }),
+    };
+  });
+  const { FIREBASE_CONFIG } = await import("../src/core/firebase.js");
+  app.options = FIREBASE_CONFIG;
+  const { setState } = await import("../src/core/store.js");
+  setState({ user });
+  const { prepareInterest } = await import("../src/data/ai-operations.js");
+  const draft = { ...plan, expiresAtMs: Date.now() + 120000 };
+  const send = () => prepareInterest(draft, () => live);
+  await assert.rejects(send(), /App Check unavailable/);
+  siteKey = "synthetic-site-key";
+  switchOwner = true;
+  await assert.rejects(send(), /Not available/);
+  assert.equal(calls, 0);
+  assert.equal(configured, "");
+  live = true;
+  switchOwner = false;
+  await send();
+  assert.equal(configured, siteKey);
+  assert.equal(calls, 1);
+});

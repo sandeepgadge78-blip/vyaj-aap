@@ -267,9 +267,38 @@ with sync_playwright() as pw:
       check("AI receipt audit",logs.docs.some(d=>d.data().source==="ai-v3" && d.data().txId===posted.paymentHistory[0].txId));
     }""")
     page.evaluate("""async()=>{
+      const opsV2=await import("./src/data/ai-operations.js");
+      const account=await br.addBorrower(uid,{name:"V2",principal:10000,rate:2,startYm:ym});
+      const txId="vmop_collect_payment_"+account+"_"+ym+"_mzy000_1_abc001";
+      const readV2=async()=>({...(await paths.borrowerDoc(account).get()).data(),id:account});
+      await br.collectMonthlyPayment(uid,await readV2(),{txId,ym,amount:"10.15",mode:"Cash",recordedAt:today+"T12:00:00.000Z"});
+      const oldKey="vyaj_mitra_op_journal_v2";
+      const old={actionKind:"collect_payment",ownerId:uid,borrowerId:account,planDigest:"a".repeat(32),
+         status:"unknown",idempotencyKey:txId,createdAtMs:Date.now(),updatedAtMs:Date.now()};
+      for(const status of ["committed","unknown","queued"]){
+        const raw=JSON.stringify([{...old,status}]);
+        localStorage.setItem(oldKey,raw);
+        const verdict=await opsV2.reconcile(uid,()=>true);
+        check("server confirms legacy "+status,verdict.legacyMatched===1 && verdict.unresolved===0 && localStorage.getItem(oldKey)===raw);
+      }
+      localStorage.setItem(oldKey,JSON.stringify([{...old,receiptId:"different"}]));
+      check("conflicting receipt unresolved",(await opsV2.reconcile(uid,()=>true)).unresolved===1);
+      localStorage.setItem(oldKey,JSON.stringify([{...old,planDigest:"malformed"}]));
+      check("invalid old digest fails closed",(await opsV2.reconcile(uid,()=>true)).unresolved===1);
+      check("legacy lookup never replays",(await readV2()).paymentHistory.length===1);
+      localStorage.setItem(oldKey,JSON.stringify([old]));
       const backup=await v.performLiveBackup(uid);check('sealed multi-chunk backup',backup.cloudOk && backup.chunkCount>=2);
       const image=await v.loadLatestCloudBackup(uid);check('verified attachment',image.documents[0].doc.data.length===150000);
-      await v.restoreFromPayload(uid,{ownerUid:uid,borrowers:[{id:bid,name:'Recovered',principal:10000,rate:2}]},"",()=>true);
+      const recovery={ownerUid:uid,borrowers:[{id:bid,name:'Recovered',principal:10000,rate:2}]};
+      const encrypted=(await v.encryptBackupPayload(recovery,"synthetic-passphrase")).jsonString;
+      const restore=(file,key,confirm)=>v.restoreFromEncryptedText(uid,file,key,"",confirm);
+      await reject("financial backup wrong key",()=>restore(encrypted,"unrelated-passphrase",()=>true));
+      await reject("financial backup damaged file",()=>restore(encrypted.slice(0,-4),"synthetic-passphrase",()=>true));
+      await reject("financial restore cancelled",()=>restore(encrypted,"synthetic-passphrase",()=>false));
+      check("restore cancellation retains ledger",(await borrower()).name==="Emulator borrower");
+      await restore(encrypted,"synthetic-passphrase",()=>true);
+      const repeated=await v.restoreFromPayload(uid,recovery,"",()=>true);
+      check("repeat restore preserves account",(await borrower()).name==="Recovered" && repeated.restoredBorrowers===0);
       check('restored name',(await borrower()).name==='Recovered');
       check('recovery retained',(await v.loadRecovery(uid)).borrowers.find(x=>x.id===bid).name==='Emulator borrower');
       const plan=await import("./src/data/ai-plan.js"),ops=await import("./src/data/ai-operations.js");
@@ -375,10 +404,91 @@ with sync_playwright() as pw:
       flags.applyRemoteKillSwitches({killedFeatures:{}});
       button.click();
       check("reenable opens fresh session",!!document.querySelector("dialog.ax[open]"));
+      const catalogue=await import("./src/features/ai-next/tools.js");
+      const destinations=[];
+      ui.mountAssistant(uid,screen=>destinations.push(screen));
+      const choose=async (selector,label)=>{
+        const target=[...document.querySelectorAll(selector)].find(b=>b.textContent===label);
+        if(!target)throw new Error("Missing control "+label);
+        target.click();
+        await new Promise(resolve=>setTimeout(resolve,0));
+      };
+      for(const tool of catalogue.tools){
+        button.click();
+        await choose(".ax nav button","साधने");
+        const back=new Promise(resolve=>window.addEventListener("popstate",resolve,{once:true}));
+        await choose("#aiAnswers button",tool.label);
+        await back;
+        if(destinations.at(-1)!==tool.screen || document.querySelector("dialog.ax[open]"))throw Error(tool.name);
+      }
+      check("all 31 manual tool buttons route exactly once",destinations.length===31);
+      button.click();
+      const voice="Patel 500 vyaj jama kar";
+      let stopped=false;
+      window.SpeechRecognition=class {
+        processLocally=false;
+        start(){if(!this.processLocally)throw Error("network voice"); this.onresult({results:[[{transcript:voice}]]})}
+        abort(){stopped=true}
+      };
+      await choose(".ax nav button","आवाज");
+      const input=document.querySelector(".ax form input");
+      check("local voice populates editable draft only",input.value===voice&&!document.querySelector(".ax-modes"));
+      input.value="Patel 300 vyaj jama kar";
+      input.dispatchEvent(new Event("input"));
+      check("voice edit stops microphone",stopped && input.value.includes("300"));
+      delete window.SpeechRecognition;
+      await choose(".ax nav button","Doctor");
+      check("doctor shows backup and PIN state",document.querySelector("#aiAnswers").textContent.includes("शेवटचा बॅकअप"));
       store.setState({user:{uid:"other"}});
       check("owner switch clears private UI",!document.querySelector("dialog.ax[open]")&&!document.querySelector("#aiAnswers").textContent);
       ui.unmountAssistant();
       check("unmount",!document.querySelector("dialog.ax"));
+    }""")
+    # A separate browser profile starts without any IndexedDB or localStorage data.
+    archive=page.evaluate("""async()=>{
+      const j=await import("./src/data/ai-journal.js");
+      const raw=await j.exportAssistant(uid,"synthetic-secret",()=>true);
+      check("encrypted file omits chat and identifiers",!raw.includes(uid)&&!raw.includes("<img"));
+      return {uid,raw};
+    }""")
+    fresh=browser.new_context()
+    fresh.route("**/*",route)
+    recovery=fresh.new_page()
+    recovery.goto(origin+"/harness")
+    recovery.evaluate("""async ({uid,raw})=>{
+      const j=await import("./src/data/ai-journal.js");
+      const test=(ok,msg)=>{if(!ok)throw Error(msg)};
+      const pass="synthetic-secret";
+      const live=()=>true;
+      const inspect=(owner=uid,key=pass,file=raw)=>j.inspectAssistant(owner,key,file,live);
+      const rejects=async run=>{try{await run()}catch{return}throw Error("unexpected acceptance")};
+      await rejects(()=>inspect(uid+"1"));
+      await rejects(()=>inspect(uid,"another-secret"));
+      const altered=JSON.parse(raw);
+      altered.data=(altered.data[0]==="A"?"B":"A")+altered.data.slice(1);
+      await rejects(()=>inspect(uid,pass,JSON.stringify(altered)));
+      let active=true;
+      const expired=await j.inspectAssistant(uid,pass,raw,()=>active);
+      active=false;
+      await rejects(()=>expired.restore());
+      const staged=await inspect();
+      test(staged.count===1 && staged.report.length>=1,"manifest counts");
+      await rejects(()=>j.readHistory(uid,pass,live));
+      test(await staged.restore()===1,"fresh restore");
+      test((await j.readHistory(uid,pass,live))[0].text==="<img src=x>test","exact message");
+      test((await j.journal(uid)).rows.length===0,"report must never become operations");
+      test(await (await inspect()).restore()===0,"repeat import");
+      const deletion=await j.reviewRemoval(uid,pass,live);
+      await j.saveHistory(uid,pass,live,[{role:"user",text:"after review",ts:200}]);
+      await deletion.remove();
+      const left=await j.readHistory(uid,pass,live);
+      test(left.length===1&&left[0].text==="after review","later chat must survive");
+    }""",archive)
+    fresh.close()
+    page.evaluate("""()=>{
+      check("fresh profile restore, owner, passphrase and ciphertext checks",true);
+      check("preview cancellation, report isolation and repeated restore",true);
+      check("reviewed removal preserves later chats",true);
     }""")
     second=ctx.new_page()
     second.goto(origin+"/harness")

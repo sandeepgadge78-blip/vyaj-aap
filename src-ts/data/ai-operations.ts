@@ -1,5 +1,6 @@
-import { FIREBASE_CONFIG, auth, firebaseApp, getUserPaths } from "../core/firebase.js";
+import { FIREBASE_CONFIG, activateAppCheck, auth, firebaseApp, getUserPaths } from "../core/firebase.js";
 import { getState, isDemoSandboxActive } from "../core/store.js";
+import { getPendingTxList } from "./offline-queue.js";
 import { getDeviceInstanceId } from "./owner-lease.js";
 import { journal, markCommitted, reserve } from "./ai-journal.js";
 import { verifyPlan, type Plan } from "./ai-plan.js";
@@ -38,6 +39,13 @@ async function credentials(check: () => unknown) {
     Authorization: "Bearer " + token,
   };
   if (firebaseApp.options.projectId === FIREBASE_CONFIG.projectId) {
+    // A fresh browser may never have opened the cloud settings screen.
+    if (!activateAppCheck()) {
+      const settings = getUserPaths(auth.currentUser.uid).root.collection("meta").doc("cloudIntegrations");
+      const siteKey = (await settings.get({ source: "server" })).data()?.firebaseAppCheckSiteKey;
+      check();
+      if (typeof siteKey !== "string" || !activateAppCheck(siteKey)) throw new Error("App Check unavailable");
+    }
     const attestation = await window.firebase.appCheck().getToken(false);
     check();
     if (!attestation?.token) throw new Error("App Check unavailable");
@@ -88,19 +96,49 @@ export async function prepareInterest(plan: Plan, live: () => boolean): Promise<
 
 export async function reconcile(uid: string, live: () => boolean) {
   const { rows, quarantine } = await journal(uid);
-  let verified = 0;
+  let verified = 0,
+    legacyMatched = 0;
+  const check = () => {
+    if (!live() || auth.currentUser?.uid !== uid || getState().user?.uid !== uid || !navigator.onLine)
+      throw new Error("Session changed");
+  };
+  let headers: Record<string, string> | undefined;
   for (const r of rows) {
-    if (!live() || auth.currentUser?.uid !== uid || !navigator.onLine) break;
+    check();
     const txId = r.receiptId || r.idempotencyKey;
+    if (txId !== r.idempotencyKey) continue;
     const ref = getUserPaths(uid).borrowerPaymentDoc(r.borrowerId, txId);
     const receipt = (await ref.get({ source: "server" })).data();
-    if (!live()) break;
-    if (receipt?.txId === txId && txId === r.idempotencyKey && receipt?.planDigest === r.planDigest) {
+    check();
+    if (receipt?.txId !== txId) continue;
+    if (receipt.planDigest === r.planDigest && receipt.aiSchema === 3 && !r.legacy) {
       verified++;
-      if (r.status === "unknown" && receipt.aiSchema === 3) await markCommitted(r);
+      if (r.status === "unknown") await markCommitted(r);
+    } else if (
+      r.legacy &&
+      r.actionKind === "collect_payment" &&
+      /^[a-f0-9]{32}$/.test(r.planDigest) &&
+      txId.startsWith("vmop_collect_payment_" + r.borrowerId + "_") &&
+      !("planDigest" in receipt) &&
+      !("aiSchema" in receipt) &&
+      canPost()
+    ) {
+      headers ??= await credentials(check);
+      check();
+      const response = await fetch(endpoint(), {
+        method: "POST",
+        redirect: "error",
+        signal: AbortSignal.timeout(15000),
+        headers,
+        body: JSON.stringify({ data: { name: "verifyLegacyReceipt", args: [r.borrowerId, txId] } }),
+      });
+      const result = (await response.json()).result;
+      check();
+      if (response.ok && result?.matched === true && result.txId === txId) legacyMatched++;
     }
   }
-  return { verified, unresolved: rows.length - verified, quarantine };
+  check();
+  return { verified, legacyMatched, unresolved: rows.length - verified - legacyMatched, quarantine };
 }
 
 export async function liveRevision(uid: string) {
@@ -150,6 +188,8 @@ export async function confirmInterest(
     const status = await reconcile(uid, live);
     check();
     if (status.unresolved || status.quarantine) throw new Error("Review unresolved operations");
+    if ((await getPendingTxList(uid, { strict: true })).length) throw new Error("Pending queue");
+    check();
     const revision = await liveRevision(uid);
     const safe = await verifyPlan(plan, check(), uid, session, revision);
     check();

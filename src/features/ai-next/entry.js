@@ -3,7 +3,9 @@ import { getRemoteKillSwitchStatus, subscribeFeatureFlags } from "../../core/fea
 import { getState, isDemoSandboxActive, subscribeStore } from "../../core/store.js";
 import { formatPaiseInr, getIstTodayIso, projectInterestWaiver, toPaise } from "../../core/ledger-v16.js";
 import { listReceipts } from "../../data/receipt-book.js";
-import { journal, readHistory, saveHistory } from "../../data/ai-journal.js";
+import { getLastBackupMeta, getLastEncryptedExportMeta } from "../../data/backup-vault.js";
+import { getPendingTxList } from "../../data/offline-queue.js";
+import { journal, readHistory, saveHistory, exportAssistant, inspectAssistant, archiveLimit, reviewRemoval, } from "../../data/ai-journal.js";
 import { preview } from "../../data/ai-plan.js";
 import { canPost, confirmInterest, prepareInterest, liveRevision, reconcile, } from "../../data/ai-operations.js";
 import { isPinEnabled, isUnlockedInSession, showPinOverlay } from "../security-pin.js";
@@ -131,7 +133,7 @@ export function mountAssistant(uid, navigate) {
             })
                 .catch(() => {
                 if (live() && generation === epoch)
-                    say("पडताळणी झाली नाही. पुन्हा नोंद करण्याआधी मूळ पावती तपासा.");
+                    say("पडताळणी झाली नाही. तपशील तपासा. जमा पुन्हा करण्याआधी मूळ पावती तपासा.");
             });
         };
         parent.append(btn);
@@ -174,14 +176,47 @@ export function mountAssistant(uid, navigate) {
             getDailyVasuliBriefing(s, getIstTodayIso(), listReceipts({ borrowers: s.borrowers })).summaryMr +
             "\nसंशयित दुहेरी नोंदी " +
             checkDuplicatePaymentsReadOnly(s.borrowers, s.activeYm).length);
+        const date = (meta) => meta?.date || "उपलब्ध नाही";
+        const backup = getLastBackupMeta(uid), exported = getLastEncryptedExportMeta(uid);
+        say("PIN " +
+            (isPinEnabled() ? "सुरू" : "बंद") +
+            " · शेवटचा बॅकअप " +
+            date(backup) +
+            "\nकूटबद्ध निर्यात " +
+            date(exported));
         next("आर्थिक तपासणी", "audit");
         next("Guardian", "guardian");
         next("बॅकअप", "backup");
         button(feed, "सर्व्हरवरील पावत्या तपासा", async () => {
+            if (!navigator.onLine)
+                return say("पावत्या तपासण्यासाठी इंटरनेट आवश्यक आहे.");
             const r = await reconcile(uid, current);
             if (current())
-                say("पडताळलेल्या " + r.verified + " · तपासणे बाकी " + r.unresolved + " · विलग " + r.quarantine);
+                say("पडताळलेल्या " +
+                    r.verified +
+                    " · जुन्या जुळलेल्या " +
+                    r.legacyMatched +
+                    " · तपासणे बाकी " +
+                    r.unresolved +
+                    " · विलग " +
+                    r.quarantine);
         });
+        const storage = await navigator.storage?.estimate?.().catch(() => undefined);
+        if (!current())
+            return;
+        if (storage?.quota && storage.usage !== undefined)
+            say("उपलब्ध जागेचा अंदाज " + Math.floor((storage.quota - storage.usage) / 1048576) + " MB");
+        const queue = await getPendingTxList(uid, { strict: true }).catch(() => null);
+        if (!current())
+            return;
+        if (queue?.length)
+            say("ऑफलाइन नोंदी " +
+                queue.length +
+                " · सर्वात जुनी नोंद " +
+                Math.max(0, Math.floor((Date.now() - queue[0].createdAt) / 60000)) +
+                " मिनिटांपूर्वीची");
+        if (!queue)
+            say("ऑफलाइन रांग वाचता आली नाही. आधी ती तपासा.");
         const j = await journal(uid);
         if (current())
             say("स्थानिक व्यवहार " +
@@ -201,6 +236,7 @@ export function mountAssistant(uid, navigate) {
         pass.type = "password";
         pass.autocomplete = "new-password";
         pass.placeholder = "परवलीचा शब्द";
+        pass.setAttribute("aria-label", pass.placeholder);
         feed.append(pass);
         const read = () => {
             const key = pass.value;
@@ -221,6 +257,89 @@ export function mountAssistant(uid, navigate) {
                 if (current())
                     say("कूटबद्ध प्रत जतन करून तपासली.");
             });
+        say("या फाईलमध्ये जतन केलेल्या गप्पा व व्यवहारांचा तपासणी अहवाल असेल. वह्यांचा बॅकअप स्वतंत्र आहे.");
+        button(feed, "कूटबद्ध प्रत डाउनलोड करा", async () => {
+            try {
+                const raw = await exportAssistant(uid, read(), current);
+                if (!current())
+                    return;
+                const url = URL.createObjectURL(new Blob([raw], { type: "application/json" }));
+                const link = el("a");
+                link.href = url;
+                link.download = "vyaj-chat-" + getIstTodayIso() + ".json";
+                link.click();
+                setTimeout(() => URL.revokeObjectURL(url), 30000);
+                say("डाउनलोड सुरू केले. फाईल सुरक्षित ठेवा.");
+            }
+            catch {
+                if (current())
+                    say("प्रत तयार झाली नाही. सर्व गप्पांचा परवलीचा शब्द आणि जागा तपासा.");
+            }
+        });
+        const file = el("input");
+        file.type = "file";
+        file.accept = ".json,application/json";
+        file.setAttribute("aria-label", "गप्पांची कूटबद्ध प्रत निवडा");
+        feed.append(file);
+        button(feed, "फाईल तपासा", async () => {
+            const selected = file.files?.[0];
+            if (!selected || selected.size > archiveLimit)
+                return say("१६ MB पर्यंतची गप्पांची फाईल निवडा.");
+            try {
+                const password = read();
+                const staged = await inspectAssistant(uid, password, await selected.text(), current);
+                if (!current())
+                    return;
+                feed.replaceChildren();
+                say("नवीन प्रती " +
+                    staged.count +
+                    " · तपासणी अहवाल " +
+                    staged.report.length +
+                    " · विलग " +
+                    staged.quarantine +
+                    "\nव्यवहार पुन्हा नोंदवले जाणार नाहीत.");
+                if (staged.report.length)
+                    say(staged.report
+                        .slice(0, 50)
+                        .map((r) => r.idempotencyKey + " · " + r.status)
+                        .join("\n"));
+                if (staged.count)
+                    button(feed, "फक्त गप्पा आयात करा", async () => {
+                        if (!current())
+                            return;
+                        const restored = await staged.restore();
+                        if (current()) {
+                            begin();
+                            say("आयात केलेल्या प्रती " + restored);
+                        }
+                    });
+                button(feed, "परत", historyPanel);
+            }
+            catch {
+                if (current())
+                    say("फाईल, मालक किंवा परवलीचा शब्द जुळला नाही.");
+            }
+        });
+        button(feed, "जतन केलेल्या गप्पा काढा", async () => {
+            const staged = await reviewRemoval(uid, read(), current);
+            if (!current())
+                return;
+            if (!staged.count)
+                return say("जतन केलेल्या गप्पा नाहीत.");
+            feed.replaceChildren();
+            say("या उपकरणातील " +
+                staged.count +
+                " कूटबद्ध प्रती कायमच्या काढायच्या? मूळ जुना इतिहास व आर्थिक नोंदी तशाच राहतील.");
+            button(feed, "हो, या प्रती काढा", async () => {
+                await staged.remove();
+                if (current()) {
+                    begin();
+                    say("निवडलेल्या प्रती काढल्या.");
+                }
+            }, "danger");
+            button(feed, "रद्द करा", historyPanel);
+        });
+        feed.scrollTop = 0;
     }
     function help() {
         const current = begin();
@@ -229,6 +348,7 @@ export function mountAssistant(uid, navigate) {
         key.type = "password";
         key.autocomplete = "off";
         key.placeholder = "Gemini API key";
+        key.setAttribute("aria-label", key.placeholder);
         const consent = el("input");
         consent.type = "checkbox";
         const label = el("label", "उदाहरण पाठवण्यास संमती ");

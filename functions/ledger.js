@@ -347,6 +347,11 @@ async function execute(request) {
   if (!request.auth?.uid) throw new HttpsError("unauthenticated","Sign in to use the ledger");
   const uid = segment(request.auth.uid);
   let {name,args,ym,requestId} = request.data || {};
+  if (name === "verifyLegacyReceipt") {
+    await approval.identify(request,uid);
+    if (!Array.isArray(args) || args.length !== 2) fail("Invalid receipt lookup");
+    return approval.legacyReceipt(uid,segment(args[0]),segment(args[1]));
+  }
   let aiPlan, proof, approvedArgs;
   if (name === "prepareInterestV3" || name === "confirmInterestV3") {
     const preparing = name === "prepareInterestV3";

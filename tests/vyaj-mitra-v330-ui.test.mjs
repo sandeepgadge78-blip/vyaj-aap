@@ -25,7 +25,7 @@ test("retire old source and generated JS, CSS, SW and distribution references", 
     for (const f of readdirSync("src/features/ai-next"))
       assert.ok(worker.includes("./src/features/ai-next/" + f));
   }
-  assert.equal(JSON.parse(read("package.json")).version, "3.5.1");
+  assert.equal(JSON.parse(read("package.json")).version, "3.5.2");
 });
 test("single lazy mount behind auth, kill switch and external CSS, no active HTML or global actions", () => {
   const ui = read("src-ts/features/ai-next/entry.ts"),
@@ -92,7 +92,7 @@ test("worker fails incomplete installs, waits for old tabs, preserves unrelated 
   const cache = { put: async (key, res) => assets.set(key, res), match: async (key) => assets.get(key) };
   const caches = {
     open: async () => cache,
-    keys: async () => ["vyaj-infinity-cache-v3-4-0", "vyaj-infinity-cache-v3-5-1", "other-app"],
+    keys: async () => ["vyaj-infinity-cache-v3-4-0", "vyaj-infinity-cache-v3-5-2", "other-app"],
     delete: async (name) => deleted.push(name),
   };
   const self = {
