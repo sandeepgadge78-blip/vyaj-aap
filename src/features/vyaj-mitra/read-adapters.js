@@ -128,18 +128,20 @@ export function buildPostPaymentBreakdown(borrower, targetYm, activeYm, amountPa
     const otherPendingYears = Array.from(otherYearsSet).sort((a, b) => a - b);
     const grandTotalPendingPaise = targetRemainingAfterPaise + otherPendingTotalPaise;
     const grandTotalPendingMonths = otherPendingMonths.length + (targetRemainingAfterPaise > 0n ? 1 : 0);
+    const period = targetYm === effectiveActiveYm ? "या महिन्याचे" : "निवडलेल्या महिन्याचे";
     const thisMonthLine = targetRemainingAfterPaise > 0n
-        ? `• या महिन्याचे (${targetYmLabelMr}) व्याज: ${safeFmt(targetLedger.monthlyInterestPaise, hideAmounts)} | ` +
+        ? `• ${period} (${targetYmLabelMr}) व्याज: ${safeFmt(targetLedger.monthlyInterestPaise, hideAmounts)} | ` +
             `जमा: ${safeFmt(targetPaidAfterPaise, hideAmounts)} | अजून बाकी: ${safeFmt(targetRemainingAfterPaise, hideAmounts)}`
-        : `• या महिन्याचे (${targetYmLabelMr}) व्याज: ${safeFmt(targetLedger.monthlyInterestPaise, hideAmounts)} | पूर्ण जमा झाले ✅`;
+        : `• ${period} (${targetYmLabelMr}) व्याज: ${safeFmt(targetLedger.monthlyInterestPaise, hideAmounts)} | पूर्ण जमा झाले ✅`;
     const excessLine = excessPaise > 0n
         ? `\n• अतिरिक्त रक्कम: ${safeFmt(excessPaise, hideAmounts)} (मागील थकबाकी / अॅडव्हान्स वॉलेटमध्ये समायोजित)`
         : "";
+    const otherLabel = targetYm < effectiveActiveYm ? "इतर" : "मागील इतर";
     const otherMonthsLine = otherPendingMonths.length === 0
         ? "• मागील इतर बाकी महिने: काहीही बाकी नाही ✅"
-        : `• मागील इतर बाकी (${otherPendingMonths.length} महिने${otherPendingYears.length ? ` — वर्षे: ${otherPendingYears.join(", ")}` : ""}): ` +
+        : `• ${otherLabel} बाकी (${otherPendingMonths.length} महिने${otherPendingYears.length ? ` — वर्षे: ${otherPendingYears.join(", ")}` : ""}): ` +
             otherPendingMonths.map((m) => `${m.labelMr} (${m.remainingText})`).join(", ") +
-            ` | मागील एकूण: ${safeFmt(otherPendingTotalPaise, hideAmounts)}`;
+            ` | ${otherLabel} एकूण: ${safeFmt(otherPendingTotalPaise, hideAmounts)}`;
     const grandLine = `• एकूण उरलेले देय व्याज: ${safeFmt(grandTotalPendingPaise, hideAmounts)} (${grandTotalPendingMonths} महिने) | ` +
         `चालू मुद्दल: ${safeFmt(activeLedger.principalPaise, hideAmounts)}`;
     const previewSummaryMr = `🧾 जमा प्रिव्ह्यू — ${bName}\n` +
@@ -184,12 +186,12 @@ export function buildCommittedPaymentSummary(borrower, targetYm, activeYm, amoun
     ];
     if (mobile) {
         const otherListText = breakdown.otherPendingMonths.length
-            ? ` मागील बाकी: ${breakdown.otherPendingMonths.map((m) => `${m.labelMr} (${m.remainingText})`).join(", ")}.`
+            ? ` इतर महिन्यांची बाकी: ${breakdown.otherPendingMonths.map((m) => `${m.labelMr} (${m.remainingText})`).join(", ")}.`
             : "";
         const thisRemText = breakdown.targetRemainingAfterPaise > 0n
             ? `${breakdown.targetYmLabelMr} चे अजून ${safeFmt(breakdown.targetRemainingAfterPaise, hideAmounts)} बाकी आहेत.`
             : `${breakdown.targetYmLabelMr} चे व्याज पूर्ण जमा झाले आहे.`;
-        const receiptMsg = `नमस्कार ${bName}, ${bizName} कडून पावती: आज (${paymentDate}) ${breakdown.targetYmLabelMr} साठी ${safeFmt(amountPaise, hideAmounts)} जमा झाले. ` +
+        const receiptMsg = `नमस्कार ${bName}, ${bizName} कडून पावती: (${paymentDate}) ${breakdown.targetYmLabelMr} साठी ${safeFmt(amountPaise, hideAmounts)} जमा झाले. ` +
             `${thisRemText}${otherListText} एकूण उरलेले व्याज: ${safeFmt(breakdown.grandTotalPendingPaise, hideAmounts)}. धन्यवाद.`;
         const encoded = encodeURIComponent(receiptMsg);
         actions.unshift({

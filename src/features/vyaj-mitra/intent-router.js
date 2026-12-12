@@ -1,7 +1,7 @@
 // VYAJ MITRA AI - Safe Typo-Tolerant Intent Router, Prompt-Injection Guard & Runtime Schema Validator
 // Supports Marathi, Roman Marathi, English & messy spelling mistakes | Strict Read-Only vs Confirmed-Write separation
 import { getIstParts } from "../../core/ledger-v16.js";
-import { extractIsolatedAmounts, parseStrictIsoDate, parseTemporalStrict } from "./money-and-dates.js";
+import { extractIsolatedAmounts, parseStrictIsoDate } from "./money-and-dates.js";
 import { extractMinOverdueMonths, getRomanTokens, hasAnyFuzzyKeyword, matchBorrowersCrossScript, normalizeQueryText, parseMarathiAmount, parseMarathiMonthAndDate } from "./marathi-nlp.js";
 const MAX_INPUT_LEN = 500;
 const INJECTION_PATTERNS = [
@@ -92,15 +92,17 @@ const HYPOTHETICAL_WRITE_RX = /(?:^|\s)(?:(?:जर|समजा|उदाहर
 const QUOTED_SPEECH_RX = /["“”'][^"“”']*(?:जमा|बंद|उधारी|jama|collect|pay|close)[^"“”']*["“”']/i;
 const WRITE_VERB_PRESENT_RX = /(?:जमा|बंद\s*कर|उधारी|सेटलमेंट|jama|collect|deposit|settle|close\s*account)/i;
 export function detectPaymentMode(text) {
-    if (/(?:\bupi\b|\bgpay\b|google\s*pay|phone\s*pe|\bpaytm\b|ऑनलाइन|यूपीआय|फोनपे|ऑनलाईन|\bonline\b)/i.test(text)) {
-        return { mode: "UPI", explicit: true };
-    }
-    if (/(?:\bbank\b|\bneft\b|\brtgs\b|\bimps\b|\bcheque\b|बँक|चेक|खात्यात)/i.test(text)) {
-        return { mode: "Bank", explicit: true };
-    }
-    if (/(?:\bcash\b|रोख|कॅश|नगद|हातात)/i.test(text)) {
-        return { mode: "Cash", explicit: true };
-    }
+    const modes = [];
+    if (/(?:\bupi\b|\bgpay\b|google\s*pay|phone\s*pe|\bpaytm\b|ऑनलाइन|यूपीआय|फोनपे|ऑनलाईन|\bonline\b)/i.test(text))
+        modes.push("UPI");
+    if (/(?:\bbank\b|\bneft\b|\brtgs\b|\bimps\b|\bcheque\b|बँक|चेक)/i.test(text))
+        modes.push("Bank");
+    if (/(?:\bcash\b|रोख|कॅश|नगद|हातात)/i.test(text))
+        modes.push("Cash");
+    if (modes.length === 1)
+        return { mode: modes[0], explicit: true };
+    if (modes.length > 1)
+        return { mode: "Cash", explicit: false, ambiguous: true };
     return { mode: "Cash", explicit: false };
 }
 export function validateRoutedIntent(routed) {
@@ -170,7 +172,6 @@ export function routeMarathiCommand(rawInput, borrowers, ctx = {}, refDate = new
     const parsedAmount = isoAmount.ok && isoAmount.amount
         ? { rupees: isoAmount.amount.safeLegacyRupees, paise: isoAmount.amount.paise, matchedText: isoAmount.amount.matchedText }
         : parseMarathiAmount(text);
-    const strictTemporal = parseTemporalStrict(text, refDate);
     const detectedMode = detectPaymentMode(text);
     const minOverdueMonths = extractMinOverdueMonths(text);
     // Resolve borrower first so group queries vs single-borrower queries disambiguate cleanly
@@ -420,17 +421,23 @@ export function routeMarathiCommand(rawInput, borrowers, ctx = {}, refDate = new
         needsDisambiguation = true;
         borrowerId = borrowerName = borrowerMobile = null;
     }
-    const currentMonth = /(?:हा\s*महिना|या\s*महिन्या|चालू\s*महिना|\b(?:ya|hya|chalu|this|current)\s+(?:month|moth[a]?|mahina|mahine|mnth)\b)/i.test(text);
-    const previousMonth = /(?:मागचा\s*महिना|मागच्या\s*महिन्या|गेल्या\s*महिन्या|\b(?:magch(?:a|ya|e)?|magil|last|previous|prev)\s+(?:month|moth[a]?|mahina|mahine|mnth)\b)/i.test(text);
     const ist = getIstParts(refDate);
-    const prev = new Date(Date.UTC(ist.year, ist.month - 2, 15));
-    const prevYm = `${prev.getUTCFullYear()}-${String(prev.getUTCMonth() + 1).padStart(2, "0")}`;
-    const resolvedYm = currentMonth ? ist.ym : previousMonth ? prevYm : temporal.targetYm;
-    if (!blockedWriteReason && WRITE_INTENTS.has(intent) && (currentMonth && previousMonth)) {
-        blockedWriteReason = "चालू की मागील महिना? कृपया एक महिना स्पष्ट करा.";
+    const resolvedYm = temporal.targetYm;
+    const futureMonth = /(?:पुढ(?:च्या|चा|ील)\s*(?:महिन|मंथ|मंच)|\b(?:next|pudh?ch(?:a|ya)|pudhil)\s+(?:month|mahina|mahine|mnth)\b)/i.test(text);
+    if (!blockedWriteReason && isStrictFinancialWrite && detectedMode.ambiguous) {
+        blockedWriteReason = "एकच माध्यम निवडा — Cash, UPI किंवा Bank.";
     }
-    if (!blockedWriteReason && isStrictFinancialWrite && strictTemporal.paymentDate > ist.isoDate) {
-        blockedWriteReason = "भविष्यातील जमा/कर्ज प्रत्यक्ष नोंदवता येत नाही; वचन नोंद वापरा.";
+    if (!blockedWriteReason && temporal.needsDateClarification && (WRITE_INTENTS.has(intent) || !temporal.relativeLabel)) {
+        blockedWriteReason = temporal.clarificationQuestionMr;
+    }
+    if (!blockedWriteReason && isStrictFinancialWrite && (temporal.paymentDate > ist.isoDate ||
+        futureMonth || (resolvedYm && resolvedYm > ist.ym) ||
+        (!resolvedYm && ctx.activeYm && ctx.activeYm > ist.ym && hasCollect))) {
+        blockedWriteReason = "भविष्यातील जमा/कर्ज प्रत्यक्ष नोंदवता येत नाही. वचन नोंद वापरा.";
+    }
+    if (!blockedWriteReason && isStrictFinancialWrite && !resolvedYm &&
+        /(?:\b(?:month|mnth|mahina|mahine)\b|महिन)/i.test(text)) {
+        blockedWriteReason = "हिशोबाचा महिना स्पष्ट सांगा. उदाहरणार्थ या महिन्यात किंवा नोव्हेंबर २०२५.";
     }
     const routed = {
         ok: !blockedWriteReason,
@@ -444,14 +451,14 @@ export function routeMarathiCommand(rawInput, borrowers, ctx = {}, refDate = new
         candidateBorrowers,
         amountRupees: parsedAmount ? parsedAmount.rupees : null,
         amountPaise: parsedAmount ? parsedAmount.paise : null,
-        targetYm: resolvedYm ?? ((intent === "COLLECT_PAYMENT" || intent === "OPEN_AND_COLLECT_PAYMENT") ? ctx.activeYm ?? getIstParts(refDate).ym : null),
+        targetYm: blockedWriteReason ? null : resolvedYm ?? ((intent === "COLLECT_PAYMENT" || intent === "OPEN_AND_COLLECT_PAYMENT") ? ctx.activeYm ?? getIstParts(refDate).ym : null),
         targetYear: temporal.targetYear,
         paymentDate: temporal.paymentDate,
-        promiseDate: strictTemporal.promiseDate,
+        promiseDate: temporal.promiseDate ?? null,
         paymentMode: detectedMode.mode,
         modeExplicitlySpecified: detectedMode.explicit,
-        needsDateClarification: strictTemporal.needsDateClarification,
-        clarificationQuestionMr: strictTemporal.clarificationQuestionMr,
+        needsDateClarification: temporal.needsDateClarification,
+        clarificationQuestionMr: temporal.clarificationQuestionMr,
         minOverdueMonths,
         requiresConfirmation: blockedWriteReason ? false : WRITE_INTENTS.has(intent),
         requiresUserTap: blockedWriteReason ? false : USER_TAP_INTENTS.has(intent),
@@ -463,12 +470,12 @@ export function routeMarathiCommand(rawInput, borrowers, ctx = {}, refDate = new
     const errs = validateRoutedIntent(routed);
     if (blockedWriteReason)
         errs.push(blockedWriteReason);
-    if (!strictTemporal.ok)
-        errs.push(...strictTemporal.dateErrors);
+    if (temporal.dateErrors?.length)
+        errs.push(...temporal.dateErrors);
     if (!isoAmount.ok && isoAmount.errorMr && WRITE_INTENTS.has(intent))
         errs.push(isoAmount.errorMr);
-    if (strictTemporal.needsDateClarification && WRITE_INTENTS.has(intent) && strictTemporal.clarificationQuestionMr) {
-        errs.push(strictTemporal.clarificationQuestionMr);
+    if (temporal.needsDateClarification && WRITE_INTENTS.has(intent) && temporal.clarificationQuestionMr) {
+        errs.push(temporal.clarificationQuestionMr);
     }
     routed.validationErrors = errs;
     return routed;
