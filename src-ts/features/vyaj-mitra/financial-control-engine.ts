@@ -6,7 +6,8 @@ import {
   fmtYmMr,
   formatPaiseInr,
   getIstCurrentYm,
-  getIstTodayIso
+  getIstTodayIso,
+  toPaise
 } from "../../core/ledger-v16.js";
 import type { Borrower, IsoDate, Ym } from "../../types/domain.js";
 import { getCapabilityByCode, type CapabilitySpec } from "./capability-registry.js";
@@ -342,6 +343,51 @@ export function buildPaymentAdjustmentPreview(args: {
     reason,
     summaryMr
   };
+}
+
+// A receipt adjustment is a correction of one original receipt, not a new loan,
+// not a waiver, and not a direct rewrite of historical monthly totals.
+export type ReceiptAdjustmentKind = "decrease_payment" | "increase_payment" | "payment_reversal";
+export function isReceiptAdjustment(kind: string): kind is ReceiptAdjustmentKind {
+  return kind === "decrease_payment" || kind === "increase_payment" || kind === "payment_reversal";
+}
+
+export function planReceiptAdjustment(borrower: Borrower, ym: Ym, kind: ReceiptAdjustmentKind,
+  amountPaise: bigint | null, targetTxId?: string | null) {
+  const fail = (errorMr: string) => ({ ok: false as const, errorMr });
+  if (!isValidYm(ym) || borrower.isDeleted || borrower.accountStatus === "closed") return fail("खाते किंवा महिना उपलब्ध नाही.");
+  const rows = Array.isArray(borrower.paymentHistory) ? borrower.paymentHistory : [];
+  // Never infer a transaction from total paid, never select across multiple receipts.
+  const matches = rows.filter(p => p && p.ym === ym && !p.isReversed &&
+    p.type !== "PAYMENT_REVERSAL" && toPaise(p.amount) > 0n &&
+    (!targetTxId || (p.txId || p.id) === targetTxId));
+  if (matches.length !== 1) return fail("या महिन्यात एकच सुरक्षित मूळ पावती निश्चित झाली नाही. पावती पुस्तकातून नेमकी पावती निवडा.");
+  const original = matches[0];
+  if ((original.type !== "PARTIAL_INTEREST" && original.type !== "FULL_INTEREST") ||
+      !["Cash", "UPI", "Bank"].includes(String(original.mode)) || !(original.txId || original.id)) {
+    return fail("ही पावती सामान्य व्याज जमा नाही. पावती पुस्तकातून तपासा.");
+  }
+  const id = String(original.txId || original.id);
+  // Duplicate identifiers or existing complex corrections need the manual receipt workflow.
+  if (rows.filter(p => p && (p.txId || p.id) === id).length !== 1) return fail("डुप्लिकेट पावती ओळख; पावती पुस्तक तपासा.");
+  const changes = Array.isArray(borrower.receiptCorrections) ? borrower.receiptCorrections : [];
+  if (changes.some(c => c?.originalId === id)) return fail("या पावतीची आधी दुरुस्ती झाली आहे. पावती पुस्तकातून पुढील दुरुस्ती करा.");
+  const paid = toPaise(original.amount);
+  const rawOriginal = original as typeof original & { originalAmount?: unknown; adjustmentOf?: unknown };
+  if (rawOriginal.adjustmentOf || (rawOriginal.originalAmount !== undefined && toPaise(rawOriginal.originalAmount) !== paid)) return fail("मूळ पावतीचे वाटप वेगळे आहे. पावती पुस्तक तपासा.");
+  if (paid <= 0n) return fail("मूळ पावतीची रक्कम वैध नाही.");
+  if (kind !== "payment_reversal" && (amountPaise === null || amountPaise <= 0n)) return fail("दुरुस्तीची रक्कम स्पष्ट करा.");
+  const delta = kind === "payment_reversal" ? -paid :
+    kind === "decrease_payment" ? -amountPaise! : amountPaise!;
+  const next = paid + delta;
+  if (next < 0n) return fail("कपात मूळ पावतीपेक्षा जास्त आहे.");
+  const ledger = computeBorrowerLedger(borrower, ym);
+  // Additional money must not spill into other months/wallet without an explicit plan.
+  if (delta > 0n && (ledger.pastDuePaise > 0n || delta > ledger.remainingThisMonthPaise)) {
+    return fail("वाढीव रकमेमुळे इतर बाकी किंवा वॉलेट बदलू शकतात. पावती पुस्तकातून वाटप तपासा.");
+  }
+  return { ok: true as const, targetTxId: id, oldPaise: paid, newPaise: next, deltaPaise: delta,
+    mode: String(original.mode), ym };
 }
 
 // Combined multi-month adjustment preview (reproduces Master PDF Page 12 synthetic scenario cleanly)

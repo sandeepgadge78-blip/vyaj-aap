@@ -75,6 +75,14 @@ export function reconcileDay(data, date) {
     return { totals, receipts, entries };
 }
 export const correctReceipt = protectedOperation("correctReceipt", correctReceiptLocal);
+// Different operation name makes older deployed Functions fail closed instead of
+// silently ignoring the AI's mandatory optimistic concurrency proof.
+export const correctReceiptAtRevision = protectedOperation("correctReceiptAtRevision", async (uid, receipt, revised, reason, userEmail = "") => {
+    if (receipt?.kind !== "borrower" || !Number.isSafeInteger(receipt.expectedDocVersion) ||
+        receipt.expectedDocVersion < 0)
+        throw new Error("वैध खाते आवृत्ती आवश्यक आहे.");
+    return correctReceiptLocal(uid, receipt, revised, reason, userEmail);
+});
 async function correctReceiptLocal(uid, receipt, revised, reason, userEmail = "") {
     requireAccount(uid);
     const reasonText = String(reason || "").trim();
@@ -92,6 +100,11 @@ async function correctReceiptLocal(uid, receipt, revised, reason, userEmail = ""
         const live = snap.data();
         if (!live || live.isDeleted || live.accountStatus === "closed" || live.convertedToBorrowerId || live.status === "converted") {
             throw new Error("खाते उपलब्ध नाही किंवा बंद/वर्ग केलेले आहे.");
+        }
+        if (receipt.expectedDocVersion !== undefined &&
+            (!Number.isSafeInteger(receipt.expectedDocVersion) ||
+                Number(live.docVersion || 0) !== receipt.expectedDocVersion)) {
+            throw new Error("खाते बदलले आहे. नवीन प्रिव्ह्यू आवश्यक आहे.");
         }
         if (hasServerDuplicateTx(live, id))
             throw new Error("पावती दुरुस्ती ID आधीच वापरला आहे.");

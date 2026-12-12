@@ -1,14 +1,19 @@
 // VYAJ MITRA AI - Phase 5: Full Marathi Offline-First UI, Voice (mr-IN), Safe Action Execution & Kill Switch
 // Zero innerHTML XSS | Lazy-mounted after auth | 100% Independent AI Kill Switch
+import { auth } from "../../core/firebase.js";
 import { getRemoteKillSwitchStatus } from "../../core/feature-flags.js";
-import { computeBorrowerLedger, computeProRataForeclosurePaise, fmtYmMr, formatPaiseInr, getIstCurrentYm, getIstTodayIso } from "../../core/ledger-v16.js";
+import { computeBorrowerLedger, computeProRataForeclosurePaise, fmtYmMr, formatPaiseInr, getIstCurrentYm, getIstTodayIso, toPaise } from "../../core/ledger-v16.js";
 import { getState, isDemoSandboxActive } from "../../core/store.js";
-import { addExtraPrincipal, closeAccount, collectMonthlyPayment, saveUnifiedPromises } from "../../data/borrowers-repo.js";
+import { addExtraPrincipal, reducePrincipal, closeAccount, collectMonthlyPayment, saveUnifiedPromises } from "../../data/borrowers-repo.js";
+import { correctReceiptAtRevision, listReceipts } from "../../data/receipt-book.js";
+import { isReceiptAdjustment, planReceiptAdjustment } from "./financial-control-engine.js";
 import { readMonthlyArchive } from "../../data/month-control.js";
 import { jumpToBorrowerCard } from "../borrowers.js";
 import { isPinEnabled, showPinOverlay } from "../security-pin.js";
 import { buildBiSummaryReply, prefillBatchVasuliInput, showCommittedReceiptQrCard, showMorningPriorityPanel, toggleGuidedBuilderPanel, tryBuildCashbookReply } from "./drawer-extensions.js";
 import { deleteChatSession, formatChatTimestampMr, getChatSessionById, listChatSessions, loadLatestChatSession, saveChatSession } from "./chat-history-store.js";
+import { requestGeminiHelp } from "./gemini-assistant.js";
+import { formatPaiseExactString } from "./money-and-dates.js";
 import { planTaskDag } from "./task-dag-planner.js";
 import { cancelActionProposal, confirmAndExecuteAction, createActionProposal } from "./action-gateway.js";
 import { routeMarathiCommand } from "./intent-router.js";
@@ -20,6 +25,9 @@ const HEADER_BTN_ID = "headerVyajMitraBtn";
 const HISTORY_HOST_ID = "vmChatHistoryHost";
 const MAX_CHAT_ENTRIES = 60;
 let sessionGeneration = 1;
+let geminiRequest = null;
+let geminiKey = "";
+let geminiOwner = "";
 let activeSessionId = null;
 const DRAWER_ID = "vyajMitraDrawer";
 let isMounted = false;
@@ -27,6 +35,8 @@ let isDrawerOpen = false;
 let isListening = false;
 let activeRecognition = null;
 let convContext = {};
+let contextOwner = "";
+let contextUpdatedAt = 0;
 let chatEntries = [];
 let msgCounter = 0;
 function readBoolPref(key, fallback = false) {
@@ -124,6 +134,8 @@ function closeHistoryPanel() {
     host.textContent = "";
 }
 function startNewChatSession() {
+    geminiRequest?.abort();
+    sessionGeneration += 1;
     persistCurrentChat();
     stopSpeaking();
     activeSessionId = null;
@@ -133,11 +145,13 @@ function startNewChatSession() {
     addAssistantMessage("🆕 नवीन चॅट सुरू झाले. सांगा, काय काम करू?", {}, true);
 }
 function loadSavedChatById(sessionId) {
+    geminiRequest?.abort();
     persistCurrentChat();
     stopSpeaking();
     const found = getChatSessionById(getChatOwnerUid(), sessionId);
     if (!found)
         return;
+    sessionGeneration += 1;
     activeSessionId = found.id;
     convContext = {};
     chatEntries = found.messages.map((m) => ({
@@ -251,12 +265,19 @@ function toggleChatHistoryPanel() {
     renderHistory();
 }
 function buildConciseProposalReply(proposal, hideAmounts) {
+    if (isReceiptAdjustment(proposal.actionKind))
+        return proposal.summaryMr + "\nतपासूनच पुष्टी करा.";
     const amt = proposal.amountPaise !== null ? formatPaiseInr(proposal.amountPaise, false, hideAmounts) : "";
     if (proposal.actionKind === "collect_payment") {
         return `🧾 ${proposal.borrowerName} — ${amt} जमा (${proposal.ledgerMonthMr})\nमाध्यम निवडा आणि '✅ हो, जतन करा' वर क्लिक करा.`;
     }
     if (proposal.actionKind === "add_extra_principal") {
         return `💰 ${proposal.borrowerName} — ${amt} वाढीव उधारी (${proposal.paymentDate})\nखात्री करून '✅ हो, जतन करा' वर क्लिक करा.`;
+    }
+    if (proposal.actionKind === "reduce_principal") {
+        const p = proposal.canonicalPlan;
+        const delta = p ? `\nमुद्दल: ${formatPaiseInr(p.beforeSnapshot.principalPaise, false, hideAmounts)} → ${formatPaiseInr(p.projectedAfterSnapshot.principalPaise, false, hideAmounts)}` : "";
+        return proposal.summaryMr + delta + "\nखात्री करून जतन करा.";
     }
     if (proposal.actionKind === "full_settlement") {
         return `🏁 ${proposal.borrowerName} — ${amt} पूर्ण सेटलमेंट (${proposal.paymentDate})\nखात्री करून '✅ हो, जतन करा' वर क्लिक करा.`;
@@ -291,92 +312,59 @@ function requestPinConfirmation(titleMr) {
     });
 }
 // N01 (P0): Fail-closed fresh critical-action authentication when PIN lock is disabled (never silent true)
-function requestExplicitOwnerAuthChallenge(reasonMr) {
-    return new Promise((resolve) => {
-        if (typeof document === "undefined") {
-            resolve(false);
-            return;
-        }
-        const code = String(1000 + Math.floor(Math.random() * 9000));
-        const backdrop = document.createElement("div");
-        backdrop.className = "modal-backdrop";
-        backdrop.style.zIndex = "1400";
-        const card = document.createElement("div");
-        card.className = "vm-panel";
-        card.style.maxWidth = "400px";
-        card.style.padding = "16px";
-        card.style.gap = "10px";
-        const heading = document.createElement("div");
-        heading.className = "vm-title";
-        heading.textContent = "🔒 सुरक्षा पडताळणी आवश्यक (PIN बंद आहे)";
-        const desc = document.createElement("div");
-        desc.style.fontSize = "13px";
-        desc.textContent = `${reasonMr}\nखात्री करण्यासाठी खालील ४ अंकी सुरक्षा कोड टाईप करा: ${code}`;
-        const inp = document.createElement("input");
-        inp.type = "text";
-        inp.inputMode = "numeric";
-        inp.className = "vm-input";
-        inp.placeholder = `कोड ${code} टाईप करा`;
-        inp.autocomplete = "off";
-        const errDiv = document.createElement("div");
-        errDiv.style.color = "#f87171";
-        errDiv.style.fontSize = "12px";
-        const row = document.createElement("div");
-        row.className = "vm-actions";
-        const cleanup = (ok) => {
-            backdrop.remove();
-            resolve(ok);
-        };
-        const okBtn = document.createElement("button");
-        okBtn.type = "button";
-        okBtn.className = "vm-act-btn";
-        okBtn.textContent = "✅ पडताळणी करा";
-        okBtn.addEventListener("click", () => {
-            if (inp.value.trim() === code) {
-                cleanup(true);
-            }
-            else {
-                errDiv.textContent = "चुकीचा कोड! कृपया अचूक ४ अंकी कोड टाईप करा.";
-            }
-        });
-        const cancelBtn = document.createElement("button");
-        cancelBtn.type = "button";
-        cancelBtn.className = "vm-act-btn danger";
-        cancelBtn.textContent = "❌ रद्द करा";
-        cancelBtn.addEventListener("click", () => cleanup(false));
-        backdrop.addEventListener("click", (ev) => {
-            if (ev.target === backdrop)
-                cleanup(false);
-        });
-        row.appendChild(okBtn);
-        row.appendChild(cancelBtn);
-        card.appendChild(heading);
-        card.appendChild(desc);
-        card.appendChild(inp);
-        card.appendChild(errDiv);
-        card.appendChild(row);
-        backdrop.appendChild(card);
-        document.body.appendChild(backdrop);
-        inp.focus();
-    });
+async function requestExplicitOwnerAuthChallenge(_reasonMr) {
+    const user = auth.currentUser;
+    const uid = getState().user?.uid;
+    if (!uid || user?.uid !== uid || !window.firebase?.auth?.GoogleAuthProvider ||
+        !user.providerData?.some((p) => p.providerId === "google.com"))
+        return false;
+    try {
+        const credential = await user.reauthenticateWithPopup(new window.firebase.auth.GoogleAuthProvider());
+        return credential?.user?.uid === uid && auth.currentUser?.uid === uid && getState().user?.uid === uid;
+    }
+    catch {
+        return false;
+    }
 }
 function buildLiveFinancialExecutor(userEmail) {
     return {
-        collectMonthlyPayment: async ({ ownerId, borrower, ym, amountRupees, paymentDate, mode, idempotencyKey }) => {
+        collectMonthlyPayment: async ({ ownerId, borrower, ym, amountPaise, paymentDate, mode, idempotencyKey }) => {
             const recordedIso = /^\d{4}-\d{2}-\d{2}$/.test(paymentDate)
                 ? `${paymentDate}T12:00:00.000Z`
                 : new Date().toISOString();
-            await collectMonthlyPayment(ownerId, borrower, {
+            return await collectMonthlyPayment(ownerId, borrower, {
                 ym,
-                amount: amountRupees,
+                amount: formatPaiseExactString(amountPaise),
                 mode: mode || "Cash",
                 txId: idempotencyKey,
                 userEmail,
                 recordedAt: recordedIso
             });
         },
-        addExtraPrincipal: async ({ ownerId, borrower, amountRupees, note }) => {
-            await addExtraPrincipal(ownerId, borrower, amountRupees, note || "व्याज मित्र AI वाढीव उधारी", userEmail);
+        addExtraPrincipal: async ({ ownerId, borrower, amountPaise, effectiveDate, note }) => {
+            if (effectiveDate !== getIstTodayIso() || (getState().activeYm || getIstCurrentYm()) !== getIstCurrentYm()) {
+                throw new Error("वाढीव उधारीसाठी चालू महिना आणि आजची तारीख आवश्यक आहे.");
+            }
+            await addExtraPrincipal(ownerId, borrower, formatPaiseExactString(amountPaise), note || "व्याज मित्र AI वाढीव उधारी", userEmail);
+        },
+        reducePrincipal: async ({ ownerId, borrower, amountPaise, effectiveDate, note }) => {
+            if (effectiveDate !== getIstTodayIso() || (getState().activeYm || getIstCurrentYm()) !== getIstCurrentYm()) {
+                throw new Error("मुद्दल कपातीसाठी चालू महिना आणि आजची तारीख आवश्यक आहे.");
+            }
+            await reducePrincipal(ownerId, borrower, formatPaiseExactString(amountPaise), note || "व्याज मित्र AI मुद्दल कपात", userEmail);
+        },
+        adjustReceipt: async ({ ownerId, borrower, ym, targetTxId, kind, amountPaise, oldPaise, newPaise, note }) => {
+            if (!navigator.onLine)
+                throw new Error("पावती दुरुस्तीसाठी इंटरनेट आवश्यक आहे.");
+            const verified = planReceiptAdjustment(borrower, ym, kind, amountPaise, targetTxId);
+            if (!verified.ok || verified.oldPaise !== oldPaise || verified.newPaise !== newPaise)
+                throw new Error("पावती बदलली आहे.");
+            const receipts = listReceipts({ borrowers: [borrower] }).filter(r => r.id === targetTxId && r.canCorrect && r.ym === ym);
+            if (receipts.length !== 1 || toPaise(receipts[0].currentAmount) !== oldPaise)
+                throw new Error("मूळ पावती उपलब्ध नाही किंवा बदलली आहे.");
+            const result = await correctReceiptAtRevision(ownerId, { ...receipts[0], expectedDocVersion: Number(borrower.docVersion || 0) }, formatPaiseExactString(newPaise), note, userEmail);
+            if (!result || result.originalId !== targetTxId || toPaise(result.newAmount) !== newPaise)
+                throw new Error("पावती दुरुस्तीची पुष्टी मिळाली नाही.");
         },
         closeAccount: async ({ ownerId, borrower, settlementAmountRupees, paymentDate, note }) => {
             await closeAccount(ownerId, borrower, settlementAmountRupees, note || "व्याज मित्र AI सेटलमेंट", userEmail, {
@@ -412,13 +400,40 @@ function tryBuildProposalForIntent(routed) {
     const ledgerMonth = routed.targetYm || activeYm;
     let promiseDate = null;
     let note = "";
+    let targetTxId = null;
     if (routed.intent === "OPEN_AND_COLLECT_PAYMENT" || routed.intent === "COLLECT_PAYMENT") {
+        if (amountPaise !== null && amountPaise > computeBorrowerLedger(borrower, ledgerMonth).remainingThisMonthPaise) {
+            return { proposal: null, extraReply: "रक्कम निवडलेल्या महिन्याच्या बाकी व्याजापेक्षा जास्त आहे. अतिरिक्त रक्कम कोणत्या बाकी महिन्यात किंवा वॉलेटमध्ये द्यायची ते खाते उघडून निवडा; AI ने कोणताही बदल केलेला नाही." };
+        }
         actionKind = "collect_payment";
         note = "व्याज मित्र AI जमा";
     }
+    else if (routed.intent === "DECREASE_PAYMENT" || routed.intent === "INCREASE_PAYMENT" || routed.intent === "REVERSE_PAYMENT") {
+        if (!routed.targetYm || !navigator.onLine)
+            return { proposal: null, extraReply: "पावती दुरुस्तीसाठी स्पष्ट महिना आणि इंटरनेट आवश्यक आहे." };
+        actionKind = routed.intent === "DECREASE_PAYMENT" ? "decrease_payment" :
+            routed.intent === "INCREASE_PAYMENT" ? "increase_payment" : "payment_reversal";
+        const receipt = planReceiptAdjustment(borrower, ledgerMonth, actionKind, amountPaise);
+        if (!receipt.ok)
+            return { proposal: null, extraReply: receipt.errorMr };
+        targetTxId = receipt.targetTxId;
+        if (actionKind === "payment_reversal")
+            amountPaise = receipt.oldPaise;
+        note = `व्याज मित्र पावती दुरुस्ती: ${routed.rawText.slice(0, 180)}`;
+    }
     else if (routed.intent === "ADD_UDHARI_OR_LOAN") {
+        if (ledgerMonth !== getIstCurrentYm() || activeYm !== getIstCurrentYm() || routed.paymentDate !== today) {
+            return { proposal: null, extraReply: "वाढीव उधारीसाठी चालू महिना व आजची तारीख निवडा." };
+        }
         actionKind = "add_extra_principal";
         note = "व्याज मित्र AI वाढीव उधारी";
+    }
+    else if (routed.intent === "REDUCE_PRINCIPAL") {
+        if (ledgerMonth !== getIstCurrentYm() || activeYm !== getIstCurrentYm() || routed.paymentDate !== today) {
+            return { proposal: null, extraReply: "मुद्दल कपातीसाठी चालू महिना निवडा. ऐतिहासिक कपात खात्यातून स्वतंत्रपणे तपासा." };
+        }
+        actionKind = "reduce_principal";
+        note = "व्याज मित्र AI मुद्दल कपात";
     }
     else if (routed.intent === "FULL_SETTLEMENT") {
         actionKind = "full_settlement";
@@ -447,6 +462,7 @@ function tryBuildProposalForIntent(routed) {
         ledgerMonth,
         paymentDate: routed.paymentDate || today,
         amountPaise,
+        targetTxId,
         note,
         promiseDate,
         openAccountFirst: routed.intent === "OPEN_AND_COLLECT_PAYMENT",
@@ -492,10 +508,18 @@ function handleUserCommand(rawText, forcedBorrowerId) {
     persistCurrentChat();
     const state = getState();
     const borrowers = state.borrowers || [];
+    const owner = state.user?.uid || "";
+    if (contextOwner !== owner || Date.now() - contextUpdatedAt > 5 * 60_000)
+        convContext = {};
+    contextOwner = owner;
     // X03: Multi-customer Batch Vasuli DAG -> creates separate verified proposal card per borrower
     if (!forcedBorrowerId) {
         const dagPlan = planTaskDag(clean, borrowers, { ...convContext, activeYm: state.activeYm });
         if (dagPlan.isBatchVasuli && dagPlan.nodes.length >= 2) {
+            if (!dagPlan.canExecute || dagPlan.nodes.some(n => !n.routed.borrowerId || n.routed.needsDisambiguation)) {
+                addAssistantMessage("बॅचमधील एखादी नोंद अस्पष्ट आहे. कोणतीही नोंद तयार केली नाही; ग्राहक, रक्कम व कृती स्पष्ट करा.");
+                return;
+            }
             addAssistantMessage(`📦 ${dagPlan.summaryMr}\nप्रत्येक ग्राहकाची रक्कम व माध्यम तपासून स्वतंत्रपणे '✅ हो, जतन करा' वर क्लिक करा.`);
             for (const node of dagPlan.nodes) {
                 if (node.routed.ok && node.routed.validationErrors.length === 0 && node.routed.borrowerId) {
@@ -512,6 +536,22 @@ function handleUserCommand(rawText, forcedBorrowerId) {
                 }
             }
             return;
+        }
+        if (dagPlan.isMultiIntent) {
+            const whole = routeMarathiCommand(clean, borrowers, { ...convContext, activeYm: state.activeYm });
+            const [first, second] = dagPlan.nodes;
+            const isSingleOpenCollect = dagPlan.nodes.length === 2 &&
+                first.routed.intent === "OPEN_ACCOUNT" &&
+                second.routed.intent === "COLLECT_PAYMENT" &&
+                whole.intent === "OPEN_AND_COLLECT_PAYMENT" &&
+                first.routed.borrowerId === second.routed.borrowerId &&
+                whole.borrowerId === first.routed.borrowerId;
+            if (!isSingleOpenCollect) {
+                addAssistantMessage("एकापेक्षा जास्त कृती आढळल्या. चुकीची आर्थिक नोंद टाळण्यासाठी प्रत्येक कृती स्वतंत्र पाठवा:\n" +
+                    dagPlan.nodes.map(n => `${n.index + 1}) ${n.clauseText}`).join("\n") +
+                    "\nकोणतीही नोंद तयार किंवा जतन केलेली नाही.");
+                return;
+            }
         }
         const cashbookMsg = tryBuildCashbookReply(clean, state);
         if (cashbookMsg) {
@@ -542,7 +582,8 @@ function handleUserCommand(rawText, forcedBorrowerId) {
         });
     }
     const response = executeReadOnlyCommand(routed, state, getIstTodayIso());
-    if (response.activeBorrowerId) {
+    if (routed.ok && !routed.needsDisambiguation && response.activeBorrowerId) {
+        contextUpdatedAt = Date.now();
         convContext = {
             activeBorrowerId: response.activeBorrowerId,
             activeBorrowerName: response.activeBorrowerName || undefined,
@@ -558,13 +599,15 @@ function handleUserCommand(rawText, forcedBorrowerId) {
             replyText = built.extraReply;
         }
         else if (proposal) {
-            replyText = buildConciseProposalReply(proposal, Boolean(state.ui?.hideAmounts));
+            replyText = proposal.actionKind === "collect_payment" && response.actionPreview
+                ? response.actionPreview.summaryMr
+                : buildConciseProposalReply(proposal, Boolean(state.ui?.hideAmounts));
         }
     }
     if (response.shouldOpenAccountId && !proposal && !response.needsDisambiguation) {
         jumpToBorrowerCard(document.getElementById("borrowersRoot"), response.shouldOpenAccountId);
         if (routed.intent === "OPEN_ACCOUNT") {
-            replyText = `📂 ${routed.borrowerName || "ग्राहक"} यांचे खाते उघडले आहे.`;
+            replyText = response.replyMr;
         }
     }
     addAssistantMessage(replyText, {
@@ -577,6 +620,10 @@ async function handleConfirmProposal(entry) {
     const proposal = entry.proposal;
     if (!proposal)
         return;
+    if (proposal.actionKind === "collect_payment" && !proposal.modeExplicitlyConfirmed) {
+        addAssistantMessage("कृपया आधी Cash, UPI किंवा Bank निवडा.");
+        return;
+    }
     const state = getState();
     const uid = state.user?.uid || "";
     const userEmail = state.user?.email || "";
@@ -586,16 +633,17 @@ async function handleConfirmProposal(entry) {
         liveBorrower: liveBorrower ?? null,
         getLiveContext: async () => {
             const latestState = getState();
-            const latestUid = state.user?.uid || "";
-            const latestBorrower = (latestState.borrowers || []).find((b) => !b.isDeleted && String(b.id || "") === proposal.borrowerId) ?? null;
+            const latestUid = latestState.user?.uid || "";
             let latestClosed = false;
             if (proposal.actionKind !== "save_promise") {
                 // N02 (P0): Fail CLOSED if archive status cannot be read
                 const arch = await readMonthlyArchive(latestUid, proposal.ledgerMonth);
                 latestClosed = Boolean(arch);
             }
+            const postRead = getState();
+            const latestBorrower = (postRead.borrowers || []).find((b) => !b.isDeleted && String(b.id || "") === proposal.borrowerId) ?? null;
             return {
-                liveOwnerId: latestUid,
+                liveOwnerId: postRead.user?.uid === latestUid ? latestUid : "",
                 liveBorrower: latestBorrower,
                 isMonthClosed: latestClosed
             };
@@ -610,12 +658,13 @@ async function handleConfirmProposal(entry) {
         verifyPin: () => requestPinConfirmation(`व्याज मित्र सुरक्षा पडताळणी — ${proposal.borrowerName}`),
         executor: buildLiveFinancialExecutor(userEmail)
     });
+    if (getState().user?.uid !== uid || sessionGeneration !== proposal.sessionGeneration)
+        return;
     renderMessages();
     if (result.ok && proposal.actionKind === "collect_payment" && proposal.amountPaise !== null) {
         const freshState = getState();
-        const freshBorrower = (freshState.borrowers || []).find((b) => !b.isDeleted && String(b.id || "") === proposal.borrowerId) ||
-            liveBorrower;
-        if (freshBorrower) {
+        const freshBorrower = (freshState.borrowers || []).find((b) => !b.isDeleted && String(b.id || "") === proposal.borrowerId);
+        if (freshBorrower && Number(freshBorrower.docVersion || 0) > proposal.expectedDocVersion) {
             const committedReport = buildCommittedPaymentSummary(freshBorrower, proposal.ledgerMonth, freshState.activeYm || getIstCurrentYm(), proposal.amountPaise, proposal.paymentDate, Boolean(freshState.ui?.hideAmounts), String(freshState.profile?.bizName || "व्याज हिशोब वही"), result.idempotencyKey);
             const paidStr = formatPaiseInr(proposal.amountPaise, false, Boolean(freshState.ui?.hideAmounts));
             addAssistantMessage(`✅ ${proposal.borrowerName} — ${paidStr} (${proposal.ledgerMonthMr}, ${proposal.paymentMode}) जतन झाले.`, { quickActions: committedReport.actions });
@@ -679,8 +728,14 @@ function renderMessages() {
                     mBtn.textContent = mItem.label;
                     mBtn.addEventListener("click", () => {
                         const liveB = (getState().borrowers || []).find((b) => !b.isDeleted && String(b.id || "") === prop.borrowerId);
-                        if (!liveB)
+                        if (!liveB || getState().user?.uid !== prop.ownerId ||
+                            prop.sessionGeneration !== sessionGeneration || Date.now() > prop.expiresAtMs ||
+                            Number(liveB.docVersion || 0) !== prop.expectedDocVersion) {
+                            cancelActionProposal(prop);
+                            renderMessages();
+                            addAssistantMessage("खाते किंवा प्रिव्ह्यू बदलला आहे. नवीन आदेश द्या.");
                             return;
+                        }
                         const rebuilt = createActionProposal({
                             ownerId: prop.ownerId,
                             sessionGeneration,
@@ -697,6 +752,7 @@ function renderMessages() {
                             hideAmounts: Boolean(getState().ui?.hideAmounts)
                         });
                         if (rebuilt.ok && rebuilt.proposal) {
+                            cancelActionProposal(prop);
                             entry.proposal = rebuilt.proposal;
                             renderMessages();
                         }
@@ -712,6 +768,7 @@ function renderMessages() {
                 okBtn.type = "button";
                 okBtn.className = "vm-act-btn";
                 okBtn.textContent = "✅ हो, जतन करा";
+                okBtn.disabled = prop.actionKind === "collect_payment" && !prop.modeExplicitlyConfirmed;
                 okBtn.addEventListener("click", () => {
                     okBtn.disabled = true;
                     void handleConfirmProposal(entry);
@@ -853,6 +910,7 @@ function openDrawer() {
     }
 }
 function closeDrawer() {
+    geminiRequest?.abort();
     stopSpeaking();
     closeHistoryPanel();
     const drawer = document.getElementById(DRAWER_ID);
@@ -1002,6 +1060,79 @@ function buildDrawerDom() {
     inputRow.appendChild(inputEl);
     inputRow.appendChild(micBtn);
     inputRow.appendChild(sendBtn);
+    const cloudPanel = document.createElement("div");
+    cloudPanel.className = "vm-preview-box hidden";
+    const notice = document.createElement("p");
+    notice.textContent = "Gemini फक्त भाषा सहाय्य. ग्राहकाचे नाव, फोन, खाते, API key किंवा खरे आर्थिक तपशील प्रश्नात लिहू नका. Google API च्या quota/शुल्काच्या अटी लागू होऊ शकतात. हा प्रश्न फक्त तुमच्या संमतीनंतर पाठवला जाईल. कोणतीही आर्थिक नोंद होणार नाही.";
+    const keyInput = document.createElement("input");
+    keyInput.type = "password";
+    keyInput.className = "vm-input";
+    keyInput.placeholder = "Gemini API key (फक्त या सत्रासाठी)";
+    keyInput.autocomplete = "off";
+    const saveKey = document.createElement("button");
+    saveKey.type = "button";
+    saveKey.textContent = "Key Save / Update";
+    saveKey.className = "vm-act-btn";
+    saveKey.onclick = () => {
+        geminiRequest?.abort();
+        geminiKey = keyInput.value.trim();
+        geminiOwner = getState().user?.uid || "";
+        keyInput.value = "";
+        keyInput.placeholder = geminiKey ? "•••••••• (सत्रात जतन)" : "Gemini API key";
+    };
+    const clearKey = document.createElement("button");
+    clearKey.type = "button";
+    clearKey.className = "vm-act-btn secondary";
+    clearKey.textContent = "Delete key / Cancel";
+    clearKey.onclick = () => {
+        geminiRequest?.abort();
+        geminiKey = "";
+        geminiOwner = "";
+        keyInput.value = "";
+        keyInput.placeholder = "Gemini API key";
+    };
+    const q = document.createElement("input");
+    q.className = "vm-input";
+    q.placeholder = "अनामिक प्रश्न (उदा. व्याज जमा व मुद्दल कपात फरक)";
+    q.maxLength = 500;
+    const ask = document.createElement("button");
+    ask.type = "button";
+    ask.className = "vm-act-btn";
+    ask.textContent = "Gemini ला प्रश्न पाठवा";
+    ask.onclick = async () => {
+        const owner = getState().user?.uid || "";
+        if (!owner || owner !== geminiOwner || !geminiKey || !q.value.trim() || geminiRequest)
+            return;
+        if (!window.confirm("हा प्रश्न Google Gemini कडे पाठवायचा? वैयक्तिक किंवा आर्थिक डेटा नसल्याची आणि API quota/शुल्क तपासल्याची खात्री करा."))
+            return;
+        const controller = new AbortController();
+        geminiRequest = controller;
+        const generation = sessionGeneration;
+        ask.disabled = true;
+        const timer = setTimeout(() => controller.abort(), 15_000);
+        try {
+            const result = await requestGeminiHelp(geminiKey, q.value, controller.signal);
+            if (!controller.signal.aborted && owner === getState().user?.uid && generation === sessionGeneration) {
+                addAssistantMessage("Gemini (भाषा सहाय्य; खाते तपासलेले नाही): " + result);
+                q.value = "";
+            }
+        }
+        catch {
+            if (owner === getState().user?.uid && generation === sessionGeneration && !controller.signal.aborted) {
+                addAssistantMessage("Gemini जोडणी अयशस्वी. स्थानिक AI सुरू आहे.");
+            }
+        }
+        finally {
+            clearTimeout(timer);
+            if (geminiRequest === controller)
+                geminiRequest = null;
+            ask.disabled = false;
+        }
+    };
+    cloudPanel.append(notice, keyInput, saveKey, clearKey, q, ask);
+    addActionChip("Gemini भाषा सहाय्य", () => {
+        cloudPanel.classList.toggle("hidden");
+    });
     const footer = document.createElement("div");
     footer.className = "vm-footer-note";
     const fLeft = document.createElement("span");
@@ -1014,6 +1145,7 @@ function buildDrawerDom() {
     panel.appendChild(chipsBar);
     panel.appendChild(msgList);
     panel.appendChild(inputRow);
+    panel.appendChild(cloudPanel);
     panel.appendChild(footer);
     backdrop.appendChild(panel);
     return backdrop;
@@ -1104,6 +1236,8 @@ export function unmountVyajMitraUi() {
     if (typeof document === "undefined")
         return;
     sessionGeneration += 1;
+    geminiKey = "";
+    geminiOwner = "";
     closeDrawer();
     syncHeaderAiButton(false);
     document.getElementById(LAUNCHER_ID)?.remove();

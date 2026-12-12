@@ -1067,3 +1067,42 @@ test("weekly encrypted mobile backup tracks 7-day cadence, snooze, Web Share fal
     else Object.defineProperty(globalThis.navigator, "canShare", { value: prevCanShare, configurable: true });
   }
 });
+
+test("Patel current-month ₹500 payment allocation cannot edit principal or other months", () => {
+  const b = { id: "patel", principal: 50000, rate: 5, startYm: "2026-11",
+    partialPayments: { "2026-11": 100 }, paidMonths: {}, customPastDues: {} };
+  const before = JSON.stringify(b);
+  const { updatePayload, newTransfers, touchedYms } = bRepo.buildPaymentAllocationPayload(b, {
+    targetYm: "2026-12", amtPaise: 50000n, safeMode: "Cash",
+    safeTxId: "patel_demo_payment", nowIso: "2026-12-12T06:00:00.000Z"
+  });
+  assert.equal(updatePayload["partialPayments.2026-12"], 500);
+  assert.equal(updatePayload.principal, undefined);
+  assert.equal(updatePayload["partialPayments.2026-11"], undefined);
+  assert.deepEqual(newTransfers, []);
+  assert.deepEqual(touchedYms, ["2026-12"]);
+  assert.equal(JSON.stringify(b), before);
+});
+
+test("AI receipt reduction uses protected compensating entry; stale revision fails", async () => {
+  resetEnv("U1");
+  const ref = db.collection("users").doc("U1").collection("borrowers").doc("b_ai");
+  const b = { id: "b_ai", name: "Patel", principal: 50000, rate: 2,
+    ratePeriod: "monthly", interestType: "reducing", startYm: "2026-11", docVersion: 7,
+    partialPayments: { "2026-11": 800 }, paidMonths: {},
+    paymentHistory: [{ id: "r1", txId: "r1", ym: "2026-11", amount: 800, date: "2026-11-12", type: "PARTIAL_INTEREST", mode: "Cash" }] };
+  await ref.set(b);
+  const receipt = receiptMod.listReceipts({ borrowers: [b] })[0];
+  await assert.rejects(() => receiptMod.correctReceiptAtRevision("U1", receipt, "300", "AI test"), /वैध खाते आवृत्ती/);
+  await assert.rejects(() => receiptMod.correctReceiptAtRevision("U1", { ...receipt, expectedDocVersion: 6 }, "300", "AI test"), /खाते बदलले/);
+  assert.deepEqual((await ref.get()).data(), b);
+  const result = await receiptMod.correctReceiptAtRevision("U1", { ...receipt, expectedDocVersion: 7 }, "300", "AI test");
+  assert.equal(result.originalId, "r1");
+  assert.equal(result.delta, -500);
+  assert.equal(result.newAmount, 300);
+  const after = (await ref.get()).data();
+  assert.equal(after.principal, 50000);
+  assert.deepEqual(after.paymentHistory, b.paymentHistory);
+  assert.equal(after.receiptCorrections[0].delta, -500);
+  await assert.rejects(() => receiptMod.correctReceiptAtRevision("U1", { ...receipt, expectedDocVersion: 7 }, "300", "AI retry"), /खाते बदलले/);
+});

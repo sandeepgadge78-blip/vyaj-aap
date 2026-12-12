@@ -59,6 +59,11 @@ function mapIntentToToolId(intent: RoutedIntent["intent"]): string | null {
       return "payment.create";
     case "ADD_UDHARI_OR_LOAN":
       return "principal.increase";
+    case "DECREASE_PAYMENT": return "payment.decrease";
+    case "INCREASE_PAYMENT": return "payment.increase";
+    case "REVERSE_PAYMENT": return "payment.reverse";
+    case "REDUCE_PRINCIPAL":
+      return "principal.decrease";
     case "FULL_SETTLEMENT":
       return "loan.settlement";
     case "PROMISE_NOTE":
@@ -71,6 +76,7 @@ function mapIntentToToolId(intent: RoutedIntent["intent"]): string | null {
       return "reports.comms";
     case "BACKUP_STATUS":
       return "system.backup_sync";
+    case "PREVIEW_INTEREST_WAIVER":
     case "CHECK_PENDING_MONTHS":
     case "CHECK_SPECIFIC_MONTH":
     case "DAILY_BRIEFING":

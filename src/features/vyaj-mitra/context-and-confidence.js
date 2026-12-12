@@ -7,6 +7,11 @@ const BORROWER_REQUIRED_INTENTS = new Set([
     "CHECK_PENDING_MONTHS",
     "CHECK_SPECIFIC_MONTH",
     "ADD_UDHARI_OR_LOAN",
+    "REDUCE_PRINCIPAL",
+    "DECREASE_PAYMENT",
+    "INCREASE_PAYMENT",
+    "REVERSE_PAYMENT",
+    "PREVIEW_INTEREST_WAIVER",
     "FULL_SETTLEMENT",
     "CALL_BORROWER",
     "WHATSAPP_REMINDER",
@@ -16,7 +21,10 @@ const BORROWER_REQUIRED_INTENTS = new Set([
 const AMOUNT_REQUIRED_INTENTS = new Set([
     "OPEN_AND_COLLECT_PAYMENT",
     "COLLECT_PAYMENT",
-    "ADD_UDHARI_OR_LOAN"
+    "ADD_UDHARI_OR_LOAN",
+    "REDUCE_PRINCIPAL",
+    "DECREASE_PAYMENT",
+    "INCREASE_PAYMENT"
 ]);
 // 004 (P1): Evidence-based confidence derived from verified entity & validation signals
 export function evaluateIntentConfidence(routed, rawInput) {

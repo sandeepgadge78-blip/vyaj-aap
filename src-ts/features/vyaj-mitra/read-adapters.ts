@@ -1,3 +1,4 @@
+import { buildPaymentAdjustmentPreview } from "./financial-control-engine.js";
 // VYAJ MITRA AI - Phase 3+5C: Verified Read-Only Ledger Engine Adapters, Smart Post-Payment Breakdown & Safe Previews
 // Uses ONLY existing BigInt ledger-v16 engine | Zero direct Firestore or storage writes
 
@@ -848,6 +849,9 @@ export function executeReadOnlyCommand(
     };
   }
 
+  if (routed.validationErrors.length > 0 && (routed.requiresConfirmation || routed.intent === "PREVIEW_INTEREST_WAIVER")) {
+    return { ...base, ok: false, replyMr: routed.validationErrors.join(" | "), actions: [] };
+  }
   const borrower = routed.borrowerId
     ? (state.borrowers || []).find((b) => !b.isDeleted && String(b.id || "") === routed.borrowerId) ?? null
     : null;
@@ -961,6 +965,14 @@ export function executeReadOnlyCommand(
   const bId = String(borrower.id || "");
   const bName = String(borrower.name || "ग्राहक");
 
+  if (routed.intent === "PREVIEW_INTEREST_WAIVER" && routed.targetYm && routed.amountPaise !== null) {
+    const preview = buildPaymentAdjustmentPreview({
+      borrower, kind: "interest_waiver", targetYm: routed.targetYm, activeYm,
+      amountPaise: routed.amountPaise, reason: "व्याज माफीचा काल्पनिक हिशोब", hideAmounts: hide
+    });
+    return { ...base, ok: preview.ok, replyMr: preview.summaryMr +
+      "\nफक्त प्रिव्ह्यू: व्याज माफीसाठी स्वतंत्र गैर-रोख सुरक्षित नोंद सेवा अद्याप उपलब्ध नाही. कोणतीही जमा किंवा मुद्दल बदललेले नाही.", actions: [] };
+  }
   if (routed.intent === "CALL_BORROWER" || routed.intent === "WHATSAPP_REMINDER" || routed.intent === "SMS_REMINDER") {
     const kind = routed.intent === "CALL_BORROWER" ? "call" : routed.intent === "WHATSAPP_REMINDER" ? "whatsapp" : "sms";
     const comm = buildSafeCommunicationPreview(kind, borrower, activeYm, hide, bizName);

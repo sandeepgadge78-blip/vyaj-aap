@@ -2,6 +2,7 @@
 // Covers Master PDF: 002 (P0), 009 (P0), N06 (P0), N20 (P0), F19 foundation | Zero Direct Firestore Writes
 
 import { computeBorrowerLedger, fmtYmMr, formatPaiseInr } from "../../core/ledger-v16.js";
+import { isReceiptAdjustment, planReceiptAdjustment } from "./financial-control-engine.js";
 import type { Borrower, IsoDate, Ym } from "../../types/domain.js";
 import {
   formatPaiseExactString,
@@ -241,6 +242,12 @@ export function createCanonicalPlan(input: CreateCanonicalPlanInput): CreateCano
     }
   }
 
+  if (input.actionKind === "reduce_principal" && amountPaise !== null && amountPaise > ledger.principalPaise) {
+    return { ok: false, plan: null, errorMr: "कपात मुद्दलापेक्षा जास्त असू शकत नाही." };
+  }
+  const receiptPlan = isReceiptAdjustment(input.actionKind) && input.targetTxId
+    ? planReceiptAdjustment(borrower, input.ledgerMonth, input.actionKind, amountPaise, input.targetTxId) : null;
+  if (receiptPlan && !receiptPlan.ok) return { ok: false, plan: null, errorMr: receiptPlan.errorMr };
   const beforeSnapshot: CanonicalLedgerSnapshot = {
     principalPaise: ledger.principalPaise,
     monthlyInterestPaise: ledger.monthlyInterestPaise,
@@ -257,7 +264,12 @@ export function createCanonicalPlan(input: CreateCanonicalPlanInput): CreateCano
   let afterPastDue = beforeSnapshot.pastDuePaise;
 
   if (amountPaise !== null) {
-    if (input.actionKind === "collect_payment" || input.actionKind === "increase_payment" || input.actionKind === "interest_waiver") {
+    if (receiptPlan?.ok && receiptPlan.deltaPaise < 0n) {
+      // Existing receipt-book posts a compensating past due, leaving original payment history intact.
+      afterPastDue -= receiptPlan.deltaPaise;
+    } else if (input.actionKind === "interest_waiver") {
+      afterRemThis = amountPaise >= afterRemThis ? 0n : afterRemThis - amountPaise;
+    } else if (input.actionKind === "collect_payment" || input.actionKind === "increase_payment") {
       const applied = amountPaise >= afterRemThis ? afterRemThis : amountPaise;
       afterPaid += applied;
       afterRemThis -= applied;
@@ -321,8 +333,9 @@ export function createCanonicalPlan(input: CreateCanonicalPlanInput): CreateCano
   const hide = Boolean(input.hideAmounts);
   const amtFmt = amountPaise !== null ? formatPaiseInr(amountPaise, false, hide) : "";
   const ledgerMonthMr = fmtYmMr(input.ledgerMonth);
-  const summaryMr =
-    `प्रिव्ह्यू [${input.actionKind}] — ${borrowerName} | महिना: ${ledgerMonthMr} | तारीख: ${payDateCheck.iso}` +
+  const summaryMr = receiptPlan?.ok
+    ? `${borrowerName} | ${ledgerMonthMr} | मूळ पावती ${receiptPlan.targetTxId} | ${formatPaiseInr(receiptPlan.oldPaise, false, hide)} → ${formatPaiseInr(receiptPlan.newPaise, false, hide)} | मुद्दल अपरिवर्तित. मूळ पावती न बदलता दुरुस्तीची स्वतंत्र नोंद होईल.`
+    : `प्रिव्ह्यू [${input.actionKind}] — ${borrowerName} | महिना: ${ledgerMonthMr} | तारीख: ${payDateCheck.iso}` +
     (amtFmt ? ` | रक्कम: ${amtFmt} (${paymentMode})` : "") +
     ` | बाकी: ${formatPaiseInr(beforeSnapshot.totalPayablePaise, false, hide)} → ${formatPaiseInr(projectedAfterSnapshot.totalPayablePaise, false, hide)}`;
 
@@ -675,7 +688,7 @@ export class DurableOperationJournal {
   // Synchronous reservation BEFORE any await (eliminates N03 race window)
   reserveSync(plan: CanonicalActionPlan, nowMs: number = Date.now()): { ok: boolean; existing?: OperationJournalEntry } {
     const existing = this.memCache.get(plan.idempotencyKey);
-    if (existing && (existing.status === "reserved" || existing.status === "executing" || existing.status === "committed" || existing.status === "queued")) {
+    if (existing && (existing.status === "reserved" || existing.status === "executing" || existing.status === "committed" || existing.status === "queued" || existing.status === "unknown")) {
       return { ok: false, existing };
     }
     const entry: OperationJournalEntry = {
