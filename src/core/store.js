@@ -33,6 +33,8 @@ export function isDemoSandboxActive() {
     return demoSandboxActive;
 }
 export function setDemoSandboxActive(active) {
+    if (demoSandboxActive !== Boolean(active))
+        clearFinancialCache();
     demoSandboxActive = Boolean(active);
 }
 export function assertNotDemoSandbox(actionLabel = "डेटा सेव्ह") {
@@ -42,9 +44,35 @@ export function assertNotDemoSandbox(actionLabel = "डेटा सेव्ह
 }
 // Zero-Load Cache: फक्त borrowers किंवा udhaari डेटा बदलल्यासच मासिक रिपोर्ट पुन्हा मोजा
 const reportCacheByYm = new Map();
-let cachedBorrowersRef = null;
-let cachedUdhaariRef = null;
+const maxMonths = 3;
+let ledgerCache = new Map();
 let cacheDate = "";
+function clearFinancialCache() {
+    reportCacheByYm.clear();
+    ledgerCache.clear();
+}
+function rememberMonth(cache, ym, value) {
+    cache.set(ym, value);
+    if (cache.size > maxMonths)
+        cache.delete(cache.keys().next().value);
+}
+// Firestore recreates objects on every snapshot. Compare complete plain records,
+// including legacy records without docVersion. Never guess for unsupported values.
+function snapshotKey(b) {
+    try {
+        return JSON.stringify(b, function (key, value) {
+            if (this[key] !== value || value === undefined || typeof value === "function" || typeof value === "symbol" ||
+                (typeof value === "number" && !Number.isFinite(value)) ||
+                (value && typeof value === "object" && !Array.isArray(value) && Object.getPrototypeOf(value) !== Object.prototype)) {
+                throw new TypeError("Non-JSON borrower");
+            }
+            return value;
+        });
+    }
+    catch {
+        return null;
+    }
+}
 export function getState() {
     const g = globalThis;
     return g.__vyajServer?.state?.() || state;
@@ -53,10 +81,11 @@ export function setState(patch) {
     const prev = state;
     const next = typeof patch === "function" ? patch(prev) : { ...prev, ...patch };
     state = next;
-    if (prev.borrowers !== next.borrowers || prev.udhaari !== next.udhaari) {
+    if (prev.user?.uid !== next.user?.uid || (prev.borrowers !== next.borrowers && !next.borrowers.length))
+        clearFinancialCache();
+    if (prev.borrowers !== next.borrowers || prev.udhaari !== next.udhaari ||
+        (typeof patch !== "function" && ("borrowers" in patch || "udhaari" in patch))) {
         reportCacheByYm.clear();
-        cachedBorrowersRef = next.borrowers;
-        cachedUdhaariRef = next.udhaari;
     }
     notifyListeners(false);
 }
@@ -83,9 +112,7 @@ export function subscribeStore(fn) {
     return () => listeners.delete(fn);
 }
 export function resetStoreForUser(user = null) {
-    reportCacheByYm.clear();
-    cachedBorrowersRef = null;
-    cachedUdhaariRef = null;
+    clearFinancialCache();
     setState({
         user,
         activeYm: getIstCurrentYm(),
@@ -108,20 +135,36 @@ export function resetStoreForUser(user = null) {
 export function getUnifiedMonthReport(forceYm) {
     const ym = forceYm || state.activeYm || getIstCurrentYm();
     const today = getIstTodayIso();
-    if (cacheDate !== today || cachedBorrowersRef !== state.borrowers || cachedUdhaariRef !== state.udhaari) {
+    if (cacheDate !== today) {
         cacheDate = today;
-        reportCacheByYm.clear();
-        cachedBorrowersRef = state.borrowers;
-        cachedUdhaariRef = state.udhaari;
+        clearFinancialCache();
     }
     const cached = reportCacheByYm.get(ym);
     if (cached)
         return cached;
-    const report = buildMonthReport(state, ym);
-    reportCacheByYm.set(ym, report);
+    const nextCache = new Map();
+    const report = assembleMonthReport(state, ym, (b) => {
+        const snapshot = b.id ? snapshotKey(b) : null;
+        if (!b.id || snapshot === null)
+            return computeBorrowerLedger(b, ym);
+        const prior = ledgerCache.get(b.id);
+        const entry = prior?.snapshot === snapshot ? prior : { snapshot, months: new Map() };
+        nextCache.set(b.id, entry);
+        const existing = entry.months.get(ym);
+        if (existing)
+            return existing;
+        const ledger = computeBorrowerLedger(b, ym);
+        rememberMonth(entry.months, ym, ledger);
+        return ledger;
+    });
+    ledgerCache = nextCache;
+    rememberMonth(reportCacheByYm, ym, report);
     return report;
 }
 export function buildMonthReport(data, ym) {
+    return assembleMonthReport(data, ym, b => computeBorrowerLedger(b, ym));
+}
+function assembleMonthReport(data, ym, ledgerFor) {
     const borrowersList = Array.isArray(data?.borrowers) ? data.borrowers : [];
     const udhaariList = Array.isArray(data?.udhaari) ? data.udhaari : [];
     const validBorrowers = borrowersList.filter((b) => {
@@ -137,7 +180,7 @@ export function buildMonthReport(data, ym) {
     let activeCount = 0, paidCount = 0, fullPaidCount = 0, partialCount = 0;
     let unpaidCount = 0, zeroInterestCount = 0, curPendingCount = 0, pastPendingCount = 0;
     validBorrowers.forEach((b) => {
-        const ledger = computeBorrowerLedger(b, ym);
+        const ledger = ledgerFor(b);
         rows.push({ b, ledger });
         if (!ledger.isClosed) {
             activeCount += 1;

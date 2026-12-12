@@ -287,6 +287,8 @@ export function renderBorrowersSection(containerEl, forceRender = false) {
         deferredFlushTimer = null;
     }
     if (!filtered.length) {
+        sizeObserver?.disconnect();
+        sizeObserver = null;
         cardObserver?.disconnect();
         cardObserver = null;
         listEl.innerHTML = `<div class="card-box muted" style="text-align:center; padding:22px;">कोणतेही ग्राहक खाते आढळले नाही.</div>`;
@@ -300,16 +302,21 @@ export function renderBorrowersSection(containerEl, forceRender = false) {
     bindListEvents(listEl, filtered, report.ym);
 }
 let cardObserver = null;
+let sizeObserver = null;
+let measuredWidth = 0;
+let measuredHeight = 0;
 const cardKeys = new WeakMap();
 // Keep native scroll anchoring. A visible slot grows with its contents, including
 // expanded forms. When it leaves the viewport retain its measured height.
 function renderVirtualizedList(list, count, openIndex, build, key, force) {
+    sizeObserver?.disconnect();
+    sizeObserver = null;
     cardObserver?.disconnect();
     cardObserver = null;
     const batch = count > 400 ? 8 : 1;
     const size = Math.ceil(count / batch);
     const previous = Array.from(list.children);
-    const estimate = 194;
+    const estimate = (list.clientWidth === measuredWidth && measuredHeight) || 194;
     const viewport = window.innerHeight || 800;
     const top = list.getBoundingClientRect().top;
     const pinned = Math.floor(openIndex / batch);
@@ -372,6 +379,34 @@ function renderVirtualizedList(list, count, openIndex, build, key, force) {
     }
     for (const stale of previous.slice(size))
         stale.remove();
+    // Sample collapsed rows after layout. Re-estimate empty slots when wrapping
+    // changes on rotation. Never assign a fixed height to a mounted payment form.
+    if (canObserve && typeof ResizeObserver !== "undefined") {
+        sizeObserver = new ResizeObserver(([entry], observer) => {
+            if (observer !== sizeObserver || !list.isConnected || !entry)
+                return;
+            const width = list.clientWidth;
+            if (!width || (width === measuredWidth && measuredHeight))
+                return;
+            const heights = Array.from(list.querySelectorAll(".b-card"))
+                .filter(card => card.querySelector('[data-toggle-card][aria-expanded="false"]'))
+                .map(card => card.getBoundingClientRect().height + (parseFloat(getComputedStyle(card).marginBottom) || 0))
+                .filter(height => height > 0).sort((a, b) => a - b);
+            if (!heights.length)
+                return;
+            // Defer writes so a height change cannot re-enter the resize delivery loop.
+            requestAnimationFrame(() => {
+                if (observer !== sizeObserver || !list.isConnected || list.clientWidth !== width)
+                    return;
+                measuredWidth = width;
+                measuredHeight = heights[Math.floor(heights.length / 2)];
+                for (const slot of list.querySelectorAll(":scope > [data-length]:empty")) {
+                    slot.style.height = Number(slot.dataset.length) * measuredHeight + "px";
+                }
+            });
+        });
+        sizeObserver.observe(list);
+    }
 }
 function buildBorrowerCardHtml(b, ledger, idx, activeYm, hide, todayIso = getIstTodayIso(0)) {
     const bId = b.id || "";
