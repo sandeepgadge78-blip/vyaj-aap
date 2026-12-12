@@ -229,3 +229,55 @@ test("discard late and malicious provider responses on cancel or lock", async ()
     /Cancelled/,
   );
 });
+
+test("provider timeout aborts the call and the local quota blocks the eleventh request", async (t) => {
+  const blocked = () => assert.fail("no network");
+  const help = new LanguageHelp();
+  help.save("synthetic-key");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const stalled = help.ask("interest", true, live, async (_, req) => {
+    await new Promise((resolve) => req.signal.addEventListener("abort", resolve, { once: true }));
+    return response('{"explanation":"late"}');
+  });
+  t.mock.timers.tick(15001);
+  await assert.rejects(stalled, /Cancelled/);
+  for (let i = 1; i < 10; i++) {
+    await help.ask("interest", true, live, async () => response('{"explanation":"sample"}'));
+  }
+  await assert.rejects(help.ask("interest", true, live, blocked), /Quota/);
+  await assert.rejects(help.ask("unknown", true, live, blocked), /Consent/);
+});
+
+test("live approval requires the configured project, verified App Check app and Firebase identity", async () => {
+  const { identify } = await import("../functions/ai-approval.js");
+  const previous = {
+    GCLOUD_PROJECT: process.env.GCLOUD_PROJECT,
+    FUNCTIONS_EMULATOR: process.env.FUNCTIONS_EMULATOR,
+  };
+  const token = { auth_time: Math.floor(Date.now() / 1000), firebase: { sign_in_provider: "password" } };
+  const auth = { uid: "owner", token };
+  const denied = async (request) =>
+    assert.rejects(identify(request, auth.uid), { code: "failed-precondition" });
+  try {
+    process.env.GCLOUD_PROJECT = "hishob-4b548";
+    process.env.FUNCTIONS_EMULATOR = "false";
+    await denied({ auth });
+    await denied({ auth, app: { appId: "unknown" } });
+    await denied({
+      auth,
+      app: { appId: "1:528801714157:web:c7e43ad3b05203b87be1e4" },
+      rawRequest: { get: () => undefined },
+    });
+    process.env.FUNCTIONS_EMULATOR = "true";
+    await denied({ auth });
+    process.env.GCLOUD_PROJECT = "demo-vyaj-security";
+    await denied({ auth: { ...auth, token: { ...token, firebase: { sign_in_provider: "anonymous" } } } });
+    await denied({ auth: { ...auth, token: { ...token, auth_time: token.auth_time + 3600 } } });
+    assert.equal(await identify({ auth }, auth.uid), token.auth_time * 1000);
+  } finally {
+    for (const [key, val] of Object.entries(previous)) {
+      if (val === undefined) delete process.env[key];
+      else process.env[key] = val;
+    }
+  }
+});

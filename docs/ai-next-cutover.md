@@ -1,4 +1,4 @@
-# AI X v3.5 review candidate
+# AI X v3.5.1 review candidate
 
 ## Baseline and cutover
 
@@ -8,24 +8,66 @@ The previous 18 TypeScript modules and 18 generated modules, their CSS, worker e
 
 ## Financial safety
 
-- Production AI can read local data and suggest drafts. The catalogue opens manual screens. No AI posting is enabled for live Firebase accounts. The client and Functions each reject non-demo AI posting. Never point the test harness at a real project.
-- Only current-month interest within the remaining amount is exercised end to end on the demo emulator. After owner approval the client reserves an ID in IndexedDB. The server reconstructs the plan from the borrower and revision inside its transaction, checks recent Firebase auth, verifies the amount, rejects expired or altered plans and uses the existing closed-month, receipt, audit and linked cashbook paths. An ambiguous result stays unknown. The local PIN is a UI gate. The emulator does not establish server-side proof of a device unlock or a live session generation.
-- Open Doctor to inspect unresolved items. Server receipt checks require an explicit tap and connectivity. A legacy receipt without a matching digest remains unresolved. Never replay an old proposal. Corrupt or duplicate entries prevent demo posting. There is no background financial retry.
-- The old global journal is read only for the signed-in UID. Old proposal checkpoints remain inert. The previous disabled preference and remote kill switch remain effective. Old chat is read only on request and copied with AES-GCM under an owner-bound key derived from a separate passphrase. The source stays intact, including any prior plaintext on the device. Existing backups do not include the new local assistant database. Preserve the passphrase separately.
-- Gemini accepts only two fixed language exercises under explicit consent. Its key lives in memory. No user question or ledger field goes to this adapter. Model availability, price and real quota have not been checked. No provider call is required for local use.
+The candidate supports one owner-confirmed AI action, a receipt for today's payment toward current-month interest within the outstanding amount. Other actions use previews or existing manual screens. No automatic payment, cloud model execution or offline posting is supported. No production configuration was changed.
 
-## Verification
+1. The client checks the active owner, unlock state, connectivity, pending queue and account version. It shows the name, ID, mode, date, amount, principal, interest, paid and remaining balances.
+2. The callable requires Firebase password or Google authentication. Outside the isolated demo emulator it requires the configured Firebase project, a verified App Check token from its web app and a non-revoked ID token. An existing managed ledger or strict cutover is required. The transaction checks the registered session and remote kill switches.
+3. The server reconstructs the BigInt plan and issues a challenge scoped to its digest, session, device registration timestamp and two-minute deadline. The next preview on that device supersedes it. A new Firebase login must occur in a later second. The PIN or biometric prompt protects the local UI. It cannot serve as remote proof of identity.
+4. After approval the client reserves the operation ID in IndexedDB. The server transaction rechecks the live plan, revision, month, registration and grant, then verifies the repository's projected totals against the preview. The receipt, audit, optional linked cashbook entry, ledger revision and grant consumption commit together. An identical retry returns the existing result.
+5. After an uncertain result, use Doctor to check server receipts. Never resubmit an old proposal. A missing or mismatched digest, including a legacy receipt without one, can block further AI payments pending manual review. Check the ledger before recording any replacement.
 
-Local Node 22.24.0 verification passed type checking, build, architecture, lint, 163 tests and performance budgets. The release directory contained 2,646,653 bytes. The sorted file checksum manifest SHA-256 was 858d94a9cfb9fea6fa266f87d6966d7dd5aa79434081dc1e9f03ce9b8736da11. Recompute from dist using the following command.
+Legacy chat import requires an explicit owner action and a separate passphrase. The original source stays intact, including any old plaintext. Existing backups do not include the local assistant database. Gemini receives only fixed synthetic exercises after consent. Its key lives in memory.
+
+## Evidence for this candidate
+
+| Suite | Local result |
+|---|---|
+| Node 22.24.0, `npm run verify` | 165 passed, zero failed or skipped. Typecheck, generated JS, 82-module architecture and syntax check, lint, build, WASM parity and performance budgets passed. |
+| `npm run test:rules` | 73 passed, zero failed or skipped. No 1,000-expression diagnostics. Borrower update dispatch now separates migration and ordinary edits. |
+| `tests/authenticated_browser.py` | 78 checks passed on loopback Auth, Firestore and Functions emulators with synthetic credentials. |
+| `tests/emulator_browser.py` | 16 destinations at 390 and 1280 pixels, manual ledger controls, backup reminder, encrypted export tracking and 200-borrower rendering passed. |
+| `python tests/ai_worker_upgrade.py` | Chromium waited for two prior clients, retained unrelated cache and local storage, and loaded the built shell, JS, CSS, WASM and parser offline. Uses a synthetic prior worker and locally supplied Firebase SDK. |
+| `npm audit --audit-level=moderate` | Zero reported vulnerabilities. |
+
+Run the two Firebase browser suites using their respective workflow environments in .github/workflows. Use the demo project only. Run the worker check from the repository root after the build with Playwright Chromium installed. VYAJ_CHROME can point to local Chromium.
+
+The release directory measured 2,652,299 bytes. Sorted checksum manifest SHA-256 was `58315108c9ed1aa1a4d32a7565a0b03de5bbd5cf22403e1375af302a9ca490ba`. Recompute inside dist with the following command.
 
 ~~~sh
 find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum
 ~~~
 
-The rules suite passed 71 tests. Denied borrower updates logged the Firestore 1,000-expression ceiling. These denials need separate review before a release. Production rules were unchanged. The standalone emulator browser suite covered 16 destinations at 390 and 1280 pixels, backup reminders and ledger controls. The authenticated browser harness uses isolated Firestore, Auth and Functions emulators. It checks replay, journal persistence, owner isolation, history import, mobile receipt selection and cancellation. The worker install test uses a simulated cache.
+## Blueprint acceptance review
 
-## Release holds and rollback
+The observations below cover the synthetic fixtures only. The last column distinguishes remaining field checks and unsupported operations.
 
-Keep the build under review. No production data, live migration, cloud settings, billing, deployment, APK signing or physical device tests are part of this change. Close prior tabs before installing the new worker. Existing cached clients cannot be revoked by this change. Rehearse a mixed-version upgrade and a recovery with an isolated encrypted backup before rollout. Check Android PIN, microphone, back navigation and folder permissions on hardware. Validate provider availability, fresh identity and server-side session enforcement before considering any live AI transaction path.
+| ID | Verified behavior and evidence | Remaining limit |
+|---|---|---|
+| T01 | Security and ledger tests preserve 0.01, 0.10 and 999999.99, reject unsafe numeric inputs and compare exact balances. | Existing Number adapters require exact round trips. |
+| T02 | Ledger and browser tests isolate noncash waivers and corrections, keep principal intact and link cash once. | Split and principal receipts still use manual screens. Full cross-report parity is unverified. |
+| T03 | The 105-case harness plus typo, ambiguous name, month, mode and negation tests pass. | Language coverage is bounded by fixtures. |
+| T04 | Changed account, mode, digest, expiry, revision and late provider responses are rejected. | Every possible interruption point has not been simulated. |
+| T05 | Missing or stale login, forged challenge, wrong PIN, cross-owner writes, revoked registration, direct payment and grant access fail. | Real App Check, Google popup and live token revocation require separate validation. |
+| T06 | Two synthetic device registrations racing one revision produce one effect. Two tabs reserve once. A lost acknowledgement recovers without replay. | Separate hardware remains untested. |
+| T07 | Offline AI writes stop, manual queue replay is idempotent, quota failure preserves pending IDs. | Physical storage exhaustion and crash timings remain unverified. |
+| T08 | Closing after approval blocks commit. Closed archive tests and rules pass within expression limits. | Historical transfer and reversal remain manual. |
+| T09 | Provider payload allowlist, schema, untrusted text, unknown tool and owner boundaries are tested. | No automated OCR-to-ledger path. Full device OCR review is pending. |
+| T10 | Mocked 401, 403, 429, 5xx, timeout, local quota, cancellation and malformed output fail safely. | Live model availability and price have not been checked. |
+| T11 | Backup seal, attachment readback, staged recovery, wrong chat key and cache retention pass. | Encrypted restore on a fresh device is pending. |
+| T12 | Mobile viewport interactions, PIN, cancellation and exact receipt selection pass. | Physical Samsung PWA, microphone, biometrics, back button, accessibility and folder permissions remain unverified. |
+| M01 | Tests enumerate 113 IDs and 31 owner-scoped destinations. | Mapping does not establish end-to-end parity for every tool. |
+| M02 | Retirement scan covers source, generated JS, CSS, worker and dist. | Installed older clients may persist. |
+| M03 | Repeated mount creates one dialog. Owner change and unmount clear it. | Hardware background transitions remain unverified. |
+| M04 | Opt-in encrypted import preserves source and rejects another owner and wrong key. | Only synthetic histories tested. |
+| M05 | Repeated import, 300 legacy IDs, corruption quarantine, duplicate reservation and quota failure pass. | Interruption at every migration step remains unverified. |
+| M06 | Lost V3 reply resolves from receipt. Legacy records stay read-only. | No verified real legacy receipt migration. Missing digests remain unresolved. |
+| M07 | Two open tabs delay worker activation. Changed session and revision invalidate approval. | Full prior APK upgrade and blocked database upgrade remain unverified. |
+| M08 | Fresh build, offline worker and retired asset checks pass. | Local SDK fixtures replace CDN requests. |
+| M09 | Kill switch closes the dialog, retains the ledger and allows a fresh session when cleared. | No live rollback exercised. |
+| M10 | Fixed prompts exclude history. Cancellation and clearing the session key prevent reuse. | No live provider traffic. |
 
-For a local rollback, set localStorage key aiNext.disabled to 1 and reload. The remote vyajMitraAi kill switch is also honored. Leave app data, pending operations and both history formats intact. Do not reinstall the previous runtime as a fallback.
+## Release and rollback
+
+Keep this candidate under review until the applicable device and cloud checks above pass. A Git merge alone does not configure App Check, publish the rules or install the updated callable. Review rules and server changes together before any separately authorized rollout. Do not enable billing or migrate live accounts as part of testing.
+
+To disable locally, set aiNext.disabled to 1 in localStorage and reload. The server and UI honor the existing remote killedFeatures keys vyajMitraAi, aiNext and vyaj_mitra_core. Close old tabs during upgrades. Preserve receipts, both journals and history. Never replay proposals or reinstall the retired runtime as a fallback.

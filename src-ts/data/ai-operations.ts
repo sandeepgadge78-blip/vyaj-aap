@@ -1,15 +1,89 @@
-import { auth, firebaseApp, getUserPaths } from "../core/firebase.js";
+import { FIREBASE_CONFIG, auth, firebaseApp, getUserPaths } from "../core/firebase.js";
 import { getState, isDemoSandboxActive } from "../core/store.js";
+import { getDeviceInstanceId } from "./owner-lease.js";
 import { journal, markCommitted, reserve } from "./ai-journal.js";
 import { verifyPlan, type Plan } from "./ai-plan.js";
 
+function endpoint() {
+  const project = firebaseApp.options?.projectId;
+  if (project === "demo-vyaj-security" && ["127.0.0.1", "localhost"].includes(location.hostname))
+    return "http://127.0.0.1:5001/demo-vyaj-security/us-central1/ledgerOperation";
+  if (
+    project === FIREBASE_CONFIG.projectId &&
+    location.protocol === "https:" &&
+    firebaseApp.options.appId === FIREBASE_CONFIG.appId
+  )
+    return "https://us-central1-" + FIREBASE_CONFIG.projectId + ".cloudfunctions.net/ledgerOperation";
+  return "";
+}
+
 export function canPost() {
   return (
-    firebaseApp.options?.projectId === "demo-vyaj-security" &&
-    ["127.0.0.1", "localhost"].includes(location.hostname) &&
+    !!endpoint() &&
+    !!auth.currentUser &&
+    !auth.currentUser.isAnonymous &&
     navigator.onLine &&
     !isDemoSandboxActive()
   );
+}
+
+type Grant = { device: string; nonce: string; reauthAfter: number };
+
+async function credentials(check: () => unknown) {
+  check();
+  const token = await auth.currentUser.getIdToken(true);
+  check();
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Authorization: "Bearer " + token,
+  };
+  if (firebaseApp.options.projectId === FIREBASE_CONFIG.projectId) {
+    const attestation = await window.firebase.appCheck().getToken(false);
+    check();
+    if (!attestation?.token) throw new Error("App Check unavailable");
+    headers["X-Firebase-AppCheck"] = attestation.token;
+  }
+  return headers;
+}
+
+function submit(
+  name: "prepareInterestV3" | "confirmInterestV3",
+  plan: Plan,
+  proof: string[],
+  headers: Record<string, string>,
+) {
+  return fetch(endpoint(), {
+    method: "POST",
+    redirect: "error",
+    signal: AbortSignal.timeout(15000),
+    headers,
+    body: JSON.stringify({
+      data: { name, args: [plan, ...proof], ym: plan.ledgerMonth, requestId: plan.planId },
+    }),
+  });
+}
+
+export async function prepareInterest(plan: Plan, live: () => boolean): Promise<Grant> {
+  const device = getDeviceInstanceId();
+  const check = () => {
+    if (
+      !canPost() ||
+      !live() ||
+      auth.currentUser?.uid !== plan.ownerId ||
+      getState().user?.uid !== plan.ownerId ||
+      getState().ui.pendingOfflineCount ||
+      Date.now() >= plan.expiresAtMs
+    )
+      throw new Error("Not available");
+  };
+  const headers = await credentials(check);
+  check();
+  const response = await submit("prepareInterestV3", plan, [device], headers);
+  const grant = (await response.json()).result;
+  check();
+  if (!response.ok || typeof grant?.nonce !== "string" || !Number.isSafeInteger(grant.reauthAfter))
+    throw new Error("Missing approval");
+  return { device, nonce: grant.nonce, reauthAfter: grant.reauthAfter };
 }
 
 export async function reconcile(uid: string, live: () => boolean) {
@@ -42,6 +116,7 @@ export async function confirmInterest(
   session: string,
   live: () => boolean,
   verifyOwner: () => Promise<boolean>,
+  grant: Grant,
 ) {
   const id = plan.planId,
     uid = plan.ownerId;
@@ -53,6 +128,9 @@ export async function confirmInterest(
       auth.currentUser?.uid !== uid ||
       state.user?.uid !== uid ||
       state.ui.pendingOfflineCount ||
+      !grant ||
+      grant.device !== getDeviceInstanceId() ||
+      Date.now() < grant.reauthAfter ||
       session !== plan.sessionGeneration ||
       approval !== plan.planDigest ||
       Date.now() >= plan.expiresAtMs
@@ -75,19 +153,12 @@ export async function confirmInterest(
     const revision = await liveRevision(uid);
     const safe = await verifyPlan(plan, check(), uid, session, revision);
     check();
-    const token = await auth.currentUser.getIdToken();
+    const headers = await credentials(check);
     check();
     const op = { ...safe, status: "unknown" as const };
     await reserve(op);
     check();
-    const response = await fetch("http://127.0.0.1:5001/demo-vyaj-security/us-central1/ledgerOperation", {
-      method: "POST",
-      signal: AbortSignal.timeout(15000),
-      headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
-      body: JSON.stringify({
-        data: { name: "confirmInterestV3", args: [safe, approval], ym: safe.ledgerMonth, requestId: id },
-      }),
-    });
+    const response = await submit("confirmInterestV3", safe, [grant.device, approval, grant.nonce], headers);
     const result = (await response.json()).result;
     if (!response.ok || result?.status !== "committed" || result.txId !== id)
       throw new Error("Check receipt");

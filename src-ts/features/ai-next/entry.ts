@@ -5,7 +5,13 @@ import { formatPaiseInr, getIstTodayIso, projectInterestWaiver, toPaise } from "
 import { listReceipts } from "../../data/receipt-book.js";
 import { journal, readHistory, saveHistory } from "../../data/ai-journal.js";
 import { preview } from "../../data/ai-plan.js";
-import { canPost, confirmInterest, liveRevision, reconcile } from "../../data/ai-operations.js";
+import {
+  canPost,
+  confirmInterest,
+  prepareInterest,
+  liveRevision,
+  reconcile,
+} from "../../data/ai-operations.js";
 import { isPinEnabled, isUnlockedInSession, showPinOverlay } from "../security-pin.js";
 import { planTaskDag, routeMarathiCommand, sanitizeAssistantInput, type Command } from "./intent.js";
 import {
@@ -344,8 +350,12 @@ export function mountAssistant(uid: string, navigate: Navigate) {
             money(plan.cashInPaise) +
             "\nमुद्दल " +
             money(before.principal) +
-            " · व्याज " +
+            " → " +
+            money(after.principal) +
+            "\nव्याज " +
             money(before.interest) +
+            " → " +
+            money(after.interest) +
             "\nजमा " +
             money(before.paid) +
             " → " +
@@ -355,11 +365,51 @@ export function mountAssistant(uid: string, navigate: Navigate) {
             " → " +
             money(after.due),
         );
+        const owner = auth.currentUser;
+        const google = owner.providerData.some((p: { providerId: string }) => p.providerId === "google.com");
+        let grant: Awaited<ReturnType<typeof prepareInterest>>;
+        try {
+          grant = await prepareInterest(plan, current);
+          await new Promise((resolve) => setTimeout(resolve, Math.max(0, grant.reauthAfter - Date.now())));
+        } catch {
+          if (current()) {
+            say("सर्व्हरवर मंजुरी मिळाली नाही. नोंद केलेली नाही.");
+            next("जमा स्क्रीन", "qpay");
+          }
+          return;
+        }
+        if (!current() || Date.now() >= plan.expiresAtMs) return;
+        say("ही नोंद मंजूर करण्यासाठी दोन मिनिटांत पुन्हा लॉगिन करून PIN तपासा.");
+        const password = el("input");
+        if (!google) {
+          password.type = "password";
+          password.autocomplete = "current-password";
+          password.placeholder = "खात्याचा पासवर्ड";
+          password.setAttribute("aria-label", password.placeholder);
+          feed.append(password);
+        }
         const confirm = button(
           feed,
-          "PIN वापरून मंजूर करा",
+          google ? "Google आणि PIN वापरून मंजूर करा" : "लॉगिन आणि PIN वापरून मंजूर करा",
           async () => {
+            if (!current() || Date.now() >= plan.expiresAtMs || owner.uid !== uid) {
+              password.value = "";
+              return say("मंजुरीची वेळ संपली. नवीन मसुदा तयार करा.");
+            }
             confirm.disabled = true;
+            const credential = google
+              ? null
+              : window.firebase.auth.EmailAuthProvider.credential(owner.email, password.value);
+            password.value = "";
+            password.remove();
+            try {
+              if (google) await owner.reauthenticateWithPopup(new window.firebase.auth.GoogleAuthProvider());
+              else await owner.reauthenticateWithCredential(credential);
+            } catch {
+              if (current()) say("लॉगिन पडताळणी झाली नाही. नोंद केलेली नाही. नवीन मसुदा तयार करा.");
+              return;
+            }
+            if (!current()) return;
             const id = await confirmInterest(
               plan,
               plan.planDigest,
@@ -376,10 +426,16 @@ export function mountAssistant(uid: string, navigate: Navigate) {
                     onVerified: () => {
                       clearTimeout(timeout);
                       if (allowed() && !panel.open && session === plan.sessionGeneration) panel.showModal();
+                      if (current()) {
+                        // Approval is final. Closing the view cannot cancel a request in flight.
+                        feed.replaceChildren();
+                        say("नोंद तपासत आहोत. पुन्हा जमा करू नका. स्क्रीन बंद केल्यास पावती तपासा.");
+                      }
                       resolve(current());
                     },
                   });
                 }),
+              grant,
             );
             if (current()) {
               begin();
@@ -388,6 +444,7 @@ export function mountAssistant(uid: string, navigate: Navigate) {
           },
           "ax-primary",
         );
+        feed.scrollTop = feed.scrollHeight;
       });
     }
     next("मुद्दल / खाते", "account", b.id);

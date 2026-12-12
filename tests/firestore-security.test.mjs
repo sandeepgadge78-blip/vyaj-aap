@@ -547,3 +547,22 @@ test('Enterprise v4 rules enforce meta protection, deviceLease reads, anti-spoof
   // Active team member can append auditLogs with own actorUid
   await assertSucceeds(setDoc(doc(agentDb, root + 'auditLogs/aud_agent'), { action: 'FIELD_RECEIPT', ts: '2026-04-01', actorUid: 'agent1' }));
 });
+
+test('AI authorizations are opaque even to owner devices', async () => {
+  const grant = root + 'aiApprovals/dev_test';
+  await env.withSecurityRulesDisabled(async ctx => setDoc(doc(ctx.firestore(), grant), {digest:'synthetic'}));
+  for (const client of [own, other, guest]) {
+    await assertFails(getDoc(doc(client, grant)));
+    await assertFails(setDoc(doc(client, grant), {digest:'changed'}));
+    await assertFails(deleteDoc(doc(client, grant)));
+    await assertFails(setDoc(doc(client, grant + '_new'), {digest:'new'}));
+  }
+});
+
+test('managed ledgers allow promises but reject direct payments and version changes with ledger edits', async () => {
+  await env.withSecurityRulesDisabled(async ctx => setDoc(doc(ctx.firestore(),root+'meta/managedLedger'), {since:serverTimestamp()}));
+  await assertSucceeds(updateDoc(doc(own,b), {promiseList:[],docVersion:1}));
+  await assertFails(updateDoc(doc(own,b), {promiseList:[],docVersion:2,principal:1}));
+  await assertFails(updateDoc(doc(own,b), {partialPayments:{'2026-02':1},docVersion:2,touchedYms:['2026-02']}));
+  await assertFails(setDoc(doc(own,b+'/payments/forged'), {txId:'forged',amount:1,ym:'2026-02',aiSchema:3}));
+});
