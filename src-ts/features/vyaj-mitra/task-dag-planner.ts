@@ -109,7 +109,7 @@ function splitBatchVasuliClauses(rawInput: string): { isBatch: boolean; clauses:
   const suffixMatch = last.match(COLLECT_SUFFIX_RX);
   const sharedSuffix = suffixMatch ? suffixMatch[1].trim() : "जमा कर";
 
-  const expanded = parts.slice(0, MAX_DAG_NODES).map((p) => {
+  const expanded = parts.slice(0, MAX_DAG_NODES + 1).map((p) => {
     if (HAS_COLLECT_VERB_RX.test(p)) return p;
     return `${p} ${sharedSuffix}`.trim();
   });
@@ -134,7 +134,7 @@ function splitMultiIntentClauses(rawInput: string): { isBatch: boolean; clauses:
     return { isBatch: false, clauses: [clean] };
   }
 
-  return { isBatch: false, clauses: splitParts.slice(0, MAX_DAG_NODES) };
+  return { isBatch: false, clauses: splitParts.slice(0, MAX_DAG_NODES + 1) };
 }
 
 export function planTaskDag(
@@ -152,9 +152,9 @@ export function planTaskDag(
   const nodes: TaskDagNode[] = [];
   let writeNodesCount = 0;
   let readNodesCount = 0;
-  let hasBlockedNode = false;
+  let hasBlockedNode = clauses.length > MAX_DAG_NODES;
 
-  for (let i = 0; i < clauses.length; i += 1) {
+  for (let i = 0; i < Math.min(clauses.length, MAX_DAG_NODES); i += 1) {
     const clause = clauses[i];
     let routed = routeMarathiCommand(clause, borrowers, rollingCtx, refDate);
     if (
@@ -178,7 +178,9 @@ export function planTaskDag(
     const capability = toolId ? getCapabilityByToolId(toolId) : null;
     const isWrite = Boolean(routed.requiresConfirmation || (capability && capability.riskLevel !== "read"));
 
-    const isBlocked = !routed.ok || routed.validationErrors.length > 0 || !toolId;
+    const isBlocked = !routed.ok || routed.validationErrors.length > 0 || !toolId ||
+      (isBatch && (routed.intent !== "COLLECT_PAYMENT" || !routed.borrowerId || routed.needsDisambiguation ||
+        nodes.some(node => node.routed.borrowerId === routed.borrowerId && node.routed.targetYm === routed.targetYm)));
     if (isBlocked) hasBlockedNode = true;
     if (isWrite) writeNodesCount += 1;
     else readNodesCount += 1;
@@ -188,7 +190,7 @@ export function planTaskDag(
       rollingCtx.activeBorrowerId = routed.borrowerId;
       rollingCtx.activeBorrowerName = routed.borrowerName;
     }
-    if (routed.targetYm) {
+    if (!isBatch && routed.targetYm) {
       rollingCtx.activeYm = routed.targetYm;
     }
 
@@ -247,6 +249,12 @@ export async function executeTaskDag(
   let failedNodeId: string | null = null;
   let skippedCount = 0;
 
+  if (!plan.canExecute || plan.hasBlockedNode) {
+    return { ok: false, completedCount: 0, failedNodeId: plan.nodes.find(n => n.status === "blocked")?.nodeId ?? null,
+      skippedCount: plan.nodes.length, results: plan.nodes.map(n => ({
+        nodeId: n.nodeId, status: "blocked", messageMr: n.errorMr || "अस्पष्ट किंवा अपूर्ण बॅच थांबवली."
+      })) };
+  }
   for (const node of plan.nodes) {
     if (failedNodeId !== null) {
       node.status = "skipped_on_prior_failure";

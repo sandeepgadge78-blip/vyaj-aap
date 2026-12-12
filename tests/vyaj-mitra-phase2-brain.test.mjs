@@ -457,3 +457,16 @@ test("Optional Gemini language request sends no ledger tools or API key in URL a
   assert.ok(!request.init.body.includes("demo-key"));
   await assert.rejects(requestGeminiHelp("demo-key", "test", abort.signal, async () => ({ ok: false })));
 });
+
+test("Reject duplicate, mixed and overflowing collection batches before the first write", async () => {
+  for (const text of ["Ramesh 500, Ramesh 500 jama", "Ramesh 500 kami kar, Vijay 700 jama",
+    Array.from({ length: 11 }, (_, i) => "Ramesh " + (500 + i)).join(", ") + " jama"]) {
+    const plan = planTaskDag(text, BORROWERS, { activeYm: "2026-01" }, REF_DATE);
+    assert.equal(plan.canExecute, false, text);
+    const outcome = await executeTaskDag(plan, {
+      authorizeWriteNode: () => assert.fail("no authorization for invalid batch"),
+      executeNode: () => assert.fail("no partial write")
+    });
+    assert.equal(outcome.completedCount, 0);
+  }
+});

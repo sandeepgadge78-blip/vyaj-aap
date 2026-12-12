@@ -110,3 +110,41 @@ test("Full month payment marks current month complete while preserving past pend
   assert.equal(bd.grandTotalPendingMonths, 2);
   assert.ok(bd.committedSummaryMr.includes("पूर्ण जमा झाले"));
 });
+test("Voice month aliases use IST, preserve the intended month through preview and never touch principal", () => {
+  const borrowers = [{ ...BORROWERS[0], name: "नमुना पाटील", principal: 65000, rate: 10, startYm: "2026-03", paidMonths: {}, partialPayments: {} }];
+  const state = { ...STATE, borrowers, activeYm: "2026-12" };
+  const initial = structuredClone(borrowers);
+  for (const suffix of ["या मंच", "या मंथ", "या महिन्यात", "चालू महिना", "ya manch", "this month", "ya mnth"]) {
+    const r = routeMarathiCommand("नमुना पाटील यांच्या व्याजामध्ये पाचशे रुपये जमा कर " + suffix, borrowers,
+      { activeYm: "2026-03" }, new Date("2026-12-12T08:00Z"));
+    assert.equal(r.intent, "COLLECT_PAYMENT", suffix);
+    assert.equal(r.targetYm, "2026-12", suffix);
+    assert.equal(r.amountPaise, 50000n);
+    const preview = executeReadOnlyCommand(r, state, "2026-12-12").actionPreview;
+    assert.equal(preview.ledgerMonth, "2026-12");
+    assert.equal(preview.postPaymentBreakdown.targetRemainingAfterPaise, 600000n);
+    assert.equal(preview.postPaymentBreakdown.principalPaise, 6500000n);
+  }
+  assert.deepEqual(borrowers, initial);
+  const explicit = routeMarathiCommand("नमुना पाटील मार्च २०२६ चे ५०० जमा कर", borrowers, {}, new Date("2026-12-12T08:00Z"));
+  assert.equal(explicit.targetYm, "2026-03");
+  const reply = executeReadOnlyCommand(explicit, state, "2026-12-12").replyMr;
+  assert.doesNotMatch(reply, /मागील इतर बाकी|• या महिन्याचे/);
+  assert.match(reply, /डिसेंबर/);
+});
+
+test("Year rollover in India, conflicting months, ambiguous amounts and payment modes", () => {
+  const at = new Date("2026-12-31T19:00Z");
+  const route = t => routeMarathiCommand("Ramesh Patil " + t, BORROWERS, { activeYm: "2026-03" }, at);
+  assert.equal(route("500 jama kar ya month").targetYm, "2027-01");
+  assert.equal(route("500 jama kar magch month").targetYm, "2026-12");
+  assert.equal(route("500 jama kar kal").paymentDate, "2026-12-31");
+  assert.equal(route("500 jama kar March 2026").targetYm, "2026-03");
+  for (const command of ["march april 500 jama kar", "this month march 500 jama kar", "500 jama kar 2027-13",
+    "500 jama kar pudhchya month", "march 2025 jama kar", "500 jama kar cash upi", "500 jama kar 2027-02",
+    "500 jama kar manch", "500 jama kar 2026-11-01 2026-12-02", "500 jama kar ya month 2025"]) {
+    const r = route(command);
+    assert.ok(!r.ok || r.validationErrors.length, command);
+    assert.equal(executeReadOnlyCommand(r, STATE, "2027-01-01").actionPreview, undefined, command);
+  }
+});

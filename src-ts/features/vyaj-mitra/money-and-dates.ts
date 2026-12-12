@@ -305,7 +305,8 @@ export function extractIsolatedAmounts(rawInput: string): IsolatedAmountResult {
     const after = full.slice(offset + yr.length, offset + yr.length + 18);
     const hasYearMarkerBefore =
       /(?:जानेवारी|फेब्रुवारी|मार्च|एप्रिल|मे|जून|जुलै|ऑगस्ट|सप्टेंबर|ऑक्टोबर|नोव्हेंबर|डिसेंबर|january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|year|सन|वर्ष)\s*$/i.test(before);
-    if (yr === "2000" && !hasYearMarkerBefore) {
+    if (hasYearMarkerBefore) return " ".repeat(yr.length);
+    if (yr === "2000") {
       return yr;
     }
     if (
@@ -521,7 +522,7 @@ export function parseTemporalStrict(rawInput: string, refDate: Date = new Date()
         { labelMr: `पुढील परवा (${future2})`, isoDate: future2 }
       ];
     }
-  } else if (/(?:काल|\bkal\b|\byesterday\b)/i.test(text)) {
+  } else if (/(?:^|\s)(?:काल|kal|yesterday|ystrday|yestarday)(?=$|[\s,.!?])/i.test(text)) {
     const yest = addDaysToIstDate(istNow, -1);
     paymentDate = yest;
     relativeLabel = "काल";

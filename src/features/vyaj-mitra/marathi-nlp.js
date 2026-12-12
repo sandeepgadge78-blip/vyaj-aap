@@ -1,5 +1,6 @@
 // VYAJ MITRA AI - Pure Offline Typo-Tolerant Marathi, Roman Marathi & English NLP
 // Zero external dependencies | BigInt Paise accurate | Fuzzy spelling tolerant | 100% Offline
+import { getIstParts } from "../../core/ledger-v16.js";
 import { extractIsolatedAmounts, parseTemporalStrict } from "./money-and-dates.js";
 const DEVANAGARI_DIGITS = {
     "०": "0",
@@ -325,117 +326,71 @@ const FUZZY_MONTH_NAMES = [
     [11, ["november", "novhember"]],
     [12, ["december", "disember"]]
 ];
-function detectFuzzyMonth(text) {
-    for (const [mNum, regex] of MONTH_PATTERNS) {
-        if (regex.test(text))
-            return mNum;
-    }
-    const tokens = getRomanTokens(text);
-    for (const tok of tokens) {
-        if (tok.length < 4)
-            continue;
-        for (const [mNum, names] of FUZZY_MONTH_NAMES) {
-            if (names.some((n) => isFuzzyTokenMatch(tok, n))) {
-                return mNum;
-            }
-        }
-    }
-    return null;
-}
-function pad2(n) {
-    return n < 10 ? `0${n}` : String(n);
-}
-function formatIsoDate(d) {
-    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
-}
-function shiftMonths(year, month1Based, delta) {
-    const total = year * 12 + (month1Based - 1) + delta;
-    const nextYear = Math.floor(total / 12);
-    const nextMonth = ((total % 12) + 12) % 12 + 1;
-    return { year: nextYear, month: nextMonth };
+// Only explicit calendar words may select a ledger month. Phonetic name
+// matching must never turn a borrower name or a voice filler into a date.
+function namedMonths(text) {
+    const tokens = text.toLowerCase().match(/[a-z]+|[\u0900-\u097f]+/gu) || [];
+    return MONTH_PATTERNS.filter(([, pattern]) => tokens.some(token => {
+        const bare = token.replace(/(?:च्या|चा|ची|चे|चं|मध्ये|मधील|ला|साठी|पासून|पर्यंत)$/u, "");
+        const match = pattern.exec(bare);
+        return match && match[0] === bare;
+    })).map(([month]) => month);
 }
 export function parseMarathiMonthAndDate(rawInput, refDate = new Date()) {
-    const strict = parseTemporalStrict(rawInput, refDate);
-    if (!strict.ok) {
-        return { targetYm: null, targetYear: null, paymentDate: strict.paymentDate, promiseDate: null, relativeLabel: strict.relativeLabel, needsDateClarification: false, dateErrors: strict.dateErrors };
-    }
-    if (strict.promiseDate || strict.needsDateClarification) {
-        return { targetYm: strict.targetYm, targetYear: strict.targetYear, paymentDate: strict.paymentDate, promiseDate: strict.promiseDate, relativeLabel: strict.relativeLabel, needsDateClarification: strict.needsDateClarification, clarificationQuestionMr: strict.clarificationQuestionMr, dateErrors: [] };
-    }
     const text = normalizeQueryText(rawInput);
-    const payDate = new Date(refDate.getFullYear(), refDate.getMonth(), refDate.getDate());
-    let relativeLabel = null;
-    if (/(?:परवा|parva|parwa)/i.test(text)) {
-        payDate.setDate(payDate.getDate() - 2);
-        relativeLabel = "परवा";
-    }
-    else if (/(?:काल|\bkal\b|yesterday|ystrday|yestarday)/i.test(text)) {
-        payDate.setDate(payDate.getDate() - 1);
-        relativeLabel = "काल";
-    }
-    else if (/(?:आज|\baaj\b|\btoday\b|\btday\b)/i.test(text)) {
-        relativeLabel = "आज";
-    }
-    const paymentDate = formatIsoDate(payDate);
-    // Explicit YYYY-MM
-    const ymDirect = text.match(/\b(20\d{2})-(0[1-9]|1[0-2])\b/);
-    if (ymDirect) {
-        const yr = Number(ymDirect[1]);
-        return {
-            targetYm: `${ymDirect[1]}-${ymDirect[2]}`,
-            targetYear: yr,
-            paymentDate,
-            relativeLabel
-        };
-    }
-    let explicitYear = null;
-    const yearMatch = text.match(/\b(20\d{2})\b/);
-    if (yearMatch) {
-        explicitYear = Number(yearMatch[1]);
-    }
-    else if (/(?:गेल्या\s*वर्षी|मागच्या\s*वर्षी|last\s*year|prev(?:ious)?\s*year|magchya\s*varsh|gelya\s*varsh)/i.test(text)) {
-        explicitYear = refDate.getFullYear() - 1;
-    }
-    const detectedMonth = detectFuzzyMonth(text);
-    if (detectedMonth !== null) {
-        let yr = explicitYear ?? refDate.getFullYear();
-        if (explicitYear === null && detectedMonth > refDate.getMonth() + 1) {
-            yr -= 1;
-        }
-        return {
-            targetYm: `${yr}-${pad2(detectedMonth)}`,
-            targetYear: yr,
-            paymentDate,
-            relativeLabel
-        };
-    }
-    if (/(?:मागचा\s*महिना|मागच्या\s*महिन्या|गेला\s*महिना|गेल्या\s*महिन्या|magch[ya]*\s*m[ah]*h*in|last\s*m[on]*th|prev(?:ious)?\s*m[on]*th)/i.test(text)) {
-        const prev = shiftMonths(refDate.getFullYear(), refDate.getMonth() + 1, -1);
-        return {
-            targetYm: `${prev.year}-${pad2(prev.month)}`,
-            targetYear: prev.year,
-            paymentDate,
-            relativeLabel: relativeLabel ?? "मागचा महिना"
-        };
-    }
-    if (/(?:हा\s*महिना|या\s*महिन्या|चालू\s*महिना|hya\s*m(?:onths?|o?th[ae]?|[ah]*h*in[ae]?|nths?)|ya\s*m(?:onths?|o?th[ae]?|[ah]*h*in[ae]?|nths?)|chalu\s*m[ah]*h*in|this\s*m[on]*th|current\s*m[on]*th)/i.test(text)) {
-        const yr = refDate.getFullYear();
-        return {
-            targetYm: `${yr}-${pad2(refDate.getMonth() + 1)}`,
-            targetYear: yr,
-            paymentDate,
-            relativeLabel: relativeLabel ?? "चालू महिना"
-        };
-    }
-    return {
-        targetYm: null,
-        targetYear: explicitYear,
-        paymentDate,
-        relativeLabel
+    const strict = parseTemporalStrict(text, refDate);
+    const now = getIstParts(refDate);
+    const result = {
+        targetYm: strict.targetYm, targetYear: strict.targetYear, paymentDate: strict.paymentDate,
+        promiseDate: strict.promiseDate, relativeLabel: strict.relativeLabel,
+        needsDateClarification: strict.needsDateClarification,
+        clarificationQuestionMr: strict.clarificationQuestionMr, dateErrors: [...strict.dateErrors]
     };
+    if (!strict.ok)
+        return result;
+    const candidates = new Set();
+    const ym = (year, month) => year + "-" + String(month).padStart(2, "0");
+    const current = /(?:^|\s)(?:(?:या|ह्या|हा|चालू|सध्याच्या)\s*(?:महिन|मंच|मंथ|मन्थ|मंठ|मंथ्|month)|(?:ya|hya|ha|chalu|this|current)\s+(?:month|motha?|mahina|mahine|mahinyat|mnth|manch|manth|मंच|मंथ)(?=$|[\s,.!?]))/iu.test(text);
+    const previous = /(?:^|\s)(?:(?:मागचा|मागच्या|मागील|गेला|गेल्या)\s*(?:महिन|मंच|मंथ|मन्थ|month)|(?:magch(?:a|ya|e)?|magil|gelya|last|previous|prev)\s+(?:month|motha?|mahina|mahine|mahinyat|mnth|manch|manth|मंच|मंथ)(?=$|[\s,.!?]))/iu.test(text);
+    if (current)
+        candidates.add(now.ym);
+    if (previous)
+        candidates.add(now.month === 1 ? ym(now.year - 1, 12) : ym(now.year, now.month - 1));
+    const fullDates = text.match(/\b(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[/-]\d{1,2}[/-]\d{4})\b/g) || [];
+    const rest = text.replace(/\b(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[/-]\d{1,2}[/-]\d{4})\b/g, " ");
+    const direct = rest.match(/\b20\d{2}-\d{1,2}\b/g) || [];
+    const months = namedMonths(rest);
+    const calendarText = rest.replace(/(?:₹|rs\.?|रु\.?|deposit|collect|pay|amount|जमा)\s*20\d{2}\b|\b20\d{2}\s*(?:रुपये|rupye|rupees?|₹)/gi, " ");
+    const year = calendarText.match(/\b(20\d{2})\b/);
+    const lastYear = /(?:गेल्या\s*वर्षी|मागच्या\s*वर्षी|last\s*year|prev(?:ious)?\s*year|magchya\s*varsh|gelya\s*varsh)/i.test(rest);
+    const explicitYear = year ? Number(year[1]) : lastYear ? now.year - 1 : null;
+    for (const value of direct)
+        candidates.add(value);
+    for (const month of months)
+        candidates.add(ym(explicitYear ?? (month > now.month ? now.year - 1 : now.year), month));
+    const unclear = candidates.size > 1 || fullDates.length > 1 ||
+        (new Set(calendarText.match(/\b20\d{2}\b/g) || [])).size > 1 ||
+        ((current || previous) && explicitYear !== null && explicitYear !== Number(Array.from(candidates)[0].slice(0, 4)) && explicitYear !== 2000) ||
+        (!months.length && !direct.length && !current && !previous &&
+            (text.toLowerCase().match(/[a-z]{4,12}/g) || []).some(token => FUZZY_MONTH_NAMES.some(([, names]) => names.some(name => token.startsWith(name.slice(0, 2)) && levenshteinDistance(token, name) <= (name.length >= 6 ? 2 : 1))))) ||
+        direct.some(value => !/^20\d{2}-(?:0[1-9]|1[0-2])$/.test(value)) ||
+        (!current && !previous && /(?:^|\s)(?:मंच|मंथ|manch|manth)(?=$|[\s,.!?])/iu.test(text)) ||
+        (fullDates.length > 0 && Boolean(strict.relativeLabel));
+    if (unclear) {
+        result.needsDateClarification = true;
+        result.clarificationQuestionMr = "हिशोबाचा एकच स्पष्ट महिना आणि व्यवहाराची तारीख सांगा.";
+        result.targetYm = null;
+        result.targetYear = null;
+        return result;
+    }
+    result.targetYm = Array.from(candidates)[0] ?? strict.targetYm;
+    result.targetYear = result.targetYm ? Number(result.targetYm.slice(0, 4)) : explicitYear;
+    if (!result.relativeLabel)
+        result.relativeLabel = previous ? "मागचा महिना" : current ? "चालू महिना" : null;
+    return result;
 }
 const STOP_WORDS = new Set([
-    "खाते", "अकाउंट", "अकाऊंट", "उघड", "उघडा", "उघडून", "दाखव", "दाखवा", "सांग", "सांगा",
+    "मंच", "मंथ", "manch", "manth", "खाते", "अकाउंट", "अकाऊंट", "उघड", "उघडा", "उघडून", "दाखव", "दाखवा", "सांग", "सांगा",
     "आणि", "मग", "त्यात", "त्यातले", "त्याचे", "त्याचा", "त्याची", "त्याला", "तिचे", "तिला",
     "महिना", "महिने", "महिन्याचे", "महिन्याचा", "महिन्याची", "मागील", "किती", "बाकी", "आहे", "आहेत",
     "कोणत्या", "वर्षातले", "वर्षाचे", "पैसे", "रुपये", "जमा", "कर", "करा", "दे", "द्या",
@@ -498,7 +453,7 @@ export function extractCandidateNameTokens(rawInput) {
         const lowStripped = stripped.toLowerCase();
         if (!lowStripped || STOP_WORDS.has(lowStripped))
             continue;
-        if (MONTH_PATTERNS.some(([, rx]) => rx.test(lowStripped)))
+        if (namedMonths(lowStripped).length)
             continue;
         if (FUZZY_MONTH_NAMES.some(([, names]) => names.some((n) => isFuzzyTokenMatch(lowStripped, n))))
             continue;
