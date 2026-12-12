@@ -5,11 +5,11 @@ import {
   matchBorrowersCrossScript,
   parseMarathiAmount,
   parseMarathiMonthAndDate
-} from "../src/features/vyaj-mitra/marathi-nlp.js";
+} from "../src/features/ai-next/intent.js";
 import {
   routeMarathiCommand,
   sanitizeAssistantInput
-} from "../src/features/vyaj-mitra/intent-router.js";
+} from "../src/features/ai-next/intent.js";
 
 const SAMPLE_BORROWERS = [
   { id: "b1", name: "Ramesh Patil", mobile: "9820111222", principal: 50000 },

@@ -1,392 +1,231 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { preview, verifyPlan, digest, rupees } from "../src/data/ai-plan.js";
+import { legacyHistory, legacyOperations } from "../src/data/ai-journal.js";
+import { LanguageHelp } from "../src/features/ai-next/provider.js";
 
-import {
-  cancelActionProposal,
-  confirmAndExecuteAction,
-  createActionProposal,
-  restorePendingProposal,
-  serializePendingProposal
-} from "../src/features/vyaj-mitra/action-gateway.js";
+const now = Date.parse("2026-01-15T09:00Z");
+const b = { id: "a", name: "Example", principal: 50000, rate: 2, startYm: "2026-01", docVersion: 7 };
+const d = {
+  ownerId: "owner",
+  sessionGeneration: crypto.randomUUID(),
+  ledgerRevision: "v7",
+  ledgerMonth: "2026-01",
+  amountPaise: "101",
+  paymentMode: "Bank",
+};
+const plan = await preview(b, d, now);
+const verify = (
+  p,
+  record = b,
+  uid = d.ownerId,
+  session = d.sessionGeneration,
+  revision = d.ledgerRevision,
+  at = now,
+) => verifyPlan(p, record, uid, session, revision, at);
 
-function makeBorrower(overrides = {}) {
-  return {
-    id: "b1",
-    name: "Ramesh Patil",
-    mobile: "9820111222",
-    principal: 50000,
-    rate: 3,
-    ratePeriod: "monthly",
-    interestType: "reducing",
-    startYm: "2025-10",
-    loanDate: "2025-10-01",
-    accountStatus: "active",
-    docVersion: 4,
-    ...overrides
-  };
+test("bounded decimal paise reject zero, sign, fraction, unsafe, exponential and implicit Number", () => {
+  for (const v of [
+    0,
+    1,
+    NaN,
+    Infinity,
+    0.1,
+    1n,
+    "",
+    null,
+    "00",
+    "01",
+    "0",
+    "-1",
+    "+1",
+    "1e2",
+    "1.001",
+    "999999999999999999",
+  ])
+    assert.throws(() => rupees(v));
+  assert.deepEqual(["1", "10", "99999999"].map(rupees), ["0.01", "0.10", "999999.99"]);
+});
+test("SHA-256 canonical ordering, immutable allocation, exact before and after", async () => {
+  assert.equal(await digest({ b: 7, a: "1" }), await digest({ a: "1", b: 7 }));
+  assert.match(plan.planDigest, /^[a-f0-9]{64}$/);
+  assert.throws(() => {
+    plan.allocation.interest = "1";
+  });
+  assert.throws(() => {
+    plan.touchedYms.push("2025-01");
+  });
+  assert.equal(plan.projectedAfterSnapshot.principal, plan.beforeSnapshot.principal);
+  assert.equal(plan.projectedAfterSnapshot.due, "99899");
+  assert.equal(plan.projectedAfterSnapshot.paid, "101");
+  assert.deepEqual(await verify(JSON.parse(JSON.stringify(plan))), plan);
+});
+for (const [key, value] of Object.entries({
+  actionKind: "principal.increase",
+  actorId: "other",
+  ownerId: "other",
+  paymentMode: "Cash",
+  amountPaise: "102",
+  paymentDate: "2025-02-29",
+  borrowerId: "someone",
+  planDigest: "forged",
+  targetTxId: "old",
+  idempotencyKey: crypto.randomUUID(),
+  touchedYms: [],
+  expiresAtMs: now + 240000,
+  projectedAfterSnapshot: { due: "0" },
+  allocation: { interest: "0", principal: "101" },
+  schemaVersion: 2,
+  extraTool: "delete",
+})) {
+  test("refuse modified " + key, async () => assert.rejects(verify({ ...plan, [key]: value })));
 }
-
-test("Happy path: proposed -> validated -> previewed -> confirmed -> executing -> committed", async () => {
-  const b = makeBorrower();
-  const created = createActionProposal({
-    ownerId: "uid_sandeep",
-    borrower: b,
-    actionKind: "collect_payment",
-    ledgerMonth: "2025-11",
-    paymentDate: "2026-12-11",
-    amountPaise: 50000n,
-    openAccountFirst: true,
-    nowMs: 1_000_000
-  });
-  assert.equal(created.ok, true);
-  assert.ok(created.proposal);
-  assert.equal(created.proposal.state, "previewed");
-
-  let captured = null;
-  const localStore = new Set();
-  const res = await confirmAndExecuteAction(created.proposal, {
-    liveOwnerId: "uid_sandeep",
-    liveBorrower: b,
-    nowMs: 1_005_000,
-    idempotencyStore: localStore,
-    verifyPin: async () => true,
-    executor: {
-      collectMonthlyPayment: async (args) => {
-        captured = args;
-      }
-    }
-  });
-
-  assert.equal(res.ok, true);
-  assert.equal(res.state, "committed");
-  assert.equal(captured?.amountRupees, 500);
-  assert.equal(captured?.amountPaise, 50000n);
-  assert.equal(captured?.ym, "2025-11");
-  assert.equal(captured?.paymentDate, "2026-12-11");
-  assert.equal(captured?.idempotencyKey, created.proposal.idempotencyKey);
+test("2 minute TTL, clock rollback, missing owner/session/revision, changed balance, closed/deleted borrower", async () => {
+  for (const args of [
+    [b, ""],
+    [b, "other"],
+    [b, d.ownerId, ""],
+    [b, d.ownerId, crypto.randomUUID()],
+    [b, d.ownerId, d.sessionGeneration, "v8"],
+    [b, d.ownerId, d.sessionGeneration, d.ledgerRevision, now + 120000],
+    [b, d.ownerId, d.sessionGeneration, d.ledgerRevision, now - 1],
+    ...[
+      { principal: 1234 },
+      { docVersion: 8 },
+      { accountStatus: "closed" },
+      { isDeleted: true },
+      { name: "different" },
+    ].map((x) => [{ ...b, ...x }]),
+  ])
+    await assert.rejects(verify(plan, ...args));
+});
+test("reject overpayment, unsafe mode, pre-loan or historical month before preview", async () => {
+  for (const patch of [
+    { amountPaise: "100001" },
+    { paymentMode: "Advance Wallet" },
+    { ledgerMonth: "2025-11" },
+    { paymentMode: "" },
+    { ledgerRevision: "" },
+  ])
+    await assert.rejects(preview(b, { ...d, ...patch }, now));
+  assert.equal((await preview(b, { ...d, amountPaise: "100000" }, now)).projectedAfterSnapshot.due, "0");
+});
+test("legacy migration keeps 300 unresolved IDs across reopens, quarantines corruption, never replays", () => {
+  const rows = Array.from({ length: 300 }, (_, i) => ({
+    ownerId: "a",
+    borrowerId: "b",
+    idempotencyKey: "op" + i,
+    planDigest: plan.planDigest,
+    status: i % 2 ? "queued" : "unknown",
+  }));
+  const storage = {
+    getItem: () =>
+      JSON.stringify([
+        ...rows,
+        { ...rows[0], ownerId: "wrong" },
+        null,
+        rows[0],
+        { ...rows[1], status: "broken" },
+      ]),
+  };
+  const a = legacyOperations("a", storage);
+  assert.equal(a.quarantine, 3);
   assert.deepEqual(
-    created.proposal.history.map((h) => h.state),
-    ["proposed", "validated", "previewed", "confirmed", "executing", "committed"]
+    a.rows.map((r) => r.idempotencyKey),
+    rows.map((r) => r.idempotencyKey),
+  );
+  assert.deepEqual(legacyOperations("a", storage), a);
+  for (const st of [
+    { getItem: () => "{bad" },
+    {
+      getItem() {
+        throw Error("quota");
+      },
+    },
+  ])
+    assert.equal(legacyOperations("a", st).quarantine, 1);
+});
+test("history import reads only exact UID and plain message fields", () => {
+  const storage = {
+    getItem: (key) => {
+      assert.equal(key, "vyaj_mitra_chat_sessions_v1:a");
+      return JSON.stringify([
+        { id: "c", messages: [{ role: "user", text: "<script>", ts: 5, tool: "payment", pin: "secret" }] },
+      ]);
+    },
+  };
+  assert.deepEqual(legacyHistory("a", storage), [
+    { id: "c", messages: [{ role: "user", text: "<script>", ts: 5 }] },
+  ]);
+  for (const id of ["", "local", " a "]) assert.throws(() => legacyHistory(id, storage));
+  assert.throws(() =>
+    legacyHistory("a", {
+      getItem: () => JSON.stringify([{ id: "c", messages: [{ role: "system", text: "x", ts: 1 }] }]),
+    }),
   );
 });
-
-test("Replay & double-commit protection blocks second execution", async () => {
-  const b = makeBorrower();
-  const created = createActionProposal({
-    ownerId: "uid_sandeep",
-    borrower: b,
-    actionKind: "collect_payment",
-    ledgerMonth: "2025-11",
-    paymentDate: "2026-12-11",
-    amountPaise: 50000n,
-    nowMs: 1_000_000
-  });
-  assert.ok(created.proposal);
-
-  let calls = 0;
-  const store = new Set();
-  const exec = {
-    collectMonthlyPayment: async () => {
-      calls += 1;
-    }
-  };
-
-  const first = await confirmAndExecuteAction(created.proposal, {
-    liveOwnerId: "uid_sandeep",
-    liveBorrower: b,
-    nowMs: 1_001_000,
-    idempotencyStore: store,
-    executor: exec
-  });
-  assert.equal(first.ok, true);
-
-  const second = await confirmAndExecuteAction(created.proposal, {
-    liveOwnerId: "uid_sandeep",
-    liveBorrower: b,
-    nowMs: 1_002_000,
-    idempotencyStore: store,
-    executor: exec
-  });
-  assert.equal(second.ok, false);
-  assert.equal(calls, 1);
+const response = (text) => ({
+  ok: true,
+  json: async () => ({ candidates: [{ content: { parts: [{ text }] } }] }),
 });
-
-test("Expired preview (> 2 minutes) transitions to expired and blocks write", async () => {
-  const b = makeBorrower();
-  const created = createActionProposal({
-    ownerId: "uid_sandeep",
-    borrower: b,
-    actionKind: "collect_payment",
-    ledgerMonth: "2025-11",
-    paymentDate: "2026-12-11",
-    amountPaise: 50000n,
-    nowMs: 1_000_000,
-    ttlMs: 120_000
+const live = () => true;
+test("cloud off, explicit consent, no user payload, no query-string credential, schema-only response", async () => {
+  const help = new LanguageHelp();
+  const blocked = () => assert.fail("no network");
+  await assert.rejects(help.ask("interest", true, live, blocked), /Consent/);
+  help.save("synthetic-key");
+  await assert.rejects(help.ask("interest", false, live, blocked), /Consent/);
+  for (const str of ["__proto__", "9820111222 customer 900", "ABCDE1234F", "payment.create"])
+    await assert.rejects(help.ask(str, true, live, blocked), /Consent/);
+  const msg = await help.ask("interest", true, live, async (url, req) => {
+    assert.ok(!url.includes("synthetic-key") && !req.body.includes("synthetic-key"));
+    assert.equal(req.headers["x-goog-api-key"], "synthetic-key");
+    assert.equal(JSON.parse(req.body).tools, undefined);
+    assert.ok(req.signal instanceof AbortSignal);
+    return response('{"explanation":"example"}');
   });
-  assert.ok(created.proposal);
-
-  let called = false;
-  const res = await confirmAndExecuteAction(created.proposal, {
-    liveOwnerId: "uid_sandeep",
-    liveBorrower: b,
-    nowMs: 1_125_000,
-    executor: {
-      collectMonthlyPayment: async () => {
-        called = true;
-      }
-    }
-  });
-  assert.equal(res.ok, false);
-  assert.equal(res.state, "expired");
-  assert.equal(res.requiresFreshPreview, true);
-  assert.equal(called, false);
+  assert.equal(msg, "example");
+  help.clear();
+  await assert.rejects(help.ask("interest", true, live, blocked), /Consent/);
 });
-
-test("Cross-owner security boundary rejects mismatched ownerId", async () => {
-  const b = makeBorrower();
-  const created = createActionProposal({
-    ownerId: "uid_owner_A",
-    borrower: b,
-    actionKind: "collect_payment",
-    ledgerMonth: "2025-11",
-    paymentDate: "2026-12-11",
-    amountPaise: 50000n,
-    nowMs: 1_000_000
+for (const status of [401, 403, 429, 500, 503])
+  test("provider " + status + " has no automatic retry", async () => {
+    const help = new LanguageHelp();
+    help.save("synthetic-key");
+    let n = 0;
+    await assert.rejects(
+      help.ask("interest", true, live, async () => {
+        n++;
+        return { ok: false, status };
+      }),
+      status === 429 ? /Quota/ : status < 500 ? /Key/ : /Provider/,
+    );
+    assert.equal(n, 1);
   });
-  assert.ok(created.proposal);
-
-  const res = await confirmAndExecuteAction(created.proposal, {
-    liveOwnerId: "uid_attacker_B",
-    liveBorrower: b,
-    nowMs: 1_001_000,
-    executor: { collectMonthlyPayment: async () => {} }
-  });
-  assert.equal(res.ok, false);
-  assert.equal(res.state, "failed");
-});
-
-test("Stale docVersion conflict aborts commit and forces fresh preview", async () => {
-  const b = makeBorrower({ docVersion: 4 });
-  const created = createActionProposal({
-    ownerId: "uid_sandeep",
-    borrower: b,
-    actionKind: "collect_payment",
-    ledgerMonth: "2025-11",
-    paymentDate: "2026-12-11",
-    amountPaise: 50000n,
-    nowMs: 1_000_000
-  });
-  assert.ok(created.proposal);
-
-  const updatedBorrower = makeBorrower({ docVersion: 5 });
-  const res = await confirmAndExecuteAction(created.proposal, {
-    liveOwnerId: "uid_sandeep",
-    liveBorrower: updatedBorrower,
-    nowMs: 1_001_000,
-    executor: { collectMonthlyPayment: async () => {} }
-  });
-  assert.equal(res.ok, false);
-  assert.equal(res.requiresFreshPreview, true);
-});
-
-test("Closed month guard blocks write immediately before commit", async () => {
-  const b = makeBorrower();
-  const created = createActionProposal({
-    ownerId: "uid_sandeep",
-    borrower: b,
-    actionKind: "collect_payment",
-    ledgerMonth: "2025-11",
-    paymentDate: "2026-12-11",
-    amountPaise: 50000n,
-    nowMs: 1_000_000
-  });
-  assert.ok(created.proposal);
-
-  const res = await confirmAndExecuteAction(created.proposal, {
-    liveOwnerId: "uid_sandeep",
-    liveBorrower: b,
-    nowMs: 1_001_000,
-    isMonthClosed: async (ym) => ym === "2025-11",
-    executor: { collectMonthlyPayment: async () => {} }
-  });
-  assert.equal(res.ok, false);
-  assert.equal(res.state, "failed");
-});
-
-test("PIN rejection and Demo Sandbox both block execution safely", async () => {
-  const b = makeBorrower();
-  const p1 = createActionProposal({
-    ownerId: "uid_sandeep",
-    borrower: b,
-    actionKind: "collect_payment",
-    ledgerMonth: "2025-11",
-    paymentDate: "2026-12-11",
-    amountPaise: 50000n,
-    nowMs: 1_000_000
-  }).proposal;
-  assert.ok(p1);
-
-  const pinRes = await confirmAndExecuteAction(p1, {
-    liveOwnerId: "uid_sandeep",
-    liveBorrower: b,
-    nowMs: 1_001_000,
-    verifyPin: async () => false,
-    executor: { collectMonthlyPayment: async () => { throw new Error("must not run"); } }
-  });
-  assert.equal(pinRes.ok, false);
-  assert.equal(pinRes.state, "cancelled");
-
-  const p2 = createActionProposal({
-    ownerId: "uid_sandeep",
-    borrower: b,
-    actionKind: "collect_payment",
-    ledgerMonth: "2025-11",
-    paymentDate: "2026-12-11",
-    amountPaise: 50000n,
-    nowMs: 1_000_000
-  }).proposal;
-  assert.ok(p2);
-
-  const demoRes = await confirmAndExecuteAction(p2, {
-    liveOwnerId: "uid_sandeep",
-    liveBorrower: b,
-    nowMs: 1_001_000,
-    isDemoSandbox: true,
-    executor: { collectMonthlyPayment: async () => { throw new Error("must not run"); } }
-  });
-  assert.equal(demoRes.ok, false);
-});
-
-test("Cancelled proposal cannot be executed and durable checkpoint expires stale restart", async () => {
-  const b = makeBorrower();
-  const created = createActionProposal({
-    ownerId: "uid_sandeep",
-    borrower: b,
-    actionKind: "collect_payment",
-    ledgerMonth: "2025-11",
-    paymentDate: "2026-12-11",
-    amountPaise: 50000n,
-    nowMs: 1_000_000
-  });
-  assert.ok(created.proposal);
-
-  const serialized = serializePendingProposal(created.proposal);
-  const restoredFresh = restorePendingProposal(serialized, 1_010_000);
-  assert.equal(restoredFresh?.amountPaise, 50000n);
-  assert.equal(restoredFresh?.state, "previewed");
-
-  const restoredStale = restorePendingProposal(serialized, 1_500_000);
-  assert.equal(restoredStale?.state, "expired");
-
-  cancelActionProposal(created.proposal, 1_002_000);
-  const res = await confirmAndExecuteAction(created.proposal, {
-    liveOwnerId: "uid_sandeep",
-    liveBorrower: b,
-    nowMs: 1_003_000,
-    executor: { collectMonthlyPayment: async () => {} }
-  });
-  assert.equal(res.ok, false);
-  assert.equal(res.state, "cancelled");
-});
-test("Reduction dispatches only dedicated principal decrease executor; proof preserves payment fields", async () => {
-  const b = makeBorrower();
-  const result = createActionProposal({
-    ownerId: "owner-reduction", borrower: b, actionKind: "reduce_principal",
-    ledgerMonth: "2026-12", paymentDate: "2026-12-12", amountPaise: 50000n
-  });
-  assert.ok(result.proposal);
-  const p = result.proposal;
-  assert.equal(p.canonicalPlan.beforeSnapshot.principalPaise - p.canonicalPlan.projectedAfterSnapshot.principalPaise, 50000n);
-  assert.equal(p.canonicalPlan.beforeSnapshot.paidThisMonthPaise, p.canonicalPlan.projectedAfterSnapshot.paidThisMonthPaise);
-  let reduced = 0;
-  const r = await confirmAndExecuteAction(p, {
-    liveOwnerId: "owner-reduction", liveBorrower: b, verifyPin: () => true,
-    executor: {
-      reducePrincipal: async a => { assert.equal(a.amountPaise, 50000n); reduced++; },
-      addExtraPrincipal: async () => assert.fail("Wrong direction"),
-      collectMonthlyPayment: async () => assert.fail("Wrong financial category")
-    }
-  });
-  assert.equal(r.state, "committed");
-  assert.equal(reduced, 1);
-});
-
-test("Financial proposal mutation during authentication never changes original action or amount", async () => {
-  const b = makeBorrower();
-  const p = createActionProposal({ ownerId: "owner-mutation", borrower: b, actionKind: "collect_payment",
-    ledgerMonth: "2026-12", paymentDate: "2026-12-12", amountPaise: 50000n }).proposal;
-  assert.ok(p);
-  const result = await confirmAndExecuteAction(p, {
-    liveOwnerId: "owner-mutation", liveBorrower: b,
-    verifyPin: () => { p.actionKind = "add_extra_principal"; p.amountPaise = 100000n; return true; },
-    executor: { addExtraPrincipal: async () => assert.fail("Tampered write"), collectMonthlyPayment: async () => assert.fail("Tampered write") }
-  });
-  assert.equal(result.ok, false);
-});
-
-test("Offline payment is queued, not committed; replay cannot generate duplicate receipt", async () => {
-  const b = makeBorrower();
-  const p = createActionProposal({ ownerId: "owner-offline", borrower: b, actionKind: "collect_payment",
-    ledgerMonth: "2026-12", paymentDate: "2026-12-12", amountPaise: 50000n }).proposal;
-  assert.ok(p);
-  let calls = 0;
-  const options = { liveOwnerId: "owner-offline", liveBorrower: b, verifyPin: () => true,
-    executor: { collectMonthlyPayment: async () => { calls++; return { status: "queued_offline" }; } } };
-  const result = await confirmAndExecuteAction(p, options);
-  assert.equal(result.state, "queued");
-  assert.equal(result.ok, false);
-  assert.equal((await confirmAndExecuteAction(p, options)).ok, false);
-  assert.equal(calls, 1);
-});
-
-test("Waiver and selected receipt bind exact action, authentication and account revision", async () => {
-  const {getIstCurrentYm, getIstTodayIso} = await import("../src/core/ledger-v16.js");
-  const ym = getIstCurrentYm();
-  const b = makeBorrower({startYm: ym, partialPayments: {[ym]: 600}, paymentHistory: [200,400].map((amount,i) =>
-    ({id:"r"+i, ym, amount, mode:"Cash", type:"PARTIAL_INTEREST"}))});
-  const build = (kind, id) => createActionProposal({ownerId:"demo",borrower:b,actionKind:kind,
-    ledgerMonth:ym, paymentDate:getIstTodayIso(), amountPaise:10000n, note:"test",targetTxId:id}).proposal;
-  const calls = [];
-  const opts = {liveOwnerId:"demo",liveBorrower:b,isMonthClosed:()=>false,verifyPin:()=>true,
-    executor:{waiveInterest:async x=>calls.push(x),adjustReceipt:async x=>calls.push(x)}};
-  assert.equal(build("decrease_payment", null),null);
-  assert.equal((await confirmAndExecuteAction(build("interest_waiver"), {...opts,verifyPin:undefined})).ok,false);
-  assert.equal((await confirmAndExecuteAction(build("interest_waiver"), {...opts,isMonthClosed:()=>true})).ok,false);
-  assert.equal(calls.length,0);
-  const waiver = build("interest_waiver");
-  assert.equal(waiver.canonicalPlan.projectedAfterSnapshot.paidThisMonthPaise,60000n);
-  assert.equal((await confirmAndExecuteAction(waiver, opts)).ok,true);
-  assert.equal(calls[0].amountPaise,10000n);
-  assert.equal((await confirmAndExecuteAction(build("decrease_payment","r1"), opts)).ok,true);
-  assert.equal(calls[1].targetTxId,"r1");
-  assert.equal(calls[1].newPaise,30000n);
-  assert.equal(calls.length,2);
-});
-
-test("Every registered capability enforces disabled flag, demo, required fields and offline policy", async () => {
-  const { CAPABILITY_REGISTRY: registry, validateToolInvocation: validate } = await import("../src/features/vyaj-mitra/capability-registry.js");
-  assert.equal(new Set(registry.map(c => c.toolId)).size, registry.length);
-  for (const c of registry) {
-    const args = Object.fromEntries(c.requiredArgs.map(name => [name, "demo"]));
-    assert.equal(validate(c.toolId, args, {disabledFlags: new Set([c.featureFlag])}).ok, false, c.toolId);
-    assert.equal(validate(c.toolId, args, {isOnline:false}).ok, c.offlinePolicy !== "online_required", c.toolId);
-    for (const field of c.requiredArgs) assert.equal(validate(c.toolId, {...args,[field]:null}).ok, false, c.toolId);
-    if (c.riskLevel !== "read") {
-      assert.ok(c.requiresConfirmation && c.requiresFreshAuth && c.auditRequired, c.toolId);
-      assert.equal(validate(c.toolId, args, {isDemoSandbox:true}).ok, false, c.toolId);
-    }
-  }
-});
-
-test("Gemini failure, cancellation and malformed content never produce a ledger answer", async () => {
-  const { requestGeminiHelp } = await import("../src/features/vyaj-mitra/gemini-assistant.js");
-  const ctrl = new AbortController();
-  for (const response of [{ok:false},{ok:true,json:async()=>({candidates:[]})},
-    {ok:true,json:async()=>({candidates:[{content:{parts:[{thought:true,text:"hidden"}]}}]})}]) {
-    await assert.rejects(requestGeminiHelp("synthetic","test",ctrl.signal,async()=>response));
-  }
-  const pending = requestGeminiHelp("synthetic","test",ctrl.signal,async (_, init) =>
-    new Promise((_,reject)=>init.signal.addEventListener("abort",()=>reject(new Error("aborted")))));
-  ctrl.abort();
-  await assert.rejects(pending,/aborted/);
+test("discard late and malicious provider responses on cancel or lock", async () => {
+  const help = new LanguageHelp();
+  help.save("synthetic-key");
+  for (const out of ["bad", "{}", "null", '{"explanation":"x","tool":"pay"}', '{"explanation":"<script>"}'])
+    await assert.rejects(help.ask("correction", true, live, async () => response(out)));
+  await assert.rejects(
+    help.ask("interest", true, live, async (_, req) => {
+      help.cancel();
+      assert.equal(req.signal.aborted, true);
+      return response('{"explanation":"late"}');
+    }),
+    /Cancelled/,
+  );
+  let locked = false;
+  await assert.rejects(
+    help.ask(
+      "interest",
+      true,
+      () => !locked,
+      async () => {
+        locked = true;
+        return response('{"explanation":"late"}');
+      },
+    ),
+    /Cancelled/,
+  );
 });

@@ -57,6 +57,44 @@ with sync_playwright() as pw:
       window.bid=await br.addBorrower(uid,{name:'Emulator borrower',principal:10000,rate:2,startYm:ym});
       window.borrower=async()=>({...(await paths.borrowerDoc(bid).get()).data(),id:bid});
       const b=await borrower();check('borrower created',b.principal===10000);
+      const exercise=async()=>{
+        const p=await import("./src/data/ai-plan.js");
+        const ops=await import("./src/data/ai-operations.js");
+        const ledger=await import("./src/core/store.js");
+        const id=await br.addBorrower(uid,{name:"Synthetic interest",principal:10000,rate:2,startYm:ym});
+        const load=async()=>({...(await paths.borrowerDoc(id).get()).data(),id});
+        const record=await load();
+        ledger.setState({borrowers:[record]});
+        const session=crypto.randomUUID();
+        const draft={ownerId:uid,sessionGeneration:session,ledgerRevision:await ops.liveRevision(uid),ledgerMonth:ym,amountPaise:"105",paymentMode:"UPI"};
+        const plan=await p.preview(record,draft);
+        const stale=await p.preview(record,draft);
+        const confirm=()=>ops.confirmInterest(plan,plan.planDigest,session,()=>true,async()=>true);
+        await reject("PIN rejected",()=>ops.confirmInterest(plan,plan.planDigest,session,()=>true,async()=>false));
+        const first=confirm();
+        await reject("concurrent tap",confirm);
+        check("V3 trusted receipt",await first===plan.planId);
+        const send=async plan=>{
+          const token=await firebase.auth().currentUser.getIdToken();
+          const res=await fetch("http://127.0.0.1:5001/demo-vyaj-security/us-central1/ledgerOperation",{
+            method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+token},
+            body:JSON.stringify({data:{name:"confirmInterestV3",args:[plan,plan.planDigest],ym,requestId:plan.planId}})
+          });
+          if(!res.ok)throw Error("Declined");
+          return (await res.json()).result;
+        };
+        check("same-id server replay",(await send(plan)).txId===plan.planId);
+        const reordered=Object.fromEntries(Object.entries(plan).reverse());
+        check("canonical replay",(await send(reordered)).txId===plan.planId);
+        const late={...stale,expiresAtMs:Date.now()-1};
+        await reject("expired approval",()=>send(late));
+        await reject("different digest",()=>send({...plan,amountPaise:"205"}));
+        await reject("cross owner",()=>send({...stale,ownerId:"another"}));
+        await reject("stale ledger revision",()=>send(stale));
+        check("one payment effect",(await load()).partialPayments[ym]===1.05 && (await load()).paymentHistory.length===1);
+        check("authoritative digest",(await ops.reconcile(uid,()=>true)).verified===1);
+      };
+      await exercise();
       const principalId=await br.addBorrower(uid,{name:'Dated principal',principal:50000,rate:10,startYm:'2026-01'});
       const getPrincipal=async()=>({...(await paths.borrowerDoc(principalId).get()).data(),id:principalId});
       await br.updateBorrower(uid,await getPrincipal(),{principal:45000});
@@ -131,36 +169,88 @@ with sync_playwright() as pw:
       const logs=await paths.auditLogs.get();
       check('trusted transactional audit',logs.docs.some(d=>d.data().by===uid && d.data().recordedAt?.toMillis()>0));
     }""")
-    page.add_style_tag(url=origin + "/css/vyaj-mitra.css")
+    page.evaluate("""async () => {
+      const ai=await import("./src/data/ai-plan.js");
+      const journal=await import("./src/data/ai-journal.js");
+      const vault=await import("./src/data/ai-operations.js");
+      const live=()=>true;
+      const session=crypto.randomUUID();
+      const token=await firebase.auth().currentUser.getIdToken();
+      const send=async p=>{
+        const res=await fetch("http://127.0.0.1:5001/demo-vyaj-security/us-central1/ledgerOperation",{
+          method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+token},
+          body:JSON.stringify({data:{name:"confirmInterestV3",args:[p,p.planDigest],ym:p.ledgerMonth,requestId:p.planId}})
+        });
+        if(!res.ok)throw Error("Declined");
+        return (await res.json()).result;
+      };
+      const fresh=async b=>ai.preview(b,{ownerId:uid,sessionGeneration:session,ledgerRevision:await vault.liveRevision(uid),
+        ledgerMonth:ym,amountPaise:"105",paymentMode:"Cash"});
+      const closed=await fresh(await getPrincipalForTest());
+      await reject("AI archives are immutable",()=>send(closed));
+      async function getPrincipalForTest(){return {...(await paths.borrowerDoc(testPrincipalId).get()).data(),id:testPrincipalId};}
+      const op={...closed,status:"unknown"};
+      const results=await Promise.allSettled([journal.reserve(op),journal.reserve(op)]);
+      check("IndexedDB single reservation",results.filter(x=>x.status==="fulfilled").length===1);
+      check("unresolved status survives reopen",(await journal.journal(uid)).rows.some(r=>r.idempotencyKey===op.planId&&r.status==="unknown"));
+      const key="vyaj_mitra_chat_sessions_v1:"+uid;
+      const source=JSON.stringify([{id:"c1",messages:[{role:"user",text:"<img src=x>test",ts:123}]}]);
+      localStorage.setItem(key,source);
+      await journal.saveHistory(uid,"synthetic-secret",live);
+      await journal.saveHistory(uid,"synthetic-secret",live);
+      const chat=await journal.readHistory(uid,"synthetic-secret",live);
+      check("history idempotent and original intact",chat.length===1&&chat[0].text==="<img src=x>test"&&localStorage.getItem(key)===source);
+      await reject("wrong chat passphrase",()=>journal.readHistory(uid,"incorrect-key",live));
+      await reject("owner isolation",()=>journal.readHistory(uid+"x","synthetic-secret",live));
+    }""")
+    page.add_style_tag(url=origin + "/css/ai-next.css")
     page.add_style_tag(content=".hidden{display:none!important} *{box-sizing:border-box}")
     page.evaluate("""async () => {
       const meta=document.createElement("meta");meta.name="viewport";meta.content="width=device-width,initial-scale=1";document.head.appendChild(meta);
-      const store=await import("./src/core/store.js"),ui=await import("./src/features/vyaj-mitra/ui-controller.js");
+      const store=await import("./src/core/store.js"),ui=await import("./src/features/ai-next/entry.js");
       const b={id:"p",name:"Patel",principal:50000,rate:3,startYm:ym,docVersion:1,partialPayments:{[ym]:600},
         paymentHistory:["p1","p2"].map((id,i)=>({id,txId:id,ym,amount:i?400:200,mode:"Cash",date:ym+"-01",type:"PARTIAL_INTEREST"}))};
       store.setState({borrowers:[b],activeYm:ym});
-      ui.mountVyajMitraUi();
-      document.getElementById("vyajMitraFab").click();
+      const open=document.createElement("button");open.id="assistantOpen";document.body.append(open);
+      ui.mountAssistant(uid,()=>{});
+      ui.mountAssistant(uid,()=>{});
+      open.click();
+      check("one assistant",document.querySelectorAll("dialog.ax[open]").length===1);
     }""")
     page.set_default_timeout(7000)
     def send_ai(command):
-        page.locator(".vm-input-row input").fill(command)
-        page.locator(".vm-send-btn").click()
+        page.locator(".ax form input").fill(command)
+        page.locator(".ax form button").click()
     for width,height in [(360,800),(412,915)]:
         page.set_viewport_size({"width":width,"height":height})
         send_ai("Patel ya month vyaj 500 maf kar")
-        assert "व्याज माफी" in page.locator("#vmMessagesList").inner_text()
-        page.locator("#vmMessagesList button.danger").last.click()
+        assert "व्याज माफी" in page.locator("#aiAnswers").inner_text()
+        page.locator("#aiAnswers button.danger").last.click()
         send_ai("Patel ya month jama 100 kami kar")
-        page.locator("#vmMessagesList button").filter(has_text="p2").last.click()
-        assert "₹400 → ₹300" in page.locator("#vmMessagesList").inner_text()
-        page.locator("#vmMessagesList button.danger").last.click()
+        page.locator("#aiAnswers button").filter(has_text="p2").last.click()
+        assert "₹400 → ₹300" in page.locator("#aiAnswers").inner_text()
+        page.locator("#aiAnswers button.danger").last.click()
         send_ai("Patel 500 jama kar या मंच")
-        assert page.locator("#vmMessagesList .vm-mode-row").count()==1
-        page.locator("#vmMessagesList button.danger").last.click()
+        assert page.locator("#aiAnswers .ax-modes").count()==1
+        page.locator("#aiAnswers button.danger").last.click()
         send_ai("Patel ya month vyaj 500 maf kar ka?")
-        assert page.locator("#vmMessagesList button.danger").count()==0
+        assert page.locator("#aiAnswers button.danger").count()==0
     page.evaluate("check('mobile AI cancellation and exact receipt selection',true)")
+    ctx.set_offline(True)
+    send_ai("Patel pending months")
+    assert "₹900" in page.locator("#aiAnswers").inner_text()
+    send_ai("Patel 500 vyaj jama kar")
+    page.locator(".ax-modes button").first.click()
+    assert "थेट AI जमा बंद" in page.locator("#aiAnswers").inner_text()
+    ctx.set_offline(False)
+    page.evaluate("""async()=>{
+      const store=await import("./src/core/store.js"),ui=await import("./src/features/ai-next/entry.js");
+      check("offline cached answer and blocked write",true);
+      store.setState({user:{uid:"other"}});
+      check("owner switch clears private UI",!document.querySelector("dialog.ax[open]")&&!document.querySelector("#aiAnswers").textContent);
+      ui.unmountAssistant();
+      check("unmount",!document.querySelector("dialog.ax"));
+    }""")
     print(json.dumps(page.evaluate("passed")), flush=True)
     browser.close()
 server.shutdown()

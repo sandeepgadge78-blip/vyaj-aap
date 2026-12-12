@@ -209,6 +209,18 @@ async function checkedTransaction(fn) {
       if (previous.fingerprint !== fingerprint) fail("Command ID is bound to another request");
       throw new Replay(previous.result);
     }
+    const {aiPlan, authTime} = context.getStore();
+    if (aiPlan) {
+      const ref = root.collection("borrowers").doc(aiPlan.borrowerId);
+      const [live, revision, receipt] = await Promise.all([
+        native.get(ref), native.get(root.collection("meta").doc("ledgerRevision")),
+        native.get(ref.collection("payments").doc(requestId))
+      ]);
+      if (!live.exists || receipt.exists || live.data().paymentIds?.[requestId] ||
+          Date.now() - authTime > 120000) fail("Stale or conflicting payment");
+      await modules.plan.verifyPlan(aiPlan, {...live.data(), id: live.id}, uid,
+        aiPlan.sessionGeneration, revision.data()?.version);
+    }
     const writes = [], originals = new Map();
     const get = async ref => {
       const snap = await native.get(ref);
@@ -219,6 +231,14 @@ async function checkedTransaction(fn) {
       set:(ref,data,options)=>writes.push({kind:"set",ref,data,options}),
       delete:ref=>writes.push({kind:"delete",ref})};
     const result = await fn(tx);
+    if (aiPlan) {
+      const receipt = writes.find(w => w.ref.path === root.path + "/borrowers/" + aiPlan.borrowerId + "/payments/" + requestId);
+      const account = writes.find(w => w.ref.path === root.path + "/borrowers/" + aiPlan.borrowerId);
+      if (!receipt || !account || !equal(account.data.touchedYms, aiPlan.touchedYms) ||
+          result?.status !== "committed" || result.transfers?.length) fail("Receipt or allocation mismatch");
+      receipt.data.planDigest = aiPlan.planDigest;
+      receipt.data.aiSchema = 3;
+    }
     if (!writes.length) return result;
     const archives = await native.get(root.collection("monthlyArchives").where("closed","==",true));
     const reservations = new Map();
@@ -280,6 +300,8 @@ async function checkedTransaction(fn) {
       writes.push({kind:"set",ref:revision,data:{version:require("node:crypto").randomUUID()}});
     const managed = root.collection("meta").doc("managedLedger");
     if (!(await native.get(managed)).exists) native.create(managed,{since:FieldValue.serverTimestamp()});
+    if (aiPlan && (Date.now() >= aiPlan.expiresAtMs || Date.now() - authTime > 120000))
+      fail("Approval expired");
     for (const {ref,record} of reservations.values()) native.create(ref,record);
     for (const w of writes) {
       if (w.kind === "delete") native.delete(w.ref);
@@ -308,7 +330,7 @@ async function loadModules() {
     import("../src/data/cashbook-repo.js"),import("../src/data/month-control.js"),import("../src/core/ledger-v16.js"),
     import("../src/core/store.js"),import("../src/data/backup-vault.js"),import("../src/data/migration-engine.js")
   ]);
-  return {borrowers,udhaari,receipts,cash,months,finance,store,vault,migration};
+  return {borrowers,udhaari,receipts,cash,months,finance,store,vault,migration,plan:await import("../src/data/ai-plan.js")};
 }
 
 const names = {
@@ -320,11 +342,30 @@ const commands = new Map(Object.entries(names).flatMap(([group,methods])=>method
 
 async function execute(request) {
   if (!request.auth?.uid) throw new HttpsError("unauthenticated","Sign in to use the ledger");
-  const uid = segment(request.auth.uid), {name,args,ym,requestId} = request.data || {};
+  const uid = segment(request.auth.uid);
+  let {name,args,ym,requestId} = request.data || {};
+  let aiPlan, authTime;
+  if (name === "confirmInterestV3") {
+    // No production cutover until device, migration and provider gates have been reviewed.
+    if (process.env.FUNCTIONS_EMULATOR !== "true" || !process.env.GCLOUD_PROJECT?.startsWith("demo-"))
+      fail("AI posting disabled");
+    authTime = request.auth.token?.auth_time * 1000;
+    aiPlan = args?.[0];
+    if (!Number.isSafeInteger(authTime) || authTime > Date.now() || Date.now() - authTime > 120000 ||
+        !Array.isArray(args) || args.length !== 2 || !aiPlan || aiPlan.ownerId !== uid ||
+        aiPlan.planDigest !== args[1] || requestId !== aiPlan.planId || ym !== aiPlan.ledgerMonth)
+      fail("Fresh owner approval required");
+    const {rupees} = await import("../src/data/ai-plan.js");
+    name = "collectMonthlyPayment";
+    args = [{id:segment(aiPlan.borrowerId),docVersion:aiPlan.expectedDocVersion},
+      {ym,txId:requestId,amount:rupees(aiPlan.amountPaise),mode:aiPlan.paymentMode,
+        recordedAt:new Date(aiPlan.createdAtMs).toISOString()}];
+  }
   const group = commands.get(name);
   if (!group || !Array.isArray(args) || !month.test(ym) || !/^[0-9a-f-]{36}$/.test(requestId)) fail("Invalid ledger operation");
-  const fingerprint = createHash("sha256").update(JSON.stringify([name,args,ym])).digest("hex");
   const modules = await (loaded ||= loadModules());
+  const payload = aiPlan ? modules.plan.canonical(["confirmInterestV3",aiPlan]) : JSON.stringify([name,args,ym]);
+  const fingerprint = createHash("sha256").update(payload).digest("hex");
   if (["addBorrower","addUdhaari"].includes(name) && args[0]?._offlineDocId) segment(args[0]._offlineDocId);
   if (name === "updateBorrower" && (!args[1] || !Object.keys(args[1]).every(k => editFields.has(k))))
     fail("Unsupported borrower edit");
@@ -344,7 +385,7 @@ async function execute(request) {
     args[0] = {...snap.data(),id:snap.id,docVersion:client.docVersion,updatedAt:client.updatedAt};
   }
   if (name === "closeMonth" && !month.test(args[0])) fail("Invalid month");
-  return context.run({uid,user:{uid},name,activeYm:ym,modules,requestId,fingerprint,args},async()=>{
+  return context.run({uid,user:{uid},aiPlan,authTime,name,activeYm:ym,modules,requestId,fingerprint,args},async()=>{
     try {
       const result = await modules[group][name](uid,...args);
       return result === undefined ? null : JSON.parse(JSON.stringify(result,(_,v)=>typeof v==="bigint"?v.toString():v));

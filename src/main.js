@@ -18,7 +18,26 @@ import { esc, showToast, openModal, closeModal, closeAllModals } from "./ui/dom-
 import { svgIcon } from "./ui/icons.js";
 import { renderDashboard } from "./features/dashboard.js";
 import { renderBorrowersSection, jumpToBorrowerCard, openAddBorrowerModal, openDrillListModal } from "./features/borrowers.js";
-import { mountVyajMitraUi, unmountVyajMitraUi } from "./features/vyaj-mitra/ui-controller.js";
+let assistant;
+let assistantEpoch = 0;
+function openAssistantScreen(screen, borrowerId) {
+    if (screen === "account" && borrowerId)
+        appActions.onJumpBorrower(borrowerId);
+    else
+        executeDrawerFeature(screen === "account" ? "usearch" : screen);
+}
+async function startAssistant(uid, generation) {
+    try {
+        const mod = await import("./features/ai-next/entry.js");
+        if (generation !== assistantEpoch || auth.currentUser?.uid !== uid)
+            return;
+        assistant = mod;
+        mod.mountAssistant(uid, openAssistantScreen);
+    }
+    catch {
+        document.getElementById("assistantOpen")?.setAttribute("hidden", "");
+    }
+}
 import { openUdhaariModal } from "./features/udhaari.js";
 import { openMonthActivityModal } from "./features/month-activity.js";
 import { generateMasterMonthlyPdf, exportMonthlyExcelCsv } from "./features/pdf-reports.js";
@@ -1015,23 +1034,7 @@ function registerServiceWorkerSilent() {
     const initSw = async () => {
         try {
             const reg = await navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" });
-            if (reg.waiting) {
-                try {
-                    reg.waiting.postMessage({ type: "SKIP_WAITING" });
-                }
-                catch { /* ignore */ }
-            }
-            reg.addEventListener("updatefound", () => {
-                const nw = reg.installing;
-                nw?.addEventListener("statechange", () => {
-                    if (nw.state === "installed" && reg.waiting) {
-                        try {
-                            reg.waiting.postMessage({ type: "SKIP_WAITING" });
-                        }
-                        catch { /* ignore */ }
-                    }
-                });
-            });
+            // Let the browser wait until old clients close before activating a new generation.
             reg.update().catch(() => { });
         }
         catch (err) {
@@ -1119,6 +1122,7 @@ function bootstrap() {
         authScreen?.classList.add("hidden");
         appShell?.classList.remove("hidden");
         hideSplashScreen();
+        void startAssistant(authUser.uid, assistantEpoch);
         resetAutoLockTimer();
         startBorrowersSync(authUser.uid);
         startUdhaariSync(authUser.uid);
@@ -1129,6 +1133,8 @@ function bootstrap() {
         initAutoPushScheduler(() => getState().user?.uid);
     };
     auth.onAuthStateChanged(async (user) => {
+        assistantEpoch++;
+        assistant?.unmountAssistant();
         if (isDemoSandboxActive()) {
             const m = await import("./features/demo-sandbox.js");
             m.exitDemoSandbox({ silent: true });
@@ -1154,7 +1160,6 @@ function bootstrap() {
             cachedBellBadgeCount = 0;
             closeAllModals();
             dismissPinOverlay();
-            unmountVyajMitraUi();
             reloadFeatureFlagsForUser("");
             resetStoreForUser(null);
             updateUi({ syncStatus: "Locked", pendingOfflineCount: 0, syncError: "" });
@@ -1193,13 +1198,12 @@ function bootstrap() {
             showPinOverlay({
                 mode: "unlock",
                 onVerified: () => {
-                    void startAuthenticatedSession(user).then(() => mountVyajMitraUi());
+                    void startAuthenticatedSession(user);
                 }
             });
             return;
         }
         await startAuthenticatedSession(user);
-        mountVyajMitraUi();
     });
     setTimeout(() => {
         hideSplashScreen();
@@ -1224,7 +1228,7 @@ function bootstrap() {
             btn.textContent = "सुरक्षित रीफ्रेश करा (Safe Reload)";
             btn.addEventListener("click", () => {
                 const clearCaches = "caches" in window
-                    ? caches.keys().then((ks) => Promise.all(ks.map((k) => caches.delete(k))))
+                    ? caches.keys().then((ks) => Promise.all(ks.filter(k => /^vyaj-(infinity|hishob)-cache-v/.test(k)).map((k) => caches.delete(k))))
                     : Promise.resolve();
                 void clearCaches.finally(() => window.location.reload());
             });
@@ -1240,6 +1244,8 @@ bootstrap();
 /* VYAJ_DOUBLE_BACK_GUARD */
 let vyajLastBackTs = 0;
 window.addEventListener("popstate", () => {
+    if (assistant?.closeAssistant())
+        return;
     const anyModalOpen = Boolean(document.querySelector(".modal-backdrop:not(.hidden)"));
     if (anyModalOpen)
         return;
