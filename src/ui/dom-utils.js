@@ -72,19 +72,31 @@ function marathiToRomanSkeleton(str) {
         out += map[ch] !== undefined ? map[ch] : ch;
     return out.replace(/f/g, "ph").replace(/w/g, "v").replace(/[aeiou\s\-_.,]/g, "");
 }
-export function matchesSmartSearch(b, query) {
+// Keep phonetic data in memory only. Recheck the text even if a caller mutates a record.
+const searchIndex = new WeakMap();
+export function prepareSmartSearch(query) {
     const q = String(query || "").toLowerCase().trim();
     if (!q)
-        return true;
-    const rec = b;
-    const hay = [rec.name, rec.loanLabel, rec.mobile, rec.companyDept, rec.guarantor, rec.extraGuarantors, rec.note]
-        .map((v) => String(v || "").toLowerCase())
-        .join(" ");
-    if (hay.includes(q))
-        return true;
-    const qSkel = marathiToRomanSkeleton(q);
-    const hSkel = marathiToRomanSkeleton(hay);
-    return qSkel.length > 0 && hSkel.includes(qSkel);
+        return () => true;
+    const needle = marathiToRomanSkeleton(q);
+    return (b) => {
+        const rec = b;
+        const text = [rec.name, rec.loanLabel, rec.mobile, rec.companyDept, rec.guarantor, rec.extraGuarantors, rec.note]
+            .map(v => String(v || "")).join(" ").toLowerCase();
+        if (text.includes(q))
+            return true;
+        if (!needle)
+            return false;
+        let entry = searchIndex.get(b);
+        if (!entry || entry.text !== text) {
+            entry = { text, skeleton: marathiToRomanSkeleton(text) };
+            searchIndex.set(b, entry);
+        }
+        return entry.skeleton.includes(needle);
+    };
+}
+export function matchesSmartSearch(b, query) {
+    return prepareSmartSearch(query)(b);
 }
 export function showToast(msg, type = "info", durationMs = 2600) {
     let host = document.getElementById("vyajToastHost");

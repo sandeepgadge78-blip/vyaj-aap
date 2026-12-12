@@ -74,17 +74,30 @@ function marathiToRomanSkeleton(str: string): string {
   return out.replace(/f/g, "ph").replace(/w/g, "v").replace(/[aeiou\s\-_.,]/g, "");
 }
 
-export function matchesSmartSearch(b: Borrower | Record<string, unknown>, query: string): boolean {
+// Keep phonetic data in memory only. Recheck the text even if a caller mutates a record.
+const searchIndex = new WeakMap<object, { text: string; skeleton: string }>();
+
+export function prepareSmartSearch(query: string): (b: Borrower | Record<string, unknown>) => boolean {
   const q = String(query || "").toLowerCase().trim();
-  if (!q) return true;
-  const rec = b as Record<string, unknown>;
-  const hay = [rec.name, rec.loanLabel, rec.mobile, rec.companyDept, rec.guarantor, rec.extraGuarantors, rec.note]
-    .map((v) => String(v || "").toLowerCase())
-    .join(" ");
-  if (hay.includes(q)) return true;
-  const qSkel = marathiToRomanSkeleton(q);
-  const hSkel = marathiToRomanSkeleton(hay);
-  return qSkel.length > 0 && hSkel.includes(qSkel);
+  if (!q) return () => true;
+  const needle = marathiToRomanSkeleton(q);
+  return (b) => {
+    const rec = b as Record<string, unknown>;
+    const text = [rec.name, rec.loanLabel, rec.mobile, rec.companyDept, rec.guarantor, rec.extraGuarantors, rec.note]
+      .map(v => String(v || "")).join(" ").toLowerCase();
+    if (text.includes(q)) return true;
+    if (!needle) return false;
+    let entry = searchIndex.get(b);
+    if (!entry || entry.text !== text) {
+      entry = { text, skeleton: marathiToRomanSkeleton(text) };
+      searchIndex.set(b, entry);
+    }
+    return entry.skeleton.includes(needle);
+  };
+}
+
+export function matchesSmartSearch(b: Borrower | Record<string, unknown>, query: string): boolean {
+  return prepareSmartSearch(query)(b);
 }
 
 export function showToast(msg: string, type: "info" | "ok" | "err" = "info", durationMs = 2600): void {

@@ -245,6 +245,26 @@ with sync_playwright() as p:
         assert bench['renderMs']<2500 and bench['searchMs']<1000,bench
         assert bench['totalCards']>=200 and bench['filteredCards']==100,bench
         assert 0 < bench['mounted'] < 35 and bench['matching'],bench
+    # Compare exact interest, fees and privacy against a deterministic historical ledger.
+    page.evaluate("""async()=>{
+      const store=await import('./src/core/store.js');
+      const {toPaise,formatPaiseInr,formatRupeesInr}=await import('./src/core/ledger-v16.js');
+      const row={id:'fee',name:'Test',rate:2,principal:10000,originalPrincipal:10000,
+        startYm:'2024-01',interestDay:1,lateFeePerDay:1};
+      store.setState({activeYm:'2024-02',borrowers:[row]});
+      store.updateUi({hideAmounts:false});
+      const {summary:s}=store.getUnifiedMonthReport();
+      const total=document.querySelector('.overview-total');
+      const fee=document.querySelector('.overview-fee');
+      if (!s.lateFeeTotal || !fee || !fee.textContent.includes(formatRupeesInr(s.totalPending))
+        || total.textContent!==formatPaiseInr(toPaise(s.currentPending)+toPaise(s.pastPending)))
+        throw Error('Incorrect interest or fee summary');
+      const parts=[...document.querySelectorAll('#dashCurPendTile .ring-txt,#dashPastPendTile .ring-txt')];
+      if(parts.reduce((n,x)=>n+parseInt(x.textContent),0)!==100) throw Error('Incorrect pending split');
+      store.updateUi({hideAmounts:true});
+      if (/₹[0-9]/.test(document.querySelector('.month-hero-card').textContent)) throw Error('Privacy leak');
+      store.updateUi({hideAmounts:false});
+    }""")
     assert not errors, errors
     browser.close()
 srv.shutdown()

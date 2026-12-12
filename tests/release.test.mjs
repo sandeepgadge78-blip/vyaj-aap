@@ -41,7 +41,7 @@ test("worker fails incomplete installs, waits for old tabs, preserves unrelated 
   const cache = { put: async (key, res) => assets.set(key, res), match: async (key) => assets.get(key) };
   const caches = {
     open: async () => cache,
-    keys: async () => ["vyaj-infinity-cache-v3-5-2", "vyaj-infinity-cache-v3-5-3-r3", "other-app"],
+    keys: async () => ["vyaj-infinity-cache-v3-5-2", "vyaj-infinity-cache-v3-5-3-r4", "other-app"],
     delete: async (name) => deleted.push(name),
   };
   const self = {

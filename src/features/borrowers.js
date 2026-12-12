@@ -1,4 +1,5 @@
 // व्याज Infinity X - 4-Tab Fintech ग्राहक कार्ड, Smart Diff + Typing Protection, BigInt पेमेंट, V16 बँकिंग कंट्रोल्स, Customer Risk बॅज, 1-Click Rate Sync, Offline UPI QR, Passbook व स्मार्ट वायदा Modal (src-ts/features/borrowers.ts)
+import { svgIcon } from "../ui/icons.js";
 import { getState, updateFilters, getUnifiedMonthReport } from "../core/store.js";
 import { isFeatureEnabled } from "../core/feature-flags.js";
 import { formatRupeesInr, formatPaiseInr, fmtYmMr, getIstTodayIso, getIstCurrentYm, getIstParts, parseStrictDate, nextYm, prevYm, MONTHS_MR, evaluateCompound, toPaise, paiseToRupees, calcInterestPaise, daysInMonth } from "../core/ledger-v16.js";
@@ -7,13 +8,13 @@ import { maybeAutoPostCashbook } from "../data/cashbook-repo.js";
 import { computeCustomerRisk } from "./analytics-pro.js";
 import { openForeclosureModal } from "./foreclosure.js";
 import { buildPassbookData, openPassbookModal, openDigitalReceiptModal, openVachanChitthiModal, openDocsModal, openDrillListModal } from "./borrowers-modals.js";
-import { esc, cleanMobile, fmtDateShort, matchesSmartSearch, showToast, triggerCall, openWhatsApp, openModal, closeModal, openConfirmDialog, openPromptDialog } from "../ui/dom-utils.js";
+import { esc, cleanMobile, fmtDateShort, prepareSmartSearch, showToast, triggerCall, openWhatsApp, openModal, closeModal, openConfirmDialog, openPromptDialog } from "../ui/dom-utils.js";
 let openCardId = null;
 const activeTabByCard = new Map(); // borrowerId -> ledger | loan | contact | tools
 const busyPayIds = new Set(); // Double-Tap Payment Guard
 const busyActionKeys = new Set(); // Double-Tap Action Guard
 // Smart Diff व Typing Protection स्टेट (बॅकग्राउंड Sync मुळे टाइपिंग पुसले जाऊ नये म्हणून)
-let lastBorrowersSig = "";
+let lastReport = null;
 let lastBorrowersScopeSig = "";
 let pendingDeferredRender = false;
 let deferredFlushTimer = null;
@@ -137,7 +138,7 @@ export function renderBorrowersSection(containerEl, forceRender = false) {
     if (!containerEl.querySelector("#bFilterShell")) {
         containerEl.innerHTML = `
       <div id="bFilterShell">
-        <input type="text" id="vyajSearchInput" class="search-input" placeholder="🔍 नाव (मराठी/इंग्रजी), मोबाईल किंवा जामीनदार शोधा..." value="${esc(f.search)}" />
+        <label class="account-search">${svgIcon("search", 17)}<input type="search" autocomplete="off" id="vyajSearchInput" class="search-input" aria-label="खाते शोधा" placeholder="नाव, मोबाईल किंवा जामीनदार शोधा" value="${esc(f.search)}" /></label>
         <div class="pill-strip" id="vyajFilterPills">
           <button type="button" class="pill-btn" data-f-status="all">सर्व खाती</button>
           <button type="button" class="pill-btn" data-f-job="govt">Govt</button>
@@ -214,6 +215,22 @@ export function renderBorrowersSection(containerEl, forceRender = false) {
     containerEl.querySelectorAll("[data-f-acc]").forEach((b) => {
         b.classList.toggle("active", f.account === b.getAttribute("data-f-acc"));
     });
+    const listEl = containerEl.querySelector("#vyajBorrowersList");
+    if (!listEl)
+        return;
+    const todayIso = getIstTodayIso(0);
+    const v16Enabled = isFeatureEnabled("bankingV16Controls") ? 1 : 0;
+    const openTab = openCardId ? (activeTabByCard.get(openCardId) || "ledger") : "";
+    const scopeSig = JSON.stringify([st.user?.uid, report.ym, hide, v16Enabled, todayIso,
+        f.search, f.status, f.job, f.account, openCardId, openTab]);
+    if (!forceRender && report === lastReport && scopeSig === lastBorrowersScopeSig && listEl.children.length)
+        return;
+    if (!forceRender && scopeSig === lastBorrowersScopeSig && isUserEditingInList(listEl)) {
+        pendingDeferredRender = true;
+        return;
+    }
+    const started = performance.now();
+    const matches = prepareSmartSearch(f.search);
     const filtered = report.rows.filter(({ b, ledger }) => {
         if (f.account === "active" && ledger.isClosed)
             return false;
@@ -223,64 +240,8 @@ export function renderBorrowersSection(containerEl, forceRender = false) {
             return false;
         if (f.status !== "all" && ledger.status !== f.status)
             return false;
-        return matchesSmartSearch(b, f.search);
+        return matches(b);
     });
-    const listEl = containerEl.querySelector("#vyajBorrowersList");
-    if (!listEl)
-        return;
-    const todayIso = getIstTodayIso(0);
-    const v16Enabled = isFeatureEnabled("bankingV16Controls") ? 1 : 0;
-    const openTab = openCardId ? (activeTabByCard.get(openCardId) || "ledger") : "";
-    const scopeSig = [
-        report.ym, hide ? 1 : 0, v16Enabled, todayIso,
-        f.search, f.status, f.job, f.account,
-        openCardId || "", openTab
-    ].join("|");
-    const rowKeys = filtered.map(({ b, ledger }) => [
-        b.id,
-        b.docVersion || 0,
-        b.updatedAt || "",
-        b.name || "",
-        b.mobile || "",
-        b.guarantor || "",
-        b.jobType || "",
-        b.companyDept || "",
-        b.rate || 0,
-        b.interestDay || 0,
-        b.note || "",
-        b.accountStatus || "",
-        b.v18Compound?.enabled ? 1 : 0,
-        ledger.principal,
-        ledger.monthlyInterest,
-        ledger.paidThisMonth,
-        ledger.remainingThisMonth,
-        ledger.pastDue,
-        ledger.lateFee,
-        ledger.walletBalance,
-        ledger.status,
-        ledger.isLocked ? 1 : 0,
-        ledger.isFixedInterest ? 1 : 0,
-        ledger.fixedInterest || 0,
-        ledger.effectivePrincipal || 0,
-        ledger.interestType,
-        ledger.ratePeriod,
-        (ledger.extraOutList || []).length,
-        (b.promiseList || []).length,
-        b.promiseDate1 || "",
-        b.promiseDate2 || "",
-        b.promiseDate3 || ""
-    ].join("~"));
-    const rowsSig = rowKeys.join(";");
-    const fullSig = `${st.user?.uid || ""}##${scopeSig}##${rowsSig}`;
-    if (!forceRender && fullSig === lastBorrowersSig && listEl.children.length > 0) {
-        return;
-    }
-    if (!forceRender && scopeSig === lastBorrowersScopeSig && isUserEditingInList(listEl)) {
-        pendingDeferredRender = true;
-        return;
-    }
-    lastBorrowersScopeSig = scopeSig;
-    lastBorrowersSig = fullSig;
     pendingDeferredRender = false;
     if (deferredFlushTimer) {
         clearTimeout(deferredFlushTimer);
@@ -291,6 +252,8 @@ export function renderBorrowersSection(containerEl, forceRender = false) {
         sizeObserver = null;
         cardObserver?.disconnect();
         cardObserver = null;
+        lastBorrowersScopeSig = scopeSig;
+        lastReport = report;
         listEl.innerHTML = `<div class="card-box muted" style="text-align:center; padding:22px;">कोणतेही ग्राहक खाते आढळले नाही.</div>`;
         return;
     }
@@ -298,8 +261,37 @@ export function renderBorrowersSection(containerEl, forceRender = false) {
     renderVirtualizedList(listEl, filtered.length, filtered.findIndex(row => row.b.id === openCardId), (index) => {
         const { b, ledger } = filtered[index];
         return buildBorrowerCardHtml(b, ledger, index, report.ym, hide, todayIso);
-    }, (index) => JSON.stringify([context, index, rowKeys[index], filtered[index].b.id === openCardId ? openTab : null]), forceRender);
+    }, (index) => {
+        const { b, ledger } = filtered[index];
+        // Store reuses a ledger only for an identical, complete borrower snapshot.
+        return JSON.stringify([context, index, b.id, ledgerIdentity(ledger), b.id === openCardId ? openTab : null]);
+    }, forceRender);
     bindListEvents(listEl, filtered, report.ym);
+    lastBorrowersScopeSig = scopeSig;
+    lastReport = report;
+    if (typeof performance.measure === "function" && typeof performance.clearMeasures === "function") {
+        performance.clearMeasures("vyaj-list-render");
+        performance.measure("vyaj-list-render", { start: started });
+    }
+}
+const ledgerIds = new WeakMap();
+let nextLedgerId = 0;
+function ledgerIdentity(ledger) {
+    if (!ledgerIds.has(ledger))
+        ledgerIds.set(ledger, ++nextLedgerId);
+    return ledgerIds.get(ledger);
+}
+export function clearBorrowerView() {
+    cardObserver?.disconnect();
+    sizeObserver?.disconnect();
+    cardObserver = sizeObserver = null;
+    lastReport = null;
+    openCardId = null;
+    activeTabByCard.clear();
+    pendingDeferredRender = false;
+    if (deferredFlushTimer)
+        clearTimeout(deferredFlushTimer);
+    document.getElementById("borrowersRoot")?.replaceChildren();
 }
 let cardObserver = null;
 let sizeObserver = null;
@@ -432,7 +424,7 @@ function buildBorrowerCardHtml(b, ledger, idx, activeYm, hide, todayIso = getIst
                 ? `<span class="badge partial">🔒 व्याज लॉक</span>`
                 : (hasPrincipalMismatch ? `<span class="badge partial">⚠️ मुद्दल नियम फरक</span>` : "")))
         : "";
-    let cardPromHtml = `<span class="muted" style="font-size:0.71rem;">📅 नाही</span>`;
+    let cardPromHtml = `<span class="muted" style="font-size:0.71rem;">${svgIcon("calendar", 13)} नाही</span>`;
     if (cardProm) {
         if (cardProm.isOverdue) {
             cardPromHtml = `<span class="err" style="font-size:0.71rem; font-weight:800;">⚠️ ${esc(fmtDateShort(cardProm.date))}</span>`;
@@ -441,7 +433,7 @@ function buildBorrowerCardHtml(b, ledger, idx, activeYm, hide, todayIso = getIst
             cardPromHtml = `<span class="warn-text" style="font-size:0.71rem; font-weight:800;">🔔 आज (${esc(fmtDateShort(cardProm.date))})</span>`;
         }
         else {
-            cardPromHtml = `<span style="font-size:0.71rem; color:var(--accent); font-weight:700;">📅 ${esc(fmtDateShort(cardProm.date))}</span>`;
+            cardPromHtml = `<span style="font-size:0.71rem; color:var(--accent); font-weight:700;">${svgIcon("calendar", 13)} ${esc(fmtDateShort(cardProm.date))}</span>`;
         }
     }
     const frontHtml = `
@@ -454,8 +446,8 @@ function buildBorrowerCardHtml(b, ledger, idx, activeYm, hide, todayIso = getIst
         </div>
         <div class="row" style="gap:5px; flex-shrink:0;">
           ${mob.length >= 10
-        ? `<button type="button" class="success xs" data-act="call" data-mob="${esc(mob)}">📞 Call</button>`
-        : `<button type="button" class="xs" data-act="edit-mob" data-id="${esc(bId)}">📞 +नंबर</button>`}
+        ? `<button type="button" class="success xs" data-act="call" data-mob="${esc(mob)}">${svgIcon("phone", 14)} Call</button>`
+        : `<button type="button" class="xs" data-act="edit-mob" data-id="${esc(bId)}">${svgIcon("phone", 14)} +नंबर</button>`}
           <span class="muted" style="font-size:0.8rem;">${isOpen ? "▴" : "▾"}</span>
         </div>
       </div>
@@ -463,9 +455,9 @@ function buildBorrowerCardHtml(b, ledger, idx, activeYm, hide, todayIso = getIst
       <div class="b-chips">
         ${riskChipHtml}
         ${overrideChipHtml}
-        ${jobTxt ? `<span class="badge">💼 ${esc(jobTxt)}</span>` : ""}
-        <span class="badge" data-act="edit-guar" data-id="${esc(bId)}" role="button" tabindex="0" style="cursor:pointer;">🤝 ${esc(b.guarantor || "+ जामीनदार")}</span>
-        ${ledger.walletBalance > 0 ? `<span class="badge purple">💼 वॉलेट ${formatRupeesInr(ledger.walletBalance, hide)}</span>` : ""}
+        ${jobTxt ? `<span class="badge">${svgIcon("users", 13)} ${esc(jobTxt)}</span>` : ""}
+        <span class="badge" data-act="edit-guar" data-id="${esc(bId)}" role="button" tabindex="0" style="cursor:pointer;">${svgIcon("handshake", 13)} ${esc(b.guarantor || "+ जामीनदार")}</span>
+        ${ledger.walletBalance > 0 ? `<span class="badge purple">${svgIcon("wallet", 13)} वॉलेट ${formatRupeesInr(ledger.walletBalance, hide)}</span>` : ""}
         ${b.v18Compound?.enabled ? `<span class="badge partial">🔁 चक्रवाढ ON</span>` : ""}
       </div>
 
@@ -489,13 +481,13 @@ function buildBorrowerCardHtml(b, ledger, idx, activeYm, hide, todayIso = getIst
           ${ledger.isClosed
         ? `<span class="muted">✓ खाते बंद (${formatRupeesInr(Number(b.settlement?.amount || 0), hide)})</span>`
         : ledger.pastDue > 0
-            ? `<span class="err" style="font-weight:800;">⚠️ मागील बाकी: ${formatRupeesInr(ledger.pastDue, hide)}${pastMonthsCount ? ` (${pastMonthsCount} म.)` : ""}</span>`
-            : `<span class="ok" style="font-weight:800;">✅ मागील बाकी: ₹0</span>`}
+            ? `<span class="err" style="font-weight:800;">${svgIcon("alertTriangle", 14)} मागील बाकी: ${formatRupeesInr(ledger.pastDue, hide)}${pastMonthsCount ? ` (${pastMonthsCount} म.)` : ""}</span>`
+            : `<span class="ok" style="font-weight:800;">${svgIcon("checkCircle", 14)} मागील बाकी: ${formatRupeesInr(0, hide)}</span>`}
         </div>
         <div class="row" style="gap:6px;">
           ${cardPromHtml}
           ${!ledger.isClosed && ledger.remainingThisMonth > 0
-        ? `<button type="button" class="success xs" data-act="quick-focus-pay" data-id="${esc(bId)}">⚡ जमा</button>`
+        ? `<button type="button" class="success xs" data-act="quick-focus-pay" data-id="${esc(bId)}">${svgIcon("zap", 14)} जमा</button>`
         : ""}
         </div>
       </div>
@@ -726,7 +718,7 @@ function buildExpandedTabsHtml(b, ledger, activeYm, tab, promises, hide, risk = 
         </div>
         <div class="row" style="gap:6px;">
           <button type="button" class="xs" data-act="edit-mob" data-id="${esc(bId)}">✏️ नंबर</button>
-          ${mob.length >= 10 ? `<button type="button" class="success xs" data-act="call" data-mob="${esc(mob)}">📞 Call</button>` : ""}
+          ${mob.length >= 10 ? `<button type="button" class="success xs" data-act="call" data-mob="${esc(mob)}">${svgIcon("phone", 14)} Call</button>` : ""}
           <button type="button" class="teal xs" data-act="wa-receipt" data-id="${esc(bId)}">💬 WA पावती</button>
           <button type="button" class="warn xs" data-act="wa-remind" data-id="${esc(bId)}">🔔 WA रिमाइंडर</button>
         </div>

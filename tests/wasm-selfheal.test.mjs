@@ -316,3 +316,17 @@ test("Monthly cache reuses unchanged ledgers and matches independent totals afte
     store.setState(original);
   }
 });
+
+test("Search reuses phonetic matches without retaining stale names or mobile numbers", async () => {
+  const { prepareSmartSearch } = await import("../src/ui/dom-utils.js");
+  const match = prepareSmartSearch("patil");
+  const b = { name: "राजेश पाटील", mobile: "9876543210", guarantor: "सुरेश" };
+  assert.equal(match(b), true);
+  assert.equal(prepareSmartSearch("सुरेश")(b), true);
+  assert.equal(prepareSmartSearch("९८७६")(b), true);
+  b.name = "अजय";
+  b.mobile = "1234567890";
+  assert.equal(match(b), false);
+  assert.equal(prepareSmartSearch("9876")(b), false);
+  assert.equal(prepareSmartSearch("   ")(b), true);
+});
