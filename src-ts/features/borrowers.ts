@@ -25,7 +25,6 @@ import {
   esc, cleanMobile, fmtDateShort, matchesSmartSearch, showToast,
   triggerCall, openWhatsApp, openModal, closeModal, openConfirmDialog, openPromptDialog
 } from "../ui/dom-utils.js";
-import { computeVirtualWindow } from "../ui/virtual-list.js";
 
 let openCardId: string | null = null;
 const activeTabByCard = new Map<string, string>(); // borrowerId -> ledger | loan | contact | tools
@@ -263,7 +262,7 @@ export function renderBorrowersSection(containerEl: HTMLElement | null, forceRen
     openCardId || "", openTab
   ].join("|");
 
-  const rowsSig = filtered.map(({ b, ledger }) => [
+  const rowKeys = filtered.map(({ b, ledger }) => [
     b.id,
     b.docVersion || 0,
     b.updatedAt || "",
@@ -296,9 +295,10 @@ export function renderBorrowersSection(containerEl: HTMLElement | null, forceRen
     b.promiseDate1 || "",
     b.promiseDate2 || "",
     b.promiseDate3 || ""
-  ].join("~")).join(";");
+  ].join("~"));
+  const rowsSig = rowKeys.join(";");
 
-  const fullSig = `${scopeSig}##${rowsSig}`;
+  const fullSig = `${st.user?.uid || ""}##${scopeSig}##${rowsSig}`;
 
   if (!forceRender && fullSig === lastBorrowersSig && listEl.children.length > 0) {
     return;
@@ -318,101 +318,94 @@ export function renderBorrowersSection(containerEl: HTMLElement | null, forceRen
   }
 
   if (!filtered.length) {
-    lastVirtualKey = "";
-    virtualScrollState = null;
+    cardObserver?.disconnect();
+    cardObserver = null;
     listEl.innerHTML = `<div class="card-box muted" style="text-align:center; padding:22px;">कोणतेही ग्राहक खाते आढळले नाही.</div>`;
     return;
   }
 
-  lastVirtualKey = "";
-  renderVirtualizedList(listEl, filtered, report.ym, hide, todayIso);
+  const context = JSON.stringify([report.ym, hide, v16Enabled, todayIso, st.user?.uid]);
+  renderVirtualizedList(listEl, filtered.length, filtered.findIndex(row => row.b.id === openCardId),
+    (index) => {
+      const { b, ledger } = filtered[index];
+      return buildBorrowerCardHtml(b, ledger, index, report.ym, hide, todayIso);
+    },
+    (index) => JSON.stringify([context, index, rowKeys[index], filtered[index].b.id === openCardId ? openTab : null]),
+    forceRender);
+  bindListEvents(listEl, filtered, report.ym);
 }
 
-let lastVirtualKey = "";
-let virtualScrollListenerBound = false;
-let virtualScrollState: {
-  listEl: HTMLElement;
-  filtered: Array<{ b: Borrower; ledger: LedgerResult }>;
-  activeYm: string;
-  hide: boolean;
-  todayIso: string;
-} | null = null;
+let cardObserver: IntersectionObserver | null = null;
+const cardKeys = new WeakMap<Element, string>();
 
+// Keep native scroll anchoring. A visible slot grows with its contents, including
+// expanded forms. When it leaves the viewport retain its measured height.
 function renderVirtualizedList(
-  listEl: HTMLElement,
-  filtered: Array<{ b: Borrower; ledger: LedgerResult }>,
-  activeYm: string,
-  hide: boolean,
-  todayIso: string
+  list: HTMLElement, count: number, openIndex: number,
+  build: (index: number) => string, key: (index: number) => string, force: boolean
 ): void {
-  const VIRTUAL_THRESHOLD = 250;
-  if (filtered.length <= VIRTUAL_THRESHOLD) {
-    lastVirtualKey = "";
-    virtualScrollState = null;
-    listEl.innerHTML = filtered.map(({ b, ledger }, idx) => buildBorrowerCardHtml(b, ledger, idx, activeYm, hide, todayIso)).join("");
-    bindListEvents(listEl, filtered, activeYm);
-    return;
-  }
+  cardObserver?.disconnect();
+  cardObserver = null;
+  const batch = count > 400 ? 8 : 1;
+  const size = Math.ceil(count / batch);
+  const previous = Array.from(list.children) as HTMLElement[];
+  const estimate = 194;
+  const viewport = window.innerHeight || 800;
+  const top = list.getBoundingClientRect().top;
+  const pinned = Math.floor(openIndex / batch);
+  const canObserve = typeof IntersectionObserver !== "undefined" && count > Math.ceil(viewport / estimate) + 4;
 
-  const listTop = typeof listEl.getBoundingClientRect === "function"
-    ? Math.max(0, -(listEl.getBoundingClientRect().top || 0))
-    : 0;
-  const vpHeight = typeof window !== "undefined" ? (window.innerHeight || 800) : 800;
-  let win = computeVirtualWindow({
-    totalCount: filtered.length,
-    scrollTop: listTop,
-    viewportHeight: vpHeight,
-    estimatedItemHeight: 162,
-    overscan: 8
-  });
-
-  if (openCardId) {
-    const openIdx = filtered.findIndex(({ b }) => b.id === openCardId);
-    if (openIdx !== -1 && (openIdx < win.startIndex || openIdx >= win.endIndex)) {
-      const startIndex = Math.max(0, openIdx - 10);
-      const endIndex = Math.min(filtered.length, openIdx + 12);
-      win = {
-        startIndex,
-        endIndex,
-        topSpacerPx: startIndex * 162,
-        bottomSpacerPx: Math.max(0, (filtered.length - endIndex) * 162),
-        totalHeightPx: filtered.length * 162
-      };
+  function mount(slot: HTMLElement, group: number, refreshOpen = false): void {
+    const start = group * batch;
+    const end = Math.min(count, start + batch);
+    slot.style.height = "";
+    for (let i = start; i < end; i++) {
+      const old = slot.children[i - start];
+      const signature = key(i);
+      if (old && cardKeys.get(old) === signature && !(refreshOpen && i === openIndex)) continue;
+      if (old) old.outerHTML = build(i);
+      else slot.insertAdjacentHTML("beforeend", build(i));
+      cardKeys.set(slot.children[i - start], signature);
     }
   }
 
-  const vKey = `${win.startIndex}:${win.endIndex}:${filtered.length}`;
-  if (vKey === lastVirtualKey && virtualScrollState?.filtered === filtered) {
-    return;
-  }
-  lastVirtualKey = vKey;
-  virtualScrollState = { listEl, filtered, activeYm, hide, todayIso };
-
-  const visibleSlice = filtered.slice(win.startIndex, win.endIndex);
-  const cardsHtml = visibleSlice
-    .map(({ b, ledger }, offset) => buildBorrowerCardHtml(b, ledger, win.startIndex + offset, activeYm, hide, todayIso))
-    .join("");
-
-  listEl.innerHTML =
-    (win.topSpacerPx > 0 ? `<div style="height:${win.topSpacerPx}px;" aria-hidden="true"></div>` : "") +
-    cardsHtml +
-    (win.bottomSpacerPx > 0 ? `<div style="height:${win.bottomSpacerPx}px;" aria-hidden="true"></div>` : "");
-  bindListEvents(listEl, filtered, activeYm);
-
-  if (!virtualScrollListenerBound && typeof window !== "undefined") {
-    virtualScrollListenerBound = true;
-    let rafId = 0;
-    window.addEventListener("scroll", () => {
-      if (rafId || !virtualScrollState || isUserEditingInList(virtualScrollState.listEl)) return;
-      rafId = requestAnimationFrame(() => {
-        rafId = 0;
-        const s = virtualScrollState;
-        if (s && document.body.contains(s.listEl)) {
-          renderVirtualizedList(s.listEl, s.filtered, s.activeYm, s.hide, s.todayIso);
+  if (canObserve) {
+    cardObserver = new IntersectionObserver((entries, observer) => {
+      if (observer !== cardObserver || !list.isConnected) return;
+      for (const entry of entries) {
+        const slot = entry.target as HTMLElement;
+        const group = Number(slot.dataset.group);
+        if (entry.isIntersecting) mount(slot, group);
+        else if (group !== pinned && slot.childElementCount && !slot.contains(document.activeElement)) {
+          const height = slot.getBoundingClientRect().height;
+          if (height > 0) {
+            slot.style.height = height + "px";
+            slot.replaceChildren();
+          }
         }
-      });
-    }, { passive: true });
+      }
+    }, { rootMargin: "600px 0px" });
   }
+
+  const first = Math.max(0, Math.floor(-top / (batch * estimate)) - Math.ceil(3 / batch));
+  const last = Math.max(1, Math.ceil((viewport - top + 600) / (batch * estimate)));
+  for (let group = 0; group < size; group++) {
+    const length = Math.min(batch, count - group * batch);
+    let slot = previous[group];
+    if (slot?.dataset.length !== String(length)) {
+      const fresh = document.createElement("div");
+      fresh.dataset.group = String(group);
+      fresh.dataset.length = String(length);
+      fresh.style.display = "flow-root";
+      fresh.style.height = length * estimate + "px";
+      if (slot) slot.replaceWith(fresh);
+      else list.append(fresh);
+      slot = fresh;
+    }
+    if (!canObserve || group === pinned || slot.childElementCount || (group >= first && group < last)) mount(slot, group, force);
+    cardObserver?.observe(slot);
+  }
+  for (const stale of previous.slice(size)) stale.remove();
 }
 
 function buildBorrowerCardHtml(

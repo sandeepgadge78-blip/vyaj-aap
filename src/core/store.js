@@ -58,9 +58,12 @@ export function setState(patch) {
         cachedBorrowersRef = next.borrowers;
         cachedUdhaariRef = next.udhaari;
     }
+    notifyListeners(false);
+}
+function notifyListeners(filtersOnly) {
     listeners.forEach((fn) => {
         try {
-            fn(state);
+            fn(state, filtersOnly);
         }
         catch (err) {
             console.warn("Store Listener Error:", err);
@@ -68,7 +71,8 @@ export function setState(patch) {
     });
 }
 export function updateFilters(filterPatch) {
-    setState((prev) => ({ ...prev, filters: { ...prev.filters, ...filterPatch } }));
+    state = { ...state, filters: { ...state.filters, ...filterPatch } };
+    notifyListeners(true);
 }
 export function updateUi(uiPatch) {
     setState((prev) => ({ ...prev, ui: { ...prev.ui, ...uiPatch } }));

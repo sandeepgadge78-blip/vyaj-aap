@@ -263,3 +263,20 @@ test("index.html CSP explicitly allows wasm-unsafe-eval for browser WebAssembly"
   assert.ok(cspMatch, "CSP meta tag missing");
   assert.ok(cspMatch[1].includes("'wasm-unsafe-eval'"), "CSP script-src must include 'wasm-unsafe-eval'");
 });
+
+test("Only isolated search and filter updates bypass the dashboard", async () => {
+  const store = await import("../src/core/store.js");
+  const original = store.getState();
+  const events = [];
+  const unsubscribe = store.subscribeStore((state, filtersOnly) => events.push([state.filters.search, filtersOnly]));
+  try {
+    store.updateFilters({ search: "patil" });
+    store.updateFilters({ job: "govt" });
+    store.updateUi({ hideAmounts: true });
+    store.setState({ borrowers: [], filters: original.filters });
+    assert.deepEqual(events, [["patil", true], ["patil", true], ["patil", false], [original.filters.search, false]]);
+  } finally {
+    unsubscribe();
+    store.setState(original);
+  }
+});

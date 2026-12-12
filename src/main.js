@@ -879,19 +879,21 @@ function openQuickCollectModal() {
 // =========================================================================
 // ४. मुख्य रेंडर सायकल (Crash-Safe Boundary सहित)
 // =========================================================================
-function renderAll(forceDash = false) {
+function renderAll(forceDash = false, filtersOnly = false) {
     const st = getState();
     if (!st.user)
         return;
     try {
-        updateHeaderStatus();
-        const dashEl = document.getElementById("dashboardRoot");
+        if (!filtersOnly) {
+            updateHeaderStatus();
+            const dashEl = document.getElementById("dashboardRoot");
+            void runWithErrorBoundary("dashboard", () => renderDashboard(dashEl, appActions, forceDash), {
+                container: dashEl,
+                autoRetryOnce: true,
+                onRetry: () => renderAll(true)
+            });
+        }
         const borEl = document.getElementById("borrowersRoot");
-        void runWithErrorBoundary("dashboard", () => renderDashboard(dashEl, appActions, forceDash), {
-            container: dashEl,
-            autoRetryOnce: true,
-            onRetry: () => renderAll(true)
-        });
         void runWithErrorBoundary("borrowers", () => renderBorrowersSection(borEl, forceDash), {
             container: borEl,
             autoRetryOnce: true,
@@ -1057,9 +1059,10 @@ function bootstrap() {
         scheduleBackgroundMaintenance();
     });
     registerServiceWorkerSilent();
-    subscribeStore(() => {
-        renderAll(false);
-        scheduleBackgroundMaintenance();
+    subscribeStore((_state, filtersOnly) => {
+        renderAll(false, filtersOnly);
+        if (!filtersOnly)
+            scheduleBackgroundMaintenance();
     });
     subscribeFeatureFlags(() => renderAll(true));
     const authScreen = document.getElementById("authScreen");

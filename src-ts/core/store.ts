@@ -32,7 +32,7 @@ const initialState: AppState = {
 };
 
 let state: AppState = initialState;
-const listeners = new Set<(s: AppState) => void>();
+const listeners = new Set<(s: AppState, filtersOnly: boolean) => void>();
 let demoSandboxActive = false;
 
 export function isDemoSandboxActive(): boolean {
@@ -114,20 +114,25 @@ export function setState(patch: Partial<AppState> | ((prev: AppState) => AppStat
     cachedUdhaariRef = next.udhaari;
   }
 
+  notifyListeners(false);
+}
+
+function notifyListeners(filtersOnly: boolean): void {
   listeners.forEach((fn) => {
-    try { fn(state); } catch (err) { console.warn("Store Listener Error:", err); }
+    try { fn(state, filtersOnly); } catch (err) { console.warn("Store Listener Error:", err); }
   });
 }
 
 export function updateFilters(filterPatch: Partial<AppFilters>): void {
-  setState((prev) => ({ ...prev, filters: { ...prev.filters, ...filterPatch } }));
+  state = { ...state, filters: { ...state.filters, ...filterPatch } };
+  notifyListeners(true);
 }
 
 export function updateUi(uiPatch: Partial<AppUiState>): void {
   setState((prev) => ({ ...prev, ui: { ...prev.ui, ...uiPatch } }));
 }
 
-export function subscribeStore(fn: (s: AppState) => void): () => void {
+export function subscribeStore(fn: (s: AppState, filtersOnly: boolean) => void): () => void {
   if (typeof fn === "function") listeners.add(fn);
   return () => listeners.delete(fn);
 }
