@@ -590,6 +590,7 @@ export function openSystemGuardianModal(onJumpBorrower, initialTab = null) {
       `;
         }
         else if (guardianTab === "sysinfo") {
+            const renderMs = performance.getEntriesByName("vyaj-list-render", "measure").at(-1)?.duration;
             // सर्व तांत्रिक माहिती (BigInt Engine, Schema, Cache, Storage, Offline Queue) फक्त इथेच
             const pendingTx = uid ? await getPendingTxList(uid) : [];
             const bkMeta = getLastBackupMeta();
@@ -630,9 +631,10 @@ export function openSystemGuardianModal(onJumpBorrower, initialTab = null) {
           </div>
           <table class="data-tbl">
             <tbody>
-              <tr><td><strong>आवृत्ती (Version)</strong></td><td>v3.1 Enterprise 360 (TypeScript + Rust WASM)</td></tr>
+              <tr><td><strong>आवृत्ती (Version)</strong></td><td>Enterprise 360 (TypeScript + Rust WASM)</td></tr>
               <tr><td><strong>गणित इंजिन</strong></td><td>${healSnap.wasmEngine.ready ? "⚡ Rust WASM i128 (Active)" : "BigInt TS Fallback"} • Circuit: ${esc(healSnap.wasmEngine.circuitState)}</td></tr>
-              <tr><td><strong>Web Worker (60 FPS)</strong></td><td>${healSnap.workerEngine.active ? `🟢 Active (${esc(healSnap.workerEngine.engine)})` : healSnap.workerEngine.supported ? "🟡 Idle" : "TS Fallback"} • Circuit: ${esc(healSnap.workerEngine.circuitState)}</td></tr>
+              <tr><td><strong>खाते यादी · शेवटचा render</strong></td><td>${renderMs === undefined ? "—" : renderMs.toFixed(1) + " ms"}</td></tr>
+              <tr><td><strong>Web Worker</strong></td><td>${healSnap.workerEngine.active ? `🟢 Active (${esc(healSnap.workerEngine.engine)})` : healSnap.workerEngine.supported ? "🟡 Idle" : "TS Fallback"} • Circuit: ${esc(healSnap.workerEngine.circuitState)}</td></tr>
               <tr><td><strong>Self-Healing SLO (5m)</strong></td><td>${healSnap.slo.errorRatePct}% त्रुटी दर (${healSnap.slo.failedOps}/${healSnap.slo.totalOps}) • ${healSnap.slo.healthy ? "✅ Healthy" : "⚠️ Alert"}</td></tr>
               <tr><td><strong>वेळ मानक</strong></td><td>IST (Asia/Kolkata) • Strict Calendar Validator</td></tr>
               <tr><td><strong>डेटाबेस Schema</strong></td><td>v${CURRENT_SCHEMA_VERSION} (Atomic Transactions + Conflict Guard)</td></tr>

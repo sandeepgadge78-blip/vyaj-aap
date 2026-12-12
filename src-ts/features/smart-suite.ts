@@ -32,14 +32,14 @@ export interface DashSectionDef {
 // १. Custom Dashboard Layout (आवडीनुसार कार्ड्स हलवणे व लपवणे)
 // =========================================================================
 export const DEFAULT_DASH_SECTIONS: DashSectionDef[] = [
-  { id: "modeStrip",    label: "Simple / Pro / Enterprise 360 मोड पट्टी", visible: true },
-  { id: "alerts",       label: "उधारी व व्याज वायदा अलर्ट पट्टी", visible: true },
   { id: "monthHero",    label: "महिना Hero कार्ड (PDF / Excel / नोंदी / दिवस)", visible: true },
-  { id: "healthCard",   label: "Business Health Score (0-100)", visible: true },
-  { id: "backupBar",    label: "Live Backup व Vault पट्टी", visible: true },
+  { id: "modeStrip",    label: "Simple / Pro / Enterprise 360 मोड पट्टी", visible: true },
   { id: "kpiPair",      label: "मुख्य KPI (सक्रिय खाती व एकूण मुद्दल)", visible: true },
+  { id: "alerts",       label: "उधारी व व्याज वायदा अलर्ट पट्टी", visible: true },
   { id: "interestRing", label: "मासिक व्याज व जमा (Dual-Ring)", visible: true },
   { id: "pendingRing",  label: "बाकी व्याज विभागणी (Dual-Ring)", visible: true },
+  { id: "healthCard",   label: "Business Health Score (0-100)", visible: true },
+  { id: "backupBar",    label: "Live Backup व Vault पट्टी", visible: true },
   { id: "toolsStrip",   label: "Tools, Analytics, Risk, Audit व शोध पट्टी", visible: true }
 ];
 
