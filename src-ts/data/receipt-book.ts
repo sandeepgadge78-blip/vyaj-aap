@@ -1,7 +1,7 @@
 // व्याज Infinity X - पावती पुस्तिका, दैनंदिन ताळमेळ व सुरक्षित दुरुस्ती (src-ts/data/receipt-book.ts)
 import { protectedOperation } from "./trusted.js";
 import { db, getUserPaths } from "../core/firebase.js";
-import { toPaise, paiseToRupees, getIstParts, getIstTodayIso, getIstCurrentYm, extractYm, computeBorrowerLedger } from "../core/ledger-v16.js";
+import { projectInterestWaiver, toPaise, paiseToRupees, getIstParts, getIstTodayIso, getIstCurrentYm, extractYm, computeBorrowerLedger } from "../core/ledger-v16.js";
 import { hasServerDuplicateTx, buildNextProcessedTxIds, assertSafeFirestorePayload } from "../core/financial-validator.js";
 import { requireAccount, writeAtomicAuditLog } from "./account-image.js";
 import { guardMonths } from "./month-control.js";
@@ -205,3 +205,24 @@ async function correctReceiptLocal(uid: string, receipt: any, revised: unknown, 
   });
   return res.correction;
 }
+
+
+export const waiveInterestAtRevision = protectedOperation("waiveInterestAtRevision", async (
+  uid: string, accountId: string, ym: string, amountPaise: string, version: number, operationId: string, reason: string
+) => {
+  requireAccount(uid);
+  if (!/^[1-9]\d{0,13}$/.test(amountPaise) || !Number.isSafeInteger(version) || version < 0 ||
+      typeof operationId !== "string" || !operationId.trim() || operationId.length > 300 ||
+      typeof reason !== "string" || !reason.trim()) throw new Error("माफीची नोंद अवैध आहे.");
+  const ref = getUserPaths(uid).borrowerDoc(accountId);
+  return db.runTransaction(async (tx: any) => {
+    const live = (await tx.get(ref)).data();
+    if (!live || Number(live.docVersion || 0) !== version) throw new Error("खाते बदलले आहे. नवीन प्रिव्ह्यू आवश्यक आहे.");
+    const at = new Date().toISOString();
+    const { lock } = projectInterestWaiver(live, ym, BigInt(amountPaise), operationId, reason, at);
+    await guardMonths(tx, uid, [ym]);
+    tx.update(ref, { [`v16InterestLocks.${ym}`]: lock, docVersion: version + 1, touchedYms: [ym], updatedAt: at });
+    writeAtomicAuditLog(tx, uid, "INTEREST_WAIVED", `${accountId} ${ym} ${amountPaise} paise ${operationId}`, "");
+    return { accountId, ym, amountPaise, operationId };
+  });
+});

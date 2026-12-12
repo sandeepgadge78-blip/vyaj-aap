@@ -160,6 +160,7 @@ const WRITE_INTENTS = new Set<VyajMitraIntentType>([
   "DECREASE_PAYMENT",
   "INCREASE_PAYMENT",
   "REVERSE_PAYMENT",
+  "PREVIEW_INTEREST_WAIVER",
   "FULL_SETTLEMENT",
   "PROMISE_NOTE"
 ]);
@@ -170,7 +171,7 @@ const USER_TAP_INTENTS = new Set<VyajMitraIntentType>([
   "SMS_REMINDER"
 ]);
 
-const NEGATION_WRITE_RX = /(?:करू\s*नको|करू\s*नका|देऊ\s*नको|देऊ\s*नका|जमा\s*नको|बंद\s*नको|\bnako\b|\bnaka\b|\bkaru\s+nako\b|\bkru\s+nko\b|\bmat\s+kar\b|\bdon'?t\b|\bdo\s+not\b|\bnever\b)/i;
+const NEGATION_WRITE_RX = /(?:नको|नका|नाही|\bnko\b|\bnot\b|करू\s*नको|करू\s*नका|देऊ\s*नको|देऊ\s*नका|जमा\s*नको|बंद\s*नको|\bnako\b|\bnaka\b|\bkaru\s+nako\b|\bkru\s+nko\b|\bmat\s+kar\b|\bdon'?t\b|\bdo\s+not\b|\bnever\b)/i;
 const HYPOTHETICAL_WRITE_RX = /(?:^|\s)(?:(?:जर|समजा|उदाहरणार्थ)(?=\s|$)|\b(?:what\s+if|if\s+i|suppose|jar|samja)\b)/i;
 const QUOTED_SPEECH_RX = /["“”'][^"“”']*(?:जमा|बंद|उधारी|jama|collect|pay|close)[^"“”']*["“”']/i;
 const WRITE_VERB_PRESENT_RX = /(?:जमा|बंद\s*कर|उधारी|सेटलमेंट|jama|collect|deposit|settle|close\s*account)/i;
@@ -501,13 +502,15 @@ export function routeMarathiCommand(
     intent === "ADD_UDHARI_OR_LOAN" ||
     intent === "REDUCE_PRINCIPAL" ||
     intent === "DECREASE_PAYMENT" || intent === "INCREASE_PAYMENT" || intent === "REVERSE_PAYMENT" ||
-    intent === "FULL_SETTLEMENT";
+    intent === "PREVIEW_INTEREST_WAIVER" || intent === "FULL_SETTLEMENT";
 
   const hasWriteFraming = isStrictFinancialWrite || WRITE_VERB_PRESENT_RX.test(rawInput);
   let blockedWriteReason: string | undefined;
   if (hasWriteFraming) {
     if (NEGATION_WRITE_RX.test(rawInput) || NEGATION_WRITE_RX.test(text)) {
       blockedWriteReason = "नकारात्मक सूचना आढळली (उदा. 'नको' / 'don't'). आर्थिक नोंद थांबवली आहे.";
+    } else if (isStrictFinancialWrite && /(?:[?？]|(?:^|\s)(?:का|ka|whether|should|did|has|was|झाले|झाली|झाला)\s*\??$)/iu.test(text)) {
+      blockedWriteReason = "हा प्रश्न दिसतो. कोणतीही नोंद केली नाही. खाते तपासण्यासाठी ग्राहकाचे नाव व महिना सांगा.";
     } else if (HYPOTHETICAL_WRITE_RX.test(rawInput) || HYPOTHETICAL_WRITE_RX.test(text)) {
       blockedWriteReason = "ही काल्पनिक/उदाहरणार्थ (hypothetical) सूचना आहे. प्रत्यक्ष आर्थिक नोंद केली जाणार नाही.";
     } else if (QUOTED_SPEECH_RX.test(rawInput)) {
@@ -532,6 +535,10 @@ export function routeMarathiCommand(
   const ist = getIstParts(refDate);
   const resolvedYm = temporal.targetYm;
   const futureMonth = /(?:पुढ(?:च्या|चा|ील)\s*(?:महिन|मंथ|मंच)|\b(?:next|pudh?ch(?:a|ya)|pudhil)\s+(?:month|mahina|mahine|mnth)\b)/i.test(text);
+  if (!blockedWriteReason && waiverPreview && (detectedMode.explicit || hasCollect || reverse || increase || explicitLoan ||
+      !/(?:माफ\s*कर|\b(?:maaf|maf)\s+(?:kar|kr|kara)\b|\bwaive\b)/i.test(text))) {
+    blockedWriteReason = "माफीसाठी स्पष्ट आदेश द्या. उदाहरण: रमेशचे या महिन्याचे ५०० रुपये व्याज माफ कर.";
+  }
   if (!blockedWriteReason && isStrictFinancialWrite && detectedMode.ambiguous) {
     blockedWriteReason = "एकच माध्यम निवडा — Cash, UPI किंवा Bank.";
   }

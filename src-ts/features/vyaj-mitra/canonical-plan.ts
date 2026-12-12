@@ -1,7 +1,7 @@
 // VYAJ MITRA AI X - Phase 1A: Single Canonical Immutable Action Plan, Integrity Digest & Durable Operation Journal
 // Covers Master PDF: 002 (P0), 009 (P0), N06 (P0), N20 (P0), F19 foundation | Zero Direct Firestore Writes
 
-import { computeBorrowerLedger, fmtYmMr, formatPaiseInr } from "../../core/ledger-v16.js";
+import { hasInterestWaiver, projectInterestWaiver, computeBorrowerLedger, fmtYmMr, formatPaiseInr } from "../../core/ledger-v16.js";
 import { isReceiptAdjustment, planReceiptAdjustment } from "./financial-control-engine.js";
 import type { Borrower, IsoDate, Ym } from "../../types/domain.js";
 import {
@@ -237,7 +237,7 @@ export function createCanonicalPlan(input: CreateCanonicalPlanInput): CreateCano
     if (ledger.isClosed) {
       return { ok: false, plan: null, errorMr: `${borrowerName} यांचे खाते आधीच बंद (Closed) आहे.` };
     }
-    if (ledger.isLocked && input.actionKind === "collect_payment") {
+    if (ledger.isLocked && !hasInterestWaiver(borrower, input.ledgerMonth) && input.actionKind === "collect_payment") {
       return { ok: false, plan: null, errorMr: `${fmtYmMr(input.ledgerMonth)} हा महिना लॉक आहे.` };
     }
   }
@@ -248,6 +248,13 @@ export function createCanonicalPlan(input: CreateCanonicalPlanInput): CreateCano
   const receiptPlan = isReceiptAdjustment(input.actionKind) && input.targetTxId
     ? planReceiptAdjustment(borrower, input.ledgerMonth, input.actionKind, amountPaise, input.targetTxId) : null;
   if (receiptPlan && !receiptPlan.ok) return { ok: false, plan: null, errorMr: receiptPlan.errorMr };
+  if (input.actionKind === "interest_waiver") {
+    try {
+      projectInterestWaiver(borrower, input.ledgerMonth, amountPaise ?? 0n, "preview", input.note || "", payDateCheck.iso);
+    } catch (e) {
+      return { ok: false, plan: null, errorMr: (e as Error).message };
+    }
+  }
   const beforeSnapshot: CanonicalLedgerSnapshot = {
     principalPaise: ledger.principalPaise,
     monthlyInterestPaise: ledger.monthlyInterestPaise,
@@ -290,11 +297,11 @@ export function createCanonicalPlan(input: CreateCanonicalPlanInput): CreateCano
 
   const projectedAfterSnapshot: CanonicalLedgerSnapshot = {
     principalPaise: afterPrincipal,
-    monthlyInterestPaise: beforeSnapshot.monthlyInterestPaise,
+    monthlyInterestPaise: beforeSnapshot.monthlyInterestPaise - (input.actionKind === "interest_waiver" ? amountPaise! : 0n),
     paidThisMonthPaise: afterPaid,
     remainingThisMonthPaise: afterRemThis,
     pastDuePaise: afterPastDue,
-    totalPayablePaise: afterRemThis + afterPastDue
+    totalPayablePaise: afterRemThis + afterPastDue + (input.actionKind === "interest_waiver" ? ledger.lateFeePaise : 0n)
   };
 
   const planId = makeId("vmp2", nowMs);
@@ -333,7 +340,9 @@ export function createCanonicalPlan(input: CreateCanonicalPlanInput): CreateCano
   const hide = Boolean(input.hideAmounts);
   const amtFmt = amountPaise !== null ? formatPaiseInr(amountPaise, false, hide) : "";
   const ledgerMonthMr = fmtYmMr(input.ledgerMonth);
-  const summaryMr = receiptPlan?.ok
+  const summaryMr = input.actionKind === "interest_waiver"
+    ? `${borrowerName} | ${ledgerMonthMr} | व्याज माफी ${amtFmt} | बाकी व्याज ${formatPaiseInr(beforeSnapshot.remainingThisMonthPaise, false, hide)} → ${formatPaiseInr(afterRemThis, false, hide)} | रोख जमा व मुद्दल बदलणार नाही. या महिन्याचे निव्वळ व्याज निश्चित होईल.`
+    : receiptPlan?.ok
     ? `${borrowerName} | ${ledgerMonthMr} | मूळ पावती ${receiptPlan.targetTxId} | ${formatPaiseInr(receiptPlan.oldPaise, false, hide)} → ${formatPaiseInr(receiptPlan.newPaise, false, hide)} | मुद्दल अपरिवर्तित. मूळ पावती न बदलता दुरुस्तीची स्वतंत्र नोंद होईल.`
     : `प्रिव्ह्यू [${input.actionKind}] — ${borrowerName} | महिना: ${ledgerMonthMr} | तारीख: ${payDateCheck.iso}` +
     (amtFmt ? ` | रक्कम: ${amtFmt} (${paymentMode})` : "") +

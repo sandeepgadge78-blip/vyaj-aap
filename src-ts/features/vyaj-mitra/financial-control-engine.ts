@@ -5,7 +5,7 @@ import {
   computeBorrowerLedger,
   fmtYmMr,
   formatPaiseInr,
-  getIstCurrentYm,
+  hasInterestWaiver, getIstCurrentYm,
   getIstTodayIso,
   toPaise
 } from "../../core/ledger-v16.js";
@@ -258,7 +258,7 @@ export function buildPaymentAdjustmentPreview(args: {
   const activeLedger = activeYm === args.targetYm ? targetLedger : computeBorrowerLedger(b, activeYm);
 
   // C18: Closed period cannot be edited directly; must use authorized compensating entry
-  if ((args.isTargetMonthClosed || targetLedger.isLocked) && args.kind !== "closed_month_compensating") {
+  if ((args.isTargetMonthClosed || (targetLedger.isLocked && !hasInterestWaiver(b, args.targetYm))) && args.kind !== "closed_month_compensating") {
     return failCorrection(
       code,
       b,

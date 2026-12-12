@@ -233,6 +233,12 @@ async function checkedTransaction(fn) {
       const kind = (col === "meta" && id === "cashbook") || col === "cashbookChunks" ? "cashbook" : col;
       if (!["borrowers","udhaari","cashbook"].includes(kind)) continue;
       const after = projected(before,w);
+      if (kind === "borrowers" && before && after) {
+        for (const [period,lock] of Object.entries(before.v16InterestLocks || {})) {
+          if (lock?.waivers?.length && name !== "waiveInterestAtRevision" && !equal(lock,after.v16InterestLocks?.[period]))
+            fail("Preserve recorded interest waiver");
+        }
+      }
       if (name === "restoreFinancialRow" && after && before) {
         for (const field of ["versionHistory","followUps","receiptCorrections","extraPrincipals","principalReductions"]) {
           if (Array.isArray(before[field]) && !before[field].every(prior => after[field]?.some(row=>equal(row,prior))))
@@ -307,7 +313,7 @@ async function loadModules() {
 
 const names = {
   borrowers:"addBorrower updateBorrower syncInterestToCurrentRate softDeleteBorrower restoreBorrower permanentDeleteBorrower closeAccount reopenAccount collectMonthlyPayment resetMonthPayment payPastDueAmount saveManualPastDue deleteManualPastDue addExtraPrincipal reducePrincipal saveHistoricalTerms toggleOptInCompound runOptInCompound creditAdvanceWallet applyAdvanceWalletToMonth",
-  udhaari:"addUdhaari collectUdhaariReturn deleteUdhaari topUpUdhaari updateUdhaari convertUdhaariToBorrower", receipts:"correctReceipt correctReceiptAtRevision", cash:"writeCashbook",
+  udhaari:"addUdhaari collectUdhaariReturn deleteUdhaari topUpUdhaari updateUdhaari convertUdhaariToBorrower", receipts:"correctReceipt correctReceiptAtRevision waiveInterestAtRevision", cash:"writeCashbook",
   months:"closeMonth", vault:"restoreFinancialRow saveMonthlyArchive", migration:"migrateBorrower"
 };
 const commands = new Map(Object.entries(names).flatMap(([group,methods])=>methods.split(" ").map(name=>[name,group])));
@@ -329,6 +335,7 @@ async function execute(request) {
         !["in","out"].includes(e.type) || typeof e.amount !== "number" || !Number.isFinite(e.amount) ||
         modules.finance.toPaise(e.amount) <= 0n) fail("Invalid cashbook entry");
   }
+  if (name === "waiveInterestAtRevision") segment(args[0]);
   if (name === "correctReceipt" || name === "correctReceiptAtRevision") segment(args[0]?.accountId);
   if (["borrowers","udhaari"].includes(group) && !["addBorrower","addUdhaari"].includes(name)) {
     const client = args[0], ref = getFirestore().collection("users").doc(uid).collection(group).doc(segment(client?.id));

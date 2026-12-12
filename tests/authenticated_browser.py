@@ -65,6 +65,14 @@ with sync_playwright() as pw:
       check('historical ₹5000',f.computeBorrowerLedger(edited,f.prevYm(ym)).monthlyInterest===5000);
       check('opening principal retained',edited.v17OpeningPrincipal===50000 && edited.originalPrincipal===50000);
       window.testPrincipalId=principalId;
+      const waived=await r.waiveInterestAtRevision(uid,principalId,ym,'50001',edited.docVersion,'waiver-test','demo waiver');
+      const net=await getPrincipal();
+      check('noncash waiver saved',waived.amountPaise==='50001' && net.principal===45000 &&
+        f.computeBorrowerLedger(net,ym).remainingThisMonthPaise===399999n &&
+        f.computeBorrowerLedger(net,ym).collectedInMonthPaise===0n);
+      await reject('waiver retry',()=>r.waiveInterestAtRevision(uid,principalId,ym,'50001',edited.docVersion,'waiver-test','demo waiver'));
+      await reject('waiver overage',()=>r.waiveInterestAtRevision(uid,principalId,ym,'400000',net.docVersion,'waiver-large','demo waiver'));
+
       await br.collectMonthlyPayment(uid,b,{amount:40,ym,mode:'Cash',txId:'repeat'});
       check('payment posted',(await borrower()).partialPayments[ym]===40);
       check('same payment replay',(await br.collectMonthlyPayment(uid,b,{amount:40,ym,mode:'Cash',txId:'repeat'})).status==='duplicate');
@@ -123,6 +131,36 @@ with sync_playwright() as pw:
       const logs=await paths.auditLogs.get();
       check('trusted transactional audit',logs.docs.some(d=>d.data().by===uid && d.data().recordedAt?.toMillis()>0));
     }""")
+    page.add_style_tag(url=origin + "/css/vyaj-mitra.css")
+    page.add_style_tag(content=".hidden{display:none!important} *{box-sizing:border-box}")
+    page.evaluate("""async () => {
+      const meta=document.createElement("meta");meta.name="viewport";meta.content="width=device-width,initial-scale=1";document.head.appendChild(meta);
+      const store=await import("./src/core/store.js"),ui=await import("./src/features/vyaj-mitra/ui-controller.js");
+      const b={id:"p",name:"Patel",principal:50000,rate:3,startYm:ym,docVersion:1,partialPayments:{[ym]:600},
+        paymentHistory:["p1","p2"].map((id,i)=>({id,txId:id,ym,amount:i?400:200,mode:"Cash",date:ym+"-01",type:"PARTIAL_INTEREST"}))};
+      store.setState({borrowers:[b],activeYm:ym});
+      ui.mountVyajMitraUi();
+      document.getElementById("vyajMitraFab").click();
+    }""")
+    page.set_default_timeout(7000)
+    def send_ai(command):
+        page.locator(".vm-input-row input").fill(command)
+        page.locator(".vm-send-btn").click()
+    for width,height in [(360,800),(412,915)]:
+        page.set_viewport_size({"width":width,"height":height})
+        send_ai("Patel ya month vyaj 500 maf kar")
+        assert "व्याज माफी" in page.locator("#vmMessagesList").inner_text()
+        page.locator("#vmMessagesList button.danger").last.click()
+        send_ai("Patel ya month jama 100 kami kar")
+        page.locator("#vmMessagesList button").filter(has_text="p2").last.click()
+        assert "₹400 → ₹300" in page.locator("#vmMessagesList").inner_text()
+        page.locator("#vmMessagesList button.danger").last.click()
+        send_ai("Patel 500 jama kar या मंच")
+        assert page.locator("#vmMessagesList .vm-mode-row").count()==1
+        page.locator("#vmMessagesList button.danger").last.click()
+        send_ai("Patel ya month vyaj 500 maf kar ka?")
+        assert page.locator("#vmMessagesList button.danger").count()==0
+    page.evaluate("check('mobile AI cancellation and exact receipt selection',true)")
     print(json.dumps(page.evaluate("passed")), flush=True)
     browser.close()
 server.shutdown()

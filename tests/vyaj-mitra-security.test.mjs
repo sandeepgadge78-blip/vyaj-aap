@@ -338,3 +338,55 @@ test("Offline payment is queued, not committed; replay cannot generate duplicate
   assert.equal((await confirmAndExecuteAction(p, options)).ok, false);
   assert.equal(calls, 1);
 });
+
+test("Waiver and selected receipt bind exact action, authentication and account revision", async () => {
+  const {getIstCurrentYm, getIstTodayIso} = await import("../src/core/ledger-v16.js");
+  const ym = getIstCurrentYm();
+  const b = makeBorrower({startYm: ym, partialPayments: {[ym]: 600}, paymentHistory: [200,400].map((amount,i) =>
+    ({id:"r"+i, ym, amount, mode:"Cash", type:"PARTIAL_INTEREST"}))});
+  const build = (kind, id) => createActionProposal({ownerId:"demo",borrower:b,actionKind:kind,
+    ledgerMonth:ym, paymentDate:getIstTodayIso(), amountPaise:10000n, note:"test",targetTxId:id}).proposal;
+  const calls = [];
+  const opts = {liveOwnerId:"demo",liveBorrower:b,isMonthClosed:()=>false,verifyPin:()=>true,
+    executor:{waiveInterest:async x=>calls.push(x),adjustReceipt:async x=>calls.push(x)}};
+  assert.equal(build("decrease_payment", null),null);
+  assert.equal((await confirmAndExecuteAction(build("interest_waiver"), {...opts,verifyPin:undefined})).ok,false);
+  assert.equal((await confirmAndExecuteAction(build("interest_waiver"), {...opts,isMonthClosed:()=>true})).ok,false);
+  assert.equal(calls.length,0);
+  const waiver = build("interest_waiver");
+  assert.equal(waiver.canonicalPlan.projectedAfterSnapshot.paidThisMonthPaise,60000n);
+  assert.equal((await confirmAndExecuteAction(waiver, opts)).ok,true);
+  assert.equal(calls[0].amountPaise,10000n);
+  assert.equal((await confirmAndExecuteAction(build("decrease_payment","r1"), opts)).ok,true);
+  assert.equal(calls[1].targetTxId,"r1");
+  assert.equal(calls[1].newPaise,30000n);
+  assert.equal(calls.length,2);
+});
+
+test("Every registered capability enforces disabled flag, demo, required fields and offline policy", async () => {
+  const { CAPABILITY_REGISTRY: registry, validateToolInvocation: validate } = await import("../src/features/vyaj-mitra/capability-registry.js");
+  assert.equal(new Set(registry.map(c => c.toolId)).size, registry.length);
+  for (const c of registry) {
+    const args = Object.fromEntries(c.requiredArgs.map(name => [name, "demo"]));
+    assert.equal(validate(c.toolId, args, {disabledFlags: new Set([c.featureFlag])}).ok, false, c.toolId);
+    assert.equal(validate(c.toolId, args, {isOnline:false}).ok, c.offlinePolicy !== "online_required", c.toolId);
+    for (const field of c.requiredArgs) assert.equal(validate(c.toolId, {...args,[field]:null}).ok, false, c.toolId);
+    if (c.riskLevel !== "read") {
+      assert.ok(c.requiresConfirmation && c.requiresFreshAuth && c.auditRequired, c.toolId);
+      assert.equal(validate(c.toolId, args, {isDemoSandbox:true}).ok, false, c.toolId);
+    }
+  }
+});
+
+test("Gemini failure, cancellation and malformed content never produce a ledger answer", async () => {
+  const { requestGeminiHelp } = await import("../src/features/vyaj-mitra/gemini-assistant.js");
+  const ctrl = new AbortController();
+  for (const response of [{ok:false},{ok:true,json:async()=>({candidates:[]})},
+    {ok:true,json:async()=>({candidates:[{content:{parts:[{thought:true,text:"hidden"}]}}]})}]) {
+    await assert.rejects(requestGeminiHelp("synthetic","test",ctrl.signal,async()=>response));
+  }
+  const pending = requestGeminiHelp("synthetic","test",ctrl.signal,async (_, init) =>
+    new Promise((_,reject)=>init.signal.addEventListener("abort",()=>reject(new Error("aborted")))));
+  ctrl.abort();
+  await assert.rejects(pending,/aborted/);
+});

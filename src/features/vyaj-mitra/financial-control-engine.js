@@ -1,6 +1,6 @@
 // VYAJ MITRA AI X - Phase 3A: Complete Financial Control, Safe Corrections, What-If Simulator & Annual Closing
 // Covers: C01-C26, F06, F11, F12, F14, S16, X05, X07 | Pure BigInt Paise | Never silently overwrites sealed history
-import { computeBorrowerLedger, fmtYmMr, formatPaiseInr, getIstCurrentYm, getIstTodayIso, toPaise } from "../../core/ledger-v16.js";
+import { computeBorrowerLedger, fmtYmMr, formatPaiseInr, hasInterestWaiver, getIstCurrentYm, getIstTodayIso, toPaise } from "../../core/ledger-v16.js";
 import { getCapabilityByCode } from "./capability-registry.js";
 import { decimalStringToPaise, extractIsolatedAmounts, formatPaiseExactString, isValidYm, parseStrictIsoDate } from "./money-and-dates.js";
 function failCorrection(code, borrower, errorMr) {
@@ -60,7 +60,7 @@ export function buildPaymentAdjustmentPreview(args) {
     const targetLedger = computeBorrowerLedger(b, args.targetYm);
     const activeLedger = activeYm === args.targetYm ? targetLedger : computeBorrowerLedger(b, activeYm);
     // C18: Closed period cannot be edited directly; must use authorized compensating entry
-    if ((args.isTargetMonthClosed || targetLedger.isLocked) && args.kind !== "closed_month_compensating") {
+    if ((args.isTargetMonthClosed || (targetLedger.isLocked && !hasInterestWaiver(b, args.targetYm))) && args.kind !== "closed_month_compensating") {
         return failCorrection(code, b, `${fmtYmMr(args.targetYm)} हा महिना बंद (Closed/Locked) आहे. मूळ नोंद न बदलता अधिकृत समायोजन नोंद (C18) आवश्यक आहे.`);
     }
     const beforeRem = targetLedger.remainingThisMonthPaise;

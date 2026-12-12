@@ -1106,3 +1106,29 @@ test("AI receipt reduction uses protected compensating entry; stale revision fai
   assert.equal(after.receiptCorrections[0].delta, -500);
   await assert.rejects(() => receiptMod.correctReceiptAtRevision("U1", { ...receipt, expectedDocVersion: 7 }, "300", "AI retry"), /खाते बदलले/);
 });
+
+test("Waiver fixes net interest without adding receipts, rejects replay, overage, stale and closed months", async () => {
+  resetEnv("U1");
+  const ym = ledgerMod.getIstCurrentYm();
+  const b = { id: "waive", name: "Demo", startYm: ym, principal: 50000, rate: 2, docVersion: 4,
+    partialPayments: { [ym]: 200 }, paymentHistory: [], paidMonths: {} };
+  const ref = db.collection("users").doc("U1").collection("borrowers").doc("waive");
+  await ref.set(b);
+  const apply = (amount, version, id) => receiptMod.waiveInterestAtRevision("U1", "waive", ym, amount, version, id, "Test");
+  await assert.rejects(apply("80001", 4, "excess"));
+  await assert.rejects(apply("50000", 3, "stale"));
+  await apply("50001", 4, "w1");
+  await assert.rejects(apply("50001", 4, "w1"));
+  await assert.rejects(apply("1", 5, "w1"));
+  const saved = (await ref.get()).data();
+  const after = ledgerMod.computeBorrowerLedger(saved, ym);
+  assert.equal(after.remainingThisMonthPaise, 29999n);
+  assert.equal(after.paidThisMonthPaise, 20000n);
+  assert.equal(after.collectedInMonthPaise, ledgerMod.computeBorrowerLedger(b, ym).collectedInMonthPaise);
+  assert.equal(after.principalPaise, 5000000n);
+  assert.deepEqual(saved.paymentHistory, []);
+  assert.equal(ledgerMod.computeBorrowerLedger(saved, ledgerMod.nextYm(ym)).pastDuePaise, 29999n);
+  docs.set("users/U1/monthlyArchives/" + ym, { closed: true, ym });
+  await assert.rejects(apply("29999", 5, "closed"), /बंद/);
+  assert.deepEqual((await ref.get()).data(), saved);
+});

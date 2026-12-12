@@ -624,6 +624,10 @@ function restoreOperations(paths: any, payload: any, current: any, verifiedCheck
         }
         const merged = { ...before, ...overlay };
         if (migrateBorrower) {
+          for (const [period, lock] of Object.entries(before.v16InterestLocks || {}) as [string, any][]) {
+            if (lock?.waivers?.length && stableJson(lock) !== stableJson(merged.v16InterestLocks?.[period]))
+              throw new Error("व्याज माफी बदलणारा जुना बॅकअप स्वीकारता येत नाही.");
+          }
           const migPatch = buildBorrowerMigrationPatch({ ...merged, id });
           const nextSchema = merged.schemaVersion && Number(merged.schemaVersion) >= CURRENT_SCHEMA_VERSION
             ? merged.schemaVersion : CURRENT_SCHEMA_VERSION;
