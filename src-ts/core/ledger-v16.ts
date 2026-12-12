@@ -326,6 +326,34 @@ export function resolveTermsForMonth(b: Borrower | null | undefined, ym: string)
   };
 }
 
+export function hasInterestWaiver(b: Borrower, ym: Ym): boolean {
+  const lock = b.v16InterestLocks?.[ym];
+  return !!lock && typeof lock === "object" && Array.isArray(lock.waivers) && lock.waivers.length > 0;
+}
+
+// A waiver fixes the net charge for one open month. It never creates a payment.
+export function projectInterestWaiver(b: Borrower, ym: Ym, amount: bigint, id: string, reason: string, at: string) {
+  if (!/^20\d{2}-(0[1-9]|1[0-2])$/.test(ym) || ym > getIstCurrentYm() || !b.startYm || ym < b.startYm ||
+      b.isDeleted || b.accountStatus === "closed" || !id || !reason.trim() || amount <= 0n) throw new Error("माफीसाठी खाते, महिना किंवा रक्कम अवैध आहे.");
+  const old = b.v16InterestLocks?.[ym];
+  if (old != null && !hasInterestWaiver(b, ym)) throw new Error("या महिन्याचे व्याज लॉक आहे.");
+  const history = typeof old === "object" ? old?.waivers || [] : [];
+  if (history.some(x => x.id === id)) throw new Error("ही माफी आधीच नोंदली आहे.");
+  const before = computeBorrowerLedger(b, ym);
+  if (amount > before.remainingThisMonthPaise) throw new Error("माफी त्या महिन्याच्या बाकी व्याजापेक्षा जास्त आहे.");
+  const net = before.monthlyInterestPaise - amount;
+  const lock = { interestPaise: net.toString(), interest: paiseToRupees(net), lockedAt: at,
+    waivers: [...history, { id, amountPaise: amount.toString(), at, reason: reason.trim().slice(0, 180) }] };
+  const projected = { ...b, v16InterestLocks: { ...b.v16InterestLocks, [ym]: lock } };
+  const after = computeBorrowerLedger(projected, ym);
+  const today = getIstCurrentYm();
+  if (after.paidThisMonthPaise !== before.paidThisMonthPaise ||
+      before.totalPayablePaise - after.totalPayablePaise !== amount ||
+      (ym < today && computeBorrowerLedger(b, today).totalPayablePaise - computeBorrowerLedger(projected, today).totalPayablePaise !== amount))
+    throw new Error("माफीमुळे इतर थकबाकी किंवा दंड बदलतो. खाते तपासा.");
+  return { lock, after };
+}
+
 export function computeMonthInterestDetails(b: Borrower | null | undefined, ym?: string) {
   const targetYm = String(ym || getIstCurrentYm()).trim().slice(0, 7);
   const [yStr, mStr] = targetYm.split("-");
@@ -692,7 +720,7 @@ export function buildHistoricalTermUpdate(b: Borrower, newTerms: Record<string, 
   const nextLocks: Record<string, any> = {};
   Object.entries(b.v16InterestLocks || {}).forEach(([k, v]) => {
     const cleanK = String(k || "").trim().slice(0, 7);
-    if (cleanK && compareYm(cleanK, effectiveYm) < 0) nextLocks[cleanK] = v;
+    if (cleanK && (compareYm(cleanK, effectiveYm) < 0 || hasInterestWaiver(b, cleanK))) nextLocks[cleanK] = v;
   });
 
   if (compareYm(effectiveYm, curYm) > 0 && !nextLocks[curYm]) {
@@ -834,7 +862,7 @@ export function syncTermsAfterPrincipalOrEdit(
 
   out.v16Terms = [...pastAndCur, exact, ...updatedFuture].sort((a, c) => compareYm(a.effectiveYm, c.effectiveYm));
 
-  if (Object.hasOwn(b.v16InterestLocks || {}, ym)) {
+  if (Object.hasOwn(b.v16InterestLocks || {}, ym) && !hasInterestWaiver(b, ym)) {
     out.v16InterestLocks = { ...b.v16InterestLocks };
     delete out.v16InterestLocks[ym];
   }

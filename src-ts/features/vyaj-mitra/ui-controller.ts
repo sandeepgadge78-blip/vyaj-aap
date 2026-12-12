@@ -20,7 +20,7 @@ import {
   collectMonthlyPayment,
   saveUnifiedPromises
 } from "../../data/borrowers-repo.js";
-import { correctReceiptAtRevision, listReceipts } from "../../data/receipt-book.js";
+import { waiveInterestAtRevision, correctReceiptAtRevision, listReceipts } from "../../data/receipt-book.js";
 import { isReceiptAdjustment, planReceiptAdjustment } from "./financial-control-engine.js";
 import { readMonthlyArchive } from "../../data/month-control.js";
 import { jumpToBorrowerCard } from "../borrowers.js";
@@ -111,6 +111,8 @@ interface ChatEntry {
   quickActions?: AssistantActionLink[];
   proposal?: ActionProposal | null;
   pendingQueryForDisambiguation?: string;
+  receiptSelection?: { routed: RoutedIntent; owner: string; version: number; generation: number; expires: number;
+    choices: Array<{ id: string; date: string; mode: string; amount: bigint }> };
 }
 
 let isMounted = false;
@@ -365,7 +367,7 @@ function toggleChatHistoryPanel(): void {
 }
 
 function buildConciseProposalReply(proposal: ActionProposal, hideAmounts: boolean): string {
-  if (isReceiptAdjustment(proposal.actionKind)) return proposal.summaryMr + "\nतपासूनच पुष्टी करा.";
+  if (proposal.actionKind === "interest_waiver" || isReceiptAdjustment(proposal.actionKind)) return proposal.summaryMr + "\nतपासूनच पुष्टी करा.";
   const amt = proposal.amountPaise !== null ? formatPaiseInr(proposal.amountPaise, false, hideAmounts) : "";
   if (proposal.actionKind === "collect_payment") {
     return `🧾 ${proposal.borrowerName} — ${amt} जमा (${proposal.ledgerMonthMr})\nमाध्यम निवडा आणि '✅ हो, जतन करा' वर क्लिक करा.`;
@@ -453,6 +455,12 @@ function buildLiveFinancialExecutor(userEmail: string): FinancialWriteExecutor {
       }
       await reducePrincipal(ownerId, borrower, formatPaiseExactString(amountPaise), note || "व्याज मित्र AI मुद्दल कपात", userEmail);
     },
+    waiveInterest: async ({ ownerId, borrowerId, ym, amountPaise, expectedDocVersion, idempotencyKey, note }) => {
+      if (!navigator.onLine) throw new Error("माफीसाठी इंटरनेट आवश्यक आहे.");
+      const result = await waiveInterestAtRevision(ownerId, borrowerId, ym, amountPaise.toString(), expectedDocVersion, idempotencyKey, note);
+      if (!result || result.operationId !== idempotencyKey || result.accountId !== borrowerId ||
+          result.ym !== ym || result.amountPaise !== amountPaise.toString()) throw new Error("माफीची पुष्टी मिळाली नाही. खाते तपासा.");
+    },
     adjustReceipt: async ({ ownerId, borrower, ym, targetTxId, kind, amountPaise, oldPaise, newPaise, note }) => {
       if (!navigator.onLine) throw new Error("पावती दुरुस्तीसाठी इंटरनेट आवश्यक आहे.");
       const verified = planReceiptAdjustment(borrower, ym, kind, amountPaise, targetTxId);
@@ -481,7 +489,12 @@ function buildLiveFinancialExecutor(userEmail: string): FinancialWriteExecutor {
   };
 }
 
-function tryBuildProposalForIntent(routed: RoutedIntent): { proposal: ActionProposal | null; extraReply?: string } {
+function actionDisabled(kind: ActionKind): boolean {
+  const flag = kind === "interest_waiver" || isReceiptAdjustment(kind) ? "vyaj_mitra_corrections" : "vyaj_mitra_core";
+  return isVyajMitraDisabled() || getRemoteKillSwitchStatus().killed.includes(flag);
+}
+
+function tryBuildProposalForIntent(routed: RoutedIntent, selectedReceipt?: string): { proposal: ActionProposal | null; extraReply?: string } {
   const state = getState();
   const uid = state.user?.uid || "";
   if (!routed.borrowerId) return { proposal: null };
@@ -505,11 +518,15 @@ function tryBuildProposalForIntent(routed: RoutedIntent): { proposal: ActionProp
     }
     actionKind = "collect_payment";
     note = "व्याज मित्र AI जमा";
+  } else if (routed.intent === "PREVIEW_INTEREST_WAIVER") {
+    if (!routed.targetYm || !navigator.onLine || routed.paymentDate !== today) return { proposal: null, extraReply: "माफी आजच्या तारखेला नोंदवा. नेमका महिना व इंटरनेट आवश्यक आहे." };
+    actionKind = "interest_waiver";
+    note = "व्याज माफी — मालकाची मंजुरी";
   } else if (routed.intent === "DECREASE_PAYMENT" || routed.intent === "INCREASE_PAYMENT" || routed.intent === "REVERSE_PAYMENT") {
     if (!routed.targetYm || !navigator.onLine) return { proposal: null, extraReply: "पावती दुरुस्तीसाठी स्पष्ट महिना आणि इंटरनेट आवश्यक आहे." };
     actionKind = routed.intent === "DECREASE_PAYMENT" ? "decrease_payment" :
       routed.intent === "INCREASE_PAYMENT" ? "increase_payment" : "payment_reversal";
-    const receipt = planReceiptAdjustment(borrower, ledgerMonth, actionKind, amountPaise);
+    const receipt = planReceiptAdjustment(borrower, ledgerMonth, actionKind, amountPaise, selectedReceipt);
     if (!receipt.ok) return { proposal: null, extraReply: receipt.errorMr };
     targetTxId = receipt.targetTxId;
     if (actionKind === "payment_reversal") amountPaise = receipt.oldPaise;
@@ -542,6 +559,7 @@ function tryBuildProposalForIntent(routed: RoutedIntent): { proposal: ActionProp
   }
 
   if (!actionKind) return { proposal: null };
+  if (actionDisabled(actionKind)) return { proposal: null, extraReply: "ही सुविधा सध्या बंद आहे." };
 
   const created = createActionProposal({
       sessionGeneration,
@@ -699,6 +717,20 @@ function handleUserCommand(rawText: string, forcedBorrowerId?: string): void {
   let replyText = response.replyMr;
 
   if (routed.ok && routed.validationErrors.length === 0 && routed.requiresConfirmation && !routed.needsDisambiguation && routed.borrowerId) {
+    if (["DECREASE_PAYMENT", "INCREASE_PAYMENT", "REVERSE_PAYMENT"].includes(routed.intent) && routed.targetYm) {
+      const account = borrowers.find(b => !b.isDeleted && b.id === routed.borrowerId);
+      if (account) {
+        const rows = listReceipts({ borrowers: [account] }).filter(r => r.ym === routed.targetYm && r.canCorrect);
+        if (rows.length > 1) {
+          const choices = rows.map(r => ({ id: String(r.id), date: r.date, mode: r.mode, amount: toPaise(r.currentAmount) }));
+          addAssistantMessage(`${account.name} | ${routed.targetYm} — दुरुस्तीसाठी एक मूळ पावती निवडा. कोणताही बदल झालेला नाही.`, {
+            receiptSelection: { routed, owner, version: Number(account.docVersion || 0), generation: sessionGeneration,
+              expires: Date.now() + 120000, choices }
+          });
+          return;
+        }
+      }
+    }
     const built = tryBuildProposalForIntent(routed);
     proposal = built.proposal;
     if (built.extraReply && !proposal) {
@@ -759,7 +791,7 @@ async function handleConfirmProposal(entry: ChatEntry): Promise<void> {
         isMonthClosed: latestClosed
       };
     },
-    getSessionGeneration: () => sessionGeneration,
+    getSessionGeneration: () => actionDisabled(proposal.actionKind) ? -1 : sessionGeneration,
     isDemoSandbox: isDemoSandboxActive(),
     isMonthClosed: async (ym) => {
       // N02 (P0): Never catch and return false — let archive errors fail closed in gateway
@@ -830,7 +862,32 @@ function renderMessages(): void {
     textNode.textContent = entry.text;
     bubble.appendChild(textNode);
 
-    if (entry.proposal) {
+    if (entry.receiptSelection) {
+      const selection = entry.receiptSelection;
+      const row = document.createElement("div");
+      row.className = "vm-actions";
+      for (const choice of selection.choices) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "vm-act-btn";
+        btn.textContent = `${choice.date} | ${choice.mode} | ${formatPaiseInr(choice.amount, false, Boolean(getState().ui?.hideAmounts))} | ${choice.id}`;
+        btn.addEventListener("click", () => {
+          if (entry.receiptSelection !== selection) return;
+          delete entry.receiptSelection;
+          const current = getState();
+          const live = current.borrowers?.find(b => b.id === selection.routed.borrowerId && !b.isDeleted);
+          if (!live || current.user?.uid !== selection.owner || sessionGeneration !== selection.generation ||
+              Date.now() > selection.expires || Number(live.docVersion || 0) !== selection.version) {
+            addAssistantMessage("खाते किंवा सत्र बदलले. आदेश पुन्हा द्या.");
+            return;
+          }
+          const built = tryBuildProposalForIntent(selection.routed, choice.id);
+          addAssistantMessage(built.proposal?.summaryMr || built.extraReply || "पावती तपासा.", {proposal: built.proposal});
+        });
+        row.appendChild(btn);
+      }
+      bubble.appendChild(row);
+    } else if (entry.proposal) {
       const prop = entry.proposal;
       const box = document.createElement("div");
       box.className = "vm-preview-box";
@@ -838,7 +895,7 @@ function renderMessages(): void {
         `स्थिती: ${prop.state === "previewed" ? "कन्फर्मेशन प्रलंबित" : prop.state} | ` +
         `हिशोब महिना: ${prop.ledgerMonthMr} | तारीख: ${prop.paymentDate}` +
         (prop.amountPaise !== null ? ` | रक्कम: ${formatPaiseInr(prop.amountPaise, false, Boolean(getState().ui?.hideAmounts))}` : "") +
-        ` | माध्यम: ${prop.paymentMode}${prop.modeExplicitlyConfirmed ? "" : " (कृपया खात्री करा)"}`;
+        (prop.actionKind === "collect_payment" ? ` | माध्यम: ${prop.paymentMode}${prop.modeExplicitlyConfirmed ? "" : " (कृपया खात्री करा)"}` : "");
       bubble.appendChild(box);
 
       if (prop.state === "previewed" && prop.actionKind === "collect_payment") {
@@ -999,7 +1056,12 @@ function toggleVoiceInput(micBtn: HTMLButtonElement, inputEl: HTMLInputElement):
     isListening = true;
     micBtn.classList.add("listening");
 
+    const generation = sessionGeneration;
+    const owner = getState().user?.uid;
+    const current = () => activeRecognition === rec && isListening && isDrawerOpen && !document.hidden &&
+      generation === sessionGeneration && !!owner && owner === getState().user?.uid;
     rec.onresult = (ev) => {
+      if (!current()) return;
       const transcript = ev.results?.[0]?.[0]?.transcript?.trim() || "";
       if (transcript) {
         inputEl.value = transcript;
@@ -1009,6 +1071,7 @@ function toggleVoiceInput(micBtn: HTMLButtonElement, inputEl: HTMLInputElement):
     };
 
     rec.onerror = (ev) => {
+      if (!current()) return;
       const errCode = ev.error || "";
       if (errCode === "network" || errCode === "service-not-allowed") {
         addAssistantMessage("ऑफलाइन असताना ब्राउझर व्हॉइस चालत नसेल, तर कृपया कीबोर्डवरील मराठी ऑफलाइन माईक वापरा किंवा लिहा.");
@@ -1017,6 +1080,7 @@ function toggleVoiceInput(micBtn: HTMLButtonElement, inputEl: HTMLInputElement):
     };
 
     rec.onend = () => {
+      if (activeRecognition !== rec) return;
       isListening = false;
       activeRecognition = null;
       micBtn.classList.remove("listening");
@@ -1259,7 +1323,11 @@ function buildDrawerDom(): HTMLElement {
     geminiRequest = controller;
     const generation = sessionGeneration;
     ask.disabled = true;
-    const timer = setTimeout(() => controller.abort(), 15_000);
+    const timer = setTimeout(() => {
+      if (!controller.signal.aborted && owner === getState().user?.uid && generation === sessionGeneration)
+        addAssistantMessage("Gemini कडून १५ सेकंदांत उत्तर मिळाले नाही. स्थानिक AI सुरू आहे.");
+      controller.abort();
+    }, 15_000);
     try {
       const result = await requestGeminiHelp(geminiKey, q.value, controller.signal);
       if (!controller.signal.aborted && owner === getState().user?.uid && generation === sessionGeneration) {
@@ -1309,6 +1377,8 @@ function onKeyDown(ev: KeyboardEvent): void {
 function onVisibilityChange(): void {
   if (typeof document !== "undefined" && document.hidden) {
     stopSpeaking();
+    sessionGeneration += 1;
+    geminiRequest?.abort();
     // F18 + N18: Stop active mic & invalidate pending auth race when app goes to background
     if (activeRecognition) {
       try { activeRecognition.stop(); } catch { /* ignore */ }

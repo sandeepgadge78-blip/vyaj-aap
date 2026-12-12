@@ -19,6 +19,7 @@ export type ActionKind =
   | "collect_payment"
   | "add_extra_principal"
   | "reduce_principal"
+  | "interest_waiver"
   | ReceiptAdjustmentKind
   | "full_settlement"
   | "save_promise";
@@ -121,6 +122,8 @@ export interface LiveFinancialExecutor {
     note: string;
   }) => Promise<void>;
   reducePrincipal?: LiveFinancialExecutor["addExtraPrincipal"];
+  waiveInterest?: (args: {ownerId: string; borrowerId: string; ym: Ym; amountPaise: bigint;
+    expectedDocVersion: number; idempotencyKey: string; note: string}) => Promise<void>;
   adjustReceipt?: (args: {
     ownerId: string; borrower: Borrower; ym: Ym; targetTxId: string;
     kind: ReceiptAdjustmentKind; amountPaise: bigint | null; oldPaise: bigint; newPaise: bigint;
@@ -200,6 +203,7 @@ const VALID_ACTION_KINDS: ReadonlySet<string> = new Set<ActionKind>([
   "decrease_payment",
   "increase_payment",
   "payment_reversal",
+  "interest_waiver",
   "full_settlement",
   "save_promise"
 ]);
@@ -273,7 +277,7 @@ export function createActionProposal(input: CreateProposalInput): CreateProposal
   const plan = canonical.plan;
   const hide = Boolean(input.hideAmounts);
   const amountText = plan.amountPaise !== null ? formatPaiseInr(plan.amountPaise, false, hide) : "";
-  const summaryMr = isReceiptAdjustment(plan.actionKind) ? plan.summaryMr :
+  const summaryMr = plan.actionKind === "interest_waiver" || isReceiptAdjustment(plan.actionKind) ? plan.summaryMr :
     plan.actionKind === "collect_payment"
       ? `${plan.borrowerName} यांचे ${plan.ledgerMonthMr} चे ${amountText} (${plan.paymentMode}) जमा (तारीख: ${plan.paymentDate})`
       : plan.actionKind === "add_extra_principal"
@@ -655,6 +659,8 @@ export async function confirmAndExecuteAction(
       return abortAndRelease("cancelled", cancelBeforePin);
     }
 
+    if ((proposal.actionKind === "interest_waiver" || isReceiptAdjustment(proposal.actionKind)) &&
+        (!options.verifyPin || !options.isMonthClosed)) return abortAndRelease("failed", "सुरक्षा पडताळणी आवश्यक आहे.");
     // Fresh critical-action authentication (PIN / Biometric / Re-auth)
     transitionProposalState(proposal, "confirmed", getNow());
     if (typeof options.verifyPin === "function") {
@@ -760,6 +766,11 @@ export async function confirmAndExecuteAction(
         inFlightKeys.delete(key);
         return { ok: false, state: "unknown", messageMr: "जमा स्थिती निश्चित नाही; पुन्हा नोंद करण्यापूर्वी पावती तपासा.", idempotencyKey: key };
       }
+    } else if (proposal.actionKind === "interest_waiver") {
+      if (!options.executor.waiveInterest || !proposal.amountPaise) throw new Error("माफी सेवा उपलब्ध नाही.");
+      await options.executor.waiveInterest({ ownerId: proposal.ownerId, borrowerId: proposal.borrowerId,
+        ym: proposal.ledgerMonth, amountPaise: proposal.amountPaise, expectedDocVersion: proposal.expectedDocVersion,
+        idempotencyKey: key, note: proposal.note || "व्याज माफी" });
     } else if (isReceiptAdjustment(proposal.actionKind)) {
       const targetTxId = proposal.canonicalPlan?.targetTxId;
       if (!targetTxId || !options.executor.adjustReceipt) throw new Error("पावती दुरुस्ती सेवा उपलब्ध नाही.");

@@ -3,7 +3,7 @@ import { buildPaymentAdjustmentPreview } from "./financial-control-engine.js";
 // Uses ONLY existing BigInt ledger-v16 engine | Zero direct Firestore or storage writes
 
 import {
-  computeBorrowerLedger,
+  hasInterestWaiver, computeBorrowerLedger,
   fmtYmMr,
   formatPaiseInr,
   getIstCurrentYm,
@@ -454,7 +454,7 @@ export function getBorrowerSpecificMonthDetails(
     (p) => !p.isReversed && String(p.ym || "") === targetYm
   );
 
-  const lockNote = ledger.isLocked ? " (महिना लॉक/बंद आहे)" : "";
+  const lockNote = hasInterestWaiver(borrower, targetYm) ? " (माफीनंतरचे व्याज)" : ledger.isLocked ? " (महिना लॉक/बंद आहे)" : "";
   const summaryMr =
     `${bName} — ${labelMr} तपशील${lockNote}: ` +
     `मुद्दल ${safeFmt(ledger.principalPaise, hideAmounts)}, ` +
@@ -973,7 +973,7 @@ export function executeReadOnlyCommand(
       amountPaise: routed.amountPaise, reason: "व्याज माफीचा काल्पनिक हिशोब", hideAmounts: hide
     });
     return { ...base, ok: preview.ok, replyMr: preview.summaryMr +
-      "\nफक्त प्रिव्ह्यू: व्याज माफीसाठी स्वतंत्र गैर-रोख सुरक्षित नोंद सेवा अद्याप उपलब्ध नाही. कोणतीही जमा किंवा मुद्दल बदललेले नाही.", actions: [] };
+      "\nफक्त प्रिव्ह्यू: मंजुरीपूर्वी कोणतीही माफी जतन होत नाही. कोणतीही जमा किंवा मुद्दल बदललेले नाही.", actions: [] };
   }
   if (routed.intent === "CALL_BORROWER" || routed.intent === "WHATSAPP_REMINDER" || routed.intent === "SMS_REMINDER") {
     const kind = routed.intent === "CALL_BORROWER" ? "call" : routed.intent === "WHATSAPP_REMINDER" ? "whatsapp" : "sms";
@@ -1064,7 +1064,7 @@ export function executeReadOnlyCommand(
     const ledgerMonth = routed.targetYm || activeYm;
     const ledger = computeBorrowerLedger(borrower, ledgerMonth);
     const warningsMr: string[] = [];
-    if (ledger.isLocked) warningsMr.push(`${fmtYmMr(ledgerMonth)} हा महिना बंद/लॉक आहे; त्यात थेट बदल करता येणार नाही.`);
+    if (ledger.isLocked && !hasInterestWaiver(borrower, ledgerMonth)) warningsMr.push(`${fmtYmMr(ledgerMonth)} हा महिना बंद/लॉक आहे; त्यात थेट बदल करता येणार नाही.`);
     if (ledger.isClosed) warningsMr.push("हे खाते आधीच बंद (Closed) आहे.");
 
     const postPaymentBreakdown = buildPostPaymentBreakdown(
@@ -1090,7 +1090,7 @@ export function executeReadOnlyCommand(
       currentPayablePaise: ledger.totalPayablePaise,
       projectedPayablePaise: postPaymentBreakdown.grandTotalPendingPaise,
       postPaymentBreakdown,
-      isMonthLocked: ledger.isLocked,
+      isMonthLocked: ledger.isLocked && !hasInterestWaiver(borrower, ledgerMonth),
       isAccountClosed: ledger.isClosed,
       warningsMr,
       summaryMr:

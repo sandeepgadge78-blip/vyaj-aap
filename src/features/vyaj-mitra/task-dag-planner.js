@@ -29,7 +29,7 @@ function mapIntentToToolId(intent) {
             return "reports.comms";
         case "BACKUP_STATUS":
             return "system.backup_sync";
-        case "PREVIEW_INTEREST_WAIVER":
+        case "PREVIEW_INTEREST_WAIVER": return "interest.waiver";
         case "CHECK_PENDING_MONTHS":
         case "CHECK_SPECIFIC_MONTH":
         case "DAILY_BRIEFING":

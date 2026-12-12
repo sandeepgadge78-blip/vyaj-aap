@@ -48,7 +48,8 @@ const AMOUNT_REQUIRED_INTENTS = new Set<string>([
   "ADD_UDHARI_OR_LOAN",
   "REDUCE_PRINCIPAL",
   "DECREASE_PAYMENT",
-  "INCREASE_PAYMENT"
+  "INCREASE_PAYMENT",
+  "PREVIEW_INTEREST_WAIVER"
 ]);
 
 // 004 (P1): Evidence-based confidence derived from verified entity & validation signals

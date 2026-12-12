@@ -25,6 +25,7 @@ export interface InterestLockEntry {
   interestPaise?: string | number;
   interest?: number;
   lockedAt?: string;
+  waivers?: Array<{ id: string; amountPaise: string; at: string; reason: string }>;
 }
 
 export interface CompoundHistoryEntry {
