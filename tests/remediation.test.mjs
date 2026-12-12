@@ -1084,7 +1084,7 @@ test("Patel current-month ₹500 payment allocation cannot edit principal or oth
   assert.equal(JSON.stringify(b), before);
 });
 
-test("AI receipt reduction uses protected compensating entry; stale revision fails", async () => {
+test("Versioned receipt reduction uses protected compensating entry; stale revision fails", async () => {
   resetEnv("U1");
   const ref = db.collection("users").doc("U1").collection("borrowers").doc("b_ai");
   const b = { id: "b_ai", name: "Patel", principal: 50000, rate: 2,
@@ -1093,10 +1093,10 @@ test("AI receipt reduction uses protected compensating entry; stale revision fai
     paymentHistory: [{ id: "r1", txId: "r1", ym: "2026-11", amount: 800, date: "2026-11-12", type: "PARTIAL_INTEREST", mode: "Cash" }] };
   await ref.set(b);
   const receipt = receiptMod.listReceipts({ borrowers: [b] })[0];
-  await assert.rejects(() => receiptMod.correctReceiptAtRevision("U1", receipt, "300", "AI test"), /वैध खाते आवृत्ती/);
-  await assert.rejects(() => receiptMod.correctReceiptAtRevision("U1", { ...receipt, expectedDocVersion: 6 }, "300", "AI test"), /खाते बदलले/);
+  await assert.rejects(() => receiptMod.correctReceiptAtRevision("U1", receipt, "300", "revision test"), /वैध खाते आवृत्ती/);
+  await assert.rejects(() => receiptMod.correctReceiptAtRevision("U1", { ...receipt, expectedDocVersion: 6 }, "300", "revision test"), /खाते बदलले/);
   assert.deepEqual((await ref.get()).data(), b);
-  const result = await receiptMod.correctReceiptAtRevision("U1", { ...receipt, expectedDocVersion: 7 }, "300", "AI test");
+  const result = await receiptMod.correctReceiptAtRevision("U1", { ...receipt, expectedDocVersion: 7 }, "300", "revision test");
   assert.equal(result.originalId, "r1");
   assert.equal(result.delta, -500);
   assert.equal(result.newAmount, 300);
@@ -1104,7 +1104,7 @@ test("AI receipt reduction uses protected compensating entry; stale revision fai
   assert.equal(after.principal, 50000);
   assert.deepEqual(after.paymentHistory, b.paymentHistory);
   assert.equal(after.receiptCorrections[0].delta, -500);
-  await assert.rejects(() => receiptMod.correctReceiptAtRevision("U1", { ...receipt, expectedDocVersion: 7 }, "300", "AI retry"), /खाते बदलले/);
+  await assert.rejects(() => receiptMod.correctReceiptAtRevision("U1", { ...receipt, expectedDocVersion: 7 }, "300", "revision retry"), /खाते बदलले/);
 });
 
 test("Waiver fixes net interest without adding receipts, rejects replay, overage, stale and closed months", async () => {

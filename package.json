@@ -1,10 +1,10 @@
 {
   "name": "vyaj-aap",
-  "version": "3.5.2",
+  "version": "3.5.3",
   "private": true,
   "description": "Vyaj Hishob Vahi Enterprise 360 PWA",
   "scripts": {
-    "test": "node --test tests/ledger.test.mjs tests/advanced.test.mjs tests/remediation.test.mjs tests/finance.test.mjs tests/enterprise-upgrade.test.mjs tests/wasm-selfheal.test.mjs tests/audit-remediation-v2.test.mjs tests/vyaj-mitra-nlp.test.mjs tests/vyaj-mitra-read.test.mjs tests/vyaj-mitra-security.test.mjs tests/vyaj-mitra-e2e.test.mjs tests/vyaj-mitra-typo.test.mjs tests/vyaj-mitra-smart-jama.test.mjs tests/vyaj-mitra-p0-phase1a.test.mjs tests/vyaj-mitra-p0-phase1b.test.mjs tests/vyaj-mitra-p0-phase1c.test.mjs tests/vyaj-mitra-phase2-brain.test.mjs tests/vyaj-mitra-phase3-6-complete.test.mjs tests/vyaj-mitra-v330-ui.test.mjs",
+    "test": "node --test tests/ledger.test.mjs tests/advanced.test.mjs tests/remediation.test.mjs tests/finance.test.mjs tests/enterprise-upgrade.test.mjs tests/wasm-selfheal.test.mjs tests/audit-remediation-v2.test.mjs tests/release.test.mjs",
     "typecheck": "tsc --noEmit",
     "build:ts": "tsc",
     "check:arch": "node scripts/check-architecture.mjs --syntax",

@@ -105,7 +105,7 @@ export async function openCloudPlatformCenterModal(initialTab = "cloud") {
             const plans = [
                 { id: "free", name: "Free Starter", price: "₹0/महिना", desc: "१ शाखा • १ युजर • बेसिक लेजर" },
                 { id: "pro", name: "Business Pro", price: "₹499/महिना", desc: "१ शाखा • ५ टीम सदस्य • Google Drive + Tally" },
-                { id: "enterprise_360", name: "Enterprise 360", price: "₹1,499/महिना", desc: "१० शाखा • २५ टीम • सर्व कर्ज उत्पादने + AI/NPA" },
+                { id: "enterprise_360", name: "Enterprise 360", price: "₹1,499/महिना", desc: "१० शाखा • २५ टीम • सर्व कर्ज उत्पादने + NPA" },
                 { id: "multi_branch", name: "Multi-Branch NBFC", price: "₹3,999/महिना", desc: "अमर्याद शाखा • Custom Domain • WhatsApp/DLT API" }
             ];
             bodyHtml = `

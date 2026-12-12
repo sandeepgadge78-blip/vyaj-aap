@@ -19,24 +19,6 @@ import { esc, showToast, openModal, closeModal, closeAllModals } from "./ui/dom-
 import { svgIcon } from "./ui/icons.js";
 import { renderDashboard } from "./features/dashboard.js";
 import { renderBorrowersSection, jumpToBorrowerCard, openAddBorrowerModal, openDrillListModal } from "./features/borrowers.js";
-import type { Screen } from "./features/ai-next/tools.js";
-
-let assistant: typeof import("./features/ai-next/entry.js") | undefined;
-let assistantEpoch = 0;
-function openAssistantScreen(screen: Screen, borrowerId?: string) {
-  if (screen === "account" && borrowerId) appActions.onJumpBorrower(borrowerId);
-  else executeDrawerFeature(screen === "account" ? "usearch" : screen);
-}
-async function startAssistant(uid: string, generation: number) {
-  try {
-    const mod = await import("./features/ai-next/entry.js");
-    if (generation !== assistantEpoch || auth.currentUser?.uid !== uid) return;
-    assistant = mod;
-    mod.mountAssistant(uid, openAssistantScreen);
-  } catch {
-    document.getElementById("assistantOpen")?.setAttribute("hidden", "");
-  }
-}
 import { openUdhaariModal } from "./features/udhaari.js";
 import { openMonthActivityModal } from "./features/month-activity.js";
 import { generateMasterMonthlyPdf, exportMonthlyExcelCsv } from "./features/pdf-reports.js";
@@ -1127,7 +1109,6 @@ function bootstrap(): void {
     appShell?.classList.remove("hidden");
     hideSplashScreen();
 
-    void startAssistant(authUser.uid, assistantEpoch);
     resetAutoLockTimer();
     startBorrowersSync(authUser.uid);
     startUdhaariSync(authUser.uid);
@@ -1138,8 +1119,6 @@ function bootstrap(): void {
   };
 
   auth.onAuthStateChanged(async (user: { uid: string; email?: string } | null) => {
-    assistantEpoch++;
-    assistant?.unmountAssistant();
     if (isDemoSandboxActive()) {
       const m = await import("./features/demo-sandbox.js");
       m.exitDemoSandbox({ silent: true });
@@ -1253,7 +1232,6 @@ bootstrap();
 /* VYAJ_DOUBLE_BACK_GUARD */
 let vyajLastBackTs = 0;
 window.addEventListener("popstate", () => {
-  if (assistant?.closeAssistant()) return;
   const anyModalOpen = Boolean(document.querySelector(".modal-backdrop:not(.hidden)"));
   if (anyModalOpen) return;
   const now = Date.now();
