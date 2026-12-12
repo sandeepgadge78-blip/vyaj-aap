@@ -417,3 +417,43 @@ test("F22 + S17: 105-Case Golden Marathi / Roman Marathi / English / Adversarial
   assert.ok(p95 < 100, `Expected p95 < 100ms, measured p95=${p95.toFixed(2)}ms`);
   assert.ok(p50 >= 0);
 });
+test("Patel financial direction, relative months, corrections and future entries are isolated", () => {
+  const borrowers = [{ id: "patel", name: "Harshad Patel", principal: 50000, rate: 3, startYm: "2025-01", docVersion: 1 }];
+  const ref = new Date("2026-12-12T06:00:00Z");
+  const ctx = { activeYm: "2026-10" };
+  const route = q => routeMarathiCommand(q, borrowers, ctx, ref);
+  const current = route("patel mdi 500 ya month jama kar");
+  assert.equal(current.intent, "COLLECT_PAYMENT");
+  assert.equal(current.targetYm, "2026-12");
+  assert.equal(current.amountPaise, 50000n);
+  const prior = route("patel ch magch month 500 jama kar");
+  assert.equal(prior.targetYm, "2026-11");
+  assert.equal(prior.intent, "COLLECT_PAYMENT");
+  assert.equal(route("patel che muddal 500 kami kar").intent, "REDUCE_PRINCIPAL");
+  assert.equal(route("patel la 500 navin udhari de").intent, "ADD_UDHARI_OR_LOAN");
+  for (const q of ["patel 500 kami kar", "patel che jama 500 kami kar", "patel 500 loan reduce",
+    "patel 500 reverse payment", "patel che 500 vyaj maf kar", "patel 500 principal jama kar",
+    "patel che jama 500 kar", "patel 500 jama kar udya"]) {
+    const r = route(q);
+    assert.equal(r.requiresConfirmation, false, q);
+    assert.equal(r.ok, false, q);
+  }
+});
+
+test("Optional Gemini language request sends no ledger tools or API key in URL and honors cancellation", async () => {
+  const { requestGeminiHelp } = await import("../src/features/vyaj-mitra/gemini-assistant.js");
+  const abort = new AbortController();
+  let request;
+  const result = await requestGeminiHelp("demo-key", "interest payment vs principal", abort.signal, async (url, init) => {
+    request = { url, init };
+    return { ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text: "Clarify payment category." }] } }] }) };
+  });
+  assert.equal(result, "Clarify payment category.");
+  assert.equal(request.init.signal, abort.signal);
+  assert.equal(request.init.headers["x-goog-api-key"], "demo-key");
+  assert.ok(!request.url.includes("demo-key"));
+  const body = JSON.parse(request.init.body);
+  assert.equal(body.tools, undefined);
+  assert.ok(!request.init.body.includes("demo-key"));
+  await assert.rejects(requestGeminiHelp("demo-key", "test", abort.signal, async () => ({ ok: false })));
+});

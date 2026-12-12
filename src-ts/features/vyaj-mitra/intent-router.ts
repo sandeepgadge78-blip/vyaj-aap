@@ -1,6 +1,7 @@
 // VYAJ MITRA AI - Safe Typo-Tolerant Intent Router, Prompt-Injection Guard & Runtime Schema Validator
 // Supports Marathi, Roman Marathi, English & messy spelling mistakes | Strict Read-Only vs Confirmed-Write separation
 
+import { getIstParts } from "../../core/ledger-v16.js";
 import type { Borrower, IsoDate, Ym } from "../../types/domain.js";
 import { extractIsolatedAmounts, parseStrictIsoDate, parseTemporalStrict } from "./money-and-dates.js";
 import {
@@ -23,6 +24,11 @@ export type VyajMitraIntentType =
   | "WHATSAPP_REMINDER"
   | "SMS_REMINDER"
   | "ADD_UDHARI_OR_LOAN"
+  | "REDUCE_PRINCIPAL"
+  | "DECREASE_PAYMENT"
+  | "INCREASE_PAYMENT"
+  | "REVERSE_PAYMENT"
+  | "PREVIEW_INTEREST_WAIVER"
   | "FULL_SETTLEMENT"
   | "DAILY_BRIEFING"
   | "OVERDUE_LIST"
@@ -150,6 +156,10 @@ const WRITE_INTENTS = new Set<VyajMitraIntentType>([
   "OPEN_AND_COLLECT_PAYMENT",
   "COLLECT_PAYMENT",
   "ADD_UDHARI_OR_LOAN",
+  "REDUCE_PRINCIPAL",
+  "DECREASE_PAYMENT",
+  "INCREASE_PAYMENT",
+  "REVERSE_PAYMENT",
   "FULL_SETTLEMENT",
   "PROMISE_NOTE"
 ]);
@@ -195,8 +205,16 @@ export function validateRoutedIntent(routed: RoutedIntent): string[] {
   ) {
     errs.push("जमा करायची रक्कम स्पष्ट सांगा (उदा. ५०० रुपये)");
   }
-  if (routed.intent === "ADD_UDHARI_OR_LOAN" && routed.amountPaise === null) {
+  if ((routed.intent === "ADD_UDHARI_OR_LOAN" || routed.intent === "REDUCE_PRINCIPAL") && routed.amountPaise === null) {
     errs.push("उधारी किंवा कर्जाची रक्कम स्पष्ट सांगा");
+  }
+  if (routed.intent === "DECREASE_PAYMENT" || routed.intent === "INCREASE_PAYMENT" || routed.intent === "REVERSE_PAYMENT") {
+    if (!routed.targetYm) errs.push("पावती दुरुस्तीसाठी नेमका महिना आवश्यक आहे.");
+    if (routed.intent !== "REVERSE_PAYMENT" && routed.amountPaise === null) errs.push("दुरुस्तीची रक्कम स्पष्ट सांगा.");
+    if (routed.intent === "REVERSE_PAYMENT" && routed.amountPaise !== null) errs.push("पूर्ण पावती रद्द करायची की रक्कम कमी करायची ते स्पष्ट करा.");
+  }
+  if (routed.intent === "PREVIEW_INTEREST_WAIVER" && (!routed.targetYm || routed.amountPaise === null)) {
+    errs.push("व्याज माफीचा नेमका महिना व रक्कम स्पष्ट करा.");
   }
   if (routed.intent === "CALL_BORROWER" && routed.borrowerId && !routed.borrowerMobile) {
     errs.push("या ग्राहकाचा मोबाईल नंबर खात्यात नोंदवलेला नाही");
@@ -313,11 +331,24 @@ export function routeMarathiCommand(
       !hasCollect &&
       (hasOpen || hasBorrowerInQuery || hasPronoun));
 
-  const hasAddLoan =
-    INTENT_RULES.addLoan.test(text) ||
-    (/\b(?:loan|udhari|udhaari)\b/i.test(text) && parsedAmount !== null) ||
-    (hasAnyFuzzyKeyword(romanTokens, FUZZY_LEXICON.addLoan) &&
-      (hasAnyFuzzyKeyword(romanTokens, FUZZY_LEXICON.giveWord) || parsedAmount !== null));
+  // Financial direction must be explicit; a noun plus an amount is not an instruction to lend.
+  const principalWord = /(?:मुद्दल|मूळ\s*रक्कम|\b(?:principal|mudd?al|mudul)\b)/i.test(text);
+  const reduction = /(?:कमी|कपात|घटव|वजा|परतफेड|\b(?:kami|kmi|kapaat|kapat|vaja|reduce|decrease|subtract|repay|repayment|deduct|minus)\b)/i.test(text);
+  const increase = /(?:वाढव|वाढीव|\b(?:vadhav|vadhva|increase|extra|additional|navin|new)\b)/i.test(text);
+  const correction = /(?:दुरुस्त|बदल|रद्द|माफ|माफी|हटव|चूक|\b(?:correct|correction|edit|change|adjust|reverse|reversal|cancel|undo|waive|waiver|maf|maaf|radd|delete|durusti|badal)\b)/i.test(text);
+  const explicitLoan = /(?:उधारी\s*(?:दे|द्या)|कर्ज\s*(?:दे|द्या)|वाढीव\s*उधारी|\b(?:udhari|udari|udhaari|loan|karja)\s+(?:de|dya|give)\b|\b(?:extra|additional|new|navin)\s+(?:loan|udhari|udari)\b)/i.test(text);
+  const hasAddLoan = !reduction && !correction && (explicitLoan || (principalWord && increase && !hasCollect));
+  const hasPrincipalReduction = principalWord && reduction && !increase && !correction && !hasCollect;
+  const receiptWord = /(?:जमा|पावती|\b(?:jama|jma|payment|receipt|pavati)\b)/i.test(text);
+  const reverse = /(?:रद्द|\b(?:radd|reverse|reversal|cancel|undo)\b)/i.test(text);
+  const waiver = /(?:माफ|माफी|\b(?:maf|maaf|waive|waiver)\b)/i.test(text);
+  const explicitCorrectionMonth = /(?:महिन|\b(?:month|moth[a]?|mahina|mahine|mnth)\b|[0-9]{4}-[0-9]{2})/i.test(text) || Boolean(temporal.targetYm);
+  const increaseReceipt = /(?:वाढव|\b(?:vadhav|vadhva|increase)\b)/i.test(text);
+  const waiverPreview = waiver && /(?:व्याज|\b(?:vyaj|interest|vayaj)\b)/i.test(text) && !receiptWord && !principalWord && explicitCorrectionMonth;
+  const receiptAdjustment = receiptWord && !principalWord && !waiver && !explicitLoan &&
+    explicitCorrectionMonth && !(reduction && increase) &&
+    (reverse ? "REVERSE_PAYMENT" : reduction ? "DECREASE_PAYMENT" : increaseReceipt ? "INCREASE_PAYMENT" : null);
+
 
   const hasPromise =
     INTENT_RULES.promiseNote.test(text) ||
@@ -372,7 +403,16 @@ export function routeMarathiCommand(
   let intent: VyajMitraIntentType = "UNKNOWN";
   let confidence = 0.25;
 
-  if (hasOpen && hasCollect) {
+  if (waiverPreview) {
+    intent = "PREVIEW_INTEREST_WAIVER";
+    confidence = 0.9;
+  } else if (receiptAdjustment) {
+    intent = receiptAdjustment;
+    confidence = 0.9;
+  } else if (hasPrincipalReduction) {
+    intent = "REDUCE_PRINCIPAL";
+    confidence = 0.9;
+  } else if (hasOpen && hasCollect) {
     intent = "OPEN_AND_COLLECT_PAYMENT";
     confidence = 0.96;
   } else if (hasCall) {
@@ -463,6 +503,8 @@ export function routeMarathiCommand(
     intent === "OPEN_AND_COLLECT_PAYMENT" ||
     intent === "COLLECT_PAYMENT" ||
     intent === "ADD_UDHARI_OR_LOAN" ||
+    intent === "REDUCE_PRINCIPAL" ||
+    intent === "DECREASE_PAYMENT" || intent === "INCREASE_PAYMENT" || intent === "REVERSE_PAYMENT" ||
     intent === "FULL_SETTLEMENT";
 
   const hasWriteFraming = isStrictFinancialWrite || WRITE_VERB_PRESENT_RX.test(rawInput);
@@ -477,6 +519,32 @@ export function routeMarathiCommand(
     }
   }
 
+  const setPayment = /(?:जमा\s+(?:रक्कम\s+)?[०-९0-9]|\b(?:jama|jma|payment)\s+(?:amount\s+)?[0-9])/i.test(text) &&
+    /(?:कर(?:ा)?$|\b(?:kar|kr|set)\b)/i.test(text);
+  if (!blockedWriteReason && !receiptAdjustment && !waiverPreview && (parsedAmount !== null || hasWriteFraming) &&
+      (setPayment || correction || (reduction && !hasPrincipalReduction) || (increase && hasCollect) || (principalWord && hasCollect))) {
+    blockedWriteReason = "जमा, मुद्दल, व्याज किंवा पावती दुरुस्ती यापैकी नेमकी कृती स्पष्ट करा. चुकीची आर्थिक नोंद टाळण्यासाठी कोणताही बदल केला नाही. पावती दुरुस्तीसाठी मूळ पावती निवडा.";
+  }
+  if (!blockedWriteReason && principalWord && parsedAmount !== null && !hasPrincipalReduction && !hasAddLoan) {
+    blockedWriteReason = "मुद्दल वाढवायचे, कमी करायचे की फक्त तपासायचे? कृपया स्पष्ट करा.";
+  }
+  // A write may never auto-select one of multiple fuzzy matches.
+  if (WRITE_INTENTS.has(intent) && matches.length > 1) {
+    needsDisambiguation = true;
+    borrowerId = borrowerName = borrowerMobile = null;
+  }
+  const currentMonth = /(?:हा\s*महिना|या\s*महिन्या|चालू\s*महिना|\b(?:ya|hya|chalu|this|current)\s+(?:month|moth[a]?|mahina|mahine|mnth)\b)/i.test(text);
+  const previousMonth = /(?:मागचा\s*महिना|मागच्या\s*महिन्या|गेल्या\s*महिन्या|\b(?:magch(?:a|ya|e)?|magil|last|previous|prev)\s+(?:month|moth[a]?|mahina|mahine|mnth)\b)/i.test(text);
+  const ist = getIstParts(refDate);
+  const prev = new Date(Date.UTC(ist.year, ist.month - 2, 15));
+  const prevYm = `${prev.getUTCFullYear()}-${String(prev.getUTCMonth() + 1).padStart(2, "0")}`;
+  const resolvedYm = currentMonth ? ist.ym : previousMonth ? prevYm : temporal.targetYm;
+  if (!blockedWriteReason && WRITE_INTENTS.has(intent) && (currentMonth && previousMonth)) {
+    blockedWriteReason = "चालू की मागील महिना? कृपया एक महिना स्पष्ट करा.";
+  }
+  if (!blockedWriteReason && isStrictFinancialWrite && strictTemporal.paymentDate > ist.isoDate) {
+    blockedWriteReason = "भविष्यातील जमा/कर्ज प्रत्यक्ष नोंदवता येत नाही; वचन नोंद वापरा.";
+  }
   const routed: RoutedIntent = {
     ok: !blockedWriteReason,
     intent: blockedWriteReason ? "UNKNOWN" : intent,
@@ -489,7 +557,7 @@ export function routeMarathiCommand(
     candidateBorrowers,
     amountRupees: parsedAmount ? parsedAmount.rupees : null,
     amountPaise: parsedAmount ? parsedAmount.paise : null,
-    targetYm: temporal.targetYm ?? (intent === "COLLECT_PAYMENT" && ctx.activeYm ? ctx.activeYm : null),
+    targetYm: resolvedYm ?? ((intent === "COLLECT_PAYMENT" || intent === "OPEN_AND_COLLECT_PAYMENT") ? ctx.activeYm ?? getIstParts(refDate).ym : null),
     targetYear: temporal.targetYear,
     paymentDate: temporal.paymentDate,
     promiseDate: strictTemporal.promiseDate,

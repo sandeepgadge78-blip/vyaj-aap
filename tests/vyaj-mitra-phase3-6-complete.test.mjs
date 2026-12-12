@@ -410,3 +410,34 @@ test("008, F17, F19, F24, F27, F28, S08, S09, S11-S14, S18, X08: Governance, Red
   for (let i = 1; i <= 18; i += 1) assert.ok(allIds.has(`S${String(i).padStart(2, "0")}`), `Missing S${i}`);
   for (let i = 1; i <= 12; i += 1) assert.ok(allIds.has(`X${String(i).padStart(2, "0")}`), `Missing X${i}`);
 });
+test("AI month-specific correction intents never become principal additions; exact receipt deltas", async () => {
+  const { routeMarathiCommand } = await import("../src/features/vyaj-mitra/intent-router.js");
+  const { planReceiptAdjustment } = await import("../src/features/vyaj-mitra/financial-control-engine.js");
+  const b = { ...PDF_SYNTHETIC_BORROWER, name: "Patel", startYm: "2026-11",
+    partialPayments: { "2026-11": 800 }, paymentHistory: [
+      { id: "r1", ym: "2026-11", amount: 800, type: "PARTIAL_INTEREST", mode: "Cash" }
+    ] };
+  const route = text => routeMarathiCommand(text, [b], { activeYm: "2026-12" }, new Date("2026-12-12T08:00Z"));
+  for (const [text, intent] of [
+    ["patel ch magch month jama 500 kami kar", "DECREASE_PAYMENT"],
+    ["patel ch magch month jama 500 ne vadhav", "INCREASE_PAYMENT"],
+    ["patel ch magch month jama radd kar", "REVERSE_PAYMENT"]
+  ]) {
+    const r = route(text);
+    assert.equal(r.intent, intent, text);
+    assert.equal(r.targetYm, "2026-11", text);
+  }
+  const decrease = planReceiptAdjustment(b, "2026-11", "decrease_payment", 50000n);
+  assert.equal(decrease.ok, true);
+  assert.equal(decrease.newPaise, 30000n);
+  assert.equal(decrease.deltaPaise, -50000n);
+  assert.equal(planReceiptAdjustment(b, "2026-11", "decrease_payment", 90000n).ok, false);
+  const increase = planReceiptAdjustment(b, "2026-11", "increase_payment", 10000n);
+  assert.equal(increase.ok, true);
+  assert.equal(increase.newPaise, 90000n);
+  const reversal = planReceiptAdjustment(b, "2026-11", "payment_reversal", null);
+  assert.equal(reversal.newPaise, 0n);
+  assert.equal(reversal.deltaPaise, -80000n);
+  assert.equal(planReceiptAdjustment({ ...b, paymentHistory: [...b.paymentHistory, { ...b.paymentHistory[0], id: "r2" }] }, "2026-11", "decrease_payment", 50000n).ok, false);
+  assert.equal(planReceiptAdjustment({ ...b, receiptCorrections: [{ originalId: "r1" }] }, "2026-11", "decrease_payment", 50000n).ok, false);
+});

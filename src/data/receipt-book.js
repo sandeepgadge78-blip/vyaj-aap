@@ -93,6 +93,11 @@ async function correctReceiptLocal(uid, receipt, revised, reason, userEmail = ""
         if (!live || live.isDeleted || live.accountStatus === "closed" || live.convertedToBorrowerId || live.status === "converted") {
             throw new Error("खाते उपलब्ध नाही किंवा बंद/वर्ग केलेले आहे.");
         }
+        if (receipt.expectedDocVersion !== undefined &&
+            (!Number.isSafeInteger(receipt.expectedDocVersion) ||
+                Number(live.docVersion || 0) !== receipt.expectedDocVersion)) {
+            throw new Error("खाते बदलले आहे. नवीन प्रिव्ह्यू आवश्यक आहे.");
+        }
         if (hasServerDuplicateTx(live, id))
             throw new Error("पावती दुरुस्ती ID आधीच वापरला आहे.");
         const rows = (isLoan ? live.paymentHistory : live.payments) || [];

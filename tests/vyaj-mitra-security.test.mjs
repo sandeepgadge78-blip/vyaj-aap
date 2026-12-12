@@ -288,3 +288,53 @@ test("Cancelled proposal cannot be executed and durable checkpoint expires stale
   assert.equal(res.ok, false);
   assert.equal(res.state, "cancelled");
 });
+test("Reduction dispatches only dedicated principal decrease executor; proof preserves payment fields", async () => {
+  const b = makeBorrower();
+  const result = createActionProposal({
+    ownerId: "owner-reduction", borrower: b, actionKind: "reduce_principal",
+    ledgerMonth: "2026-12", paymentDate: "2026-12-12", amountPaise: 50000n
+  });
+  assert.ok(result.proposal);
+  const p = result.proposal;
+  assert.equal(p.canonicalPlan.beforeSnapshot.principalPaise - p.canonicalPlan.projectedAfterSnapshot.principalPaise, 50000n);
+  assert.equal(p.canonicalPlan.beforeSnapshot.paidThisMonthPaise, p.canonicalPlan.projectedAfterSnapshot.paidThisMonthPaise);
+  let reduced = 0;
+  const r = await confirmAndExecuteAction(p, {
+    liveOwnerId: "owner-reduction", liveBorrower: b, verifyPin: () => true,
+    executor: {
+      reducePrincipal: async a => { assert.equal(a.amountPaise, 50000n); reduced++; },
+      addExtraPrincipal: async () => assert.fail("Wrong direction"),
+      collectMonthlyPayment: async () => assert.fail("Wrong financial category")
+    }
+  });
+  assert.equal(r.state, "committed");
+  assert.equal(reduced, 1);
+});
+
+test("Financial proposal mutation during authentication never changes original action or amount", async () => {
+  const b = makeBorrower();
+  const p = createActionProposal({ ownerId: "owner-mutation", borrower: b, actionKind: "collect_payment",
+    ledgerMonth: "2026-12", paymentDate: "2026-12-12", amountPaise: 50000n }).proposal;
+  assert.ok(p);
+  const result = await confirmAndExecuteAction(p, {
+    liveOwnerId: "owner-mutation", liveBorrower: b,
+    verifyPin: () => { p.actionKind = "add_extra_principal"; p.amountPaise = 100000n; return true; },
+    executor: { addExtraPrincipal: async () => assert.fail("Tampered write"), collectMonthlyPayment: async () => assert.fail("Tampered write") }
+  });
+  assert.equal(result.ok, false);
+});
+
+test("Offline payment is queued, not committed; replay cannot generate duplicate receipt", async () => {
+  const b = makeBorrower();
+  const p = createActionProposal({ ownerId: "owner-offline", borrower: b, actionKind: "collect_payment",
+    ledgerMonth: "2026-12", paymentDate: "2026-12-12", amountPaise: 50000n }).proposal;
+  assert.ok(p);
+  let calls = 0;
+  const options = { liveOwnerId: "owner-offline", liveBorrower: b, verifyPin: () => true,
+    executor: { collectMonthlyPayment: async () => { calls++; return { status: "queued_offline" }; } } };
+  const result = await confirmAndExecuteAction(p, options);
+  assert.equal(result.state, "queued");
+  assert.equal(result.ok, false);
+  assert.equal((await confirmAndExecuteAction(p, options)).ok, false);
+  assert.equal(calls, 1);
+});

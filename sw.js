@@ -1,5 +1,5 @@
 // व्याज Infinity X - Anti-Loop Network-First Service Worker (v6.4 • Enterprise 360 v4.0 + TypeScript + Rust WASM + Web Worker + Self-Healing)
-const CACHE_NAME = "vyaj-infinity-cache-v6-4";
+const CACHE_NAME = "vyaj-infinity-cache-v6-6";
 const SDK_ASSETS = ["app", "auth", "firestore", "messaging", "app-check"].map(
   (name) => "https://www.gstatic.com/firebasejs/13.4.0/firebase-" + name + "-compat.js"
 );
@@ -105,6 +105,7 @@ const CORE_ASSETS = [
   "./src/features/vyaj-mitra/intelligence-and-audit.js",
   "./src/features/vyaj-mitra/perf-and-search.js",
   "./src/features/vyaj-mitra/governance-and-runtimes.js",
+  "./src/features/vyaj-mitra/gemini-assistant.js",
   "./src/features/vyaj-mitra/drawer-extensions.js",
   "./src/features/vyaj-mitra/chat-history-store.js"
 ];

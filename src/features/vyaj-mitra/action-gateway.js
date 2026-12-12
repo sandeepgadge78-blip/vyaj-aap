@@ -3,12 +3,17 @@
 // Zero direct Firestore writes | Synchronous lock | Durable op journal | Fail-closed auth & archive
 import { fmtYmMr, formatPaiseInr } from "../../core/ledger-v16.js";
 import { createCanonicalPlan, DurableOperationJournal, restoreAndVerifyCanonicalPlan, serializeCanonicalPlan } from "./canonical-plan.js";
+import { isReceiptAdjustment, planReceiptAdjustment } from "./financial-control-engine.js";
 import { isValidYm, parseStrictIsoDate } from "./money-and-dates.js";
 const DEFAULT_TTL_MS = 2 * 60 * 1000;
 const CHECKPOINT_STORAGE_KEY = "vyaj_mitra_pending_proposal_v2";
 const VALID_ACTION_KINDS = new Set([
     "collect_payment",
     "add_extra_principal",
+    "reduce_principal",
+    "decrease_payment",
+    "increase_payment",
+    "payment_reversal",
     "full_settlement",
     "save_promise"
 ]);
@@ -41,6 +46,9 @@ export function createActionProposal(input) {
     if (!dateCheck.ok || !dateCheck.iso) {
         return { ok: false, proposal: null, errorMr: dateCheck.errorMr || "तारीख अवैध आहे." };
     }
+    if (isReceiptAdjustment(input.actionKind) && (!input.targetTxId || !String(input.note || "").trim())) {
+        return { ok: false, proposal: null, errorMr: "मूळ पावती व दुरुस्तीचे कारण आवश्यक आहे." };
+    }
     const canonical = createCanonicalPlan({
         ownerId: input.ownerId,
         sessionGeneration,
@@ -50,6 +58,7 @@ export function createActionProposal(input) {
         paymentDate: dateCheck.iso,
         asOfDate: input.asOfDate || dateCheck.iso,
         amountPaise: input.amountPaise ?? null,
+        targetTxId: input.targetTxId ?? null,
         paymentMode: input.paymentMode || "Cash",
         modeExplicitlyConfirmed: Boolean(input.modeExplicitlyConfirmed),
         note: input.note || "",
@@ -65,13 +74,16 @@ export function createActionProposal(input) {
     const plan = canonical.plan;
     const hide = Boolean(input.hideAmounts);
     const amountText = plan.amountPaise !== null ? formatPaiseInr(plan.amountPaise, false, hide) : "";
-    const summaryMr = plan.actionKind === "collect_payment"
-        ? `${plan.borrowerName} यांचे ${plan.ledgerMonthMr} चे ${amountText} (${plan.paymentMode}) जमा (तारीख: ${plan.paymentDate})`
-        : plan.actionKind === "add_extra_principal"
-            ? `${plan.borrowerName} यांना ${amountText} वाढीव उधारी / मुद्दल (तारीख: ${plan.paymentDate})`
-            : plan.actionKind === "full_settlement"
-                ? `${plan.borrowerName} खाते पूर्ण सेटलमेंट व बंद — ${amountText} (हिशोब तारीख: ${plan.asOfDate})`
-                : `${plan.borrowerName} वचन नोंद — तारीख ${plan.promiseDate}: ${plan.note || "पैसे देण्याचे वचन"}`;
+    const summaryMr = isReceiptAdjustment(plan.actionKind) ? plan.summaryMr :
+        plan.actionKind === "collect_payment"
+            ? `${plan.borrowerName} यांचे ${plan.ledgerMonthMr} चे ${amountText} (${plan.paymentMode}) जमा (तारीख: ${plan.paymentDate})`
+            : plan.actionKind === "add_extra_principal"
+                ? `${plan.borrowerName} यांना ${amountText} वाढीव उधारी / मुद्दल (तारीख: ${plan.paymentDate})`
+                : plan.actionKind === "reduce_principal"
+                    ? `${plan.borrowerName} यांचे मुद्दल ${amountText} ने कमी (तारीख: ${plan.paymentDate})`
+                    : plan.actionKind === "full_settlement"
+                        ? `${plan.borrowerName} खाते पूर्ण सेटलमेंट व बंद — ${amountText} (हिशोब तारीख: ${plan.asOfDate})`
+                        : `${plan.borrowerName} वचन नोंद — तारीख ${plan.promiseDate}: ${plan.note || "पैसे देण्याचे वचन"}`;
     const proposal = {
         proposalId: plan.planId,
         idempotencyKey: plan.idempotencyKey,
@@ -259,6 +271,19 @@ function checkSessionAndCancel(proposal, options) {
     }
     return null;
 }
+function matchesCanonicalPlan(proposal) {
+    const p = proposal.canonicalPlan;
+    return Boolean(p && VALID_ACTION_KINDS.has(proposal.actionKind) &&
+        proposal.planDigest === p.planDigest && proposal.proposalId === p.planId &&
+        proposal.idempotencyKey === p.idempotencyKey && proposal.ownerId === p.ownerId &&
+        proposal.sessionGeneration === p.sessionGeneration && proposal.borrowerId === p.borrowerId &&
+        proposal.expectedDocVersion === p.expectedDocVersion && proposal.actionKind === p.actionKind &&
+        proposal.ledgerMonth === p.ledgerMonth && proposal.paymentDate === p.paymentDate &&
+        proposal.asOfDate === p.asOfDate && proposal.amountPaise === p.amountPaise &&
+        proposal.amountRupees === p.safeLegacyRupees && proposal.paymentMode === p.paymentMode &&
+        proposal.modeExplicitlyConfirmed === p.modeExplicitlyConfirmed && proposal.note === p.note &&
+        proposal.promiseDate === p.promiseDate && proposal.expiresAtMs === p.expiresAtMs);
+}
 export async function confirmAndExecuteAction(proposal, options) {
     const getNow = () => (options.nowFn ? options.nowFn() : options.nowMs ?? Date.now());
     const idemStore = options.idempotencyStore ?? globalIdempotencySet;
@@ -279,7 +304,7 @@ export async function confirmAndExecuteAction(proposal, options) {
         return failResult(proposal, proposal.state, "हा प्रिव्ह्यू आता सक्रिय नाही. कृपया नवीन आदेश द्या.", getNow(), { requiresFreshPreview: true });
     }
     // N20: Verify canonical plan integrity digest
-    if (proposal.canonicalPlan && proposal.canonicalPlan.planDigest !== proposal.planDigest) {
+    if (!matchesCanonicalPlan(proposal)) {
         return failResult(proposal, "failed", "प्रिव्ह्यू अखंडता (digest) जुळत नाही. कृपया नवीन प्रिव्ह्यू तयार करा.", getNow(), { requiresFreshPreview: true });
     }
     // N05: Initial TTL check
@@ -392,6 +417,9 @@ export async function confirmAndExecuteAction(proposal, options) {
                 return abortAndRelease("failed", "बंद महिन्याची पडताळणी अयशस्वी (fail-closed). नोंद थांबवली.");
             }
         }
+        if (!matchesCanonicalPlan(proposal) || checkSessionAndCancel(proposal, options) || getNow() > proposal.expiresAtMs) {
+            return abortAndRelease("cancelled", "प्रिव्ह्यू किंवा सत्र बदलले; कृपया नवीन आदेश द्या.", { requiresFreshPreview: true });
+        }
         // Execute through verified repo service with full operation ID propagation (N07)
         transitionProposalState(proposal, "executing", getNow());
         journal.updateStatus(key, "executing", { nowMs: getNow() });
@@ -400,7 +428,7 @@ export async function confirmAndExecuteAction(proposal, options) {
             if (!options.executor.collectMonthlyPayment || proposal.amountPaise === null || proposal.amountRupees === null) {
                 throw new Error("जमा सेवा उपलब्ध नाही.");
             }
-            await options.executor.collectMonthlyPayment({
+            const receipt = await options.executor.collectMonthlyPayment({
                 ownerId: proposal.ownerId,
                 borrower: commitBorrower,
                 ym: proposal.ledgerMonth,
@@ -412,12 +440,39 @@ export async function confirmAndExecuteAction(proposal, options) {
                 idempotencyKey: key,
                 note: `${proposal.note || `व्याज मित्र AI (${proposal.paymentMode})`} ${opTag}`.trim()
             });
+            if (receipt && receipt.status === "queued_offline") {
+                journal.updateStatus(key, "queued", { nowMs: getNow() });
+                transitionProposalState(proposal, "queued", getNow());
+                inFlightKeys.delete(key);
+                return { ok: false, state: "queued", messageMr: "जमा ऑफलाइन रांगेत आहे; सर्व्हरवर जतन झालेली नाही.", idempotencyKey: key };
+            }
+            if (receipt && receipt.status !== "committed" && receipt.status !== "duplicate") {
+                journal.updateStatus(key, "unknown", { nowMs: getNow() });
+                transitionProposalState(proposal, "unknown", getNow());
+                inFlightKeys.delete(key);
+                return { ok: false, state: "unknown", messageMr: "जमा स्थिती निश्चित नाही; पुन्हा नोंद करण्यापूर्वी पावती तपासा.", idempotencyKey: key };
+            }
         }
-        else if (proposal.actionKind === "add_extra_principal") {
-            if (!options.executor.addExtraPrincipal || proposal.amountPaise === null || proposal.amountRupees === null) {
+        else if (isReceiptAdjustment(proposal.actionKind)) {
+            const targetTxId = proposal.canonicalPlan?.targetTxId;
+            if (!targetTxId || !options.executor.adjustReceipt)
+                throw new Error("पावती दुरुस्ती सेवा उपलब्ध नाही.");
+            const verified = planReceiptAdjustment(commitBorrower, proposal.ledgerMonth, proposal.actionKind, proposal.amountPaise, targetTxId);
+            if (!verified.ok)
+                throw new Error(verified.errorMr);
+            await options.executor.adjustReceipt({
+                ownerId: proposal.ownerId, borrower: commitBorrower, ym: proposal.ledgerMonth,
+                targetTxId, kind: proposal.actionKind, amountPaise: proposal.amountPaise,
+                oldPaise: verified.oldPaise, newPaise: verified.newPaise, idempotencyKey: key,
+                note: `${proposal.note} ${opTag}`
+            });
+        }
+        else if (proposal.actionKind === "add_extra_principal" || proposal.actionKind === "reduce_principal") {
+            const principalExecutor = proposal.actionKind === "reduce_principal" ? options.executor.reducePrincipal : options.executor.addExtraPrincipal;
+            if (!principalExecutor || proposal.amountPaise === null || proposal.amountRupees === null) {
                 throw new Error("वाढीव उधारी सेवा उपलब्ध नाही.");
             }
-            await options.executor.addExtraPrincipal({
+            await principalExecutor({
                 ownerId: proposal.ownerId,
                 borrower: commitBorrower,
                 amountRupees: proposal.amountRupees,
