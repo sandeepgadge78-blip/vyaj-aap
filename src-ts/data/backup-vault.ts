@@ -899,12 +899,24 @@ export async function restoreFromPayload(
     return map;
   };
 
+  const restoredCashIds = new Set<string>();
   for (const op of ops) {
+    if (op.label === "कॅशबुक" || op.label.startsWith("cashbookChunks ")) {
+      const previous = new Map<string, any>();
+      for (const row of op.before?.entries || []) {
+        previous.set(row.id, row);
+      }
+      for (const row of op.after.entries) {
+        if (!previous.has(row.id) || stableJson(previous.get(row.id)) !== stableJson(row)) {
+          restoredCashIds.add(row.id);
+        }
+      }
+      result.restoredCashbook = restoredCashIds.size;
+    }
     if (serverManaged) {
       await restoreFinancialRow(uid, { path: op.ref.path, before: op.before, after: op.after, jobId });
       if (op.label.startsWith("ग्राहक ")) result.restoredBorrowers++;
       if (op.label.startsWith("उधारी ")) result.restoredUdhaari++;
-      if (op.label === "कॅशबुक") result.restoredCashbook = payload.cashbook.length;
       if (op.label === "प्रोफाईल") result.restoredProfile = true;
       continue;
     }
@@ -1120,7 +1132,6 @@ export async function restoreFromPayload(
 
     if (op.label.startsWith("ग्राहक ")) result.restoredBorrowers++;
     if (op.label.startsWith("उधारी ")) result.restoredUdhaari++;
-    if (op.label === "कॅशबुक" && Array.isArray(payload.cashbook)) result.restoredCashbook = payload.cashbook.length;
     if (op.label === "प्रोफाईल") result.restoredProfile = true;
   }
   await db.runTransaction(async (tx: any) => {

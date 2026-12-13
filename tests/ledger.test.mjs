@@ -250,3 +250,16 @@ test("backup inventory keeps latest, recovery, referenced and month-end generati
   assert.throws(()=>reviewBackups({},[],seals,now));
   assert.throws(()=>reviewBackups(seals[0].manifest,[{}],seals,now));
 });
+
+test("monthly restore preserves newer cash, counts new rows once and stops on conflicts",async()=>{
+  const ym="2025-08", ref=paths.root.collection("cashbookChunks").doc(ym);
+  const recent={id:"recent",ym,date:ym+"-12",amount:12,type:"in",mode:"Cash"};
+  const older={...recent,id:"older",date:ym+"-01",amount:10};
+  const backup={cashbookChunks:[{id:ym,ym,entries:[older]}]};
+  await ref.set({ym,entries:[recent]});
+  assert.equal((await vault.restoreFromPayload("A",backup,"",approve)).restoredCashbook,1);
+  assert.deepEqual((await ref.get()).data().entries,[recent,older]);
+  assert.equal((await vault.restoreFromPayload("A",backup,"",approve)).restoredCashbook,0);
+  await assert.rejects(vault.restoreFromPayload("A",{cashbookChunks:[{id:ym,ym,entries:[{...older,amount:50}]}]},"",approve),/कॅशबुक नोंद बदलली/);
+  assert.deepEqual((await ref.get()).data().entries,[recent,older]);
+});
