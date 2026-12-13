@@ -14,6 +14,7 @@ test("release excludes retired assistants and keeps manual collection and voice 
   for (const prefix of ["", ...(existsSync("dist") ? ["dist/"] : [])]) {
     const html = read(prefix + "index.html");
     const worker = read(prefix + "sw.js");
+    assert.equal(worker, read("sw.js"), "Build must preserve the complete service worker including the cache revision");
     assert.doesNotMatch(html + worker, retired);
     assert.doesNotMatch(worker, /SKIP_WAITING|skipWaiting/);
     assert.ok(worker.includes("vyaj-infinity-cache-v" + JSON.parse(read("package.json")).version.replaceAll(".", "-")));
