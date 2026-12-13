@@ -5,7 +5,7 @@ import { join } from "node:path";
 const dest = "dist";
 const pkg = JSON.parse(await readFile("package.json", "utf8"));
 const appVersion = String(pkg.version || "3.1.0");
-const cacheTag = `vyaj-infinity-cache-v${appVersion.replace(/[^a-zA-Z0-9]+/g, "-")}`;
+const cacheBase = `vyaj-infinity-cache-v${appVersion.replace(/[^a-zA-Z0-9]+/g, "-")}`;
 
 await rm(dest, { recursive: true, force: true });
 await mkdir(dest, { recursive: true });
@@ -30,7 +30,7 @@ for (const dir of ["css", "src", ".well-known"]) {
   });
 }
 
-// Stamp single-source versioned cache/assets inside dist/ only (keeps git working tree clean)
+// Stamp icon URLs while preserving the exact service worker release.
 const rawManifest = JSON.parse(await readFile(join(dest, "manifest.json"), "utf8"));
 if (Array.isArray(rawManifest.icons)) {
   rawManifest.icons = rawManifest.icons.map((ic) => ({
@@ -40,14 +40,13 @@ if (Array.isArray(rawManifest.icons)) {
 }
 await writeFile(join(dest, "manifest.json"), JSON.stringify(rawManifest, null, 2) + "\n", "utf8");
 
-const worker = await readFile("sw.js", "utf8");
-const stampedWorker = worker.replace(
-  /const CACHE_NAME\s*=\s*["'][^"']+["'];/,
-  `const CACHE_NAME = "${cacheTag}";`
-);
-await writeFile(join(dest, "sw.js"), stampedWorker, "utf8");
+const worker = await readFile(join(dest, "sw.js"), "utf8");
+const cacheTag = worker.match(/^const CACHE_NAME\s*=\s*["']([^"']+)["'];/m)?.[1];
+if (!cacheTag || (cacheTag !== cacheBase && !cacheTag.startsWith(cacheBase + "-r"))) {
+  throw new Error("Service worker cache version must match package.json");
+}
 
-const coreMatch = stampedWorker.match(/const\s+CORE_ASSETS\s*=\s*\[([\s\S]*?)\];/);
+const coreMatch = worker.match(/const\s+CORE_ASSETS\s*=\s*\[([\s\S]*?)\];/);
 if (!coreMatch) {
   throw new Error("Could not locate CORE_ASSETS block in sw.js");
 }

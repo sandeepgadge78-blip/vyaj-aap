@@ -44,6 +44,24 @@ with sync_playwright() as pw:
         return route.abort()
 
     ctx.route('**/*', local_assets)
+    check_queue = """async write => {
+      const db = await new Promise((resolve, reject) => {
+        const req = indexedDB.open('synthetic-ledger-queue', 1);
+        req.onupgradeneeded = () => req.result.createObjectStore('pending');
+        req.onerror = () => reject(req.error);
+        req.onsuccess = () => resolve(req.result);
+      });
+      try {
+        return await new Promise((resolve, reject) => {
+          const tx = db.transaction('pending', write ? 'readwrite' : 'readonly');
+          const store = tx.objectStore('pending');
+          if (write) store.put('900719925474099307', 'pending-payment');
+          const read = store.get('pending-payment');
+          tx.oncomplete = () => resolve(read.result);
+          tx.onabort = () => reject(tx.error);
+        });
+      } finally { db.close(); }
+    }"""
     old = ctx.new_page()
     old.goto(origin + '/synthetic')
     old.evaluate("""async()=>{
@@ -52,6 +70,7 @@ with sync_playwright() as pw:
       localStorage.setItem("synthetic-retained", "intact");
       await navigator.serviceWorker.register('./previous.js');
     }""")
+    assert old.evaluate(check_queue, True) == "900719925474099307"
     old.wait_for_function('!!navigator.serviceWorker.controller')
     other = ctx.new_page()
     other.goto(origin + '/synthetic')
@@ -80,6 +99,7 @@ with sync_playwright() as pw:
     assert page.evaluate("async()=>!(await caches.match('./src/features/ai-next/entry.js'))")
     assert page.evaluate("localStorage.getItem('synthetic-retained')") == 'intact'
     ctx.set_offline(True)
+    assert page.evaluate(check_queue, False) == "900719925474099307"
     result = page.evaluate("""async()=>{
       const paths=['./index.html','./css/design-system.css','./src/main.js',
         './src/data/borrowers-repo.js','./src/data/receipt-book.js','./src/core/wasm/vyaj_engine.wasm'];
