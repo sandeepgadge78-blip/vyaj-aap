@@ -505,6 +505,18 @@ async function publishGeneration(ref, manifest) {
         }
     }
 }
+export function countCashbookEntries(image) {
+    const ids = new Set();
+    for (const row of image.cashbook || []) {
+        ids.add(row.id);
+    }
+    for (const chunk of image.cashbookChunks || []) {
+        for (const row of chunk.entries || []) {
+            ids.add(row.id);
+        }
+    }
+    return ids.size;
+}
 export async function performLiveBackup(uid, { reason = "manual" } = {}) {
     let cloudOk = false, localOk = false, manifest, payload;
     try {
@@ -526,7 +538,7 @@ export async function performLiveBackup(uid, { reason = "manual" } = {}) {
                 }
             }
         }
-        payload = { ...image, reason, ts, count: image.borrowers.length, udhaariCount: image.udhaari.length, cashbookCount: image.cashbook.length };
+        payload = { ...image, reason, ts, count: image.borrowers.length, udhaariCount: image.udhaari.length, cashbookCount: countCashbookEntries(image) };
         payload.imageDigest = await computeSha256Hex(stableJson(payload));
         try {
             await persistSnapshot(uid, payload);
@@ -694,6 +706,57 @@ function restoreOperations(paths, payload, current, verifiedCheck = null) {
     }
     records(payload.statements || [], null, current.statements, paths.monthlyArchives, "स्टेटमेंट", false);
     for (const colName of V4_COLLECTION_NAMES) {
+        if (colName === "cashbookChunks" && payload.cashbookChunks != null) {
+            if (!Array.isArray(payload.cashbookChunks)) {
+                throw new Error("मासिक कॅशबुक यादी अवैध आहे.");
+            }
+            const chunks = current.cashbookChunks || [];
+            for (const chunk of payload.cashbookChunks) {
+                const ym = safeId(chunk?.id);
+                if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(ym) || chunk.ym !== ym || !Array.isArray(chunk.entries)) {
+                    throw new Error("मासिक कॅशबुक तपासा.");
+                }
+                const live = chunks.find((row) => row.id === ym);
+                const before = live ? stripId(live) : null;
+                const rows = [...(before?.entries || [])];
+                const byId = new Map();
+                const receipts = new Set();
+                for (const row of rows) {
+                    byId.set(safeId(row.id), row);
+                    if (row.receiptKey) {
+                        receipts.add(row.receiptKey);
+                    }
+                }
+                const seenIds = new Set();
+                for (const row of chunk.entries) {
+                    const id = safeId(row?.id);
+                    if (seenIds.has(id) || row.ym !== ym || String(row.date).slice(0, 7) !== ym || !["in", "out"].includes(row.type) || toPaise(row.amount) <= 0n) {
+                        throw new Error("मासिक कॅशबुक नोंद अवैध आहे.");
+                    }
+                    seenIds.add(id);
+                    if (byId.has(id)) {
+                        if (stableJson(byId.get(id)) !== stableJson(row)) {
+                            throw new Error("कॅशबुक नोंद बदलली आहे. रिस्टोर थांबवले.");
+                        }
+                        continue;
+                    }
+                    if (row.receiptKey && receipts.has(row.receiptKey)) {
+                        throw new Error("दुबार कॅशबुक पावती.");
+                    }
+                    if (row.receiptKey) {
+                        receipts.add(row.receiptKey);
+                    }
+                    rows.push(row);
+                }
+                if (rows.length > 5000 || new TextEncoder().encode(JSON.stringify(rows)).length > 950000) {
+                    throw new Error("मासिक कॅशबुक मोठे आहे. रिस्टोर थांबवले.");
+                }
+                if (!live || rows.length !== live.entries.length) {
+                    add(paths.root.collection(colName).doc(ym), before, { ym, entries: rows, updatedAt: chunk.updatedAt ?? 0 }, "cashbookChunks " + ym, { guardYms: [ym] });
+                }
+            }
+            continue;
+        }
         if (Array.isArray(payload[colName]) && payload[colName].length && paths.root?.collection) {
             records(payload[colName], null, Array.isArray(current[colName]) ? current[colName] : [], paths.root.collection(colName), colName, false);
         }
@@ -825,15 +888,26 @@ export async function restoreFromPayload(uid, payload, email = "", confirmChange
         });
         return map;
     };
+    const restoredCashIds = new Set();
     for (const op of ops) {
+        if (op.label === "कॅशबुक" || op.label.startsWith("cashbookChunks ")) {
+            const previous = new Map();
+            for (const row of op.before?.entries || []) {
+                previous.set(row.id, row);
+            }
+            for (const row of op.after.entries) {
+                if (!previous.has(row.id) || stableJson(previous.get(row.id)) !== stableJson(row)) {
+                    restoredCashIds.add(row.id);
+                }
+            }
+            result.restoredCashbook = restoredCashIds.size;
+        }
         if (serverManaged) {
             await restoreFinancialRow(uid, { path: op.ref.path, before: op.before, after: op.after, jobId });
             if (op.label.startsWith("ग्राहक "))
                 result.restoredBorrowers++;
             if (op.label.startsWith("उधारी "))
                 result.restoredUdhaari++;
-            if (op.label === "कॅशबुक")
-                result.restoredCashbook = payload.cashbook.length;
             if (op.label === "प्रोफाईल")
                 result.restoredProfile = true;
             continue;
@@ -1062,8 +1136,6 @@ export async function restoreFromPayload(uid, payload, email = "", confirmChange
             result.restoredBorrowers++;
         if (op.label.startsWith("उधारी "))
             result.restoredUdhaari++;
-        if (op.label === "कॅशबुक" && Array.isArray(payload.cashbook))
-            result.restoredCashbook = payload.cashbook.length;
         if (op.label === "प्रोफाईल")
             result.restoredProfile = true;
     }

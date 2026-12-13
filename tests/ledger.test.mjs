@@ -217,3 +217,49 @@ test("missing reads stop backup and closing, shard-only deletion reaches the cor
   await assert.rejects(image.wipeAccountCloudData("A"));
   assert.equal((await shard.get()).exists,true);
 });
+
+test("monthly cashbook preserves overflow across retry, backup and deletion", async () => {
+  const cash = await import("../src/data/cashbook-repo.js");
+  const ym = "2025-09", shard = paths.root.collection("cashbookChunks").doc(ym);
+  const original = (await paths.cashbook.get()).data() || {entries:[]};
+  const rows = Array.from({length:1500}, (_,i)=>({id:"old"+i}));
+  await paths.cashbook.set({entries:rows});
+  try {
+    const entry={id:"overflow",date:ym+"-01",ym,type:"in",amount:500,receiptKey:"test/entry/1"};
+    await cash.writeCashbook("A",{entry});
+    await cash.writeCashbook("A",{entry:{...entry,id:"retry"}});
+    assert.deepEqual((await paths.cashbook.get()).data().entries,rows);
+    assert.deepEqual((await shard.get()).data().entries,[entry]);
+    assert.equal(vault.countCashbookEntries({cashbook:rows,cashbookChunks:[{entries:[entry,rows[0]]}]}),1501);
+    await cash.writeCashbook("A",{removeId:entry.id,removeYm:ym});
+    assert.deepEqual((await shard.get()).data().entries,[]);
+  } finally {
+    await paths.cashbook.set(original);
+  }
+});
+
+test("backup inventory keeps latest, recovery, referenced and month-end generations",async()=>{
+  const {reviewBackups}=await import("../scripts/backup-retention.mjs");
+  const seals=Array.from({length:9},(_,i)=>{
+    const id="copy_"+crypto.randomUUID()+"_";
+    return {id,manifest:{chunkPrefix:id,sha256:"a".repeat(64),chunkCount:2},recovery:i===5,createdAtMs:Date.UTC(2025,0,20-i)};
+  });
+  const now=Date.UTC(2026,0,1);
+  const result=reviewBackups(seals[6].manifest,[seals[7].manifest],seals,now);
+  assert.deepEqual(result,{readOnly:true,sealed:9,keep:6,review:3,reviewChunks:6});
+  assert.throws(()=>reviewBackups({},[],seals,now));
+  assert.throws(()=>reviewBackups(seals[0].manifest,[{}],seals,now));
+});
+
+test("monthly restore preserves newer cash, counts new rows once and stops on conflicts",async()=>{
+  const ym="2025-08", ref=paths.root.collection("cashbookChunks").doc(ym);
+  const recent={id:"recent",ym,date:ym+"-12",amount:12,type:"in",mode:"Cash"};
+  const older={...recent,id:"older",date:ym+"-01",amount:10};
+  const backup={cashbookChunks:[{id:ym,ym,entries:[older]}]};
+  await ref.set({ym,entries:[recent]});
+  assert.equal((await vault.restoreFromPayload("A",backup,"",approve)).restoredCashbook,1);
+  assert.deepEqual((await ref.get()).data().entries,[recent,older]);
+  assert.equal((await vault.restoreFromPayload("A",backup,"",approve)).restoredCashbook,0);
+  await assert.rejects(vault.restoreFromPayload("A",{cashbookChunks:[{id:ym,ym,entries:[{...older,amount:50}]}]},"",approve),/कॅशबुक नोंद बदलली/);
+  assert.deepEqual((await ref.get()).data().entries,[recent,older]);
+});

@@ -171,31 +171,35 @@ async function linkedCash(native, root, name, args, kind, id, before, after, mod
       note: after.name || name,
       createdAt: Date.now()
     };
-    entries = [entry, ...entries];
-    legacyChanged = true;
 
     const shardRef = root.collection("cashbookChunks").doc(ym);
     if (!shardWrites.has(ym)) {
       const shardPrior = (await native.get(shardRef)).data() || {};
+      if (shardPrior.entries !== undefined && !Array.isArray(shardPrior.entries)) fail("Malformed monthly cashbook");
       shardWrites.set(ym, Array.isArray(shardPrior.entries) ? [...shardPrior.entries] : []);
     }
     const shardList = shardWrites.get(ym);
     if (!shardList.some((e) => e.receiptKey === receiptKey)) {
       shardWrites.set(ym, [entry, ...shardList]);
+      const next = [entry, ...entries];
+      if (modules.cash.canMirrorCashbook(next)) {
+        entries = next;
+        legacyChanged = true;
+      }
     }
   }
 
   const outWrites = [];
   if (legacyChanged) {
     outWrites.push({ kind: "set", ref, data: { entries, updatedAt: Date.now() }, options: { merge: true } });
-    for (const [ym, shardList] of shardWrites.entries()) {
+  }
+  for (const [ym, shardList] of shardWrites.entries()) {
       outWrites.push({
         kind: "set",
         ref: root.collection("cashbookChunks").doc(ym),
         data: { ym, entries: shardList, updatedAt: Date.now() },
         options: { merge: true }
       });
-    }
   }
   return outWrites;
 }

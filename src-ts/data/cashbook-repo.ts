@@ -149,6 +149,10 @@ export async function pullUserMetaAndCashbook(uid: string): Promise<void> {
   } catch {}
 }
 
+// The monthly document remains authoritative after the compatibility copy fills up.
+export function canMirrorCashbook(rows: any[]) {
+  return rows.length <= 1500 && new TextEncoder().encode(JSON.stringify(rows)).length <= 524288;
+}
 const mutateCashbook = ({ uid, entry, removeId, removeYm }: Record<string, any>) => writeCashbook(uid, { entry, removeId, removeYm });
 
 export const writeCashbook = protectedOperation("writeCashbook", async (uid: string, { entry, removeId, removeYm }: { entry?: any; removeId?: string; removeYm?: string }) => {
@@ -165,6 +169,12 @@ export const writeCashbook = protectedOperation("writeCashbook", async (uid: str
       : null;
     const shardSnap = shardRef ? await tx.get(shardRef) : null;
     const shardRows: any[] = shardSnap?.exists && Array.isArray(shardSnap.data()?.entries) ? shardSnap.data().entries : [];
+    if (shardSnap?.exists && !Array.isArray(shardSnap.data()?.entries)) {
+      throw new Error("मासिक कॅशबुक अपूर्ण आहे.");
+    }
+    if (entry && shardRows.some((row) => row.id === entry.id || (entry.receiptKey && row.receiptKey === entry.receiptKey))) {
+      return;
+    }
     const shardHasTarget = Boolean(target || shardRows.some((r) => r.id === removeId));
     if (!target && !shardHasTarget && removeId && !targetYm) {
       throw new Error("कॅशबुक नोंद सापडली नाही. पुन्हा तपासा.");
@@ -174,11 +184,13 @@ export const writeCashbook = protectedOperation("writeCashbook", async (uid: str
     await guardMonths(tx, uid, ym ? [ym] : []);
     if (target) {
       const entries = entry ? [entry, ...rows] : rows.filter((r) => r.id !== removeId);
-      tx.set(ref, { entries, updatedAt: Date.now() }, { merge: true });
+      if (!entry || !shardRef || canMirrorCashbook(entries)) {
+        tx.set(ref, { entries, updatedAt: Date.now() }, { merge: true });
+      }
     }
     if (shardRef && ym) {
       const nextShard = entry
-        ? (shardRows.some((r) => r.id === entry.id || (entry.receiptKey && r.receiptKey === entry.receiptKey)) ? shardRows : [entry, ...shardRows])
+        ? [entry, ...shardRows]
         : shardRows.filter((r) => r.id !== removeId);
       tx.set(shardRef, { ym, entries: nextShard, updatedAt: Date.now() }, { merge: true });
     }

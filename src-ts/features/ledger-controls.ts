@@ -5,7 +5,7 @@ import { getIstTodayIso, formatRupeesInr, toPaise } from "../core/ledger-v16.js"
 import { closeMonth, readMonthlyArchive } from "../data/month-control.js";
 import { correctReceipt, reconcileDay } from "../data/receipt-book.js";
 import { addCashbookEntry } from "../data/cashbook-repo.js";
-import { checkImageDigest, openSnapshot, getLocalSnapshots, loadLatestCloudBackup, decryptBackupPayload, verifyBackupPayload } from "../data/backup-vault.js";
+import { checkImageDigest, countCashbookEntries, openSnapshot, getLocalSnapshots, loadLatestCloudBackup, decryptBackupPayload, verifyBackupPayload } from "../data/backup-vault.js";
 import { readAccountImage, localAccountImage, unpack } from "../data/account-image.js";
 import { esc, openModal, closeModal, openConfirmDialog, openPromptDialog, showToast, printPureWhiteA4 } from "../ui/dom-utils.js";
 
@@ -190,7 +190,7 @@ export function inspectTrial(payload: Record<string, any>, ym: string): {
     stats: [
       check.cleanBorrowers.length,
       check.cleanUdhaari.length,
-      check.cleanCashbook?.length ?? "अज्ञात",
+      check.cleanCashbook || payload.cashbookChunks ? countCashbookEntries(payload) : "अज्ञात",
       Array.isArray(payload.documents) ? payload.documents.length : "अज्ञात",
       money(report.summary.totalPrincipal),
       money(report.summary.expectedInterest),
