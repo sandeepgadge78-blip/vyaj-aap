@@ -285,7 +285,7 @@ export async function maybeAutoPostCashbook({
 }
 
 export async function deleteCashbookEntry(uid: string, entryId: string) {
-  return submitChange(uid, { removeId: entryId, removeYm: getState().cashbook.find((row) => row.id === entryId)?.date?.slice(0, 7) });
+  return submitChange(uid, { removeId: entryId, removeYm: String(getState().cashbook.find((row) => row.id === entryId)?.date || "").slice(0, 7) });
 }
 
 export async function saveBusinessProfile(uid: string, profilePatch: Record<string, any>): Promise<void> {

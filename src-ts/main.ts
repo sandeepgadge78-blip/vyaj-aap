@@ -1048,7 +1048,7 @@ async function ensurePersistentStorage(): Promise<void> {
 }
 
 function bootstrap(): void {
-      runSystemSelfHealPass();
+  runSystemSelfHealPass();
   void ensurePersistentStorage();
   const warm = () => {
     void initWasmEngine();

@@ -257,7 +257,7 @@ export async function maybeAutoPostCashbook({ uid, txId, kind = "borrower", type
     }
 }
 export async function deleteCashbookEntry(uid, entryId) {
-    return submitChange(uid, { removeId: entryId, removeYm: getState().cashbook.find((row) => row.id === entryId)?.date?.slice(0, 7) });
+    return submitChange(uid, { removeId: entryId, removeYm: String(getState().cashbook.find((row) => row.id === entryId)?.date || "").slice(0, 7) });
 }
 export async function saveBusinessProfile(uid, profilePatch) {
     const next = { ...(getState().profile || {}), ...profilePatch };

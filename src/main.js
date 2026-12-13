@@ -1042,7 +1042,7 @@ async function ensurePersistentStorage() {
     catch { /* ignore */ }
 }
 function bootstrap() {
-            runSystemSelfHealPass();
+    runSystemSelfHealPass();
     void ensurePersistentStorage();
     const warm = () => {
         void initWasmEngine();
