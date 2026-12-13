@@ -43,7 +43,7 @@ async function closeMonthLocal(uid, ym) {
         paths.borrowers.get(source),
         paths.udhaari.get(source),
         paths.cashbook.get(source),
-        chunkRef ? chunkRef.get(source).catch(() => null) : Promise.resolve(null)
+        chunkRef ? chunkRef.get(source) : Promise.resolve(null)
     ]);
     const rows = (snap) => snap.docs.map((x) => ({ ...x.data(), id: x.id }));
     const report = buildMonthReport({ borrowers: rows(bs), udhaari: rows(us) }, ym);
@@ -51,6 +51,9 @@ async function closeMonthLocal(uid, ym) {
     for (const e of cb.data()?.entries || []) {
         if (e && (e.ym === ym || String(e.date || "").slice(0, 7) === ym) && e.id)
             mergedCb.set(e.id, e);
+    }
+    if (chunkSnap?.exists && !Array.isArray(chunkSnap.data()?.entries)) {
+        throw new Error("कॅशबुक अपूर्ण आहे. महिना बंद केला नाही.");
     }
     const chunkRows = chunkSnap?.exists && Array.isArray(chunkSnap.data()?.entries) ? chunkSnap.data().entries : [];
     for (const e of chunkRows) {

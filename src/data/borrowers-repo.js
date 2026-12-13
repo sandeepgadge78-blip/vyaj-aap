@@ -330,7 +330,7 @@ async function addBorrowerLocal(uid, input, userEmail = "") {
     if (isOfflineEnv() && !input?._fromOfflineQueue) {
         return enqueueAdd();
     }
-    const docRef = input?._offlineDocId ? paths.borrowers.doc(input._offlineDocId) : paths.borrowers.doc();
+    const docRef = paths.borrowers.doc(input?._offlineDocId || safeTxId);
     try {
         await db.runTransaction(async (tx) => {
             const existing = await tx.get(docRef);
@@ -1440,8 +1440,8 @@ registerOfflineHandler("COLLECT_PAYMENT", async (payload) => {
     return res;
 });
 registerOfflineHandler("ADD_BORROWER", async (payload) => {
-    const { uid, input, userEmail, txId } = payload;
-    const id = await addBorrower(uid, { ...(input || {}), _txId: txId, _offlineDocId: txId, _fromOfflineQueue: true }, userEmail);
+    const { uid, input, userEmail, txId, _fromOfflineQueue, ...legacyInput } = payload;
+    const id = await addBorrower(uid, { ...(input || legacyInput), _txId: txId, _offlineDocId: txId, _fromOfflineQueue }, userEmail);
     return { status: "committed", id };
 });
 export async function listBorrowerDocuments(uid, borrowerId) {

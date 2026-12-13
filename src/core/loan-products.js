@@ -105,7 +105,10 @@ export function evaluateGoldCollateral({ grossWeightGrams, stoneWeightGrams = 0,
     const stoneMg = BigInt(Math.round(Math.max(0, Number(stoneWeightGrams || 0)) * 1000));
     if (grossMg <= 0n)
         throw new Error("सोन्याचे वजन शून्यापेक्षा जास्त असावे.");
-    const netMg = grossMg > stoneMg ? grossMg - stoneMg : 0n;
+    if (stoneMg >= grossMg) {
+        throw new Error("निव्वळ सोन्याचे वजन शून्यापेक्षा जास्त असावे.");
+    }
+    const netMg = grossMg - stoneMg;
     const purityFactor = GOLD_PURITY_FACTORS[String(purity)] || GOLD_PURITY_FACTORS["22K"];
     const rate24P = toPaise(ratePerGram24K || 0);
     if (rate24P <= 0n)
@@ -114,8 +117,11 @@ export function evaluateGoldCollateral({ grossWeightGrams, stoneWeightGrams = 0,
     const loanP = toPaise(loanPrincipal || 0);
     const ltvBps = valuationPaise > 0n ? Number(divRoundHalfUp(loanP * 10000n, valuationPaise)) : 0;
     const ltvPct = ltvBps / 100;
-    const maxLtvScaled = rateToScaled(maxLtvPct || 75);
-    const maxEligibleLoanP = divRoundHalfUp(valuationPaise * maxLtvScaled, 1000000n);
+    const maxLtvScaled = rateToScaled(maxLtvPct);
+    if (valuationPaise <= 0n || maxLtvScaled <= 0n || maxLtvScaled > 1000000n) {
+        throw new Error("सोने मूल्य आणि LTV मर्यादा तपासा.");
+    }
+    const maxEligibleLoanP = (valuationPaise * maxLtvScaled) / 1000000n;
     return {
         netWeightGrams: Number(netMg) / 1000,
         purity: String(purity),
@@ -124,8 +130,8 @@ export function evaluateGoldCollateral({ grossWeightGrams, stoneWeightGrams = 0,
         maxEligibleLoanPaise: maxEligibleLoanP,
         maxEligibleLoan: paiseToRupees(maxEligibleLoanP),
         ltvPct,
-        isLtvBreached: ltvPct > Number(maxLtvPct || 75),
-        auctionRisk: ltvPct >= 90 ? "HIGH_AUCTION_ALERT" : (ltvPct >= 80 ? "MARGIN_CALL" : "SAFE")
+        isLtvBreached: loanP > maxEligibleLoanP,
+        auctionRisk: ltvPct >= 90 ? "HIGH_AUCTION_ALERT" : (ltvPct >= 80 || loanP > maxEligibleLoanP ? "MARGIN_CALL" : "SAFE")
     };
 }
 export function buildMicroLoanSchedule({ id, customerId, customerName, groupName = "", members = [], frequency = "daily", principal, flatInterestPct = 10, installments = 100, startDate = getIstTodayIso(), branchId = "HQ" }) {

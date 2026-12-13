@@ -3,7 +3,7 @@
 import { FIREBASE_VAPID_KEY } from "../core/firebase.js";
 import { saveUserFcmToken, removeUserFcmToken } from "../data/cashbook-repo.js";
 import { getState, getUnifiedMonthReport } from "../core/store.js";
-import { getIstParts, getIstTodayIso, fmtYmMr } from "../core/ledger-v16.js";
+import { getIstParts, getIstTodayIso, fmtYmMr, paiseToRupees } from "../core/ledger-v16.js";
 import { openWhatsApp, openModal, closeModal, showToast, esc } from "../ui/dom-utils.js";
 
 const SENT_SLOTS_KEY = "vyaj_auto_push_sent_slots_v2";
@@ -118,14 +118,14 @@ export async function runIstSlotCheck(): Promise<void> {
   const report = getUnifiedMonthReport();
   const todayIso = ist.isoDate;
 
-  const vyajDue: Array<{ name: string; pending: number }> = [];
+  const vyajDue: Array<{ name: string; pending: bigint }> = [];
   report.rows.forEach(({ b, ledger }) => {
     if (ledger.isClosed || ledger.totalPayable <= 0) return;
     const dates = [b.promiseDate1, b.promiseDate2, b.promiseDate3]
       .concat(Array.isArray(b.promiseList) ? b.promiseList.filter((p) => p && p.status !== "done").map((p) => p.date) : [])
       .filter(Boolean);
     if (dates.some((dt) => String(dt).slice(0, 10) <= todayIso)) {
-      vyajDue.push({ name: b.name || "ग्राहक", pending: ledger.totalPayable });
+      vyajDue.push({ name: b.name || "ग्राहक", pending: ledger.totalPayablePaise });
     }
   });
 
@@ -135,7 +135,7 @@ export async function runIstSlotCheck(): Promise<void> {
   const slotLbl = latest === 10 ? "सकाळ १०:००" : latest === 16 ? "दुपार ४:००" : "संध्याकाळ ६:००";
 
   if (vyajDue.length > 0) {
-    const sum = vyajDue.reduce((acc, x) => acc + x.pending, 0);
+    const sum = paiseToRupees(vyajDue.reduce((acc, x) => acc + x.pending, 0n));
     await showNativeNotification(
       `🔔 व्याज वायदा अलर्ट (${slotLbl}) • ${vyajDue.length} खाती`,
       `बाकी ₹${sum.toLocaleString("en-IN")} | ${vyajDue.slice(0, 3).map((x) => x.name).join(", ")}`,
@@ -143,7 +143,7 @@ export async function runIstSlotCheck(): Promise<void> {
     );
   }
   if (udDue.length > 0) {
-    const uSum = udDue.reduce((acc, u: any) => acc + Number(u.remP) / 100, 0);
+    const uSum = paiseToRupees(udDue.reduce((acc, u: any) => acc + BigInt(u.remP), 0n));
     await showNativeNotification(
       `🤝 उधारी वायदा अलर्ट (${slotLbl}) • ${udDue.length} जण`,
       `बाकी ₹${uSum.toLocaleString("en-IN")} | ${udDue.slice(0, 3).map((u: any) => u.name).join(", ")}`,

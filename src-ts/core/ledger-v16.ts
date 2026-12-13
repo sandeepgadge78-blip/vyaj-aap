@@ -1019,7 +1019,7 @@ export function computeProRataForeclosurePaise(b: Borrower | null | undefined, t
   const chk = parseStrictDate(targetDateIso);
   const iso = chk.valid ? chk.iso : getIstTodayIso();
   const ym = iso.slice(0, 7);
-  const ledger = computeBorrowerLedger(b, ym);
+  const ledger = computeBorrowerLedger(b, ym, { asOfIso: iso });
   if (ledger.isClosed) {
     return {
       iso, ym, isClosed: true, daysElapsed: 0, totalDaysInMonth: 30,

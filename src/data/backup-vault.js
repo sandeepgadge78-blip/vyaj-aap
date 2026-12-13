@@ -1,5 +1,6 @@
 // व्याज Infinity X - PBKDF2 + AES-256-GCM + SHA-256 Encrypted Backup Vault, Chunked Cloud Backup, Full Cashbook/Profile Restore व True Rollback (src-ts/data/backup-vault.ts)
 import { protectedOperation, isServerManagedAccount } from "./trusted.js";
+import { getOrCreateNonExtractableQueueKey } from "./offline-queue.js";
 import { guardMonths } from "./month-control.js";
 import { auth, db, getUserPaths } from "../core/firebase.js";
 import { getUnifiedMonthReport, buildMonthReport } from "../core/store.js";
@@ -393,13 +394,58 @@ export async function checkImageDigest(payload) {
     if ((await computeSha256Hex(stableJson(fields))) !== imageDigest)
         throw new Error("प्रत बदलली आहे. SHA-256 जुळत नाही.");
 }
-function persistSnapshot(uid, payload) {
+async function snapshotKey(uid) {
+    const key = await getOrCreateNonExtractableQueueKey("snapshot:" + uid);
+    if (!key) {
+        throw new Error("सुरक्षित स्थानिक साठवण उपलब्ध नाही.");
+    }
+    return key;
+}
+export async function openSnapshot(uid, record) {
+    requireAccount(uid);
+    let payload = record;
+    if (record?.sealedLocal) {
+        const key = await snapshotKey(uid);
+        const data = await crypto.subtle.decrypt({ name: "AES-GCM", iv: base64ToUint8(record.iv) }, key, base64ToUint8(record.data));
+        payload = JSON.parse(new TextDecoder().decode(data));
+    }
+    requireAccount(uid);
+    if (!payload || (payload.ownerUid && payload.ownerUid !== uid)) {
+        throw new Error("प्रत या खात्याची नाही.");
+    }
+    await checkImageDigest(payload);
+    return payload;
+}
+async function sealSnapshot(uid, payload) {
+    if (payload.sealedLocal) {
+        return payload;
+    }
+    const key = await snapshotKey(uid);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const bytes = new TextEncoder().encode(JSON.stringify(payload));
+    const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, bytes);
+    const { ts, count, udhaariCount, cashbookCount, reason, partial } = payload;
+    return { sealedLocal: true, ts, count, udhaariCount, cashbookCount, reason, partial, iv: uint8ToBase64(iv), data: uint8ToBase64(new Uint8Array(cipher)) };
+}
+async function persistSnapshot(uid, payload) {
     const key = scopedKey(SNAPSHOTS_KEY, uid);
-    const copies = [payload, ...readLocal(key, []).slice(0, 2)];
+    const previous = localStorage.getItem(key);
+    const prior = JSON.parse(previous || "[]");
+    const sealed = await sealSnapshot(uid, payload);
+    await openSnapshot(uid, sealed);
+    const copies = [sealed];
+    for (const older of prior.slice(0, 2)) {
+        copies.push(await sealSnapshot(uid, older));
+    }
+    requireAccount(uid);
+    if (localStorage.getItem(key) !== previous) {
+        throw new Error("स्थानिक प्रत बदलली आहे.");
+    }
     const raw = JSON.stringify(copies);
     localStorage.setItem(key, raw);
-    if (localStorage.getItem(key) !== raw)
+    if (localStorage.getItem(key) !== raw) {
         throw new Error("स्थानिक प्रत पडताळता आली नाही.");
+    }
 }
 async function readChunks(paths, manifest) {
     if (!manifest?.isChunked)
@@ -466,10 +512,24 @@ export async function performLiveBackup(uid, { reason = "manual" } = {}) {
         const online = navigator.onLine;
         const image = online ? await readAccountImage(uid) : localAccountImage(uid);
         const ts = Date.now();
+        if (online && reason === "scheduled_auto" && getLastBackupMeta(uid)) {
+            const previous = await loadLatestCloudBackup(uid).catch(() => null);
+            if (previous?.imageDigest) {
+                const fields = { ...previous };
+                for (const field of ["imageDigest", "reason", "ts", "count", "udhaariCount", "cashbookCount"]) {
+                    delete fields[field];
+                }
+                if (stableJson(fields) === stableJson(image)) {
+                    requireAccount(uid);
+                    localStorage.setItem(scopedKey(LAST_META_KEY, uid), JSON.stringify({ ts: previous.ts, checkedAt: ts, date: getIstTodayIso(), cloudOk: true, verified: true, count: image.borrowers.length, reason }));
+                    return { ok: true, cloudOk: true, localOk: false, unchanged: true, message: "बदल नाहीत. Cloud प्रत पडताळली." };
+                }
+            }
+        }
         payload = { ...image, reason, ts, count: image.borrowers.length, udhaariCount: image.udhaari.length, cashbookCount: image.cashbook.length };
         payload.imageDigest = await computeSha256Hex(stableJson(payload));
         try {
-            persistSnapshot(uid, payload);
+            await persistSnapshot(uid, payload);
             localOk = true;
         }
         catch { }
@@ -484,7 +544,7 @@ export async function performLiveBackup(uid, { reason = "manual" } = {}) {
             return { ok: false, cloudOk, localOk, message: err.message };
     }
     const ok = localOk || cloudOk;
-    const meta = { ts: Date.now(), date: getIstTodayIso(), count: payload.count, localOk, cloudOk, verified: ok, reason };
+    const meta = { ts: Date.now(), date: getIstTodayIso(), count: payload.count, localOk, cloudOk, partial: Boolean(payload.partial), verified: ok && !payload.partial, reason };
     const message = cloudOk
         ? (localOk ? "Cloud आणि स्थानिक प्रत पडताळली." : "Cloud प्रत पडताळली. स्थानिक जागा अपुरी.")
         : localOk
@@ -507,9 +567,9 @@ export async function loadLatestCloudBackup(uid) {
 }
 export async function maybeRunDailyAutoBackup(uid) {
     const last = getLastBackupMeta(uid);
-    if (last?.date === getIstTodayIso() && last.cloudOk)
+    if (last?.cloudOk && Date.now() >= (last.checkedAt || last.ts) && Date.now() - (last.checkedAt || last.ts) < 18000000)
         return { ran: false };
-    return { ran: true, ...(await performLiveBackup(uid, { reason: "daily_auto" })) };
+    return { ran: true, ...(await performLiveBackup(uid, { reason: "scheduled_auto" })) };
 }
 async function currentExport() {
     const uid = auth.currentUser?.uid;

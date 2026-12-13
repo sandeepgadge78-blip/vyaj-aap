@@ -81,6 +81,11 @@ export function protectedOperation(name, local) {
             }
         }
         const remoteArgs = [...args];
+        const adding = name === "addBorrower" || name === "addUdhaari";
+        if (adding) {
+            const id = args[0]?._offlineDocId || args[0]?._txId || crypto.randomUUID();
+            remoteArgs[0] = { ...args[0], _offlineDocId: id, _txId: id };
+        }
         if (accountCommands.has(name)) {
             const { id, docVersion, updatedAt } = (args[0] || {});
             remoteArgs[0] = { id, docVersion, updatedAt };
@@ -107,7 +112,7 @@ export function protectedOperation(name, local) {
                 if (name === "writeCashbook") {
                     throw Object.assign(new Error("कॅशबुक Sync प्रलंबित."), { code: "unavailable" });
                 }
-                if (["collectMonthlyPayment", "collectUdhaariReturn", "addBorrower", "addUdhaari", "topUpUdhaari"].includes(name) && !args[index]?._fromOfflineQueue) {
+                if (["collectMonthlyPayment", "collectUdhaariReturn", "addBorrower", "addUdhaari", "topUpUdhaari"].includes(name) && !args[adding ? 0 : index]?._fromOfflineQueue) {
                     const { enqueueOfflineTx, createTxId } = await import("./offline-queue.js");
                     if (name === "collectMonthlyPayment" || name === "collectUdhaariReturn") {
                         const options = args[index];
@@ -121,13 +126,13 @@ export function protectedOperation(name, local) {
                         return { status: "queued_offline", txId };
                     }
                     if (name === "addBorrower") {
-                        const txId = createTxId("add_b");
-                        await enqueueOfflineTx({ uid, txId, action: "ADD_BORROWER", payload: { ...(args[0] || {}), userEmail: args[1] || "" } });
+                        const txId = remoteArgs[0]._offlineDocId;
+                        await enqueueOfflineTx({ uid, txId, action: "ADD_BORROWER", payload: { input: remoteArgs[0], userEmail: args[1] || "" } });
                         return { status: "queued_offline", txId };
                     }
                     if (name === "addUdhaari") {
-                        const txId = createTxId("add_u");
-                        await enqueueOfflineTx({ uid, txId, action: "ADD_UDHAARI", payload: { ...(args[0] || {}), userEmail: args[1] || "" } });
+                        const txId = remoteArgs[0]._offlineDocId;
+                        await enqueueOfflineTx({ uid, txId, action: "ADD_UDHAARI", payload: { data: remoteArgs[0], autoCashbook: Boolean(args[0]?.autoCashbook), userEmail: args[1] || "" } });
                         return { status: "queued_offline", txId };
                     }
                     if (name === "topUpUdhaari") {

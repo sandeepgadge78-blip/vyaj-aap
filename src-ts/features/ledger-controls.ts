@@ -5,7 +5,7 @@ import { getIstTodayIso, formatRupeesInr, toPaise } from "../core/ledger-v16.js"
 import { closeMonth, readMonthlyArchive } from "../data/month-control.js";
 import { correctReceipt, reconcileDay } from "../data/receipt-book.js";
 import { addCashbookEntry } from "../data/cashbook-repo.js";
-import { checkImageDigest, getLocalSnapshots, loadLatestCloudBackup, decryptBackupPayload, verifyBackupPayload } from "../data/backup-vault.js";
+import { checkImageDigest, openSnapshot, getLocalSnapshots, loadLatestCloudBackup, decryptBackupPayload, verifyBackupPayload } from "../data/backup-vault.js";
 import { readAccountImage, localAccountImage, unpack } from "../data/account-image.js";
 import { esc, openModal, closeModal, openConfirmDialog, openPromptDialog, showToast, printPureWhiteA4 } from "../ui/dom-utils.js";
 
@@ -238,7 +238,7 @@ export function openRestoreTrial(): void {
             const raw = await f.text();
             const parsed = JSON.parse(raw);
             payload = parsed.salt ? await decryptBackupPayload(raw, q<HTMLInputElement>("trialPass")?.value || "") : parsed;
-          } else payload = snaps[Number(source)];
+          } else payload = await openSnapshot(user.uid, snaps[Number(source)]);
           if (payload.ownerUid && payload.ownerUid !== user.uid) throw new Error("ही प्रत दुसऱ्या खात्याची आहे.");
           await checkImageDigest(payload);
           const copy = inspectTrial(payload, ym);

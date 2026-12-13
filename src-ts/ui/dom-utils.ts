@@ -284,7 +284,7 @@ export function openModal(
   if (typeof onClose === "function") onCloseCallbacks.set(modalId, onClose);
   else onCloseCallbacks.delete(modalId);
 
-  if (!alreadyOpen) {
+  if (!alreadyOpen && (typeof history === "undefined" || !history.state?.vyajHomeGuard)) {
     try { history.pushState({ vyajModal: modalId, ts: Date.now() }, ""); } catch {}
   }
   if (typeof onAfterRender === "function") onAfterRender(card, modal);
@@ -543,9 +543,13 @@ export function closeAllModals(): void {
 }
 
 if (typeof window !== "undefined") {
-  window.addEventListener("popstate", () => {
+  window.addEventListener("popstate", (event) => {
     if (overlayStack.length > 0) {
       const topId = overlayStack[overlayStack.length - 1];
+      event.stopImmediatePropagation();
+      if (!history.state?.vyajHomeGuard) {
+        history.pushState({ vyajHomeGuard: true }, "");
+      }
       popstateClosing = true;
       try {
         closeModal(topId);

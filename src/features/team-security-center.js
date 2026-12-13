@@ -2,7 +2,7 @@
 // Layer: features (no direct Firestore imports — routed through src/data/)
 import { getState } from "../core/store.js";
 import { ROLE_DEFINITIONS } from "../core/rbac-engine.js";
-import { formatRupeesInr, getIstTodayIso } from "../core/ledger-v16.js";
+import { formatRupeesInr, getIstTodayIso, toPaise, paiseToRupees } from "../core/ledger-v16.js";
 import { fetchTeamAndBranches, upsertTeamMember, upsertBranch, fetchApprovalQueue, submitMakerRequest, reviewMakerRequest, fetchAgentCollections, recordAgentFieldReceipt, settleAgentEodCash } from "../data/team-workflow-repo.js";
 import { registerActiveSession, listActiveSessions, revokeDeviceSession, getDeviceInstanceId } from "../data/owner-lease.js";
 import { fetchCloudConfig } from "../data/cloud-config-repo.js";
@@ -46,7 +46,7 @@ export async function openTeamSecurityCenterModal(initialTab = "team") {
         const hide = Boolean(curSt.ui?.hideAmounts);
         const pendingCount = approvals.filter((a) => a.status === "pending_approval").length;
         const unsettledAgentRows = agentRows.filter((r) => !r.eodSettled);
-        const unsettledCashSum = unsettledAgentRows.reduce((s, r) => s + Number(r.amount || 0), 0);
+        const unsettledCashSum = paiseToRupees(unsettledAgentRows.reduce((s, r) => s + toPaise(r.amount || 0), 0n));
         const curDeviceId = getDeviceInstanceId();
         let bodyHtml = "";
         if (activeTab === "team") {

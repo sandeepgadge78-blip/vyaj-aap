@@ -146,24 +146,26 @@ export async function pullUserMetaAndCashbook(uid) {
     }
     catch { }
 }
-const mutateCashbook = ({ uid, entry, removeId }) => writeCashbook(uid, { entry, removeId });
-export const writeCashbook = protectedOperation("writeCashbook", async (uid, { entry, removeId }) => {
+const mutateCashbook = ({ uid, entry, removeId, removeYm }) => writeCashbook(uid, { entry, removeId, removeYm });
+export const writeCashbook = protectedOperation("writeCashbook", async (uid, { entry, removeId, removeYm }) => {
     const paths = getUserPaths(uid);
     const ref = paths.cashbook;
-    const g = globalThis;
     await db.runTransaction(async (tx) => {
         const snap = await tx.get(ref);
         const rows = snap.data()?.entries || [];
         if (entry && rows.some((r) => r.id === entry.id || (entry.receiptKey && r.receiptKey === entry.receiptKey)))
             return;
         const target = entry || rows.find((r) => r.id === removeId);
-        const targetYm = String(target?.ym || target?.date?.slice?.(0, 7) || "");
-        const shardRef = !g.__vyajServer && targetYm && /^\d{4}-(0[1-9]|1[0-2])$/.test(targetYm)
+        const targetYm = String(target?.ym || target?.date?.slice?.(0, 7) || removeYm || "");
+        const shardRef = targetYm && /^\d{4}-(0[1-9]|1[0-2])$/.test(targetYm)
             ? paths.root?.collection?.("cashbookChunks")?.doc?.(targetYm)
             : null;
         const shardSnap = shardRef ? await tx.get(shardRef) : null;
         const shardRows = shardSnap?.exists && Array.isArray(shardSnap.data()?.entries) ? shardSnap.data().entries : [];
         const shardHasTarget = Boolean(target || shardRows.some((r) => r.id === removeId));
+        if (!target && !shardHasTarget && removeId && !targetYm) {
+            throw new Error("कॅशबुक नोंद सापडली नाही. पुन्हा तपासा.");
+        }
         if (!target && !shardHasTarget)
             return;
         const ym = targetYm || String(shardRows.find((r) => r.id === removeId)?.ym || "");
@@ -188,7 +190,7 @@ async function submitChange(uid, payload) {
             return await mutateCashbook({ uid, ...payload });
         }
         catch (err) {
-            if (err?.code !== "unavailable")
+            if (err?.code !== "unavailable" && !payload.entry?.receiptKey)
                 throw err;
         }
     }
@@ -255,7 +257,7 @@ export async function maybeAutoPostCashbook({ uid, txId, kind = "borrower", type
     }
 }
 export async function deleteCashbookEntry(uid, entryId) {
-    return submitChange(uid, { removeId: entryId });
+    return submitChange(uid, { removeId: entryId, removeYm: String(getState().cashbook.find((row) => row.id === entryId)?.date || "").slice(0, 7) });
 }
 export async function saveBusinessProfile(uid, profilePatch) {
     const next = { ...(getState().profile || {}), ...profilePatch };
