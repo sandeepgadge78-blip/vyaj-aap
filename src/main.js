@@ -1249,8 +1249,11 @@ window.addEventListener("popstate", (event) => {
     if (anyModalOpen)
         return;
     const now = Date.now();
-    if (now - vyajLastBackTs < 2000)
+    if (now - vyajLastBackTs < 2000) {
+        vyajLastBackTs = 0;
+        history.back();
         return;
+    }
     vyajLastBackTs = now;
     try {
         history.pushState({ vyajHomeGuard: true }, "");

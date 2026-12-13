@@ -55,6 +55,26 @@ with sync_playwright() as pw:
       window.reject=async(name,fn)=>{try{await fn()}catch(e){check(name,true);return}throw Error(name)};
     }""")
     page.evaluate("""async () => {
+      const originalFetch=window.fetch;
+      let dropped=0;
+      try {
+        window.fetch=async (...params)=>{
+          const response=await originalFetch(...params);
+          if(String(params[0]).endsWith('/ledgerOperation') && response.ok){
+            await response.text();
+            dropped++;
+            throw Error('simulated missing acknowledgement');
+          }
+          return response;
+        };
+        const queued=await br.addBorrower(uid,{name:'Retry fixture',principal:1200,rate:2,startYm:ym});
+        check('lost response queued once',dropped===2 && queued.status==='queued_offline');
+        check('committed ID matches queue',(await paths.borrowerDoc(queued.txId).get()).exists);
+      } finally {
+        window.fetch=originalFetch;
+      }
+      check('creation retry reconciled',(await q.syncPendingQueue(uid)).synced===1);
+      check('single borrower after missing response',(await paths.borrowers.get()).size===1);
       window.bid=await br.addBorrower(uid,{name:'Emulator borrower',principal:10000,rate:2,startYm:ym});
       window.borrower=async()=>({...(await paths.borrowerDoc(bid).get()).data(),id:bid});
       const b=await borrower();check('borrower created',b.principal===10000);

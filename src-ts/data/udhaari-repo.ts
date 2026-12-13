@@ -133,7 +133,7 @@ async function addUdhaariLocal(uid: string, data: Record<string, any>, userEmail
     return enqueueAdd();
   }
 
-  const ref = data?._offlineDocId ? getUserPaths(uid).udhaari.doc(data._offlineDocId) : getUserPaths(uid).udhaari.doc();
+  const ref = getUserPaths(uid).udhaari.doc(data?._offlineDocId || safeTxId);
   try {
     await db.runTransaction(async (tx: any) => {
       const existing = await tx.get(ref);
@@ -723,7 +723,7 @@ registerOfflineHandler("UDHAARI_TOPUP", async (payload) => {
 });
 
 registerOfflineHandler("ADD_UDHAARI", async (payload) => {
-  const rawData = payload.data || {};
+  const rawData = payload.data || payload;
   const id = await addUdhaari(payload.uid, { ...rawData, _txId: payload.txId, _offlineDocId: payload.txId, _fromOfflineQueue: true }, payload.userEmail);
   if (typeof id === "string") {
     await maybeAutoPostCashbook({

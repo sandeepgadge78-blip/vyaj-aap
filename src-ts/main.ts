@@ -1254,7 +1254,11 @@ window.addEventListener("popstate", (event) => {
   const anyModalOpen = event.defaultPrevented || Boolean(document.querySelector(".modal-backdrop:not(.hidden)"));
   if (anyModalOpen) return;
   const now = Date.now();
-  if (now - vyajLastBackTs < 2000) return;
+  if (now - vyajLastBackTs < 2000) {
+    vyajLastBackTs = 0;
+    history.back();
+    return;
+  }
   vyajLastBackTs = now;
   try { history.pushState({ vyajHomeGuard: true }, ""); } catch {}
   showToast("अ‍ॅप बंद करण्यासाठी पुन्हा Back दाबा.", "info", 1800);
