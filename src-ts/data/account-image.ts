@@ -1,5 +1,5 @@
 // A logical copy of ledger data. A missing section in an older file means “not backed up”. (src-ts/data/account-image.ts)
-import { auth, db, Timestamp, FieldValue, getUserPaths } from "../core/firebase.js";
+import { auth, Timestamp, FieldValue, getUserPaths } from "../core/firebase.js";
 import { getState, assertNotDemoSandbox, isDemoSandboxActive } from "../core/store.js";
 
 export function buildAuditPayload(uid: string, action: string, details: unknown, userEmail = "") {
@@ -103,17 +103,13 @@ export async function readAccountImage(uid: string) {
   const readSafeList = async (name: string) => {
     const col = safeCol(name);
     if (!col) return [];
-    try { return await readList(col); } catch { return []; }
+    return readList(col);
   };
   const readSafeDoc = async (name: string) => {
     const docRef = safeMeta(name);
     if (!docRef) return null;
-    try {
-      const snap = await docRef.get(source);
-      return snap?.exists ? portable(snap.data()) : null;
-    } catch {
-      return null;
-    }
+    const snap = await docRef.get(source);
+    return snap?.exists ? portable(snap.data()) : null;
   };
 
   const [
@@ -129,8 +125,14 @@ export async function readAccountImage(uid: string) {
     readSafeDoc("cloudIntegrations")
   ]);
   const documents: Array<{ borrowerId: string; doc: unknown }> = [];
-  for (const b of borrowers) {
-    for (const doc of await readList(paths.borrowerDocs(String(b.id)))) documents.push({ borrowerId: String(b.id), doc });
+  for (let i = 0; i < borrowers.length; i += 6) {
+    const batch = borrowers.slice(i, i + 6);
+    const lists = await Promise.all(batch.map((row: any) => readList(paths.borrowerDocs(String(row.id)))));
+    lists.forEach((list, index) => {
+      for (const doc of list) {
+        documents.push({ borrowerId: String(batch[index].id), doc });
+      }
+    });
   }
   requireAccount(uid);
   if ((await revision.get(source)).data()?.version !== version) throw new Error("बॅकअप घेताना नोंदी बदलल्या. पुन्हा प्रयत्न करा.");
@@ -167,55 +169,8 @@ export function localAccountImage(uid: string) {
   };
 }
 
-export async function wipeAccountCloudData(uid: string): Promise<{ deletedDocs: number }> {
+export async function wipeAccountCloudData(uid: string): Promise<never> {
   requireAccount(uid);
-  const paths = getUserPaths(uid);
-  const refsToDelete: any[] = [];
-
-  const borSnap = await paths.borrowers.get().catch(() => null);
-  if (borSnap && Array.isArray(borSnap.docs)) {
-    for (const d of borSnap.docs) {
-      const paySnap = await paths.borrowerPayments(d.id).get().catch(() => null);
-      if (paySnap?.docs) paySnap.docs.forEach((p: any) => refsToDelete.push(p.ref));
-      const docSnap = await paths.borrowerDocs(d.id).get().catch(() => null);
-      if (docSnap?.docs) docSnap.docs.forEach((dd: any) => refsToDelete.push(dd.ref));
-      refsToDelete.push(d.ref);
-    }
-  }
-
-  const colNames = [
-    "udhaari",
-    "monthlyArchives",
-    "teamMembers"
-  ];
-  for (const colName of colNames) {
-    const snap = await paths.root.collection(colName).get().catch(() => null);
-    if (snap?.docs) snap.docs.forEach((d: any) => refsToDelete.push(d.ref));
-  }
-
-  // Delete client-deletable meta docs (server-only meta docs like saasPlan remain protected by rules)
-  for (const metaId of ["cashbook", "appSettings", "ledgerRevision", "bizProfile", "cloudIntegrations", "capitalLedger", "deviceLease"]) {
-    refsToDelete.push(paths.root.collection("meta").doc(metaId));
-  }
-  refsToDelete.push(paths.root);
-
-  let deletedDocs = 0;
-  for (let i = 0; i < refsToDelete.length; i += 350) {
-    const chunk = refsToDelete.slice(i, i + 350);
-    const batch = db.batch();
-    chunk.forEach((ref) => batch.delete(ref));
-    try {
-      await batch.commit();
-      deletedDocs += chunk.length;
-    } catch {
-      // Fallback per-doc delete if any optional/server-protected doc rejects in batch
-      for (const ref of chunk) {
-        try {
-          await ref.delete();
-          deletedDocs += 1;
-        } catch { /* ignore protected doc */ }
-      }
-    }
-  }
-  return { deletedDocs };
+  // Protected records cannot be recursively verified or erased by a client.
+  throw new Error("पूर्ण डेटा हटवण्यासाठी सुरक्षित सर्व्हर सेवा आवश्यक आहे. कोणताही डेटा हटवलेला नाही.");
 }

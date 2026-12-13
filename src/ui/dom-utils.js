@@ -269,7 +269,7 @@ export function openModal(modalId, htmlContent, { maxWidth = "660px", onAfterRen
         onCloseCallbacks.set(modalId, onClose);
     else
         onCloseCallbacks.delete(modalId);
-    if (!alreadyOpen) {
+    if (!alreadyOpen && (typeof history === "undefined" || !history.state?.vyajHomeGuard)) {
         try {
             history.pushState({ vyajModal: modalId, ts: Date.now() }, "");
         }
@@ -496,9 +496,13 @@ export function closeAllModals() {
     document.body.style.overflow = "";
 }
 if (typeof window !== "undefined") {
-    window.addEventListener("popstate", () => {
+    window.addEventListener("popstate", (event) => {
         if (overlayStack.length > 0) {
             const topId = overlayStack[overlayStack.length - 1];
+            event.stopImmediatePropagation();
+            if (!history.state?.vyajHomeGuard) {
+                history.pushState({ vyajHomeGuard: true }, "");
+            }
             popstateClosing = true;
             try {
                 closeModal(topId);

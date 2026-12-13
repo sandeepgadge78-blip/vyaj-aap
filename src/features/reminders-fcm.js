@@ -2,7 +2,7 @@
 import { FIREBASE_VAPID_KEY } from "../core/firebase.js";
 import { saveUserFcmToken, removeUserFcmToken } from "../data/cashbook-repo.js";
 import { getState, getUnifiedMonthReport } from "../core/store.js";
-import { getIstParts, getIstTodayIso, fmtYmMr } from "../core/ledger-v16.js";
+import { getIstParts, getIstTodayIso, fmtYmMr, paiseToRupees } from "../core/ledger-v16.js";
 import { openWhatsApp, openModal, closeModal, showToast, esc } from "../ui/dom-utils.js";
 const SENT_SLOTS_KEY = "vyaj_auto_push_sent_slots_v2";
 const DEVICE_FCM_TOKEN_KEY = "vyaj_device_fcm_token_v1";
@@ -135,18 +135,18 @@ export async function runIstSlotCheck() {
             .concat(Array.isArray(b.promiseList) ? b.promiseList.filter((p) => p && p.status !== "done").map((p) => p.date) : [])
             .filter(Boolean);
         if (dates.some((dt) => String(dt).slice(0, 10) <= todayIso)) {
-            vyajDue.push({ name: b.name || "ग्राहक", pending: ledger.totalPayable });
+            vyajDue.push({ name: b.name || "ग्राहक", pending: ledger.totalPayablePaise });
         }
     });
     const udDue = report.udhaari.rows.filter((u) => !u.isFull && !u.isConverted && u.promiseDate && u.promiseDate <= todayIso);
     const latest = dueSlots[dueSlots.length - 1];
     const slotLbl = latest === 10 ? "सकाळ १०:००" : latest === 16 ? "दुपार ४:००" : "संध्याकाळ ६:००";
     if (vyajDue.length > 0) {
-        const sum = vyajDue.reduce((acc, x) => acc + x.pending, 0);
+        const sum = paiseToRupees(vyajDue.reduce((acc, x) => acc + x.pending, 0n));
         await showNativeNotification(`🔔 व्याज वायदा अलर्ट (${slotLbl}) • ${vyajDue.length} खाती`, `बाकी ₹${sum.toLocaleString("en-IN")} | ${vyajDue.slice(0, 3).map((x) => x.name).join(", ")}`, `vyaj-slot-${latest}`);
     }
     if (udDue.length > 0) {
-        const uSum = udDue.reduce((acc, u) => acc + Number(u.remP) / 100, 0);
+        const uSum = paiseToRupees(udDue.reduce((acc, u) => acc + BigInt(u.remP), 0n));
         await showNativeNotification(`🤝 उधारी वायदा अलर्ट (${slotLbl}) • ${udDue.length} जण`, `बाकी ₹${uSum.toLocaleString("en-IN")} | ${udDue.slice(0, 3).map((u) => u.name).join(", ")}`, `udhaari-slot-${latest}`);
     }
     markSlotsSent(dueSlots);

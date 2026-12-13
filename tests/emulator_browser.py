@@ -62,6 +62,9 @@ with sync_playwright() as p:
       await paths.udhaariDoc('missing').set({...u,id:'missing'});
       check((await q.syncPendingQueue(uid)).synced===1,'offline retry');
       const backup=await v.performLiveBackup(uid);check(backup.cloudOk && backup.chunkCount>=2,'verified chunks '+JSON.stringify(backup));
+      const local=v.getLocalSnapshots(uid)[0];
+      check(local?.sealedLocal && !local.borrowers && !local.documents,'local backup encrypted');
+      check((await v.openSnapshot(uid,local)).documents.length===1,'snapshot decrypt');
       const image=await v.loadLatestCloudBackup(uid);check(image.documents.length===1,'attachments');
       const trial=ui.inspectTrial(image,ym);check(trial.accounts.length===1,'trial count');
       const u2Id=await ud.addUdhaari(uid,{name:'उधारी चाचणी',amount:100,givenDate:date,mode:'UPI'});
@@ -268,6 +271,22 @@ with sync_playwright() as p:
       if (/₹[0-9]/.test(Array.from(document.querySelectorAll('.month-hero-card,#pendingInterestTotal,#pendingFeeSummary')).map(x=>x.textContent).join(' '))) throw Error('Privacy leak');
       store.updateUi({hideAmounts:false});
     }""")
+    page.evaluate("""async uid=>{
+      const q=await import('./src/data/offline-queue.js'),ui=await import('./src/ui/dom-utils.js');
+      const calls=[];
+      q.registerOfflineHandler('ORDER_TEST',async p=>{
+        calls.push(p.txId);
+        if(p.txId==='first')throw Error('permission-denied');
+        return {status:'committed'};
+      });
+      for(const txId of ['first','second'])await q.enqueueOfflineTx({uid,txId,action:'ORDER_TEST',payload:{borrowerId:'a'}});
+      await q.syncPendingQueue(uid);
+      await q.syncPendingQueue(uid);
+      if(calls.join(',')!=='first')throw Error('queue order '+calls);
+      const depth=history.length;
+      for(let i=0;i<3;i++){ui.openModal('testBack','test');ui.closeModal('testBack')}
+      if(history.length!==depth)throw Error('history growth');
+    }""",uid)
     assert not errors, errors
     browser.close()
 srv.shutdown()

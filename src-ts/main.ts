@@ -116,7 +116,7 @@ function hideSplashScreen(): void {
 function scheduleBackgroundMaintenance(): void {
   const st = getState();
   if (isDemoSandboxActive()) return;
-  if (!navigator.onLine || !st.user || maintenanceDoneUid === st.user.uid) return;
+  if (!navigator.onLine || (isPinEnabled() && !isUnlockedInSession()) || !st.user || maintenanceDoneUid === st.user.uid) return;
   if (!st.borrowers.length && !st.udhaari.length && !st.cashbook.length) return;
   if (maintenanceTimer) return;
 
@@ -125,7 +125,7 @@ function scheduleBackgroundMaintenance(): void {
     maintenanceTimer = null;
     try {
       const cur = getState();
-      if (!navigator.onLine || !cur.user || cur.user.uid !== owner || isDemoSandboxActive()) return;
+      if (!navigator.onLine || (isPinEnabled() && !isUnlockedInSession()) || !cur.user || cur.user.uid !== owner || isDemoSandboxActive()) return;
       maintenanceDoneUid = cur.user.uid;
 
       if (cur.borrowers.length) {
@@ -1048,7 +1048,7 @@ async function ensurePersistentStorage(): Promise<void> {
 }
 
 function bootstrap(): void {
-  runSystemSelfHealPass();
+      runSystemSelfHealPass();
   void ensurePersistentStorage();
   const warm = () => {
     void initWasmEngine();
@@ -1059,13 +1059,15 @@ function bootstrap(): void {
   setInterval(() => {
     try {
       runSystemSelfHealPass();
+      maintenanceDoneUid = "";
+      scheduleBackgroundMaintenance();
       void initWasmEngine();
     } catch {}
   }, 300_000);
   applySavedTheme();
   bindAuthAndShellEvents();
   initSecurityWatcher();
-  initOfflineQueueWatcher(() => getState().user?.uid);
+  initOfflineQueueWatcher(() => isPinEnabled() && !isUnlockedInSession() ? null : getState().user?.uid);
   window.addEventListener("online", () => {
     maintenanceDoneUid = "";
     scheduleBackgroundMaintenance();
@@ -1243,8 +1245,13 @@ bootstrap();
 
 /* VYAJ_DOUBLE_BACK_GUARD */
 let vyajLastBackTs = 0;
-window.addEventListener("popstate", () => {
-  const anyModalOpen = Boolean(document.querySelector(".modal-backdrop:not(.hidden)"));
+if (!history.state?.vyajHomeGuard) {
+  try {
+    history.pushState({ vyajHomeGuard: true }, "");
+  } catch { }
+}
+window.addEventListener("popstate", (event) => {
+  const anyModalOpen = event.defaultPrevented || Boolean(document.querySelector(".modal-backdrop:not(.hidden)"));
   if (anyModalOpen) return;
   const now = Date.now();
   if (now - vyajLastBackTs < 2000) return;

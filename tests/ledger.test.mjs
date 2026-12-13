@@ -182,3 +182,38 @@ test("trial reconstructs an encrypted ledger without writes to Firestore, storag
   assert.deepEqual([...cache],localBefore);
   assert.equal(getState(),state);
 });
+test("foreclosure late fee uses selected date and gold limits compare exact amounts", async () => {
+  const {computeProRataForeclosurePaise} = await import("../src/core/ledger-v16.js");
+  const {evaluateGoldCollateral} = await import("../src/core/loan-products.js");
+  const b = {principal:10000, rate:2, interestDay:5, lateFeePerDay:10, startYm:"2026-12", loanDate:"2026-12-01"};
+  assert.equal(computeProRataForeclosurePaise(b,"2026-12-06").lateFeePaise,1000n);
+  assert.equal(computeProRataForeclosurePaise(b,"2026-12-10").lateFeePaise,5000n);
+  const gold = {grossWeightGrams:10, purity:"24K", ratePerGram24K:10000, loanPrincipal:75000};
+  assert.throws(()=>evaluateGoldCollateral({...gold,stoneWeightGrams:10}));
+  assert.equal(evaluateGoldCollateral(gold).isLtvBreached,false);
+  assert.equal(evaluateGoldCollateral({...gold,loanPrincipal:75000.01}).isLtvBreached,true);
+});
+
+test("missing reads stop backup and closing, shard-only deletion reaches the correct month", async () => {
+  const image = await import("../src/data/account-image.js");
+  const cash = await import("../src/data/cashbook-repo.js");
+  const ym = "2025-11";
+  const shard = paths.root.collection("cashbookChunks").doc(ym);
+  await shard.set({ym,entries:[{id:"shard1",ym,date:ym+"-01",amount:500}]});
+  const original = Ref.prototype.get;
+  Ref.prototype.get = async function (...args) {
+    if (this.path === shard.path || this.path.endsWith("/kycProfiles")) throw new Error("read failed");
+    return original.apply(this,args);
+  };
+  try {
+    await assert.rejects(image.readAccountImage("A"),/read failed/);
+    await assert.rejects(closeMonth("A",ym),/read failed/);
+    assert.equal((await paths.monthlyArchives.doc(ym).get()).exists,false);
+  } finally {
+    Ref.prototype.get = original;
+  }
+  await cash.writeCashbook("A",{removeId:"shard1",removeYm:ym});
+  assert.deepEqual((await shard.get()).data().entries,[]);
+  await assert.rejects(image.wipeAccountCloudData("A"));
+  assert.equal((await shard.get()).exists,true);
+});

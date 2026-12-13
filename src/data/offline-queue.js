@@ -13,6 +13,7 @@ let dbPromise = null;
 let keyDbPromise = null;
 let keyStoreSupported = null;
 const cachedQueueKeys = new Map();
+let syncAllowed = () => true;
 let syncRunning = false;
 const handlers = new Map();
 export function createTxId(prefix = "tx") {
@@ -88,7 +89,7 @@ function openKeyDb() {
     });
     return keyDbPromise;
 }
-async function getOrCreateNonExtractableQueueKey(uid) {
+export async function getOrCreateNonExtractableQueueKey(uid) {
     const keyId = `qkey_${uid || "local"}`;
     if (cachedQueueKeys.has(keyId))
         return cachedQueueKeys.get(keyId);
@@ -108,16 +109,26 @@ async function getOrCreateNonExtractableQueueKey(uid) {
             return existing.key;
         }
         const generated = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
-        await new Promise((resolve, reject) => {
+        const chosen = await new Promise((resolve, reject) => {
             const tx = kdb.transaction(KEY_STORE_NAME, "readwrite");
-            tx.objectStore(KEY_STORE_NAME).put({ id: keyId, key: generated, createdAt: Date.now() });
-            tx.oncomplete = () => resolve();
+            const store = tx.objectStore(KEY_STORE_NAME);
+            const check = store.get(keyId);
+            let selected = generated;
+            check.onsuccess = () => {
+                if (check.result?.key) {
+                    selected = check.result.key;
+                }
+                else {
+                    store.put({ id: keyId, key: generated, createdAt: Date.now() });
+                }
+            };
+            tx.oncomplete = () => resolve(selected);
             tx.onerror = () => reject(tx.error);
             tx.onabort = () => reject(tx.error);
         });
-        cachedQueueKeys.set(keyId, generated);
+        cachedQueueKeys.set(keyId, chosen);
         keyStoreSupported = true;
-        return generated;
+        return chosen;
     }
     catch {
         keyStoreSupported = false;
@@ -130,8 +141,8 @@ async function deriveSaltQueueKey(uid, salt) {
     return crypto.subtle.deriveKey({ name: "PBKDF2", salt: salt, iterations: 100000, hash: "SHA-256" }, km, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
 }
 async function encryptObj(uid, obj) {
-    if (!window.crypto || !window.crypto.subtle) {
-        return { v: 2, plain: true, data: JSON.stringify(obj) };
+    if (!globalThis.crypto?.subtle) {
+        throw new Error("Secure storage unavailable");
     }
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const plainBytes = new TextEncoder().encode(JSON.stringify(obj));
@@ -388,7 +399,7 @@ function getOfflineEntityKey(item) {
     return typeof raw === "string" ? raw.trim() : "";
 }
 export async function syncPendingQueue(uid) {
-    if (!uid || !navigator.onLine || syncRunning || isDemoSandboxActive())
+    if (!uid || !navigator.onLine || !syncAllowed(uid) || syncRunning || isDemoSandboxActive())
         return { synced: 0, failed: 0 };
     syncRunning = true;
     let synced = 0;
@@ -400,13 +411,18 @@ export async function syncPendingQueue(uid) {
         updateUi({ syncStatus: "Syncing..." });
         const blockedEntities = new Set();
         for (const item of items) {
-            if (getState().user?.uid !== uid)
+            if (!syncAllowed(uid) || getState().user?.uid !== uid)
                 break;
+            const entityKey = getOfflineEntityKey(item);
             if (item.isPermanent || item.unreadable) {
+                if (!entityKey || item.unreadable) {
+                    failed = items.length - synced;
+                    break;
+                }
+                blockedEntities.add(entityKey);
                 failed += 1;
                 continue;
             }
-            const entityKey = getOfflineEntityKey(item);
             if (entityKey && blockedEntities.has(entityKey)) {
                 failed += 1;
                 continue;
@@ -464,6 +480,7 @@ export async function syncPendingQueue(uid) {
     return { synced, failed };
 }
 export function initOfflineQueueWatcher(getUidFn) {
+    syncAllowed = (uid) => getUidFn() === uid;
     window.addEventListener("online", () => {
         updateUi({ isOnline: true });
         const uid = typeof getUidFn === "function" ? getUidFn() : null;

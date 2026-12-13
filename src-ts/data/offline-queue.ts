@@ -18,6 +18,7 @@ let dbPromise: Promise<IDBDatabase> | null = null;
 let keyDbPromise: Promise<IDBDatabase> | null = null;
 let keyStoreSupported: boolean | null = null;
 const cachedQueueKeys = new Map<string, CryptoKey>();
+let syncAllowed: (uid: string) => boolean = () => true;
 let syncRunning = false;
 const handlers = new Map<string, OfflineHandler>();
 
@@ -91,7 +92,7 @@ function openKeyDb(): Promise<IDBDatabase> {
   return keyDbPromise;
 }
 
-async function getOrCreateNonExtractableQueueKey(uid: string): Promise<CryptoKey | null> {
+export async function getOrCreateNonExtractableQueueKey(uid: string): Promise<CryptoKey | null> {
   const keyId = `qkey_${uid || "local"}`;
   if (cachedQueueKeys.has(keyId)) return cachedQueueKeys.get(keyId)!;
   if (keyStoreSupported === false) return null;
@@ -113,16 +114,25 @@ async function getOrCreateNonExtractableQueueKey(uid: string): Promise<CryptoKey
       false,
       ["encrypt", "decrypt"]
     );
-    await new Promise<void>((resolve, reject) => {
+    const chosen = await new Promise<CryptoKey>((resolve, reject) => {
       const tx = kdb.transaction(KEY_STORE_NAME, "readwrite");
-      tx.objectStore(KEY_STORE_NAME).put({ id: keyId, key: generated, createdAt: Date.now() });
-      tx.oncomplete = () => resolve();
+      const store = tx.objectStore(KEY_STORE_NAME);
+      const check = store.get(keyId);
+      let selected = generated;
+      check.onsuccess = () => {
+        if (check.result?.key) {
+          selected = check.result.key;
+        } else {
+          store.put({ id: keyId, key: generated, createdAt: Date.now() });
+        }
+      };
+      tx.oncomplete = () => resolve(selected);
       tx.onerror = () => reject(tx.error);
       tx.onabort = () => reject(tx.error);
     });
-    cachedQueueKeys.set(keyId, generated);
+    cachedQueueKeys.set(keyId, chosen);
     keyStoreSupported = true;
-    return generated;
+    return chosen;
   } catch {
     keyStoreSupported = false;
     return null;
@@ -148,8 +158,8 @@ async function deriveSaltQueueKey(uid: string, salt: Uint8Array): Promise<Crypto
 }
 
 async function encryptObj(uid: string, obj: unknown) {
-  if (!window.crypto || !window.crypto.subtle) {
-    return { v: 2, plain: true, data: JSON.stringify(obj) };
+  if (!globalThis.crypto?.subtle) {
+    throw new Error("Secure storage unavailable");
   }
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const plainBytes = new TextEncoder().encode(JSON.stringify(obj));
@@ -445,7 +455,7 @@ function getOfflineEntityKey(item: PendingTxItem): string {
 }
 
 export async function syncPendingQueue(uid: string): Promise<{ synced: number; failed: number }> {
-  if (!uid || !navigator.onLine || syncRunning || isDemoSandboxActive()) return { synced: 0, failed: 0 };
+  if (!uid || !navigator.onLine || !syncAllowed(uid) || syncRunning || isDemoSandboxActive()) return { synced: 0, failed: 0 };
   syncRunning = true;
   let synced = 0;
   let failed = 0;
@@ -457,12 +467,17 @@ export async function syncPendingQueue(uid: string): Promise<{ synced: number; f
     updateUi({ syncStatus: "Syncing..." });
     const blockedEntities = new Set<string>();
     for (const item of items) {
-      if (getState().user?.uid !== uid) break;
+      if (!syncAllowed(uid) || getState().user?.uid !== uid) break;
+      const entityKey = getOfflineEntityKey(item);
       if (item.isPermanent || item.unreadable) {
+        if (!entityKey || item.unreadable) {
+          failed = items.length - synced;
+          break;
+        }
+        blockedEntities.add(entityKey);
         failed += 1;
         continue;
       }
-      const entityKey = getOfflineEntityKey(item);
       if (entityKey && blockedEntities.has(entityKey)) {
         failed += 1;
         continue;
@@ -521,6 +536,7 @@ export async function syncPendingQueue(uid: string): Promise<{ synced: number; f
 }
 
 export function initOfflineQueueWatcher(getUidFn: () => string | null | undefined): void {
+  syncAllowed = (uid) => getUidFn() === uid;
   window.addEventListener("online", () => {
     updateUi({ isOnline: true });
     const uid = typeof getUidFn === "function" ? getUidFn() : null;

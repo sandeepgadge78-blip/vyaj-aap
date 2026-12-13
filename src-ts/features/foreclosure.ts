@@ -195,9 +195,14 @@ export function openForeclosureModal(b: Borrower): void {
         card.querySelector("#fcConfirmCloseBtn")?.addEventListener("click", async (ev) => {
           if (closingBusy) return;
           const curSt = getState();
-          const latestB = (curSt.borrowers || []).find((x) => x && x.id === liveB.id) || liveB;
+          const latestB = (curSt.borrowers || []).find((x) => x && x.id === liveB.id);
           const uid = curSt.user?.uid;
           if (!uid) return;
+          if (!latestB || st.user?.uid !== uid || latestB.docVersion !== liveB.docVersion || latestB.updatedAt !== liveB.updatedAt) {
+            showToast("खाते बदलले आहे. नवीन हिशोब पुन्हा तपासा.", "err");
+            closeModal("foreclosureModal");
+            return;
+          }
           const settleAmt = Number((card.querySelector("#fcSettleInp") as HTMLInputElement | null)?.value || 0);
           if (!Number.isFinite(settleAmt) || settleAmt < 0) {
             showToast("कृपया वैध सेटलमेंट रक्कम भरा.", "err");

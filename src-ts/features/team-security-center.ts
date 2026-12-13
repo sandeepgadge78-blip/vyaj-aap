@@ -3,7 +3,7 @@
 
 import { getState } from "../core/store.js";
 import { ROLE_DEFINITIONS, type MakerCheckerRecord } from "../core/rbac-engine.js";
-import { formatRupeesInr, getIstTodayIso } from "../core/ledger-v16.js";
+import { formatRupeesInr, getIstTodayIso, toPaise, paiseToRupees } from "../core/ledger-v16.js";
 import {
   fetchTeamAndBranches,
   upsertTeamMember,
@@ -64,7 +64,7 @@ export async function openTeamSecurityCenterModal(initialTab = "team"): Promise<
     const hide = Boolean(curSt.ui?.hideAmounts);
     const pendingCount = approvals.filter((a) => a.status === "pending_approval").length;
     const unsettledAgentRows = agentRows.filter((r) => !r.eodSettled);
-    const unsettledCashSum = unsettledAgentRows.reduce((s, r) => s + Number(r.amount || 0), 0);
+    const unsettledCashSum = paiseToRupees(unsettledAgentRows.reduce((s, r) => s + toPaise(r.amount || 0), 0n));
     const curDeviceId = getDeviceInstanceId();
 
     let bodyHtml = "";

@@ -3,7 +3,7 @@ import { auth } from "../core/firebase.js";
 import { getState, updateUi } from "../core/store.js";
 import { getFeatureState, setFeatureOverride } from "../core/feature-flags.js";
 import { saveBusinessProfile, saveAppSettings } from "../data/cashbook-repo.js";
-import { loadRecovery, performLiveBackup, loadLatestCloudBackup, getLocalSnapshots, exportEncryptedBackupFile, restoreFromEncryptedText, restoreFromPayload, saveEmergencyLocalVault, saveMonthlyArchive, getWeeklyBackupReminderState } from "../data/backup-vault.js";
+import { loadRecovery, performLiveBackup, loadLatestCloudBackup, openSnapshot, getLocalSnapshots, exportEncryptedBackupFile, restoreFromEncryptedText, restoreFromPayload, saveEmergencyLocalVault, saveMonthlyArchive, getWeeklyBackupReminderState } from "../data/backup-vault.js";
 import { uploadEncryptedBackupToGoogleDrive, getLastGoogleDriveBackupMeta } from "../data/google-drive-vault.js";
 import { readAccountImage, localAccountImage, wipeAccountCloudData } from "../data/account-image.js";
 import { restoreBorrower, permanentDeleteBorrower } from "../data/borrowers-repo.js";
@@ -1044,40 +1044,7 @@ export function openSettingsModal() {
                         if (btn)
                             btn.disabled = true;
                         try {
-                            showToast("⏳ क्लाउड व डिव्हाइस डेटा डिलीट होत आहे...", "info", 3000);
                             await wipeAccountCloudData(uid);
-                            try {
-                                Object.keys(localStorage).forEach((k) => {
-                                    if (k.includes(uid) || k.startsWith("vyaj_"))
-                                        localStorage.removeItem(k);
-                                });
-                                sessionStorage.clear();
-                            }
-                            catch { /* ignore */ }
-                            if (typeof indexedDB !== "undefined") {
-                                try {
-                                    indexedDB.deleteDatabase("vyaj_offline_queue_v1");
-                                }
-                                catch { }
-                                try {
-                                    indexedDB.deleteDatabase("vyaj_infinity_keystore_v1");
-                                }
-                                catch { }
-                            }
-                            try {
-                                await auth.currentUser.delete();
-                                showToast("✅ तुमचे खाते व सर्व डेटा कायमचा डिलीट झाला.", "ok", 4000);
-                                closeModal("settingsModal");
-                            }
-                            catch (authErr) {
-                                if (authErr?.code === "auth/requires-recent-login") {
-                                    showToast("⚠️ सर्व डेटा पुसला गेला; Auth खाते डिलीट करण्यासाठी कृपया पुन्हा लॉगिन करून हे बटण दाबा.", "info", 5000);
-                                    await auth.signOut().catch(() => { });
-                                }
-                                else {
-                                    throw authErr;
-                                }
-                            }
                         }
                         catch (err) {
                             showToast("❌ डिलीट एरर: " + (err?.message || "अज्ञात त्रुटी"), "err");
@@ -1426,8 +1393,8 @@ export function openBackupVaultModal(onVaultUpdated = null) {
                     }
                 });
                 card.querySelectorAll("[data-sn-dl]").forEach((btn) => {
-                    btn.addEventListener("click", () => {
-                        const snap = snaps[Number(btn.getAttribute("data-sn-dl"))];
+                    btn.addEventListener("click", async () => {
+                        const snap = await openSnapshot(st.user?.uid || "", snaps[Number(btn.getAttribute("data-sn-dl"))]).catch(() => showToast("प्रत उघडता आली नाही.", "err"));
                         if (!snap)
                             return;
                         const url = URL.createObjectURL(new Blob([JSON.stringify(snap, null, 2)], { type: "application/json" }));
@@ -1443,7 +1410,7 @@ export function openBackupVaultModal(onVaultUpdated = null) {
                     btn.addEventListener("click", async () => {
                         if (btn.disabled)
                             return;
-                        const snap = snaps[Number(btn.getAttribute("data-sn-res"))];
+                        const snap = await openSnapshot(st.user?.uid || "", snaps[Number(btn.getAttribute("data-sn-res"))]).catch(() => showToast("प्रत उघडता आली नाही.", "err"));
                         if (!snap || !st.user || !await openConfirmDialog({ title: "Snapshot Restore", message: `हा Snapshot (${snap.count} खाती) Restore करायचा का?`, confirmText: "हो, Restore करा" }))
                             return;
                         btn.disabled = true;
