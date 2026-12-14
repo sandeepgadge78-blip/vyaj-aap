@@ -134,17 +134,36 @@
 .vc-editor [data-summary] { font-weight:700; color:var(--accent); overflow-wrap:anywhere }
 .vc-editor [data-preview] { padding:12px; background:white; color:black; border-radius:6px }
 .vc-editor .row-between { flex-wrap:wrap; gap:8px }
-.vc-paper { font:11pt/1.55 system-ui,sans-serif; overflow-wrap:anywhere; color:#111 }
-.vc-paper h3 { margin:0 0 8px; color:inherit; text-align:center }
-.vc-paper table { width:100%; border-collapse:collapse; margin:10px 0 }
-.vc-paper th, .vc-paper td { border:1px solid #555; padding:3px 6px; font:inherit; color:inherit; background:white; text-align:left }
-.vc-paper th:last-child, .vc-paper td:last-child { text-align:right }
-.vc-paper tr, .vc-paper section { break-inside:avoid }
-.vc-paper section { margin-top:10px }
-.vc-sign { display:grid; grid-template-columns:repeat(3,1fr); text-align:center; font-size:10pt }
-.vc-sign span { border:1px solid #555; padding:27mm 2px 2mm }
-.vc-editor .vc-sign span { padding-top:36px }
+.vc-editor [data-preview] { overflow:auto; max-height:65vh }
+.vc-editor .vc-paper { min-width:650px }
+.vc-paper { font:10.5pt/1.32 "Noto Sans Devanagari",Arial,sans-serif; overflow-wrap:anywhere; color:#111; text-align:left }
+.vc-paper.vc-stamp { padding-top:86mm; font-size:8.5pt; line-height:1.24 }
+.vc-frame { border:1.3mm double #514e45; padding:1.4em 2em; box-decoration-break:clone; -webkit-box-decoration-break:clone }
+.vc-stamp .vc-frame { padding:.65em 1.6em }
+.vc-title,.vc-law,.vc-totals,.vc-footer,.vc-sign { text-align:center }
+.vc-title { font-size:1.45em; font-weight:800; line-height:1.14 }
+.vc-title strong { font-size:1.27em }
+.vc-law { font-size:.9em; margin:.2em 0 .6em }
+.vc-people,.vc-sign,.vc-witness { display:grid; grid-template-columns:1fr 1fr; break-inside:avoid }
+.vc-people { margin:.42em 0; border:1px solid }
+.vc-party { padding:.5em; min-width:0; line-height:1.43 }
+.vc-party + .vc-party,.vc-sign>div+div { border-left:1px solid }
+.vc-photo { float:right; text-align:center; font-size:.71em; margin-left:.25em }
+.vc-photo>div { display:grid; align-content:center; width:7.2em; height:7.2em; border:1px dashed; margin:0 auto .2em }
+.vc-paper table { width:100%; border-collapse:collapse; margin:0; color:inherit; font:inherit }
+.vc-paper :is(th,td) { border:1px solid; padding:.14em .25em; font:inherit; letter-spacing:normal; text-transform:none; white-space:normal; color:inherit; background:white; text-align:center }
+.vc-paper th { font-weight:700 }
+.vc-paper thead tr:first-child th { border:none }
+.vc-paper tr,.vc-execution,.vc-totals,.vc-terms { break-inside:avoid }
+.vc-totals { border:1px solid; padding:.3em .1em; font-size:.9em }
+.vc-terms { margin:.55em 0; text-align:justify }
+.vc-sign { grid-template-columns:repeat(3,1fr); border:1px solid; font-size:.95em }
+.vc-sign>div { display:flex; flex-direction:column; justify-content:space-between; padding:.55em .2em; min-height:38mm }
+.vc-stamp .vc-sign>div { min-height:30mm }
+.vc-line { border-top:1px solid; margin:0 5% .9em; padding-top:.35em }
+.vc-witness { grid-template-columns:1fr 1fr .91fr; gap:1em; margin-top:.7em; line-height:1.48 }
+.vc-notary { border:1.5px solid; min-height:21mm }
+.vc-footer { font-size:.8em; margin-top:.55em }
 @media screen and (max-width:480px) {
-  .vc-paper, .vc-sign { font-size:12px }
   .vc-fields { grid-template-columns:minmax(0,1fr) }
 }
