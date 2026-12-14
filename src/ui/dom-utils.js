@@ -262,7 +262,7 @@ export function openModal(modalId, htmlContent, { maxWidth = "660px", onAfterRen
     }
     const card = modal.querySelector(".modal-card");
     if (card && htmlContent !== undefined) {
-        card.style.maxWidth = maxWidth;
+        card.style.maxWidth = safeMaxWidth;
         card.innerHTML = htmlContent;
     }
     modal.classList.remove("hidden");
@@ -519,7 +519,7 @@ if (typeof window !== "undefined") {
         }
     });
 }
-export function printPureWhiteA4(htmlContent) {
+export function printPureWhiteA4(htmlContent, immediate = false) {
     let printArea = document.getElementById("printArea");
     if (!printArea) {
         printArea = document.createElement("div");
@@ -527,6 +527,7 @@ export function printPureWhiteA4(htmlContent) {
         document.body.appendChild(printArea);
     }
     printArea.innerHTML = htmlContent;
+    const oldScheme = document.documentElement.style.colorScheme;
     const wasLight = document.body.classList.contains("light-mode");
     document.documentElement.style.colorScheme = "light";
     if (!wasLight)
@@ -536,15 +537,27 @@ export function printPureWhiteA4(htmlContent) {
         if (restored)
             return;
         restored = true;
-        document.documentElement.style.colorScheme = "";
+        window.removeEventListener("afterprint", restoreTheme);
+        document.documentElement.style.colorScheme = oldScheme;
         if (!wasLight)
             document.body.classList.remove("light-mode");
     };
     window.addEventListener("afterprint", restoreTheme, { once: true });
-    setTimeout(() => {
-        window.print();
-        setTimeout(restoreTheme, 1800);
-    }, 60);
+    const launchPrint = () => {
+        try {
+            window.print();
+        }
+        catch {
+            showToast("प्रिंट उघडता आली नाही. पुन्हा प्रयत्न करा.", "err");
+        }
+        finally {
+            setTimeout(restoreTheme, 1800);
+        }
+    };
+    if (immediate)
+        launchPrint();
+    else
+        setTimeout(launchPrint, 60);
 }
 const RING_CIRC = 113.1;
 export function buildRingSvg(pct, colorHex) {

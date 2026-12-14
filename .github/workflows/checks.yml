@@ -38,6 +38,11 @@ jobs:
       - run: |
           python -m pip install playwright==1.55.0
           python -m playwright install --with-deps chromium
+      - name: Verify Vachan with synthetic mobile edits and A4 PDF
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq poppler-utils fonts-noto-core
+          python tests/vachan-print-browser.py
       - name: Run Chromium against the local Firestore emulator
         run: |
           export VYAJ_TEST_SDK="$RUNNER_TEMP/vyaj-sdk"
