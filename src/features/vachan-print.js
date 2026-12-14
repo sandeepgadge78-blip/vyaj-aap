@@ -124,7 +124,7 @@ function signRow(lender, showRevStamp) {
 function witness(n) {
     return `<div><b>साक्षीदार ${digits(n)} (Witness ${n}):</b><br>नाव: ________________________<br>पत्ता: ________________________<br>मोबाईल: __________ सही: _______</div>`;
 }
-function paper(b, biz, d, t = totals(d)) {
+export function renderVachanHtml(b, biz, d, t = totals(d)) {
     if (!t)
         return "";
     const borrower = esc(b.name), lender = esc(biz);
@@ -261,7 +261,7 @@ export function openVachanChitthiModal(b) {
           <label>परवाना वैधता<input name="licenceValid" maxlength="40" placeholder="उदा. ३१/०३/२०२७"></label>
         </div>
       </details>
-      <strong>मागील बाकी · ${esc(fmtYmMr(printDraft.date.slice(0, 7)))} पूर्वीची</strong>
+      <strong data-arrears-heading>मागील बाकी · ${esc(fmtYmMr(printDraft.date.slice(0, 7)))} पूर्वीची</strong>
       <div data-rows>${printDraft.rows.map(rowHtml).join("")}</div>
       <button type="button" data-add class="sm">+ महिना Add करा</button>
       <label><input type="checkbox" name="table" ${printDraft.table ? "checked" : ""}> मागील बाकी तक्ता दाखवा</label>
@@ -284,12 +284,16 @@ export function openVachanChitthiModal(b) {
             const preview = editor.querySelector("[data-preview]");
             const print = editor.querySelector("[data-print]");
             const summary = editor.querySelector("[data-summary]");
+            const arrearsHeading = editor.querySelector("[data-arrears-heading]");
             function refresh() {
+                if (arrearsHeading && /^\d{4}-\d{2}/.test(printDraft.date)) {
+                    arrearsHeading.textContent = `मागील बाकी · ${fmtYmMr(printDraft.date.slice(0, 7))} पूर्वीची`;
+                }
                 const t = totals(printDraft);
                 print.disabled = !t;
                 summary.textContent = t ? "एकूण देय " + money(t.total) + " · " + amountWords(t.total)
                     : "रक्कम (दोन दशांशांपर्यंत), तारीख (१–३१) आणि प्रत्येक नोंदीचा वेगळा तपशील तपासा. शून्य बाकीची ओळ काढा.";
-                preview.innerHTML = paper(borrower, biz, printDraft, t);
+                preview.innerHTML = renderVachanHtml(borrower, biz, printDraft, t);
             }
             card.querySelector("[data-close]").addEventListener("click", () => closeModal(modalId));
             editor.querySelector("[data-reset]").addEventListener("click", () => {
@@ -339,7 +343,7 @@ export function openVachanChitthiModal(b) {
                     showToast("खाते बदलले आहे. मूळ माहिती पुन्हा भरा.", "err");
                     return;
                 }
-                const html = paper(live, biz, printDraft);
+                const html = renderVachanHtml(live, biz, printDraft);
                 if (!html)
                     return;
                 window.addEventListener("afterprint", () => document.querySelector("#printArea > .vc-paper")?.remove(), { once: true });

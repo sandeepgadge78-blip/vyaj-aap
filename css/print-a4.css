@@ -140,7 +140,7 @@
 .vc-editor .vc-paper { min-width:660px; display:grid; gap:16px }
 .vc-sheet { background:#fff; padding:6px }
 .vc-paper { font:9.5pt/1.28 "Noto Sans Devanagari",Arial,sans-serif; overflow-wrap:anywhere; color:#111; text-align:left }
-.vc-paper.vc-stamp .vc-sheet-1 { padding-top:66mm; font-size:8.2pt; line-height:1.2 }
+.vc-paper.vc-stamp .vc-sheet-1 { padding-top:56mm; font-size:7.6pt; line-height:1.16 }
 .vc-frame { border:1.2mm double #333; padding:1em 1.4em; box-decoration-break:clone; -webkit-box-decoration-break:clone }
 .vc-stamp .vc-sheet-1 .vc-frame { padding:.55em 1.1em }
 .vc-title,.vc-law,.vc-totals,.vc-footer,.vc-sign { text-align:center }
@@ -180,8 +180,11 @@
 .vc-footer { font-size:.78em; margin-top:.38em }
 @media print {
   #printArea .vc-sheet { padding:0 !important; margin:0 !important }
+  #printArea .vc-frame { padding:.75em 1.1em !important }
   #printArea .vc-sheet-2 { break-before:page; page-break-before:always }
-  #printArea .vc-paper.vc-stamp .vc-sheet-1 { padding-top:66mm !important }
+  #printArea .vc-paper.vc-stamp .vc-sheet-1 { padding-top:56mm !important; font-size:7.5pt !important; line-height:1.15 !important }
+  #printArea .vc-paper.vc-stamp .vc-sheet-1 .vc-frame { padding:.45em .95em !important }
+  #printArea .vc-paper.vc-stamp .vc-sheet-1 .vc-sign>div { min-height:21mm !important }
 }
 @media screen and (max-width:480px) {
   .vc-fields { grid-template-columns:minmax(0,1fr) }

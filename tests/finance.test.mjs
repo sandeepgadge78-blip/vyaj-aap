@@ -75,3 +75,47 @@ test("Vachan print draft isolates arrears, exact paise, reset and Marathi wordin
   assert.deepEqual(b, original);
   assert.equal(totals(load()).total, 8449999n);
 });
+test("Vachan 2-page court-ready HTML renders NI Act, Money-Lending Act, clean Revenue Stamp boxes and escapes XSS", async () => {
+  const { createPrintDraft, renderVachanHtml } = await import("../src/features/vachan-print.js");
+  const b = { name: "Harshad <script>alert(1)</script>", mobile: "9920151794", principal: 65000, startYm: "2026-10", rate: 10 };
+  const d = createPrintDraft(b, "2027-01-14");
+  d.chequeNo = "123456";
+  d.chequeBank = "SBI <img src=x>";
+  d.utrRef = "UTR&999";
+  d.licenceNo = "ML/2026/01";
+
+  const htmlBoth = renderVachanHtml(b, "Shiv Narayan", d);
+  assert.match(htmlBoth, /vc-sheet-1/);
+  assert.match(htmlBoth, /vc-sheet-2/);
+  assert.match(htmlBoth, /Page 1 of 2/);
+  assert.match(htmlBoth, /Page 2 of 2/);
+  assert.match(htmlBoth, /कलम २०/);
+  assert.match(htmlBoth, /कलम १३८/);
+  assert.match(htmlBoth, /महाराष्ट्र सावकारी \(नियमन\) अधिनियम, २०१४/);
+  assert.match(htmlBoth, /Order XXXVII/);
+  assert.doesNotMatch(htmlBoth, /<script>|<img /i);
+  assert.equal((htmlBoth.match(/<div class="vc-rev-lbl">Revenue Stamp<\/div><div class="vc-rev-box"><\/div>/g) || []).length, 2);
+
+  d.page2Stamp = false;
+  const htmlOneStamp = renderVachanHtml(b, "Shiv Narayan", d);
+  assert.equal((htmlOneStamp.match(/<div class="vc-rev-lbl">Revenue Stamp<\/div><div class="vc-rev-box"><\/div>/g) || []).length, 1);
+});
+
+test("TallyPrime XML handles missing credit safely without NaN and escapes apostrophes", async () => {
+  const { buildTallyPrimeXml } = await import("../src/core/accounting-engine.js");
+  const xml = buildTallyPrimeXml([{
+    date: "2026-12-14",
+    narration: "O'Brien & Sons",
+    lines: [
+      { accountName: "O'Brien & Co", debit: 1500.5 },
+      { accountName: "Cash", debit: 0, credit: 1500.5 },
+      { accountName: "ZeroLine", debit: 0 }
+    ]
+  }], "Vyaj's Ledger");
+  assert.doesNotMatch(xml, /NaN/);
+  assert.match(xml, /<AMOUNT>-1500\.50<\/AMOUNT>/);
+  assert.match(xml, /<AMOUNT>1500\.50<\/AMOUNT>/);
+  assert.match(xml, /<AMOUNT>0\.00<\/AMOUNT>/);
+  assert.match(xml, /O&apos;Brien &amp; Co/);
+  assert.match(xml, /Vyaj&apos;s Ledger/);
+});

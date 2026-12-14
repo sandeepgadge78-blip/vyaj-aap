@@ -211,6 +211,9 @@ export function openModal(modalId, htmlContent, { maxWidth = "660px", onAfterRen
         }
         catch { }
     }
+    const safeMaxWidth = /^\d{1,4}(?:\.\d+)?(?:px|%|rem|em|vw|ch)$/i.test(String(maxWidth || "").trim())
+        ? String(maxWidth).trim()
+        : "660px";
     let modal = document.getElementById(modalId);
     if (!modal) {
         modal = document.createElement("div");
@@ -218,7 +221,7 @@ export function openModal(modalId, htmlContent, { maxWidth = "660px", onAfterRen
         modal.className = "modal-backdrop hidden";
         modal.setAttribute?.("role", "dialog");
         modal.setAttribute?.("aria-modal", "true");
-        modal.innerHTML = `<div class="modal-card" style="max-width:${maxWidth};" tabindex="-1"></div>`;
+        modal.innerHTML = `<div class="modal-card" style="max-width:${safeMaxWidth};" tabindex="-1"></div>`;
         document.body.appendChild(modal);
         modal.addEventListener?.("click", (ev) => {
             if (ev.target === modal)
@@ -228,6 +231,9 @@ export function openModal(modalId, htmlContent, { maxWidth = "660px", onAfterRen
     else {
         modal.setAttribute?.("role", "dialog");
         modal.setAttribute?.("aria-modal", "true");
+        const existingCard = modal.querySelector?.(".modal-card");
+        if (existingCard?.style)
+            existingCard.style.maxWidth = safeMaxWidth;
     }
     if (!modalEscBound && typeof window !== "undefined" && typeof window.addEventListener === "function") {
         modalEscBound = true;

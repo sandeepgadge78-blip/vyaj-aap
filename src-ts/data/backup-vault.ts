@@ -572,7 +572,7 @@ export async function performLiveBackup(uid: string, { reason = "manual" }: { re
       cloudOk = true;
     }
   } catch (err: any) {
-    if (!localOk) return { ok: false, cloudOk, localOk, message: err.message };
+    if (!localOk) return { ok: false, cloudOk, localOk, message: err?.message || "बॅकअप सेव्ह करताना एरर आला." };
   }
   const ok = localOk || cloudOk;
   const meta = { ts: Date.now(), date: getIstTodayIso(), count: payload.count, localOk, cloudOk, partial: Boolean(payload.partial), verified: ok && !payload.partial, reason };

@@ -167,14 +167,18 @@ function xmlSafe(s) {
         .replace(/&/g, "&amp;")
         .replace(/</g, "&lt;")
         .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;");
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&apos;");
 }
 export function buildTallyPrimeXml(journalEntries = [], companyName = "Vyaj Hishob Vahi") {
     const vouchersXml = (journalEntries || []).map((jv) => {
         const tallyDate = String(jv.date || getIstTodayIso()).replace(/-/g, "");
         const linesXml = (jv.lines || []).map((ln) => {
-            const isDebit = Number(ln.debit || 0) > 0;
-            const amt = isDebit ? -Math.abs(Number(ln.debit)) : Math.abs(Number(ln.credit));
+            const debitVal = Number(ln.debit || 0);
+            const creditVal = Number(ln.credit || 0);
+            const isDebit = Number.isFinite(debitVal) && debitVal > 0;
+            const rawAmt = isDebit ? -Math.abs(debitVal) : (Number.isFinite(creditVal) ? Math.abs(creditVal) : 0);
+            const amt = Math.round(rawAmt * 100) / 100;
             return `          <ALLLEDGERENTRIES.LIST>
             <LEDGERNAME>${xmlSafe(ln.accountName)}</LEDGERNAME>
             <ISDEEMEDPOSITIVE>${isDebit ? "Yes" : "No"}</ISDEEMEDPOSITIVE>
