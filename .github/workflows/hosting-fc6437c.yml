@@ -1,0 +1,41 @@
+name: Publish verified Hosting release fc6437c
+on:
+  push:
+    branches: [codex/hosting-fc6437c]
+    paths: [.github/workflows/hosting-fc6437c.yml]
+permissions:
+  contents: read
+jobs:
+  hosting:
+    if: github.event.before == 'fc6437c9b806ababde2fc032dffd886fe8254f91' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: fc6437c9b806ababde2fc032dffd886fe8254f91
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Package checked-in production assets
+        run: |
+          set -eu
+          node scripts/build.mjs
+          echo '5c8abd0b63b6c18db6cffc86889890214e587a42cb5a7fd1ea4090936f5443ee  dist/sw.js' | sha256sum -c -
+          test -s dist/src/features/vachan-print.js
+          test -s dist/.well-known/assetlinks.json
+          node -e "const {hosting}=require('./firebase.json'); hosting.ignore=['firebase.json','**/node_modules/**']; require('fs').writeFileSync('hosting-only.json',JSON.stringify({hosting}))"
+          npm install --prefix "$RUNNER_TEMP/cli" --ignore-scripts --no-audit --no-fund firebase-tools@15.34.2
+      - name: Deploy only the hishob-4b548 Hosting site
+        env:
+          SERVICE_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          set -eu
+          if [ -z "$SERVICE_JSON" ]; then echo 'Firebase service account is not configured'; exit 1; fi
+          umask 077
+          export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/hosting.json"
+          trap 'rm -f "$GOOGLE_APPLICATION_CREDENTIALS"' EXIT
+          printf '%s' "$SERVICE_JSON" > "$GOOGLE_APPLICATION_CREDENTIALS"
+          unset SERVICE_JSON
+          "$RUNNER_TEMP/cli/node_modules/.bin/firebase" deploy --only hosting --config hosting-only.json --project hishob-4b548 --non-interactive -m 'Verified release fc6437c'
