@@ -45,3 +45,30 @@ test("unsupported tenors are rejected before exponentiation",()=>{
   for(const months of [0,-1,Infinity,1.5,361])
     assert.equal(calculateEmiBigInt({principal:5,monthlyRate:2,months}).valid,false);
 });
+
+test("Vachan print draft isolates arrears, exact paise, reset and Marathi wording", async () => {
+  const { createPrintDraft, totals, amountWords } = await import("../src/features/vachan-print.js");
+  const b = { principal: 65000, startYm: "2026-10", rate: 10, partialPayments: { "2026-11": 0.01 } };
+  const original = structuredClone(b);
+  const load = () => createPrintDraft(b, "2027-01-14");
+  const d = load();
+  assert.deepEqual(d.rows.map(r => r.amount), ["6500", "6499.99", "6500"]);
+  assert.equal(totals(d).total, 8449999n);
+  d.table = false;
+  d.principal = "65000.01";
+  assert.equal(totals(d).total, 8450000n);
+  assert.equal(amountWords(8450000n), "चौऱ्याऐंशी हजार पाचशे रुपये फक्त");
+  assert.equal(amountWords(101n), "एक रुपया आणि एक पैसा फक्त");
+  d.rows.pop();
+  d.rows.push({ label: "विशेष", amount: "0.01" });
+  assert.equal(totals(d).total, 7800001n);
+  d.rows.push({ ...d.rows[0] });
+  assert.equal(totals(d), null);
+  d.rows.pop();
+  for (const invalid of ["-1", "0.001", "1e3", ""]) {
+    d.principal = invalid;
+    assert.equal(totals(d), null);
+  }
+  assert.deepEqual(b, original);
+  assert.equal(totals(load()).total, 8449999n);
+});

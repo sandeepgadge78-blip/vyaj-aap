@@ -124,3 +124,27 @@
     border-top: 2px dashed #000000;
   }
 }
+
+/* Vachan Chitthi preview and first-sheet stationery clearance */
+.vc-editor { display:grid; gap:12px; grid-template-columns:minmax(0,1fr); margin-top:12px }
+.vc-editor input[type=checkbox] { width:auto; vertical-align:middle; accent-color:var(--accent) }
+.vc-fields, .vc-row { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px }
+.vc-fields label, .vc-editor input { min-width:0; max-width:100% }
+.vc-row { grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) 40px; margin-bottom:6px }
+.vc-editor [data-summary] { font-weight:700; color:var(--accent); overflow-wrap:anywhere }
+.vc-editor [data-preview] { padding:12px; background:white; color:black; border-radius:6px }
+.vc-editor .row-between { flex-wrap:wrap; gap:8px }
+.vc-paper { font:11pt/1.55 system-ui,sans-serif; overflow-wrap:anywhere; color:#111 }
+.vc-paper h3 { margin:0 0 8px; color:inherit; text-align:center }
+.vc-paper table { width:100%; border-collapse:collapse; margin:10px 0 }
+.vc-paper th, .vc-paper td { border:1px solid #555; padding:3px 6px; font:inherit; color:inherit; background:white; text-align:left }
+.vc-paper th:last-child, .vc-paper td:last-child { text-align:right }
+.vc-paper tr, .vc-paper section { break-inside:avoid }
+.vc-paper section { margin-top:10px }
+.vc-sign { display:grid; grid-template-columns:repeat(3,1fr); text-align:center; font-size:10pt }
+.vc-sign span { border:1px solid #555; padding:27mm 2px 2mm }
+.vc-editor .vc-sign span { padding-top:36px }
+@media screen and (max-width:480px) {
+  .vc-paper, .vc-sign { font-size:12px }
+  .vc-fields { grid-template-columns:minmax(0,1fr) }
+}

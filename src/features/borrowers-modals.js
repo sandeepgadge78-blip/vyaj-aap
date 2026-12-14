@@ -582,20 +582,7 @@ export function openDigitalReceiptModal(b, ledger, activeYm) {
         }
     });
 }
-export function openVachanChitthiModal(b, ledger) {
-    const { profile } = getState();
-    const biz = String(profile?.bizName || "व्याज हिशोब वही");
-    const bodyHtml = `
-    <div style="border:1.5px solid #222; padding:14px; line-height:1.8;">
-      <h2 style="text-align:center; margin:0;">${esc(biz)}</h2>
-      <h3 style="text-align:center; margin:4px 0 10px;">वचनचिट्ठी (Promissory Note)</h3>
-      <div style="text-align:right;"><strong>दिनांक:</strong> ${esc(fmtDateShort(getIstTodayIso()))}</div>
-      <p>मी <strong>${esc(b.name)}</strong> (मोबाईल: ${esc(cleanMobile(b.mobile) || "-")}, जामीनदार: <strong>${esc(b.guarantor || "-")}</strong>), रक्कम <strong>₹${ledger.principal.toLocaleString("en-IN")}</strong> मुद्दल म्हणून घेतली असून दरमहा <strong>${esc(b.interestDay || 10)} तारखेला ₹${ledger.monthlyInterest.toLocaleString("en-IN")}</strong> व्याज वेळेवर परत करण्याची हमी देतो/देते.</p>
-      <div style="display:flex; justify-content:space-between; margin-top:42px;"><div>__________________<br/>ग्राहकाची सही</div><div>__________________<br/>जामीनदाराची सही</div></div>
-    </div>
-  `;
-    printPureWhiteA4(bodyHtml);
-}
+export { openVachanChitthiModal } from "./vachan-print.js";
 export function openDocsModal(b) {
     const st = getState();
     if (!st.user)

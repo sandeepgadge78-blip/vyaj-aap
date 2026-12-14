@@ -1180,7 +1180,7 @@ function bindListEvents(listEl, rows, activeYm) {
                     return;
                 }
                 if (act === "vachan") {
-                    openVachanChitthiModal(b, ledger);
+                    openVachanChitthiModal(b);
                     return;
                 }
                 if (act === "docs") {
