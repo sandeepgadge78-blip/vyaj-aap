@@ -143,6 +143,38 @@ with sync_playwright() as pw:
       check('conversion retained',!!(await paths.udhaariDoc(id).get()).data().convertedToBorrowerId);
       const backup=await v.performLiveBackup(uid);check('sealed multi-chunk backup',backup.cloudOk && backup.chunkCount>=2);
       const image=await v.loadLatestCloudBackup(uid);check('verified attachment',image.documents[0].doc.data.length===150000);
+      // Real IndexedDB, Web Locks and origin-private file handles, without Android picker permissions.
+      const device = await import('./src/data/device-backup.js');
+      const account = await import('./src/data/account-image.js');
+      const originalPicker = window.showDirectoryPicker;
+      const key = "synthetic-device-passphrase";
+      let deviceRaw;
+      try {
+        window.showDirectoryPicker = () => navigator.storage.getDirectory();
+        device.startDeviceBackupScheduler({
+          uid, canRun:()=>true, enabled:()=>true, pending:q.getPendingTxList,
+          readImage:account.readAccountImage, serialize:account.stableJson,
+          validate:v.verifyBackupPayload, hash:v.computeSha256Hex,
+          encrypt:v.encryptBackupPayload, decrypt:v.decryptBackupPayload
+        });
+        const saved = await device.configureDeviceBackup(uid,key);
+        check("verified device file",saved.status==="saved");
+        let folder=await navigator.storage.getDirectory();
+        for(const part of saved.path.slice(0,-1)) folder=await folder.getDirectoryHandle(part);
+        const handle=await folder.getFileHandle(saved.path.at(-1));
+        deviceRaw=await (await handle.getFile()).text();
+        await reject("device wrong password",()=>v.decryptBackupPayload(deviceRaw,"incorrect-device-passphrase"));
+        const recovered=await v.decryptBackupPayload(deviceRaw,key);
+        check("complete device v4 image",recovered.ownerUid===uid && recovered.format===4 &&
+          recovered.documents[0].doc.data.length===150000 &&
+          account.stableJson(recovered)===account.stableJson(await account.readAccountImage(uid)));
+        check("verified dedup",(await device.runDeviceBackup(uid,{force:true})).status==="unchanged");
+        await device.disableDeviceBackup(uid);
+        check("disable retains encrypted file",await (await handle.getFile()).text()===deviceRaw);
+      } finally {
+        device.stopDeviceBackupScheduler();
+        window.showDirectoryPicker=originalPicker;
+      }
       const recovery={ownerUid:uid,borrowers:[{id:bid,name:'Recovered',principal:10000,rate:2}]};
       const encrypted=(await v.encryptBackupPayload(recovery,"synthetic-passphrase")).jsonString;
       const restore=(file,key,confirm)=>v.restoreFromEncryptedText(uid,file,key,"",confirm);
@@ -155,6 +187,12 @@ with sync_playwright() as pw:
       check("repeat restore preserves account",(await borrower()).name==="Recovered" && repeated.restoredBorrowers===0);
       check('restored name',(await borrower()).name==='Recovered');
       check('recovery retained',(await v.loadRecovery(uid)).borrowers.find(x=>x.id===bid).name==='Emulator borrower');
+      let previewed=false;
+      await reject("device restore cancelled",()=>restore(deviceRaw,key,(labels,payload)=>{
+        previewed=labels.length>0 && payload.ownerUid===uid;
+        return false;
+      }));
+      check("device preview leaves ledger unchanged",previewed && (await borrower()).name==="Recovered");
       const statement=await m.closeMonth(uid,ym);check('month closed',statement.closed);
       await reject('closed posting',async()=>br.collectMonthlyPayment(uid,await borrower(),{amount:1,ym,txId:'blocked'}));
       const logs=await paths.auditLogs.get();
