@@ -42,7 +42,7 @@ test("worker fails incomplete installs, waits for old tabs, preserves unrelated 
   const cache = { put: async (key, res) => assets.set(key, res), match: async (key) => assets.get(key) };
   const caches = {
     open: async () => cache,
-    keys: async () => ["vyaj-infinity-cache-v3-5-2", "vyaj-infinity-cache-v3-5-3-r5", "vyaj-infinity-cache-v3-5-3-r6", "vyaj-infinity-cache-v3-5-3-r7", "other-app"],
+    keys: async () => ["vyaj-infinity-cache-v3-5-2", "vyaj-infinity-cache-v3-5-3-r5", "vyaj-infinity-cache-v3-5-3-r6", "vyaj-infinity-cache-v3-5-3-r7", "vyaj-infinity-cache-v3-5-3-r8", "other-app"],
     delete: async (name) => deleted.push(name),
   };
   const self = {
@@ -78,7 +78,7 @@ test("worker fails incomplete installs, waits for old tabs, preserves unrelated 
   missing = false;
   await fire("install");
   await fire("activate");
-  assert.deepEqual(deleted, ["vyaj-infinity-cache-v3-5-2", "vyaj-infinity-cache-v3-5-3-r5", "vyaj-infinity-cache-v3-5-3-r6"]);
+  assert.deepEqual(deleted, ["vyaj-infinity-cache-v3-5-2", "vyaj-infinity-cache-v3-5-3-r5", "vyaj-infinity-cache-v3-5-3-r6", "vyaj-infinity-cache-v3-5-3-r7"]);
   offline = true;
   for (const path of [
     "index.html",

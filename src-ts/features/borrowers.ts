@@ -1204,7 +1204,7 @@ function bindListEvents(listEl: HTMLElement, rows: Array<{ b: Borrower; ledger: 
         if (act === "full-edit") { openEditBorrowerModal(b); return; }
         if (act === "passbook") { openPassbookModal(b); return; }
         if (act === "receipt") { openDigitalReceiptModal(b, ledger, activeYm); return; }
-        if (act === "vachan") { openVachanChitthiModal(b, ledger); return; }
+        if (act === "vachan") { openVachanChitthiModal(b); return; }
         if (act === "docs") { openDocsModal(b); return; }
         if (act === "foreclose") { openForeclosureModal(b); return; }
         if (act === "close-acc") {
