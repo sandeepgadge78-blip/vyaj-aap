@@ -1,0 +1,43 @@
+name: Publish verified Hosting f8bdbe6
+on:
+  push:
+    branches: ['release/hosting-f8bdbe6']
+permissions:
+  contents: read
+jobs:
+  hosting:
+    if: github.event.created && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Package checked main only
+        run: |
+          test "$(git rev-parse HEAD)" = "f8bdbe646da45af824758fa3a2710a94cf978b1e"
+          test "$(git rev-parse HEAD^{tree})" = "369445b359794ba708e84a2298fb3bb0c8d50d26"
+          node scripts/build.mjs
+          npm install --prefix "$RUNNER_TEMP/cli" firebase-tools@15.34.2 --no-audit --no-fund
+      - name: Firebase Hosting only
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          set -eu
+          umask 077
+          export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/hosting-creds.json"
+          trap 'rm -f "$GOOGLE_APPLICATION_CREDENTIALS"' EXIT
+          node -e 'try {const a=JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT); if(a.project_id!=="hishob-4b548"||a.type!=="service_account")process.exit(2);require("fs").writeFileSync(process.env.GOOGLE_APPLICATION_CREDENTIALS,JSON.stringify(a))}catch{process.exit(3)}'
+          unset FIREBASE_SERVICE_ACCOUNT
+          "$RUNNER_TEMP/cli/node_modules/.bin/firebase" deploy --only hosting --project hishob-4b548 --non-interactive
+      - name: Verify live release
+        run: |
+          for f in src/features/vachan-print.js css/print-a4.css sw.js index.html; do
+            curl -fsSL --retry 3 "https://hishob-4b548.web.app/$f?release=f8bdbe6" -o "$RUNNER_TEMP/live"
+            cmp "dist/$f" "$RUNNER_TEMP/live"
+            echo "Verified $f"
+          done
