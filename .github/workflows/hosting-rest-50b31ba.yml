@@ -1,0 +1,87 @@
+name: Publish verified Hosting release 50b31ba
+on:
+  push:
+    branches: [codex/hosting-50b31ba]
+    paths: [.github/workflows/hosting-rest-50b31ba.yml]
+permissions:
+  contents: read
+jobs:
+  hosting:
+    if: github.event.before == '50b31ba46f7e9c4944380290d3a7a662b3a811f9' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: 50b31ba46f7e9c4944380290d3a7a662b3a811f9
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Package checked-in production assets
+        run: |
+          set -eu
+          node scripts/build.mjs
+          echo 'dfc26274f832d5e2d3ffccf3dbaa502f592c9224323ff631ad23242de61e9e7e  dist/sw.js' | sha256sum -c -
+          test -s dist/src/features/vachan-print.js
+          test -s dist/.well-known/assetlinks.json
+          (cd dist && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | grep -q ^91cc1e8f00b3ffffa3acd3ea8bcd67be8a8e2ad3d0b10959ba600c2f85921d84)
+      - name: Install signing dependency
+        run: python -m pip install cryptography
+      - name: Publish verified files with Firebase Hosting REST API
+        env:
+          SERVICE_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          set -eu
+          python - <<'PY'
+          import os, json, pathlib, gzip, hashlib, time, base64, urllib.request, urllib.parse, urllib.error
+          from cryptography.hazmat.primitives import hashes, serialization
+          from cryptography.hazmat.primitives.asymmetric import padding
+          acct=json.loads(os.environ.pop("SERVICE_JSON"))
+          assert acct["project_id"]=="hishob-4b548", "Wrong Firebase project"
+          def enc(b): return base64.urlsafe_b64encode(b).rstrip(b'=')
+          now=int(time.time())
+          auth='https://oauth2.googleapis.com/token'
+          payload=dict(iss=acct['client_email'],scope="https://www.googleapis.com/auth/firebase.hosting",aud=auth,iat=now,exp=now+900)
+          jwt=enc(b'{"alg":"RS256","typ":"JWT"}')+b'.'+enc(json.dumps(payload).encode())
+          key=serialization.load_pem_private_key(acct['private_key'].encode(),password=None)
+          token=jwt+b'.'+enc(key.sign(jwt,padding.PKCS1v15(),hashes.SHA256()))
+          form=urllib.parse.urlencode(dict(grant_type="urn:ietf:params:oauth:grant-type:jwt-bearer",assertion=token)).encode()
+          bearer=json.load(urllib.request.urlopen(auth,form,timeout=30))["access_token"]
+          base="https://firebasehosting.googleapis.com/v1beta1/"
+          site="sites/hishob-4b548"
+          def api(method,path,data=None):
+              raw=isinstance(data,bytes)
+              if raw:
+                  assert path.startswith("https://upload-firebasehosting.googleapis.com/")
+              url=path if raw else base+path
+              body=data if raw or data is None else json.dumps(data).encode()
+              headers={"Authorization":"Bearer "+bearer,"Content-Type":"application/octet-stream" if raw else "application/json"}
+              try:
+                  with urllib.request.urlopen(urllib.request.Request(url,body,headers,method=method),timeout=60) as resp:
+                      return {} if raw else json.load(resp)
+              except urllib.error.HTTPError as e:
+                  print('Hosting API failure', method, 'upload' if raw else path,e.code,flush=True)
+                  raise SystemExit(1)
+          latest=api("GET",site+"/releases?pageSize=1")["releases"][0]["name"]
+          config=json.load(open("firebase.json"))["hosting"]
+          headers=[dict(glob=h["source"],headers={v["key"]:v["value"] for v in h["headers"]}) for h in config["headers"]]
+          files={}
+          blobs={}
+          for p in pathlib.Path('dist').rglob('*'):
+              if not p.is_file(): continue
+              data=gzip.compress(p.read_bytes(),mtime=0)
+              digest=hashlib.sha256(data).hexdigest()
+              files["/"+p.relative_to("dist").as_posix()]=digest
+              blobs[digest]=data
+          version=api("POST",site+"/versions",{"config":{"headers":headers}})["name"]
+          assert version.startswith(site+"/versions/")
+          upload=api("POST",version+":populateFiles",{"files":files})
+          for digest in upload.get("uploadRequiredHashes",[]):
+              api("POST",upload["uploadUrl"]+"/"+digest,blobs[digest])
+          finalized=api("PATCH",version+"?updateMask=status",{"status":"FINALIZED"})
+          assert finalized['status']=='FINALIZED'
+          assert latest==api("GET",site+"/releases?pageSize=1")["releases"][0]["name"]
+          api("POST",site+"/releases?versionName="+version,{"message":"Verified release 50b31ba"})
+          print("Hosting release completed",len(files))
+          PY
