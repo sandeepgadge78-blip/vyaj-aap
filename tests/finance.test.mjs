@@ -75,10 +75,11 @@ test("Vachan print draft isolates arrears, exact paise, reset and Marathi wordin
   assert.deepEqual(b, original);
   assert.equal(totals(load()).total, 8449999n);
 });
-test("Vachan 2-page court-ready HTML renders NI Act, Money-Lending Act, clean Revenue Stamp boxes and escapes XSS", async () => {
+test("Vachan legal-style document and optional annexure render conditional clauses, stamps and escape XSS", async () => {
   const { createPrintDraft, renderVachanHtml } = await import("../src/features/vachan-print.js");
   const b = { name: "Harshad <script>alert(1)</script>", mobile: "9920151794", principal: 65000, startYm: "2026-10", rate: 10 };
   const d = createPrintDraft(b, "2027-01-14");
+  d.securityCheque = true;
   d.chequeNo = "123456";
   d.chequeBank = "SBI <img src=x>";
   d.utrRef = "UTR&999";
@@ -87,18 +88,69 @@ test("Vachan 2-page court-ready HTML renders NI Act, Money-Lending Act, clean Re
   const htmlBoth = renderVachanHtml(b, "Shiv Narayan", d);
   assert.match(htmlBoth, /vc-sheet-1/);
   assert.match(htmlBoth, /vc-sheet-2/);
-  assert.match(htmlBoth, /Page 1 of 2/);
-  assert.match(htmlBoth, /Page 2 of 2/);
-  assert.match(htmlBoth, /कलम २०/);
+  assert.match(htmlBoth, /DEMAND PROMISSORY NOTE/);
+  assert.match(htmlBoth, /ACKNOWLEDGEMENT OF DEBT AND TERMS/);
+  assert.doesNotMatch(htmlBoth, /vc-annexure/);
+  const longDraft = {...d, rows: [...d.rows, {label:"इतर महिना",amount:"1"}]};
+  assert.match(renderVachanHtml(b, "Shiv Narayan", longDraft), /vc-annexure/);
   assert.match(htmlBoth, /कलम १३८/);
+  assert.match(htmlBoth, /CPC कलम ३५/);
+  assert.doesNotMatch(htmlBoth, /vc-photo|पूर्ण अधिकार|Page [12] of 2/);
+  assert.doesNotMatch(htmlBoth, /जामीनदाराची स्वाक्षरी/);
+  assert.match(htmlBoth, /अपूर्ण मसुदा/);
   assert.match(htmlBoth, /महाराष्ट्र सावकारी \(नियमन\) अधिनियम, २०१४/);
   assert.match(htmlBoth, /Order XXXVII/);
   assert.doesNotMatch(htmlBoth, /<script>|<img /i);
   assert.equal((htmlBoth.match(/<div class="vc-rev-lbl">Revenue Stamp<\/div><div class="vc-rev-box"><\/div>/g) || []).length, 2);
 
+  d.securityCheque = false;
+  d.guarantorName = "Guarantor <script>";
+  d.guarantorAddress = "Test Address";
   d.page2Stamp = false;
   const htmlOneStamp = renderVachanHtml(b, "Shiv Narayan", d);
+  assert.doesNotMatch(htmlOneStamp, /सुरक्षा धनादेश \(NI Act/);
+  assert.match(htmlOneStamp, /जामीनदाराची स्वाक्षरी/);
+  assert.doesNotMatch(htmlOneStamp, /<script>/);
   assert.equal((htmlOneStamp.match(/<div class="vc-rev-lbl">Revenue Stamp<\/div><div class="vc-rev-box"><\/div>/g) || []).length, 1);
+});
+
+test("Vachan editable balance, original loan, annual rate, dates and optional empty rows stay exact", async () => {
+  const { createPrintDraft, totals, validateDraft, renderVachanHtml, reviewWarnings } = await import("../src/features/vachan-print.js");
+  const b = { name: "Test", originalPrincipal: 50000, principal: 40000, startYm: "2026-11", loanDate: "2026-11-01", rate: 1.25, ratePeriod: "monthly" };
+  const d = createPrintDraft(b, "2026-12-14");
+  const before = structuredClone(b);
+  assert.equal(d.originalPrincipal, "50000");
+  assert.equal(d.annualRate, "15");
+  assert.equal(d.unpaidFrom, "2026-11");
+  assert.equal(d.loanDate, "2026-11-01");
+  d.principal = "४५,०००.०१";
+  d.rows = [{label:"November 2026",amount:"२,०००.०१"}, {label:"",amount:""}, {label:"December 2026",amount:"0"}];
+  assert.equal(totals(d).total, 4700002n);
+  d.interestStopDate = "2026-12-01";
+  d.annualRate = "18.25";
+  assert.equal(validateDraft(d), "");
+  assert.match(renderVachanHtml(b, "Lender", d), /१८\.२५%/);
+  assert.match(renderVachanHtml(b, "Lender", d), /01\/12\/2026/);
+  assert.deepEqual(b, before);
+  d.balanceDate = "2026-12-15";
+  assert.equal(totals(d), null);
+  d.balanceDate = "2026-12-14";
+  d.rows.push({label:"November 2026",amount:"1"});
+  assert.equal(totals(d), null);
+  d.rows.pop();
+  assert.ok(reviewWarnings(d, true).some(x => x.includes("खात्यापेक्षा")));
+  d.licenceNo = "L-123";
+  d.licenceFrom = "2026-10-01";
+  d.licenceValid = "2027-10-01";
+  d.legalRateCap = "12";
+  d.rateReference = "Test reference";
+  assert.ok(reviewWarnings(d).some(x => x.includes("कमाल व्याजदर")));
+});
+test("Vachan annual rates preserve monthly, yearly and daily scale without floating point", async () => {
+  const { createPrintDraft } = await import("../src/features/vachan-print.js");
+  for (const [rate, ratePeriod, expected] of [[1.1234,"monthly","13.4808"],[12.3456,"yearly","12.3456"],[0.0123,"daily","4.4895"]]) {
+    assert.equal(createPrintDraft({principal:10000,startYm:"2026-11",rate,ratePeriod},"2026-12-14").annualRate, expected);
+  }
 });
 
 test("TallyPrime XML handles missing credit safely without NaN and escapes apostrophes", async () => {

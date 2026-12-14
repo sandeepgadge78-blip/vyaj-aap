@@ -1,6 +1,6 @@
 import type { Borrower } from "../types/domain.js";
 import { getState } from "../core/store.js";
-import { MONTHS_MR, computeBorrowerLedger, fmtYmMr, formatPaiseInr as money, getIstTodayIso, parseStrictDate, toPaise } from "../core/ledger-v16.js";
+import { MONTHS_MR, computeBorrowerLedger, fmtYmMr, formatPaiseInr as money, getIstTodayIso, parseStrictDate, rateToScaled, toPaise } from "../core/ledger-v16.js";
 import { cleanMobile, closeModal, esc, openModal, printPureWhiteA4, showToast } from "../ui/dom-utils.js";
 
 const small = `शून्य एक दोन तीन चार पाच सहा सात आठ नऊ
@@ -28,52 +28,123 @@ export function amountWords(p: bigint): string {
   return major + (paise ? " आणि " + minor : "") + " फक्त";
 }
 
+const decimal = (p: bigint) => money(p).replace(/[₹,]/g, "");
+const asciiDigits = (s: string) => s.replace(/[०-९]/g, c => String("०१२३४५६७८९".indexOf(c)));
+const normalize = (s: string) => asciiDigits(s).trim();
+const amountInput = (s: string) => {
+  const n = normalize(s);
+  if (n.replace(/[^0-9]/g, "").length > 16 || n.split(".")[0].replace(/,/g, "").length > 14) return false;
+  return /^(?:\d{1,14}|\d{1,3}(?:,\d{2})*,\d{3}|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(n) || /^\.\d{1,2}$/.test(n);
+};
+const inputPaise = (s: string) => toPaise(normalize(s));
+const validRate = (s: string) => /^\d{1,6}(?:\.\d{1,4})?$/.test(normalize(s));
+const iso = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s) && parseStrictDate(s).valid;
+function scaledRateText(p: bigint) {
+  return String(p / 10000n) + (p % 10000n ? "." + String(p % 10000n).padStart(4, "0").replace(/0+$/, "") : "");
+}
 export function createPrintDraft(b: Borrower, date = getIstTodayIso()) {
   const ledger = computeBorrowerLedger(b, date.slice(0, 7), { asOfIso: date });
-  const decimal = (p: bigint) => money(p).replace(/[₹,]/g, "");
+  const annual = rateToScaled(ledger.effectiveRate) * (ledger.ratePeriod === "daily" ? 365n : ledger.ratePeriod === "yearly" ? 1n : 12n);
   return {
-    date,
+    date, balanceDate: date,
+    loanDate: b.loanDate && iso(b.loanDate) ? b.loanDate : "",
+    unpaidFrom: ledger.pastPendingMonths[0] ? ledger.pastPendingMonths[0].ym : "",
+    unpaidFromDate: "",
+    interestStopDate: "",
+    originalPrincipal: b.originalPrincipal != null ? decimal(toPaise(b.originalPrincipal)) : "",
     place: "",
+    lenderName: "",
+    borrowerAddress: "",
+    guarantorName: String(b.guarantor || ""),
+    guarantorAddress: "",
     principal: decimal(ledger.principalPaise),
     interest: decimal(ledger.monthlyInterestPaise),
+    annualRate: ledger.isFixedInterest ? "" : scaledRateText(annual),
     day: String(b.interestDay || 10),
     stamp: false,
     page2Stamp: true,
     licensedMode: true,
     receipt: false,
     table: ledger.pastPendingMonths.length > 0,
-    payMode: "रोख / बँक ट्रान्सफर / UPI",
+    securityCheque: false,
+    payMode: "",
     utrRef: "",
     chequeNo: "",
     chequeBank: "",
     chequeDate: "",
+    chequeAmount: "",
     licenceNo: "",
+    licenceFrom: "",
     licenceValid: "",
+    legalRateCap: "",
+    rateReference: "",
     courtPlace: "",
     lenderAddress: "",
     lenderMobile: "",
+    changeReason: "",
+    confirmed: false,
     rows: ledger.pastPendingMonths.map(m => ({ label: fmtYmMr(m.ym), amount: decimal(m.remainingPaise) }))
   };
 }
 type Draft = ReturnType<typeof createPrintDraft>;
-type BoolKey = "receipt" | "stamp" | "table" | "page2Stamp" | "licensedMode";
-type TextKey = "date" | "place" | "principal" | "interest" | "day" | "payMode" | "utrRef" | "chequeNo" | "chequeBank" | "chequeDate" | "licenceNo" | "licenceValid" | "courtPlace" | "lenderAddress" | "lenderMobile";
-
-export function totals(d: Draft) {
-  const valid = (s: string) => /^\d{1,14}(?:\.\d{1,2})?$/.test(s);
-  if (!valid(d.principal) || !valid(d.interest) || !/^(?:[1-9]|[12]\d|3[01])$/.test(d.day)
-    || !parseStrictDate(d.date).valid) return null;
+type BoolKey = "receipt" | "stamp" | "table" | "page2Stamp" | "licensedMode" | "securityCheque" | "confirmed";
+type TextKey = Exclude<keyof Draft, BoolKey | "rows">;
+function activeRows(d: Draft) {
+  return d.rows.filter(r => r.label.trim() || r.amount.trim()).filter(r => !amountInput(r.amount) || inputPaise(r.amount) !== 0n);
+}
+export function validateDraft(d: Draft): string {
+  if (!amountInput(d.principal)) return "बाकी मुद्दलाची वैध रक्कम टाका (कमाल दोन दशांश).";
+  if (!amountInput(d.interest)) return "मासिक व्याजाची वैध रक्कम टाका.";
+  if (d.originalPrincipal && !amountInput(d.originalPrincipal)) return "मूळ कर्जाची वैध रक्कम टाका.";
+  if (!/^(?:[1-9]|[12]\d|3[01])$/.test(normalize(d.day))) return "देय दिवस १ ते ३१ असावा.";
+  if (!iso(d.date) || !iso(d.balanceDate)) return "दस्तऐवज व हिशोबाच्या वैध तारखा टाका.";
+  if (d.loanDate && (!iso(d.loanDate) || d.loanDate > d.balanceDate || d.loanDate > d.date)) return "मूळ कर्जाची तारीख हिशोब किंवा दस्तऐवजाच्या तारखेनंतर नसावी.";
+  if (d.balanceDate > d.date) return "हिशोबाची तारीख दस्तऐवजाच्या तारखेनंतर नसावी.";
+  if (d.unpaidFrom && (!/^\d{4}-(?:0[1-9]|1[0-2])$/.test(d.unpaidFrom) || d.unpaidFrom > d.balanceDate.slice(0, 7))) return "व्याज बाकीचा महिना हिशोबाच्या महिन्यापर्यंतच असावा.";
+  if (d.unpaidFromDate && (!iso(d.unpaidFromDate) || d.unpaidFromDate > d.balanceDate || (d.loanDate && d.unpaidFromDate < d.loanDate))) return "व्याज न भरल्यापासूनची वैध तारीख तपासा.";
+  if (d.interestStopDate && (!iso(d.interestStopDate) || d.interestStopDate > d.balanceDate || (d.loanDate && d.interestStopDate < d.loanDate))) return "व्याज आकारणी थांबवण्याची वैध तारीख तपासा.";
+  if (d.annualRate && !validRate(d.annualRate)) return "वार्षिक व्याजदर वैध संख्येत (चार दशांशांपर्यंत) टाका.";
+  if (d.legalRateCap && !validRate(d.legalRateCap)) return "शासकीय वार्षिक व्याजमर्यादा वैध संख्येत टाका.";
+  if (d.securityCheque && d.chequeAmount && !amountInput(d.chequeAmount)) return "धनादेशाची रक्कम वैध असावी.";
+  if (d.securityCheque && d.chequeDate && !iso(d.chequeDate)) return "धनादेशाची वैध तारीख टाका.";
+  if ((d.licenceFrom && !iso(d.licenceFrom)) || (d.licenceValid && !iso(d.licenceValid))) return "परवान्याच्या वैध तारखा टाका.";
   const seen = new Set<string>();
-  let pending = 0n;
-  for (const row of d.rows) {
-    const label = row.label.trim().replace(/\s+/g, " ").toLowerCase();
-    if (!label || seen.has(label) || !valid(row.amount) || !toPaise(row.amount)) return null;
+  for (const row of activeRows(d)) {
+    const label = normalize(row.label).replace(/\s+/g, " ").toLowerCase();
+    if (!label || !amountInput(row.amount)) return "प्रत्येक बाकी नोंदीचा महिना/तपशील व वैध रक्कम टाका.";
+    if (seen.has(label)) return "त्याच महिन्याची/तपशीलाची दुबार नोंद आहे.";
     seen.add(label);
-    pending += toPaise(row.amount);
   }
-  const principal = toPaise(d.principal);
+  return "";
+}
+export function totals(d: Draft) {
+  if (validateDraft(d)) return null;
+  const pending = activeRows(d).reduce((sum, row) => sum + inputPaise(row.amount), 0n);
+  const principal = inputPaise(d.principal);
   const total = principal + pending;
   return total > 0n ? { principal, pending, total } : null;
+}
+
+// Missing legal facts never masquerade as a completed, executed instrument.
+export function reviewWarnings(d: Draft, hasOverride = false, b?: Borrower): string[] {
+  const issues: string[] = [];
+  if (!d.loanDate || !d.originalPrincipal || inputPaise(d.originalPrincipal) <= 0n) issues.push("मूळ कर्जाची तारीख/रक्कम पडताळा");
+  if (!d.lenderName.trim() || !d.lenderAddress.trim() || !d.borrowerAddress.trim() || !d.place.trim()) issues.push("पक्षकारांचे कायदेशीर नाव, पत्ता व ठिकाण पूर्ण करा");
+  if (!d.annualRate) issues.push("करारातील वार्षिक व्याजदर पडताळा");
+  if (d.balanceDate !== getIstTodayIso()) issues.push("ऐतिहासिक/इतर दिनांकाचा मासिक हिशोब स्वतंत्रपणे पडताळा");
+  if (d.licensedMode) {
+    if (b?.v18Compound?.history?.some(h => toPaise(h.addedInterest || 0) > 0n)) issues.push("मुद्दलात रूपांतरित पूर्वीचे व्याज स्वतंत्रपणे कायदेशीर पडताळा");
+    if (!d.licenceNo.trim() || !d.licenceFrom || !d.licenceValid || !d.loanDate || d.licenceFrom > d.loanDate || d.licenceValid < d.loanDate || d.licenceFrom > d.licenceValid) issues.push("कर्ज दिलेल्या दिवशीचा वैध सावकारी परवाना तपासा");
+    if (!d.legalRateCap || !d.rateReference.trim() || !d.annualRate || rateToScaled(normalize(d.annualRate)) > rateToScaled(normalize(d.legalRateCap))) issues.push("लागू शासन अधिसूचना व कमाल व्याजदर तपासा");
+  }
+  if (d.licensedMode && d.originalPrincipal && amountInput(d.originalPrincipal) && activeRows(d).reduce((sum,r) => sum + inputPaise(r.amount), 0n) > inputPaise(d.originalPrincipal)) issues.push("थकीत व्याज व दामदुप्पट मर्यादेची पडताळणी करा");
+  if (d.securityCheque && (!d.chequeNo.trim() || !d.chequeBank.trim() || !d.chequeDate || !d.chequeAmount || inputPaise(d.chequeAmount) <= 0n)) issues.push("सुरक्षा धनादेशाचे पूर्ण तपशील भरा");
+  if (d.securityCheque && d.chequeAmount && totals(d) && inputPaise(d.chequeAmount) > totals(d)!.total) issues.push("धनादेश रक्कम नमूद एकूण बाकीपेक्षा जास्त आहे");
+  if (d.guarantorName.trim() && !d.guarantorAddress.trim()) issues.push("जामीनदाराचा पत्ता तपासा");
+  if (d.receipt && (!d.payMode.trim() || !d.originalPrincipal || !d.loanDate)) issues.push("मूळ रक्कम प्रत्यक्ष दिल्याचा पुरावा तपासा");
+  if (hasOverride && !d.changeReason.trim()) issues.push("खात्यापेक्षा बदललेल्या रकमांचा तपशील लिहा");
+  if (!d.confirmed) issues.push("स्वाक्षरीपूर्वी सर्व तपशील व स्टॅम्प शुल्क पडताळा");
+  return issues;
 }
 
 const enSmall = "Zero One Two Three Four Five Six Seven Eight Nine Ten Eleven Twelve Thirteen Fourteen Fifteen Sixteen Seventeen Eighteen Nineteen".split(" ");
@@ -101,134 +172,100 @@ function monthLabel(label: string) {
   return index < 0 ? esc(label) : digits(label) + " (" + months[index] + " " + label.slice(-4) + ")";
 }
 
-function party(name: string, mobile: string, guarantor: boolean) {
-  const who = guarantor ? "जामीनदार" : "कर्जदार";
-  return `<div class="vc-party">
-    <div class="vc-photo"><div>${who}ाचा<br>फोटो<br>Photo</div>अंगठ्याचा ठसा<br>Thumb Impression</div>
-    <b>${guarantor ? "जामीनदार (GUARANTOR)" : "कर्जदार / ऋणको (BORROWER)"}</b>
-    <div><b>नाव:</b> ${esc(name || "श्री. ___________________")}</div>
-    <div><b>वडिलांचे नाव:</b> श्री. ________________</div>
-    <div><b>पत्ता:</b> __________________________</div>
-    <div><b>मोबाईल क्र.:</b> ${mobile ? esc(digits(mobile)) + " (" + esc(mobile) + ")" : "________________"}</div>
-    <div><b>आधार क्र.:</b> __________ | <b>${guarantor ? "नाते" : "पॅन क्र."}:</b> _________</div>
-    <div><b>वय:</b> ____ वर्षे | <b>व्यवसाय:</b> ________________</div>
+function party(name: string, mobile: string, address: string, who: string) {
+  return `<div class="vc-party"><b>${who}</b>
+    <div class="vc-detail"><span>नाव:</span><span>${esc(name) || "&nbsp;"}</span></div>
+    <div class="vc-detail"><span>पूर्ण पत्ता:</span><span>${esc(address) || "&nbsp;"}</span></div>
+    <div class="vc-detail"><span>मोबाईल:</span><span>${esc(mobile) || "&nbsp;"}</span></div>
   </div>`;
 }
 
-function signRow(lender: string, showRevStamp: boolean) {
+function signRow(lender: string, guarantor: boolean, showRevStamp: boolean) {
   return `<div class="vc-sign">
-    <div>
-      ${showRevStamp ? `<div class="vc-rev-lbl">Revenue Stamp</div><div class="vc-rev-box"></div>` : `<div></div>`}
-      <div><b>कर्जदाराची सही व अंगठा</b><br>(Borrower's Sign &amp; Thumb)</div>
-    </div>
-    <div>
-      <div><b>जामीनदाराची स्वाक्षरी व अंगठा</b><br>(Guarantor's Sign &amp; Thumb)</div>
-      <div class="vc-line">डाव्या/उजव्या हाताचा अंगठा (Thumb)</div>
-    </div>
-    <div>
-      <div><b>कर्ज देणाऱ्याची स्वाक्षरी</b><br>(Lender's Sign)</div>
-      <div class="vc-line">(${lender})</div>
-    </div>
+    <div>${showRevStamp ? '<div class="vc-rev-lbl">Revenue Stamp</div><div class="vc-rev-box"></div>' : ""}
+      <div class="vc-sign-space"></div><b>कर्जदाराची स्वाक्षरी / अंगठा</b><br>(Borrower)</div>
+    ${guarantor ? '<div><div class="vc-sign-space"></div><b>जामीनदाराची स्वाक्षरी / अंगठा</b><br>(Guarantor)</div>' : ""}
+    <div><div class="vc-sign-space"></div><b>धनकोची स्वाक्षरी</b><br>${lender}</div>
   </div>`;
 }
 
 function witness(n: string) {
-  return `<div><b>साक्षीदार ${digits(n)} (Witness ${n}):</b><br>नाव: ________________________<br>पत्ता: ________________________<br>मोबाईल: __________ सही: _______</div>`;
+  return `<div class="vc-witness-person"><b>साक्षीदार ${digits(n)} (Witness ${n})</b>
+    <div class="vc-detail"><span>नाव:</span><span>&nbsp;</span></div>
+    <div class="vc-detail"><span>पत्ता:</span><span>&nbsp;</span></div>
+    <div class="vc-detail"><span>मोबाईल:</span><span>&nbsp;</span></div>
+    <div class="vc-detail"><span>स्वाक्षरी:</span><span>&nbsp;</span></div></div>`;
 }
 
-export function renderVachanHtml(b: Borrower, biz: string, d: Draft, t = totals(d)): string {
+export function renderVachanHtml(b: Borrower, biz: string, d: Draft, t = totals(d), hasOverride = false): string {
   if (!t) return "";
-  const borrower = esc(b.name), lender = esc(biz);
+  const borrower = esc(b.name), lender = esc(d.lenderName.trim() || biz) || "________________";
+  const guarantor = !!d.guarantorName.trim();
   const principal = figure(t.principal), pending = figure(t.pending), total = figure(t.total);
-  const interest = figure(toPaise(d.interest));
-  const wordsTotal = amountWords(t.total), wordsPrincipal = amountWords(t.principal);
-  const dateDisplay = fmtDate(d.date);
-  const placeDisplay = blank(d.place, "____________");
-  const courtDisplay = blank(d.courtPlace || d.place, "____________");
-  const lenderAddr = blank(d.lenderAddress, "__________________");
-  const lenderMob = blank(d.lenderMobile, "____________");
-  const payMode = blank(d.payMode, "रोख / बँक ट्रान्सफर / UPI");
-  const utrText = d.utrRef.trim() ? ` (संदर्भ / UTR क्र.: ${esc(d.utrRef.trim())})` : " (संदर्भ / UTR क्र.: ________________)";
-  const chequeNo = blank(d.chequeNo, "______________");
-  const chequeBank = blank(d.chequeBank, "____________________");
-  const chequeDate = d.chequeDate ? fmtDate(d.chequeDate) : "____________";
-  const licNo = d.licensedMode ? blank(d.licenceNo, "__________________") : "लागू नाही / खाजगी व्यवहार";
-  const licValid = d.licensedMode ? blank(d.licenceValid, "____________") : "—";
-
+  const annual = d.annualRate ? esc(digits(normalize(d.annualRate))) + "%" : "________________";
+  const dateDisplay = fmtDate(d.date), balanceDate = fmtDate(d.balanceDate);
+  const placeDisplay = blank(d.place, "________________");
+  const original = d.originalPrincipal ? figure(inputPaise(d.originalPrincipal)) : "________________";
+  const rows = activeRows(d);
+  const unpaid = d.unpaidFromDate ? fmtDate(d.unpaidFromDate) : d.unpaidFrom ? esc(fmtYmMr(d.unpaidFrom)) : "नमूद नाही";
+  const stopped = d.interestStopDate ? fmtDate(d.interestStopDate) : "";
+  const warnings = reviewWarnings(d, hasOverride, b);
+  const draftHeader = warnings.length ? '<div class="vc-draft">अपूर्ण मसुदा — तपशील पडताळल्याशिवाय स्वाक्षरी करू नये</div>' : "";
+  const inline = d.table && rows.length > 0 && rows.length <= 3 && rows.every(r => r.label.length <= 36);
+  const detailTable = d.table && rows.length ? `<table class="vc-tbl">
+    <thead><tr><th>अ.क्र.</th><th>महिना / तपशील</th><th>थकीत रक्कम</th></tr></thead>
+    <tbody>${rows.map((r,i) => `<tr><td>${digits(String(i+1))}</td><td>${monthLabel(r.label)}</td><td>${figure(inputPaise(r.amount))}</td></tr>`).join("")}</tbody>
+    <tfoot><tr><th colspan="2">एकूण थकीत व्याज</th><th>${pending}</th></tr></tfoot></table>` : "";
+  const arrears = detailTable && !inline ? `<section class="vc-sheet vc-annexure">
+    <h2 class="vc-title">परिशिष्ट अ — थकीत व्याजाचा तपशील</h2>
+    <p>कर्जदार: ${borrower} | हिशोब दिनांक: ${balanceDate}</p>
+    ${detailTable}
+    <p>वरील तपशीलाची खात्री करून स्वाक्षरी करावी.</p>${signRow(lender, guarantor, false)}
+  </section>` : "";
   const page1 = `<section class="vc-sheet vc-sheet-1">
-    <div class="vc-frame">
-      <div class="vc-title"><strong>मागणीनुसार देय वचनचिठ्ठी व सुरक्षा धनादेश करार</strong><br>DEMAND PROMISSORY NOTE &amp; SECURITY CHEQUE UNDERTAKING</div>
-      <div class="vc-law">(भारतीय परक्राम्य लिखत अधिनियम, १८८१ — कलम ४, २०, ११८, १३८, १३९, १४२, १४३-अ, १४७ व भारतीय करार अधिनियम, १८७२ — कलम १२६, १२८ अन्वये)</div>
-      <div class="vc-meta-line">
-        <span><b>धनको / कर्ज देणारे:</b> ${lender}</span>
-        <span><b>दिनांक:</b> ${dateDisplay} | <b>ठिकाण:</b> ${placeDisplay}</span>
-      </div>
-      <div class="vc-meta-line"><span><b>पत्ता / कार्यालय:</b> ${lenderAddr} | <b>मोबाईल:</b> ${lenderMob}</span></div>
-      <div class="vc-people">${party(b.name || "", cleanMobile(b.mobile), false)}${party(b.guarantor || "", "", true)}</div>
-      ${d.table && d.rows.length ? `<table class="vc-tbl">
-        <thead><tr><th colspan="4">मागील बाकी व एकूण देय तपशील (Month-wise Pending Dues)</th></tr>
-        <tr><th>अ.क्र. (S.No.)</th><th>महिना (Month)</th><th>थकीत रक्कम (Pending)</th><th>स्थिती (Status)</th></tr></thead>
-        <tbody>${d.rows.map((r, i) => `<tr><td>${digits(String(i + 1))}</td><td>${monthLabel(r.label)}</td><td>${figure(toPaise(r.amount))}</td><td>बाकी (Pending)</td></tr>`).join("")}</tbody>
-      </table>` : ""}
-      <div class="vc-totals"><b>मुद्दल (Principal): ${principal} + एकूण मागील बाकी (Pending): ${pending} = एकूण देय (Total Payable): ${total}</b>
-        <br>(अक्षरी: ${wordsTotal} / ${englishAmount(t.total)})</div>
-      <div class="vc-terms">
-        <div><b>१. कायदेशीर वचननामा (Unconditional Promise — Sec. 4 &amp; 118 NI Act &amp; Sec. 126, 128 Contract Act):</b> मी, ${borrower} (कर्जदार), याद्वारे ${lender} (कर्ज देणारे) किंवा त्यांच्या आदेशानुसार कोणासही विनाअटी वचन देतो की, मी घेतलेली मूळ मुद्दल रक्कम ${principal} (अक्षरी ${wordsPrincipal}) व मागील थकीत ${pending} मिळून एकूण देय रक्कम ${total} (अक्षरी ${wordsTotal}) आणि त्यावर ठरलेले नियमित मासिक व्याज ${interest} दरमहा ${digits(d.day)} तारखेला किंवा मागणीनुसार (On Demand) कायदेशीररीत्या तात्काळ परत करेन. जामीनदाराची जबाबदारी कर्जदारासोबत संयुक्त व स्वतंत्र (Joint &amp; Several) राहील.</div>
-        <div><b>२. रक्कम पावती व पेमेंट पुरावा (Money Receipt &amp; Payment Proof):</b> ${d.receipt ? `मला सदर मुद्दल रक्कम ${principal} (${payMode})${utrText} स्वरूपात पूर्णपणे प्राप्त झाली आहे, याची मी याद्वारे कायदेशीर पावती देत आहे.` : `रक्कम प्राप्त प्रकार: ${payMode}${utrText} · रक्कम प्राप्त स्वाक्षरी: ____________`}</div>
-        <div class="vc-sec-hd">३. सुरक्षा धनादेश व चेक बाऊन्स कायदेशीर तरतुदी (Security Cheque — Sec. 20, 138, 139, 142, 143A &amp; 147, NI Act, 1881)</div>
-        <table class="vc-tbl vc-cheque-tbl">
-          <thead><tr><th>धनादेश क्र. (Cheque No.)</th><th>बँकेचे नाव व शाखा (Bank &amp; Branch)</th><th>दिनांक (Date)</th><th>उद्देश (Purpose)</th></tr></thead>
-          <tbody><tr><td>${chequeNo}</td><td>${chequeBank}</td><td>${chequeDate}</td><td>कायदेशीर थकीत कर्जाच्या परतफेडीसाठी</td></tr></tbody>
-        </table>
-        <ul class="vc-rules">
-          <li><b>कलम २० (Inchoate Instrument):</b> थकबाकी राहिल्यास सदर सुरक्षा धनादेशावर कायदेशीररीत्या देय असलेली मुद्दल व थकीत व्याज रक्कम भरून बँकेत सादर करण्याचा पूर्ण अधिकार कर्ज देणाऱ्यास राहील.</li>
-          <li><b>कलम १३८ व १३९ (Cheque Bounce &amp; Presumption):</b> धनादेश अपुऱ्या निधीमुळे किंवा खाते बंद/स्टॉप पेमेंटमुळे अनादरित झाल्यास, ३० दिवसांत लेखी डिमांड नोटीस दिल्यानंतर १५ दिवसांत परतफेड न केल्यास तो फौजदारी गुन्हा ठरेल (२ वर्षांपर्यंत कारावास किंवा धनादेश रकमेच्या दुप्पट दंड किंवा दोन्ही). कलम १३९ अन्वये धनादेश कायदेशीर कर्जाच्या परतफेडीसाठीच दिला असल्याचे कायदेशीर गृहीतक लागू राहील.</li>
-          <li><b>कलम १४२, १४३-अ व १४७:</b> तक्रार अधिकार क्षेत्रातील प्रथम वर्ग न्यायदंडाधिकारी (${courtDisplay}) यांच्या न्यायालयात चालवली जाईल; न्यायालय २०% पर्यंत अंतरिम नुकसानभरपाई (Interim Compensation) मंजूर करू शकेल व संपूर्ण रक्कम फेडल्यास गुन्हा तडजोडयोग्य राहील.</li>
-        </ul>
-      </div>
-      <div class="vc-execution">${signRow(lender, true)}</div>
-    </div>
-    <div class="vc-footer">पान १ पैकी २ (Page 1 of 2) | Demand Promissory Note &amp; NI Act, 1881 | लघू स्वाक्षरी (Initials): कर्जदार ________ जामीनदार ________</div>
+    ${draftHeader}
+    <header class="vc-title"><strong>मागणीनुसार देय वचनचिठ्ठी</strong><br><span>DEMAND PROMISSORY NOTE</span></header>
+    <p class="vc-law">परक्राम्य लिखत अधिनियम, १८८१ — कलम ४</p>
+    <div class="vc-meta-line"><span>दिनांक: <b>${dateDisplay}</b></span><span>ठिकाण: <b>${placeDisplay}</b></span></div>
+    ${party(d.lenderName || biz, d.lenderMobile, d.lenderAddress, "धनको / Lender")}
+    ${party(b.name || "", cleanMobile(b.mobile), d.borrowerAddress, "कर्जदार / Borrower")}
+    <table class="vc-tbl vc-summary-tbl"><tbody>
+      <tr><th>मूळ कर्जाची तारीख</th><td>${fmtDate(d.loanDate)}</td><th>मूळ कर्ज</th><td>${original}</td></tr>
+      <tr><th>हिशोब दिनांक</th><td>${balanceDate}</td><th>बाकी मुद्दल</th><td>${principal}</td></tr>
+      <tr><th>व्याज बाकीपासून</th><td>${unpaid}</td><th>थकीत व्याज</th><td>${pending}</td></tr>
+      <tr><th colspan="3">नमूद एकूण बाकी (मुद्दल + थकीत व्याज)</th><td><b>${total}</b></td></tr>
+    </tbody></table>
+    ${inline ? detailTable : ""}
+    <p><b>अक्षरी:</b> ${amountWords(t.total)}<br><span class="vc-en">${englishAmount(t.total)}</span></p>
+    <p class="vc-promise">मी, ${borrower}, प्राप्त मूल्याच्या बदल्यात, ${lender} किंवा त्यांच्या आदेशानुसार, मागणी केल्यावर वरील निश्चित रक्कम <b>${total} (${amountWords(t.total)})</b> विनाअट अदा करण्याचे वचन देत आहे.</p>
+    <p>ही रक्कम ${balanceDate} च्या नमूद हिशोबानुसार आहे. त्यानंतरची वैध परतफेड व समायोजन विचारात घेतले जातील. सदर वचनचिठ्ठीच्या प्रत्यक्ष निष्पादनाची तारीख वर नमूद केली आहे.</p>
+    ${signRow(lender, false, true)}
   </section>`;
-
   const page2 = `<section class="vc-sheet vc-sheet-2">
-    <div class="vc-frame">
-      <div class="vc-title"><strong>महाराष्ट्र सावकारी (नियमन) अधिनियम, २०१४ — वैधानिक अटी व घोषणापत्र</strong><br>STATUTORY TERMS, MONEY-LENDING RULES &amp; DECLARATION</div>
-      <div class="vc-law">(महाराष्ट्र सावकारी (नियमन) अधिनियम, २०१४ — कलम ४, १३, २३, २४, २५, २९, ३१, ३२, ३८, ४२, ४५; दिवाणी प्रक्रिया संहिता (CPC) Order XXXVII; व भारतीय मर्यादा अधिनियम, १९६३ — कलम १८, १९ अन्वये)</div>
-      <table class="vc-tbl vc-stat-tbl">
-        <tbody>
-          <tr><th>धनको (Lender)</th><td>${lender}</td><th>सावकारी परवाना क्र. (Licence No.)</th><td>${licNo}</td></tr>
-          <tr><th>कर्जदार (Borrower)</th><td>${borrower}</td><th>परवाना वैधता (Validity)</th><td>${licValid}</td></tr>
-          <tr><th>मूळ मुद्दल / मागील बाकी</th><td>${principal} / ${pending}</td><th>एकूण देय रक्कम (Total Payable)</th><td><b>${total}</b></td></tr>
-          <tr><th>मासिक व्याज / देय तारीख</th><td>${interest} / दरमहा ${digits(d.day)} तारीख</td><th>दिनांक / अधिकार क्षेत्र</th><td>${dateDisplay} / ${courtDisplay}</td></tr>
-        </tbody>
-      </table>
-      <div class="vc-terms vc-p2-terms">
-        <div class="vc-sec-hd">कायदेशीर अटी, वैधानिक नियम व दोन्ही पक्षांची जबाबदारी (Statutory Covenants):</div>
-        <ol class="vc-rules vc-ol">
-          <li><b>वैध सावकारी व्यवहार व लेखी करार (Sec. 4 &amp; 13, Maharashtra Money-Lending Act, 2014):</b> सदर कर्ज व्यवहार महाराष्ट्र सावकारी (नियमन) अधिनियम, २०१४ च्या तरतुदींनुसार वैध, पारदर्शक व कायदेशीर असून, दोन्ही पक्षांच्या पूर्ण संमतीने हा दोन-पानी लेखी करारपत्र व वचनचिठ्ठी तयार करण्यात आली आहे.</li>
-          <li><b>नोंदवही, प्रत्येक परतफेडीची पावती व वार्षिक हिशोब (Sec. 23, 24 &amp; 25):</b> कर्जदाराने भरलेल्या प्रत्येक रकमेची रीतसर लेखी पावती दिली जाईल. व्यवहाराच्या स्पष्ट नोंदी ठेवून दरवर्षी कर्जदारास थकीत मुद्दल व व्याजाचा वार्षिक हिशोब (Statement of Account) उपलब्ध करून दिला जाईल.</li>
-          <li><b>शासकीय व्याज मर्यादा व दामदुप्पट नियम (Sec. 29 &amp; 31):</b> सदर कर्जावर महाराष्ट्र शासनाने अधिसूचित केलेल्या कमाल मर्यादेच्या अधीन राहून केवळ साधे व्याज (Simple Interest) आकारले जाईल. कोणतेही बेकायदेशीर चक्रवाढ व्याज आकारले जाणार नाही तसेच कायद्यातील दामदुप्पट नियमानुसार (Rule of Damdupat) थकीत व्याजाची एकूण रक्कम मूळ मुद्दलापेक्षा अधिक राहणार नाही.</li>
-          <li><b>संपूर्ण परतफेडीनंतर दस्तऐवज परत करणे (Sec. 24 &amp; 32):</b> कर्जदाराने संपूर्ण मुद्दल व कायदेशीर देय व्याज पूर्णपणे परतफेड केल्यानंतर सदर वचनचिठ्ठी व सुरक्षा धनादेश तात्काळ रद्द (Cancelled) करून कर्जदारास परत केले जातील व कर्जमुक्त पावती दिली जाईल.</li>
-          <li><b>छळवणूक प्रतिबंध व शांततापूर्ण कायदेशीर वसुली (Sec. 38, 42 &amp; 45):</b> कर्जवसुली केवळ कायदेशीर व शांततापूर्ण मार्गानेच केली जाईल. कर्जदार किंवा त्यांच्या कुटुंबीयांना कोणतीही धमकी, बळजबरी, मानहानी किंवा बेकायदेशीर छळवणूक केली जाणार नाही.</li>
-          <li><b>संक्षिप्त दिवाणी दावा व ३ वर्षांची कालमर्यादा (CPC Order XXXVII &amp; Limitation Act, 1963 — Sec. 18 &amp; 19):</b> देय रकमेची परतफेड न झाल्यास धनकोस स्थानिक दिवाणी न्यायालय (${courtDisplay}) येथे Order XXXVII अंतर्गत संक्षिप्त दिवाणी दावा (Summary Suit) दाखल करण्याचा अधिकार राहील. कर्जदाराने केलेली कोणतीही लेखी कबुली (Acknowledgement) किंवा अंशतः परतफेड (Part Payment) भारतीय मर्यादा अधिनियम, १९६३ च्या कलम १८ व १९ नुसार ३ वर्षांची कायदेशीर मुदत नव्याने लागू करेल.</li>
-          <li><b>मराठीत वाचून दाखवून समजून घेतल्याचे घोषणापत्र (Vernacular Read-Over &amp; Free Consent):</b> सदर पान १ व पान २ वरील संपूर्ण मजकूर, रक्कम, व्याजदर, सुरक्षा धनादेश व कायदेशीर तरतुदी आम्ही कर्जदार व जामीनदार यांनी स्वतः मराठी भाषेत वाचून व पूर्णपणे समजावून घेऊन, कोणत्याही दबावाशिवाय पूर्ण शुद्धीत व स्वेच्छेने खाली स्वाक्षरी व अंगठ्याचा ठसा केला आहे.</li>
-        </ol>
-      </div>
-      <div class="vc-execution">
-        ${signRow(lender, d.page2Stamp)}
-        <div class="vc-witness">${witness("1")}${witness("2")}<div class="vc-notary"><span>NOTARY PUBLIC / ADVOCATE</span></div></div>
-      </div>
+    ${draftHeader}
+    <header class="vc-title"><strong>कर्जाची कबुली, हिशोब व पूरक अटी</strong><br><span>ACKNOWLEDGEMENT OF DEBT AND TERMS</span></header>
+    <div class="vc-meta-line"><span>कर्जदार: <b>${borrower}</b></span><span>दिनांक: <b>${dateDisplay}</b></span></div>
+    <p><b>१. हिशोब:</b> बाकी मुद्दल ${principal}; थकीत व्याज ${pending}; एकूण ${total}. चालू महिन्यातील शिल्लक व्याज किंवा विलंब शुल्क स्वतंत्र आहे; या रकमेत आपोआप समाविष्ट केलेले नाही. ${detailTable ? (inline ? "महिनानिहाय तपशील वचनचिठ्ठीत नोंदविला आहे." : "महिनानिहाय तपशील परिशिष्ट अ मध्ये नोंदविला आहे.") : ""}</p>
+    <p><b>२. व्याज:</b> करारातील वार्षिक साधा व्याजदर ${annual}; मासिक व्याजाची नमूद रक्कम ${figure(inputPaise(d.interest))}; देय दिवस ${digits(normalize(d.day))}. ${stopped ? "व्याज आकारणी थांबवण्याची नमूद तारीख: "+stopped+". ही नोंद स्वतःहून खात्यातील व्याज बदलत नाही. " : ""}लागू कायद्यानुसार वैध व्याजच देय राहील; व्याजावर व्याज आकारले जाणार नाही.</p>
+    ${d.receipt ? `<p><b>३. मूळ कर्ज प्राप्ती:</b> मूळ कर्ज ${original} दिनांक ${fmtDate(d.loanDate)} रोजी ${blank(d.payMode,"________________")} द्वारे मिळाल्याची खात्री केल्यानंतरच सही करावी. संदर्भ: ${blank(d.utrRef,"________________")}.</p>` : ""}
+    ${d.licensedMode ? `<p><b>सावकारी परवाना व कायदेशीर मर्यादा:</b> परवाना क्र. ${blank(d.licenceNo,"________________")}; वैधता ${fmtDate(d.licenceFrom)} ते ${fmtDate(d.licenceValid)}. लागू कमाल वार्षिक दर: ${d.legalRateCap ? esc(normalize(d.legalRateCap))+"%" : "________"}; अधिसूचना: ${blank(d.rateReference,"________________")}. महाराष्ट्र सावकारी (नियमन) अधिनियम, २०१४ ची कलमे ४, १३, २३–२५, २९ व ३१ लागू असल्यास त्यांचे पालन आवश्यक आहे.</p>` : '<p><b>व्यवहार:</b> खाजगी व्यवहार म्हणून नमूद; सावकारी कायदा लागू असल्यास त्यातील परवाना व इतर अटी टाळता येणार नाहीत.</p>'}
+    ${d.securityCheque ? `<p><b>सुरक्षा धनादेश (NI Act, कलम १३८, १३९, १४२):</b> क्र. ${blank(d.chequeNo,"________________")}; बँक/शाखा ${blank(d.chequeBank,"________________")}; दिनांक ${fmtDate(d.chequeDate)}; रक्कम ${d.chequeAmount ? figure(inputPaise(d.chequeAmount)) : "________________"}. धनादेश सादर करताना कायदेशीररीत्या वसूल होणारी प्रत्यक्ष देय रक्कम, वैधानिक मुदत व सर्व अटी विचारात घ्याव्यात; रिकामा धनादेश मनमानी भरता येणार नाही.</p>` : ""}
+    ${guarantor ? `<p><b>जामीनदार (भारतीय करार अधिनियम, कलम १२६, १२८):</b> ${esc(d.guarantorName)}; पत्ता ${blank(d.guarantorAddress,"________________")}. स्वतंत्र संमती व स्वाक्षरीने, लागू कायद्यातील मर्यादेत जामीनदारी स्वीकारली जाईल.</p>` : ""}
+    <p><b>कायदेशीर वसुली व न्यायालयीन खर्च:</b> वैध कर्जाची परतफेड न झाल्यास, सक्षम न्यायालयात कायदेशीर उपायांचा अवलंब करता येईल. कोर्ट फी, नोटीस, वकील फी, साक्षीदार व अंमलबजावणीचे वाजवी व पुराव्याने सिद्ध खर्च सक्षम न्यायालयाने मंजूर केल्यास किंवा लागू कायद्यानुसार वसूल करता येतील. CPC कलम ३५ व लागू सावकारी कायद्याच्या मर्यादा बंधनकारक राहतील; कोणतीही रक्कम आपोआप मुद्दलात जोडली जाणार नाही.</p>
+    <p><b>कालमर्यादा व अधिकारक्षेत्र:</b> पात्र असल्यास CPC Order XXXVII अंतर्गत दावा करता येईल. सक्षम न्यायालयाचा कायदेशीर अधिकार लागू राहील (${blank(d.courtPlace || d.place,"________________")}). मर्यादा अधिनियम, १९६३ कलम १८–१९ अंतर्गत मुदत संपण्यापूर्वीची वैध लेखी कबुली किंवा आवश्यक लेखी पुराव्यासह परतफेड असल्यासच नव्याने कालमर्यादा लागू होऊ शकते.</p>
+    <p><b>परतफेड व संमती:</b> प्रत्येक परतफेडीची पावती व लागू वार्षिक हिशोब दिला जाईल. संपूर्ण वैध देय फेडल्यानंतर संबंधित दस्तऐवज रद्द करून परत केले जातील. वसुली शांततापूर्ण व कायदेशीर मार्गाने होईल. खाली सह्या करण्यापूर्वी सर्व मजकूर व रक्कम वाचून समजून घ्यावी.</p>
+    ${d.changeReason.trim() ? `<p><b>हिशोब समायोजनाचा नमूद तपशील:</b> ${esc(d.changeReason.trim())}</p>` : ""}
+    <div class="vc-execution">${signRow(lender, guarantor, d.page2Stamp)}
+      <div class="vc-witness">${witness("1")}${witness("2")}</div>
+      <div class="vc-notary">नोटरी / अधिवक्ता (लागू असल्यास)</div>
     </div>
-    <div class="vc-footer">पान २ पैकी २ (Page 2 of 2) | दिनांक: ${dateDisplay} | ठिकाण: ${placeDisplay} | Maharashtra Money-Lending (Regulation) Act, 2014</div>
   </section>`;
-
-  return `<article class="vc-paper${d.stamp ? " vc-stamp" : ""}" lang="mr">${page1}${page2}</article>`;
+  return `<article class="vc-paper${d.stamp ? " vc-stamp" : ""}" lang="mr">${page1}${page2}${arrears}</article>`;
 }
 
 const modalId = "vachanPrintModal";
-const boolKeys = new Set<string>(["receipt", "stamp", "table", "page2Stamp", "licensedMode"]);
-const textKeys = new Set<string>(["date", "place", "principal", "interest", "day", "payMode", "utrRef", "chequeNo", "chequeBank", "chequeDate", "licenceNo", "licenceValid", "courtPlace", "lenderAddress", "lenderMobile"]);
+const boolKeys = new Set<string>(["receipt", "stamp", "table", "page2Stamp", "licensedMode", "securityCheque", "confirmed"]);
+const textKeys = new Set<string>(["date", "balanceDate", "loanDate", "unpaidFrom", "unpaidFromDate", "interestStopDate", "originalPrincipal", "place", "lenderName", "borrowerAddress", "guarantorName", "guarantorAddress", "principal", "interest", "annualRate", "day", "payMode", "utrRef", "chequeNo", "chequeBank", "chequeDate", "chequeAmount", "licenceNo", "licenceFrom", "licenceValid", "legalRateCap", "rateReference", "courtPlace", "lenderAddress", "lenderMobile", "changeReason"]);
 
 export function openVachanChitthiModal(b: Borrower): void {
   const uid = getState().user?.uid;
@@ -239,56 +276,85 @@ export function openVachanChitthiModal(b: Borrower): void {
   };
   const borrower = current();
   if (!borrower) return showToast("खाते पुन्हा उघडा.", "err");
-  const biz = getState().profile?.bizName || "व्याज हिशोब वही";
+  const biz = getState().profile?.bizName || "";
   const printDraft = createPrintDraft(borrower);
-  const version = borrower.docVersion;
+  printDraft.lenderName = biz;
+  let baseline = createPrintDraft(borrower);
+  const snapshot = JSON.stringify(borrower);
+  let afterPrintCleanup: (() => void) | undefined;
+  const financialChanged = () => ["principal", "originalPrincipal", "interest", "annualRate", "loanDate", "unpaidFrom", "unpaidFromDate", "interestStopDate"].some(k => printDraft[k as TextKey] !== baseline[k as TextKey]) ||
+    JSON.stringify(activeRows(printDraft)) !== JSON.stringify(activeRows(baseline));
+
   const rowHtml = (r: Draft["rows"][number]) => `<div class="vc-row">
     <input aria-label="महिना किंवा तपशील" maxlength="60" placeholder="महिना / तपशील" value="${esc(r.label)}">
-    <input aria-label="बाकी रुपये" inputmode="decimal" placeholder="₹" value="${esc(r.amount)}">
+    <input aria-label="बाकी रुपये" inputmode="decimal" placeholder="₹" maxlength="24" value="${esc(r.amount)}">
     <button type="button" class="danger sm" aria-label="ओळ काढा" data-remove>×</button></div>`;
+  const field = (key: TextKey, label: string, type = "text", placeholder = "", max = 100) => `<label>${label}<input name="${key}" type="${type}" ${["principal","originalPrincipal","interest","annualRate","legalRateCap","chequeAmount"].includes(key) ? 'inputmode="decimal"' : ""} maxlength="${max}" placeholder="${esc(placeholder)}" value="${esc(printDraft[key])}"></label>`;
 
-  openModal(modalId, `<div class="modal-head"><h3>वचनचिट्ठी (२-पानी कोर्ट-रेडी) · Print Preview &amp; Edit</h3><button type="button" class="sm" data-close>बंद</button></div>
-    <div class="meta-box gold-text">हे बदल फक्त PDF प्रिंटसाठी आहेत — मुख्य मुद्दल किंवा खाते बदलणार नाही.</div>
+  openModal(modalId, `<div class="modal-head"><h3>वचनचिट्ठी · Print Preview &amp; Edit</h3><button type="button" class="sm" data-close>बंद</button></div>
+    <div class="meta-box gold-text">फक्त दस्तऐवजाचा मसुदा बदलतो; मुख्य खाते किंवा आर्थिक नोंद बदलत नाही. सही करण्यापूर्वी सर्व तपशील आणि कायदेशीर अटी पडताळा.</div>
     <div class="vc-editor">
       <div class="vc-toggles">
-        <label><input type="checkbox" name="stamp"> e-Stamp Paper Mode · पान १ वर स्टॅम्प पेपरसाठी रिकामी जागा</label>
-        <label><input type="checkbox" name="page2Stamp" checked> पान २ वर Revenue Stamp बॉक्स दाखवा</label>
-        <label><input type="checkbox" name="licensedMode" checked> महाराष्ट्र सावकारी अधिनियम, २०१४ परवाना तपशील (पान २)</label>
+        <label><input type="checkbox" name="stamp"> e-Stamp Paper Mode · पहिल्या पानावर ५६ मिमी रिकामी जागा</label>
+        <label><input type="checkbox" name="page2Stamp" checked> पूरक करारावर Revenue Stamp ची जागा</label>
+        <label><input type="checkbox" name="licensedMode" checked> परवानाधारक सावकारी व्यवहार (लागू असल्यास)</label>
       </div>
       <div class="vc-fields">
-        <label>मुद्दल ₹<input name="principal" inputmode="decimal" value="${esc(printDraft.principal)}"></label>
-        <label>मासिक व्याज ₹<input name="interest" inputmode="decimal" value="${esc(printDraft.interest)}"></label>
-        <label>दिनांक<input name="date" type="date" value="${esc(printDraft.date)}"></label>
-        <label>दर महिन्याची देय तारीख<input name="day" inputmode="numeric" value="${esc(printDraft.day)}"></label>
-        <label>ठिकाण<input name="place" maxlength="80" placeholder="उदा. मुंबई"></label>
-        <label>न्यायालयीन अधिकार क्षेत्र<input name="courtPlace" maxlength="80" placeholder="उदा. मुंबई / वसई"></label>
+        ${field("principal","बाकी मुद्दल ₹","text","",24)}
+        ${field("originalPrincipal","मूळ कर्ज ₹","text","नोंदीत उपलब्ध नसल्यास भरा",24)}
+        ${field("loanDate","मूळ कर्ज दिल्याची तारीख","date")}
+        ${field("balanceDate","हिशोब दिनांक (बदलल्यास मूळ नोंदी पुन्हा भरतील)","date")}
+        ${field("date","दस्तऐवजावर स्वाक्षरीची तारीख","date")}
+        ${field("unpaidFrom","व्याज न भरल्यापासूनचा महिना","month")}
+        ${field("unpaidFromDate","व्याज न भरल्यापासूनची अचूक तारीख (माहित असल्यास)","date")}
+        ${field("interestStopDate","व्याज आकारणी थांबवली असल्यास तारीख (फक्त नोंद)","date")}
+        ${field("annualRate","वार्षिक साधा व्याजदर %","text","उदा. १२",16)}
+        ${field("interest","नमूद मासिक व्याज ₹","text","",24)}
+        ${field("day","दर महिन्याचा देय दिवस","text","१–३१",2)}
+        ${field("place","ठिकाण","text","उदा. मुंबई",80)}
+        ${field("courtPlace","सक्षम न्यायालयाचे ठिकाण","text","उदा. मुंबई",80)}
+      </div>
+      <div class="vc-fields">
+        ${field("lenderName","धनकोचे कायदेशीर पूर्ण नाव")}
+        ${field("lenderAddress","धनकोचा संपूर्ण पत्ता","text","",180)}
+        ${field("lenderMobile","धनको मोबाईल","text","",20)}
+        ${field("borrowerAddress","कर्जदाराचा संपूर्ण पत्ता","text","",180)}
+        ${field("guarantorName","जामीनदाराचे नाव (ऐच्छिक)")}
+        ${field("guarantorAddress","जामीनदाराचा पत्ता (असल्यास)","text","",180)}
       </div>
       <details class="vc-more">
-        <summary>अतिरिक्त कायदेशीर तपशील (सुरक्षा धनादेश, UTR, परवाना व धनको पत्ता)</summary>
+        <summary>अतिरिक्त तपशील (धनादेश, व्यवहार पुरावा, सावकारी परवाना)</summary>
+        <label><input type="checkbox" name="securityCheque"> दिलेला सुरक्षा धनादेश समाविष्ट करा</label>
         <div class="vc-fields">
-          <label>धनको पत्ता / कार्यालय<input name="lenderAddress" maxlength="120" placeholder="पत्ता / कार्यालय"></label>
-          <label>धनको मोबाईल<input name="lenderMobile" maxlength="20" placeholder="मोबाईल क्र."></label>
-          <label>रक्कम देण्याचा प्रकार<input name="payMode" maxlength="60" value="${esc(printDraft.payMode)}"></label>
-          <label>UTR / पेमेंट संदर्भ क्र.<input name="utrRef" maxlength="60" placeholder="ऐच्छिक (UPI/IMPS/NEFT)"></label>
-          <label>सुरक्षा धनादेश क्र.<input name="chequeNo" maxlength="40" placeholder="Cheque No."></label>
-          <label>बँकेचे नाव व शाखा<input name="chequeBank" maxlength="80" placeholder="Bank &amp; Branch"></label>
-          <label>धनादेश दिनांक<input name="chequeDate" type="date" value=""></label>
-          <label>सावकारी परवाना क्र.<input name="licenceNo" maxlength="60" placeholder="Licence No."></label>
-          <label>परवाना वैधता<input name="licenceValid" maxlength="40" placeholder="उदा. ३१/०३/२०२७"></label>
+          ${field("payMode","प्रत्यक्ष पैसे दिल्याचा प्रकार","text","रोख / बँक / UPI",60)}
+          ${field("utrRef","UTR / पेमेंट संदर्भ","text","",60)}
+          ${field("chequeNo","धनादेश क्र.","text","",40)}
+          ${field("chequeBank","बँक व शाखा","text","",80)}
+          ${field("chequeDate","धनादेशाची तारीख","date")}
+          ${field("chequeAmount","धनादेश रक्कम ₹","text","",24)}
+          ${field("licenceNo","सावकारी परवाना क्र.","text","",60)}
+          ${field("licenceFrom","परवाना वैधतेची सुरुवात","date")}
+          ${field("licenceValid","परवाना वैधतेची अंतिम तारीख","date")}
+          ${field("legalRateCap","लागू शासकीय कमाल वार्षिक व्याजदर %","text","अधिकृत अधिसूचनेनुसार",16)}
+          ${field("rateReference","शासन अधिसूचना क्रमांक / दिनांक")}
         </div>
       </details>
-      <strong data-arrears-heading>मागील बाकी · ${esc(fmtYmMr(printDraft.date.slice(0, 7)))} पूर्वीची</strong>
+      <strong data-arrears-heading>मागील बाकी · ${esc(fmtYmMr(printDraft.balanceDate.slice(0, 7)))} पूर्वीची</strong>
       <div data-rows>${printDraft.rows.map(rowHtml).join("")}</div>
       <button type="button" data-add class="sm">+ महिना Add करा</button>
-      <label><input type="checkbox" name="table" ${printDraft.table ? "checked" : ""}> मागील बाकी तक्ता दाखवा</label>
-      <div class="muted">तक्ता लपवला तरी बाकी एकूण रकमेत धरली जाईल. चालू महिन्याचे व्याज व विलंब शुल्क स्वतंत्र आहेत.</div>
-      <label><input type="checkbox" name="receipt"> पूर्ण मुद्दल मिळाल्याची खात्री आहे — पावतीचा मजकूर छापा</label>
+      <label><input type="checkbox" name="table" ${printDraft.table ? "checked" : ""}> महिनानिहाय बाकीचा तपशील दाखवा (मोठी यादी असल्यास परिशिष्ट)</label>
+      <div class="muted">तक्ता लपवला तरी बाकी एकूण रकमेत धरली जाते. चालू महिन्याची शिल्लक व विलंब शुल्क आपोआप जोडले जात नाही.</div>
+      ${field("changeReason","खात्यापेक्षा वेगळी रक्कम/माहिती असल्यास कारण","text","उदा. परस्पर मान्य समायोजन",220)}
+      <label><input type="checkbox" name="receipt"> प्रत्यक्ष मूळ कर्ज दिल्याची पावती समाविष्ट करा</label>
+      <label><input type="checkbox" name="confirmed"> सर्व माहिती व लागू स्टॅम्प शुल्क स्वाक्षरीपूर्वी पडताळले आहे</label>
       <div data-summary aria-live="polite"></div>
+      <div data-review aria-live="polite"></div>
       <div data-preview></div>
-      <div class="row-between"><button type="button" data-reset>मूळ माहिती पुन्हा भरा</button><button type="button" class="primary" data-print>Print / PDF (२ पाने)</button></div>
+      <div class="row-between"><button type="button" data-reset>मूळ माहिती पुन्हा भरा</button><button type="button" class="primary" data-print>Print / PDF</button></div>
     </div>`, {
-    maxWidth: "780px",
+    maxWidth: "820px",
     onClose() {
+      if (afterPrintCleanup) window.removeEventListener("afterprint", afterPrintCleanup);
       document.querySelector("#vachanPrintModal .modal-card")?.replaceChildren();
       document.querySelector("#printArea > .vc-paper")?.remove();
     },
@@ -299,16 +365,19 @@ export function openVachanChitthiModal(b: Borrower): void {
       const preview = editor.querySelector<HTMLElement>("[data-preview]")!;
       const print = editor.querySelector<HTMLButtonElement>("[data-print]")!;
       const summary = editor.querySelector<HTMLElement>("[data-summary]")!;
-      const arrearsHeading = editor.querySelector<HTMLElement>("[data-arrears-heading]");
+      const review = editor.querySelector<HTMLElement>("[data-review]")!;
+      const arrearsHeading = editor.querySelector<HTMLElement>("[data-arrears-heading]")!;
       function refresh() {
-        if (arrearsHeading && /^\d{4}-\d{2}/.test(printDraft.date)) {
-          arrearsHeading.textContent = `मागील बाकी · ${fmtYmMr(printDraft.date.slice(0, 7))} पूर्वीची`;
-        }
+        if (iso(printDraft.balanceDate)) arrearsHeading.textContent = `मागील बाकी · ${fmtYmMr(printDraft.balanceDate.slice(0, 7))} पूर्वीची`;
         const t = totals(printDraft);
-        print.disabled = !t;
-        summary.textContent = t ? "एकूण देय " + money(t.total) + " · " + amountWords(t.total)
-          : "रक्कम (दोन दशांशांपर्यंत), तारीख (१–३१) आणि प्रत्येक नोंदीचा वेगळा तपशील तपासा. शून्य बाकीची ओळ काढा.";
-        preview.innerHTML = renderVachanHtml(borrower!, biz, printDraft, t);
+        summary.textContent = t ? "एकूण देय " + money(t.total) + " · " + amountWords(t.total) : validateDraft(printDraft) || "एकूण देय रक्कम शून्यापेक्षा जास्त असावी.";
+        const warnings = t ? reviewWarnings(printDraft, financialChanged(), borrower) : [];
+        review.textContent = warnings.length ? "मसुदा: " + warnings.join(" • ") : "";
+        preview.innerHTML = renderVachanHtml(borrower!, biz, printDraft, t, financialChanged());
+      }
+      function unsetConfirmed() {
+        printDraft.confirmed = false;
+        editor.querySelector<HTMLInputElement>('[name="confirmed"]')!.checked = false;
       }
       card.querySelector("[data-close]")!.addEventListener("click", () => closeModal(modalId));
       editor.querySelector("[data-reset]")!.addEventListener("click", () => {
@@ -321,6 +390,7 @@ export function openVachanChitthiModal(b: Borrower): void {
         rows.insertAdjacentHTML("beforeend", rowHtml(row));
         if (printDraft.rows.length === 1) editor.querySelector<HTMLInputElement>("[name=table]")!.checked = printDraft.table = true;
         rows.lastElementChild?.querySelector("input")?.focus();
+        unsetConfirmed();
         refresh();
       });
       rows.addEventListener("click", e => {
@@ -329,6 +399,7 @@ export function openVachanChitthiModal(b: Borrower): void {
         const row = btn.parentElement!;
         printDraft.rows.splice(Array.from(rows.children).indexOf(row), 1);
         row.remove();
+        unsetConfirmed();
         refresh();
       });
       editor.addEventListener("input", e => {
@@ -340,22 +411,49 @@ export function openVachanChitthiModal(b: Borrower): void {
           const row = input.parentElement;
           if (!row) return;
           const idx = Array.from(rows.children).indexOf(row);
-          if (idx >= 0 && printDraft.rows[idx]) {
-            printDraft.rows[idx][input === row.firstElementChild ? "label" : "amount"] = input.value;
-          }
+          if (idx >= 0 && printDraft.rows[idx]) printDraft.rows[idx][input === row.firstElementChild ? "label" : "amount"] = input.value;
         }
+        if (key !== "confirmed") unsetConfirmed();
         refresh();
+      });
+      editor.querySelector('[name="balanceDate"]')!.addEventListener("change", () => {
+        if (!iso(printDraft.balanceDate)) return;
+        // Month snapshots are recalculated, not presented as independently verified historical day balances.
+        const next = createPrintDraft(borrower!, printDraft.balanceDate);
+        baseline = next;
+        for (const key of ["principal", "interest", "annualRate", "unpaidFrom", "unpaidFromDate"] as const) {
+          printDraft[key] = next[key];
+          editor.querySelector<HTMLInputElement>(`[name="${key}"]`)!.value = next[key];
+        }
+        printDraft.rows = next.rows.map(r => ({...r}));
+        printDraft.table = next.table;
+        editor.querySelector<HTMLInputElement>('[name="table"]')!.checked = next.table;
+        rows.innerHTML = printDraft.rows.map(rowHtml).join("");
+        unsetConfirmed();
+        refresh();
+        showToast("हिशोब दिनांकानुसार बाकी पुन्हा भरली. बदललेली रक्कम तपासा.");
       });
       print.addEventListener("click", () => {
         const live = current();
-        if (!live || live.docVersion !== version || live !== borrower) {
-          showToast("खाते बदलले आहे. मूळ माहिती पुन्हा भरा.", "err");
+        if (!live || JSON.stringify(live) !== snapshot) {
+          showToast("खाते बदलले आहे किंवा लॉक आहे. मूळ माहिती पुन्हा भरा.", "err");
           return;
         }
-        const html = renderVachanHtml(live, biz, printDraft);
-        if (!html) return;
-        window.addEventListener("afterprint", () => document.querySelector("#printArea > .vc-paper")?.remove(), { once: true });
-        printPureWhiteA4(html);
+        const t = totals(printDraft);
+        if (!t) {
+          showToast(validateDraft(printDraft) || "एकूण देय रक्कम शून्यापेक्षा जास्त असावी.", "err");
+          summary.scrollIntoView({block: "center"});
+          return;
+        }
+        const html = renderVachanHtml(live, biz, printDraft, t, financialChanged());
+        // Synchronous print retains the click activation on mobile browsers.
+        if (afterPrintCleanup) window.removeEventListener("afterprint", afterPrintCleanup);
+        afterPrintCleanup = () => {
+          document.querySelector("#printArea > .vc-paper")?.remove();
+          afterPrintCleanup = undefined;
+        };
+        window.addEventListener("afterprint", afterPrintCleanup, { once: true });
+        printPureWhiteA4(html, true);
       });
       refresh();
     }

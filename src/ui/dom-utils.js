@@ -519,7 +519,7 @@ if (typeof window !== "undefined") {
         }
     });
 }
-export function printPureWhiteA4(htmlContent) {
+export function printPureWhiteA4(htmlContent, immediate = false) {
     let printArea = document.getElementById("printArea");
     if (!printArea) {
         printArea = document.createElement("div");
@@ -541,10 +541,21 @@ export function printPureWhiteA4(htmlContent) {
             document.body.classList.remove("light-mode");
     };
     window.addEventListener("afterprint", restoreTheme, { once: true });
-    setTimeout(() => {
-        window.print();
-        setTimeout(restoreTheme, 1800);
-    }, 60);
+    const launchPrint = () => {
+        try {
+            window.print();
+        }
+        catch {
+            showToast("प्रिंट उघडता आली नाही. पुन्हा प्रयत्न करा.", "err");
+        }
+        finally {
+            setTimeout(restoreTheme, 1800);
+        }
+    };
+    if (immediate)
+        launchPrint();
+    else
+        setTimeout(launchPrint, 60);
 }
 const RING_CIRC = 113.1;
 export function buildRingSvg(pct, colorHex) {
