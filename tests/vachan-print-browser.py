@@ -1,4 +1,5 @@
 """Synthetic-only browser integration and A4 PDF checks for Vachan print."""
+import re
 from datetime import datetime, timezone
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -85,14 +86,18 @@ try:
         page.evaluate("""async () => {
           const {createPrintDraft, renderVachanHtml} = await import('/src/features/vachan-print.js');
           const b = JSON.parse(window.initial), d = createPrintDraft(b, '2026-12-14');
-          d.rows = Array.from({length: 36}, (_, i) => ({label: 'Arrears row ' + (i+1), amount: '100.01'}));
+          d.rows = Array.from({length: 36}, (_, i) => ({label: 'Arrears row ' + (i+1) + ' END', amount: '100.01'}));
           d.table = true;
           document.getElementById('printArea').innerHTML = renderVachanHtml(b,'Test Owner',d);
         }""")
+        assert page.locator("#printArea .vc-annexure tbody tr").count() == 36
         long = str(Path(temp)/"vachan-long.pdf")
         page.pdf(path=long, prefer_css_page_size=True)
-        long_text = subprocess.check_output(["pdftotext", long, "-"], text=True)
-        assert "Arrears row 1" in long_text and "Arrears row 36" in long_text
+        long_text = subprocess.check_output(["pdftotext", "-layout", long, "-"], text=True)
+        compact = "".join(long_text.split())
+        found = re.findall(r"Arrearsrow([0-9]+)END", compact)
+        assert found == [str(n) for n in range(1,37)], (found, long_text[-2400:])
+        print("All 36 PDF rows present once and in order")
         browser.close()
         print("PASS: valid edits, blank rows, rehydrated snapshot, invalid amount, stale snapshot, isolated ledger and PDF rendering")
 finally:

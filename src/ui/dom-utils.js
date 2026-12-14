@@ -262,7 +262,7 @@ export function openModal(modalId, htmlContent, { maxWidth = "660px", onAfterRen
     }
     const card = modal.querySelector(".modal-card");
     if (card && htmlContent !== undefined) {
-        card.style.maxWidth = maxWidth;
+        card.style.maxWidth = safeMaxWidth;
         card.innerHTML = htmlContent;
     }
     modal.classList.remove("hidden");
@@ -527,6 +527,7 @@ export function printPureWhiteA4(htmlContent, immediate = false) {
         document.body.appendChild(printArea);
     }
     printArea.innerHTML = htmlContent;
+    const oldScheme = document.documentElement.style.colorScheme;
     const wasLight = document.body.classList.contains("light-mode");
     document.documentElement.style.colorScheme = "light";
     if (!wasLight)
@@ -536,7 +537,8 @@ export function printPureWhiteA4(htmlContent, immediate = false) {
         if (restored)
             return;
         restored = true;
-        document.documentElement.style.colorScheme = "";
+        window.removeEventListener("afterprint", restoreTheme);
+        document.documentElement.style.colorScheme = oldScheme;
         if (!wasLight)
             document.body.classList.remove("light-mode");
     };

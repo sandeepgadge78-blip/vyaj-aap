@@ -171,3 +171,14 @@ test("TallyPrime XML handles missing credit safely without NaN and escapes apost
   assert.match(xml, /O&apos;Brien &amp; Co/);
   assert.match(xml, /Vyaj&apos;s Ledger/);
 });
+
+test("Vachan disabled sections do not block printing; contradictory terms remain drafts", async () => {
+  const { createPrintDraft, totals, reviewWarnings } = await import("../src/features/vachan-print.js");
+  const d = createPrintDraft({principal: 1000, rate: 1, startYm: "2026-10"}, "2026-12-14");
+  Object.assign(d, {licensedMode:false, licenceFrom:"bad", legalRateCap:"bad", annualRate:"0", unpaidFromDate:"2026-11-03"});
+  assert.equal(totals(d).total,102000n);
+  assert.ok(reviewWarnings(d).some(x=>x.includes("शून्य दर")));
+  assert.ok(reviewWarnings(d).some(x=>x.includes("महिना व तारीख")));
+  d.licensedMode = true;
+  assert.equal(totals(d),null);
+});

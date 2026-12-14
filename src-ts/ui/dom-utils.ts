@@ -276,7 +276,7 @@ export function openModal(
 
   const card = modal.querySelector(".modal-card") as HTMLElement | null;
   if (card && htmlContent !== undefined) {
-    card.style.maxWidth = maxWidth;
+    card.style.maxWidth = safeMaxWidth;
     card.innerHTML = htmlContent;
   }
   modal.classList.remove("hidden");
@@ -574,6 +574,7 @@ export function printPureWhiteA4(htmlContent: string, immediate = false): void {
   }
   printArea.innerHTML = htmlContent;
 
+  const oldScheme = document.documentElement.style.colorScheme;
   const wasLight = document.body.classList.contains("light-mode");
   document.documentElement.style.colorScheme = "light";
   if (!wasLight) document.body.classList.add("light-mode");
@@ -582,7 +583,8 @@ export function printPureWhiteA4(htmlContent: string, immediate = false): void {
   const restoreTheme = () => {
     if (restored) return;
     restored = true;
-    document.documentElement.style.colorScheme = "";
+    window.removeEventListener("afterprint", restoreTheme);
+    document.documentElement.style.colorScheme = oldScheme;
     if (!wasLight) document.body.classList.remove("light-mode");
   };
 

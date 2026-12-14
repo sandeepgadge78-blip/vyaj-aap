@@ -104,10 +104,10 @@ export function validateDraft(d: Draft): string {
   if (d.unpaidFromDate && (!iso(d.unpaidFromDate) || d.unpaidFromDate > d.balanceDate || (d.loanDate && d.unpaidFromDate < d.loanDate))) return "व्याज न भरल्यापासूनची वैध तारीख तपासा.";
   if (d.interestStopDate && (!iso(d.interestStopDate) || d.interestStopDate > d.balanceDate || (d.loanDate && d.interestStopDate < d.loanDate))) return "व्याज आकारणी थांबवण्याची वैध तारीख तपासा.";
   if (d.annualRate && !validRate(d.annualRate)) return "वार्षिक व्याजदर वैध संख्येत (चार दशांशांपर्यंत) टाका.";
-  if (d.legalRateCap && !validRate(d.legalRateCap)) return "शासकीय वार्षिक व्याजमर्यादा वैध संख्येत टाका.";
+  if (d.licensedMode && d.legalRateCap && !validRate(d.legalRateCap)) return "शासकीय वार्षिक व्याजमर्यादा वैध संख्येत टाका.";
   if (d.securityCheque && d.chequeAmount && !amountInput(d.chequeAmount)) return "धनादेशाची रक्कम वैध असावी.";
   if (d.securityCheque && d.chequeDate && !iso(d.chequeDate)) return "धनादेशाची वैध तारीख टाका.";
-  if ((d.licenceFrom && !iso(d.licenceFrom)) || (d.licenceValid && !iso(d.licenceValid))) return "परवान्याच्या वैध तारखा टाका.";
+  if (d.licensedMode && ((d.licenceFrom && !iso(d.licenceFrom)) || (d.licenceValid && !iso(d.licenceValid)))) return "परवान्याच्या वैध तारखा टाका.";
   const seen = new Set<string>();
   for (const row of activeRows(d)) {
     const label = normalize(row.label).replace(/\s+/g, " ").toLowerCase();
@@ -130,6 +130,10 @@ export function reviewWarnings(d: Draft, hasOverride = false, b?: Borrower): str
   const issues: string[] = [];
   if (!d.loanDate || !d.originalPrincipal || inputPaise(d.originalPrincipal) <= 0n) issues.push("मूळ कर्जाची तारीख/रक्कम पडताळा");
   if (!d.lenderName.trim() || !d.lenderAddress.trim() || !d.borrowerAddress.trim() || !d.place.trim()) issues.push("पक्षकारांचे कायदेशीर नाव, पत्ता व ठिकाण पूर्ण करा");
+  if (b && !b.name?.trim()) issues.push("कर्जदाराचे नाव आवश्यक आहे");
+  if (d.unpaidFromDate && d.unpaidFrom && d.unpaidFromDate.slice(0,7) !== d.unpaidFrom) issues.push("थकीत व्याजाचा महिना व तारीख जुळत नाहीत");
+  if (d.interestStopDate && inputPaise(d.interest) > 0n) issues.push("व्याज बंद केल्याची तारीख व मासिक व्याज पडताळा");
+  if (d.annualRate && rateToScaled(normalize(d.annualRate)) === 0n && inputPaise(d.interest) > 0n) issues.push("शून्य दर व मासिक व्याज जुळत नाहीत");
   if (!d.annualRate) issues.push("करारातील वार्षिक व्याजदर पडताळा");
   if (d.balanceDate !== getIstTodayIso()) issues.push("ऐतिहासिक/इतर दिनांकाचा मासिक हिशोब स्वतंत्रपणे पडताळा");
   if (d.licensedMode) {
@@ -217,6 +221,7 @@ export function renderVachanHtml(b: Borrower, biz: string, d: Draft, t = totals(
     <tbody>${rows.map((r,i) => `<tr><td>${digits(String(i+1))}</td><td>${monthLabel(r.label)}</td><td>${figure(inputPaise(r.amount))}</td></tr>`).join("")}</tbody>
     <tfoot><tr><th colspan="2">एकूण थकीत व्याज</th><th>${pending}</th></tr></tfoot></table>` : "";
   const arrears = detailTable && !inline ? `<section class="vc-sheet vc-annexure">
+    ${draftHeader}
     <h2 class="vc-title">परिशिष्ट अ — थकीत व्याजाचा तपशील</h2>
     <p>कर्जदार: ${borrower} | हिशोब दिनांक: ${balanceDate}</p>
     ${detailTable}
@@ -280,7 +285,9 @@ export function openVachanChitthiModal(b: Borrower): void {
   const printDraft = createPrintDraft(borrower);
   printDraft.lenderName = biz;
   let baseline = createPrintDraft(borrower);
-  const snapshot = JSON.stringify(borrower);
+  const recordKey = (record: Borrower) => JSON.stringify(record, (_, v) =>
+    typeof v === "bigint" ? { __paise: String(v) } : v);
+  const snapshot = recordKey(borrower);
   let afterPrintCleanup: (() => void) | undefined;
   const financialChanged = () => ["principal", "originalPrincipal", "interest", "annualRate", "loanDate", "unpaidFrom", "unpaidFromDate", "interestStopDate"].some(k => printDraft[k as TextKey] !== baseline[k as TextKey]) ||
     JSON.stringify(activeRows(printDraft)) !== JSON.stringify(activeRows(baseline));
@@ -413,6 +420,10 @@ export function openVachanChitthiModal(b: Borrower): void {
           const idx = Array.from(rows.children).indexOf(row);
           if (idx >= 0 && printDraft.rows[idx]) printDraft.rows[idx][input === row.firstElementChild ? "label" : "amount"] = input.value;
         }
+        if (key === "unpaidFromDate" && iso(input.value)) {
+          printDraft.unpaidFrom = input.value.slice(0,7);
+          editor.querySelector<HTMLInputElement>('[name="unpaidFrom"]')!.value = printDraft.unpaidFrom;
+        }
         if (key !== "confirmed") unsetConfirmed();
         refresh();
       });
@@ -435,7 +446,7 @@ export function openVachanChitthiModal(b: Borrower): void {
       });
       print.addEventListener("click", () => {
         const live = current();
-        if (!live || JSON.stringify(live) !== snapshot) {
+        if (!live || recordKey(live) !== snapshot || (getState().profile?.bizName || "") !== biz) {
           showToast("खाते बदलले आहे किंवा लॉक आहे. मूळ माहिती पुन्हा भरा.", "err");
           return;
         }
