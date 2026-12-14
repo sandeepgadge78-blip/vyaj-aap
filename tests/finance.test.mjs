@@ -47,7 +47,7 @@ test("unsupported tenors are rejected before exponentiation",()=>{
 });
 
 test("Vachan print draft isolates arrears, exact paise, reset and Marathi wording", async () => {
-  const { createPrintDraft, totals, amountWords } = await import("../src/features/vachan-print.js");
+  const { createPrintDraft, totals, amountWords, englishAmount } = await import("../src/features/vachan-print.js");
   const b = { principal: 65000, startYm: "2026-10", rate: 10, partialPayments: { "2026-11": 0.01 } };
   const original = structuredClone(b);
   const load = () => createPrintDraft(b, "2027-01-14");
@@ -58,6 +58,9 @@ test("Vachan print draft isolates arrears, exact paise, reset and Marathi wordin
   d.principal = "65000.01";
   assert.equal(totals(d).total, 8450000n);
   assert.equal(amountWords(8450000n), "चौऱ्याऐंशी हजार पाचशे रुपये फक्त");
+  assert.equal(englishAmount(8450000n), "Rupees Eighty-Four Thousand Five Hundred Only");
+  assert.equal(englishAmount(123456789n), "Rupees Twelve Lakh Thirty-Four Thousand Five Hundred Sixty-Seven and Eighty-Nine Paise Only");
+  assert.equal(d.receipt, false);
   assert.equal(amountWords(101n), "एक रुपया आणि एक पैसा फक्त");
   d.rows.pop();
   d.rows.push({ label: "विशेष", amount: "0.01" });
