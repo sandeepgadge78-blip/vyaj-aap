@@ -91,9 +91,13 @@ try:
           document.getElementById('printArea').innerHTML = renderVachanHtml(b,'Test Owner',d);
         }""")
         assert page.locator("#printArea .vc-annexure tbody tr").count() == 36
+        page.emulate_media(media="print")
+        assert page.locator("#printArea").is_visible()
+        assert not page.locator("#vachanPrintModal").is_visible()
         long = str(Path(temp)/"vachan-long.pdf")
         page.pdf(path=long, prefer_css_page_size=True)
         long_text = subprocess.check_output(["pdftotext", "-layout", long, "-"], text=True)
+        assert "Print Preview" not in long_text and "Add करा" not in long_text
         compact = "".join(long_text.split())
         found = re.findall(r"Arrearsrow([0-9]+)END", compact)
         assert found == [str(n) for n in range(1,37)], (found, long_text[-2400:])
