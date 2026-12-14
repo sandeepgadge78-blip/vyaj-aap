@@ -162,6 +162,9 @@
 .vc-stamp .vc-sign>div { min-height:30mm }
 .vc-line { border-top:1px solid; margin:0 5% .9em; padding-top:.35em }
 .vc-witness { grid-template-columns:1fr 1fr .91fr; gap:1em; margin-top:.7em; line-height:1.48 }
+.vc-stamp .vc-party { line-height:1.29 }
+.vc-stamp :is(th,td) { padding-block:.06em }
+.vc-stamp .vc-witness { line-height:1.32 }
 .vc-notary { border:1.5px solid; min-height:21mm }
 .vc-footer { font-size:.8em; margin-top:.55em }
 @media screen and (max-width:480px) {
