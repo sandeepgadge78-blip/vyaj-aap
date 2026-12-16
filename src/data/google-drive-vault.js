@@ -26,28 +26,65 @@ function base64ToUint8(str) {
         out[i] = bin.charCodeAt(i);
     return out;
 }
-async function deriveAesKey(passkey, salt) {
+const DRIVE_PBKDF2_ITER_V16 = 150000;
+const DRIVE_PBKDF2_ITER_V17 = 600000;
+async function deriveAesKey(passkey, salt, iterations = DRIVE_PBKDF2_ITER_V17) {
+    const safeIter = Number.isInteger(iterations) && iterations >= 100000 && iterations <= 2000000 ? iterations : DRIVE_PBKDF2_ITER_V17;
     const km = await crypto.subtle.importKey("raw", new TextEncoder().encode(passkey), "PBKDF2", false, ["deriveKey"]);
-    return crypto.subtle.deriveKey({ name: "PBKDF2", salt: salt, iterations: 150000, hash: "SHA-256" }, km, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+    return crypto.subtle.deriveKey({ name: "PBKDF2", salt: salt, iterations: safeIter, hash: "SHA-256" }, km, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
 }
-/**
- * Encrypts full backup payload client-side (zero-knowledge) before leaving the device.
- * Compatible with VyajInfinityX v16 encrypted JSON format.
- */
+async function compressDriveBytes(rawBytes) {
+    const CS = globalThis.CompressionStream;
+    if (typeof CS !== "function" || typeof Response !== "function") {
+        return { bytes: rawBytes, encoding: "raw" };
+    }
+    try {
+        const stream = new Blob([rawBytes]).stream().pipeThrough(new CS("gzip"));
+        const buf = await new Response(stream).arrayBuffer();
+        const gz = new Uint8Array(buf);
+        return gz.length > 0 && gz.length < rawBytes.length
+            ? { bytes: gz, encoding: "gzip" }
+            : { bytes: rawBytes, encoding: "raw" };
+    }
+    catch {
+        return { bytes: rawBytes, encoding: "raw" };
+    }
+}
+async function decompressDriveBytes(bytes, encoding) {
+    if (encoding !== "gzip")
+        return bytes;
+    const DS = globalThis.DecompressionStream;
+    if (typeof DS !== "function" || typeof Response !== "function") {
+        throw new Error("या ब्राउझरमध्ये gzip डीकॉम्प्रेशन उपलब्ध नाही.");
+    }
+    const stream = new Blob([bytes]).stream().pipeThrough(new DS("gzip"));
+    const buf = await new Response(stream).arrayBuffer();
+    return new Uint8Array(buf);
+}
+function buildDriveV17Aad(iter, encoding, sha256) {
+    return new TextEncoder().encode(`VyajInfinityX|v17|${iter}|${encoding}|${sha256}`);
+}
 export async function sealZeroKnowledgeBackup(payload, passkey) {
     const cleanPass = String(passkey || "").trim();
     if (cleanPass.length < 6) {
         throw new Error("Google Drive बॅकअपसाठी किमान ६ अक्षरांची Passkey आवश्यक आहे.");
     }
     const plainText = JSON.stringify(payload);
+    const rawBytes = new TextEncoder().encode(plainText);
     const sha256 = await sha256HexFast(plainText);
+    const { bytes: packedBytes, encoding } = await compressDriveBytes(rawBytes);
     const salt = crypto.getRandomValues(new Uint8Array(16));
     const iv = crypto.getRandomValues(new Uint8Array(12));
-    const key = await deriveAesKey(cleanPass, salt);
-    const cipherBuf = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(plainText));
+    const iter = DRIVE_PBKDF2_ITER_V17;
+    const key = await deriveAesKey(cleanPass, salt, iter);
+    const aad = buildDriveV17Aad(iter, encoding, sha256);
+    const cipherBuf = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: aad }, key, packedBytes);
     const envelopeJson = JSON.stringify({
-        v: 16,
+        v: 17,
         app: "VyajInfinityX",
+        kdf: "PBKDF2-SHA256",
+        iter,
+        encoding,
         sha256,
         salt: uint8ToBase64(salt),
         iv: uint8ToBase64(iv),
@@ -63,9 +100,20 @@ export async function unsealZeroKnowledgeBackup(envelopeJson, passkey) {
     if (!parsed || !parsed.salt || !parsed.iv || !parsed.data) {
         throw new Error("बॅकअप फाईल स्वरूप अवैध आहे.");
     }
-    const key = await deriveAesKey(cleanPass, base64ToUint8(parsed.salt));
-    const plainBuf = await crypto.subtle.decrypt({ name: "AES-GCM", iv: base64ToUint8(parsed.iv) }, key, base64ToUint8(parsed.data));
-    const plainText = new TextDecoder().decode(plainBuf);
+    const isV17 = Number(parsed.v || 16) >= 17;
+    const iter = isV17 ? Number(parsed.iter || DRIVE_PBKDF2_ITER_V17) : DRIVE_PBKDF2_ITER_V16;
+    const encoding = isV17 ? String(parsed.encoding || "raw") : "raw";
+    const key = await deriveAesKey(cleanPass, base64ToUint8(parsed.salt), iter);
+    const decryptParams = isV17
+        ? {
+            name: "AES-GCM",
+            iv: base64ToUint8(parsed.iv),
+            additionalData: buildDriveV17Aad(iter, encoding, String(parsed.sha256 || ""))
+        }
+        : { name: "AES-GCM", iv: base64ToUint8(parsed.iv) };
+    const plainBuf = await crypto.subtle.decrypt(decryptParams, key, base64ToUint8(parsed.data));
+    const outBytes = await decompressDriveBytes(new Uint8Array(plainBuf), encoding);
+    const plainText = new TextDecoder().decode(outBytes);
     if (parsed.sha256) {
         const actualHash = await sha256HexFast(plainText);
         if (actualHash !== parsed.sha256) {
