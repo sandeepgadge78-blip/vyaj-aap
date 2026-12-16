@@ -1031,7 +1031,7 @@ export function computeProRataForeclosurePaise(b: Borrower | null | undefined, t
     return {
       iso, ym, isClosed: true, daysElapsed: 0, totalDaysInMonth: 30,
       principalPaise: 0n, proRataInterestPaise: 0n, currentMonthInterestPaise: 0n,
-      alreadyPaidThisMonthPaise: 0n, currentPendingProRataPaise: 0n,
+      alreadyPaidThisMonthPaise: 0n, excessPaidThisMonthPaise: 0n, currentPendingProRataPaise: 0n,
       pastDuePaise: 0n, lateFeePaise: 0n, walletPaise: ledger.walletBalancePaise,
       netSettlementPaise: 0n, fullMonthSettlementPaise: 0n
     };
@@ -1071,8 +1071,12 @@ export function computeProRataForeclosurePaise(b: Borrower | null | undefined, t
   const curPendingProRataP = proRataIntP > ledger.paidThisMonthPaise
     ? proRataIntP - ledger.paidThisMonthPaise
     : 0n;
+  const excessPaidThisMonthP = ledger.paidThisMonthPaise > proRataIntP
+    ? ledger.paidThisMonthPaise - proRataIntP
+    : 0n;
   const grossProRataP = ledger.principalPaise + ledger.pastDuePaise + ledger.lateFeePaise + curPendingProRataP;
-  const netProRataP = grossProRataP > ledger.walletBalancePaise ? grossProRataP - ledger.walletBalancePaise : 0n;
+  const totalCreditsP = ledger.walletBalancePaise + excessPaidThisMonthP;
+  const netProRataP = grossProRataP > totalCreditsP ? grossProRataP - totalCreditsP : 0n;
 
   const grossFullP = ledger.principalPaise + ledger.totalPayablePaise;
   const netFullP = grossFullP > ledger.walletBalancePaise ? grossFullP - ledger.walletBalancePaise : 0n;
@@ -1087,6 +1091,7 @@ export function computeProRataForeclosurePaise(b: Borrower | null | undefined, t
     currentMonthInterestPaise: ledger.monthlyInterestPaise,
     proRataInterestPaise: proRataIntP,
     alreadyPaidThisMonthPaise: ledger.paidThisMonthPaise,
+    excessPaidThisMonthPaise: excessPaidThisMonthP,
     currentPendingProRataPaise: curPendingProRataP,
     pastDuePaise: ledger.pastDuePaise,
     lateFeePaise: ledger.lateFeePaise,

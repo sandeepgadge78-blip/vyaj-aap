@@ -1,5 +1,5 @@
 // व्याज Infinity X - Rust WASM Financial Engine Bridge + Self-Healing TS Fallback (src-ts/core/wasm-engine.ts)
-import { calcInterestPaise, compareYm, computeBorrowerLedger, computeMonthCollectionBreakdown, extractYm, getAdvanceWalletBalancePaise, getIstCurrentYm, getIstTodayIso, getOpeningPrincipalPaise, paiseToRupees, parseStrictDate, rateToScaled, toPaise } from "./ledger-v16.js";
+import { calcInterestPaise, compareYm, computeBorrowerLedger, computeMonthCollectionBreakdown, computeMonthInterestDetails, extractYm, getAdvanceWalletBalancePaise, getIstCurrentYm, getIstTodayIso, getOpeningPrincipalPaise, paiseToRupees, parseStrictDate, rateToScaled, toPaise } from "./ledger-v16.js";
 import { getCircuitBreaker, recordHealAction, recordOperationOutcome, withCircuitBreaker } from "./resilience.js";
 let cachedExports = null;
 let initPromise = null;
@@ -200,8 +200,19 @@ export function encodeBorrowersBatchBinary(borrowers, targetYm, asOfIso = "") {
         // Current month breakdown (uses exact same cash-basis logic as ledger-v16)
         const paidMonths = b.paidMonths || {};
         const partialPayments = b.partialPayments || {};
-        const paidCurFlag = paidMonths[cleanYm] ? 1 : 0;
-        const partialCurP = toPaise(partialPayments[cleanYm] || 0);
+        const rawCurPaidEntry = paidMonths[cleanYm];
+        let paidCurFlag = rawCurPaidEntry ? 1 : 0;
+        let partialCurP = toPaise(partialPayments[cleanYm] || 0);
+        if (rawCurPaidEntry && typeof rawCurPaidEntry === "object" && rawCurPaidEntry.amount !== undefined && rawCurPaidEntry.amount !== null) {
+            const recordedCurP = toPaise(rawCurPaidEntry.amount);
+            if (recordedCurP > 0n) {
+                const curExpectedIntP = computeMonthInterestDetails(b, cleanYm).interestPaise;
+                if (recordedCurP < curExpectedIntP) {
+                    paidCurFlag = 0;
+                    partialCurP = recordedCurP;
+                }
+            }
+        }
         // Note: directCurPaid depends on monthlyInterestPaise only to clamp partialPayments > monthlyIntPaise;
         // compute with a generous upper bound if needed or exact breakdown when extraIn exists
         const extraInMap = b.extraIn || {};
@@ -297,8 +308,19 @@ export function encodeBorrowersBatchBinary(borrowers, targetYm, asOfIso = "") {
             if (!v)
                 continue;
             const ymP = packYm(k);
-            if (ymP && ymP < targetYmPacked)
+            if (ymP && ymP < targetYmPacked) {
+                if (typeof v === "object" && v.amount !== undefined && v.amount !== null) {
+                    const recP = toPaise(v.amount);
+                    if (recP > 0n) {
+                        const histExpP = computeMonthInterestDetails(b, k).interestPaise;
+                        if (recP < histExpP) {
+                            histMap.set(ymP, { paidFull: 0, partialPaise: recP });
+                            continue;
+                        }
+                    }
+                }
                 histMap.set(ymP, { paidFull: 1, partialPaise: 0n });
+            }
         }
         for (const [k, v] of Object.entries(partialPayments)) {
             const pVal = toPaise(v || 0);
