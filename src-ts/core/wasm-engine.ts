@@ -6,6 +6,7 @@ import {
   compareYm,
   computeBorrowerLedger,
   computeMonthCollectionBreakdown,
+  computeMonthInterestDetails,
   extractYm,
   getAdvanceWalletBalancePaise,
   getIstCurrentYm,
@@ -306,8 +307,19 @@ export function encodeBorrowersBatchBinary(
     // Current month breakdown (uses exact same cash-basis logic as ledger-v16)
     const paidMonths = b.paidMonths || {};
     const partialPayments = b.partialPayments || {};
-    const paidCurFlag = paidMonths[cleanYm] ? 1 : 0;
-    const partialCurP = toPaise(partialPayments[cleanYm] || 0);
+    const rawCurPaidEntry = paidMonths[cleanYm];
+    let paidCurFlag = rawCurPaidEntry ? 1 : 0;
+    let partialCurP = toPaise(partialPayments[cleanYm] || 0);
+    if (rawCurPaidEntry && typeof rawCurPaidEntry === "object" && (rawCurPaidEntry as any).amount !== undefined && (rawCurPaidEntry as any).amount !== null) {
+      const recordedCurP = toPaise((rawCurPaidEntry as any).amount);
+      if (recordedCurP > 0n) {
+        const curExpectedIntP = computeMonthInterestDetails(b, cleanYm).interestPaise;
+        if (recordedCurP < curExpectedIntP) {
+          paidCurFlag = 0;
+          partialCurP = recordedCurP;
+        }
+      }
+    }
 
     // Note: directCurPaid depends on monthlyInterestPaise only to clamp partialPayments > monthlyIntPaise;
     // compute with a generous upper bound if needed or exact breakdown when extraIn exists
@@ -404,7 +416,19 @@ export function encodeBorrowersBatchBinary(
     for (const [k, v] of Object.entries(paidMonths)) {
       if (!v) continue;
       const ymP = packYm(k);
-      if (ymP && ymP < targetYmPacked) histMap.set(ymP, { paidFull: 1, partialPaise: 0n });
+      if (ymP && ymP < targetYmPacked) {
+        if (typeof v === "object" && (v as any).amount !== undefined && (v as any).amount !== null) {
+          const recP = toPaise((v as any).amount);
+          if (recP > 0n) {
+            const histExpP = computeMonthInterestDetails(b, k).interestPaise;
+            if (recP < histExpP) {
+              histMap.set(ymP, { paidFull: 0, partialPaise: recP });
+              continue;
+            }
+          }
+        }
+        histMap.set(ymP, { paidFull: 1, partialPaise: 0n });
+      }
     }
     for (const [k, v] of Object.entries(partialPayments)) {
       const pVal = toPaise(v || 0);

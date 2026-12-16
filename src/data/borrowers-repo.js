@@ -4,7 +4,7 @@ import { guardMonths } from "./month-control.js";
 import { db, getUserPaths, FieldValue } from "../core/firebase.js";
 import { getState, setState, updateUi, isDemoSandboxActive } from "../core/store.js";
 import { recordHealAction, recordOperationOutcome } from "../core/resilience.js";
-import { toPaise, paiseToRupees, compareYm, nextYm, fmtYmMr, getIstTodayIso, getIstCurrentYm, getIstParts, parseStrictDate, extractYm, computeMonthInterestDetails, computeBorrowerLedger, buildHistoricalTermUpdate, getOpeningPrincipalPaise, syncTermsAfterPrincipalOrEdit, evaluateCompound, buildWalletTransaction, getAdvanceWalletBalancePaise } from "../core/ledger-v16.js";
+import { toPaise, paiseToRupees, compareYm, nextYm, fmtYmMr, getIstTodayIso, getIstCurrentYm, getIstParts, parseStrictDate, extractYm, computeMonthInterestDetails, computeBorrowerLedger, computeLateFeeIstPaise, buildHistoricalTermUpdate, getOpeningPrincipalPaise, syncTermsAfterPrincipalOrEdit, evaluateCompound, buildWalletTransaction, getAdvanceWalletBalancePaise } from "../core/ledger-v16.js";
 import { assertNoVersionConflict, hasServerDuplicateTx, buildNextProcessedTxIds, validateBorrowerCreateInput, validateBorrowerPatch, validatePaymentInput, validatePrincipalChange, validateWalletAction, validateSettlementAmount, assertSafeFirestorePayload, isConflictError } from "../core/financial-validator.js";
 import { writeAtomicAuditLog, requireAccount } from "./account-image.js";
 import { createTxId, markTxProcessed, enqueueOfflineTx, registerOfflineHandler } from "./offline-queue.js";
@@ -350,9 +350,12 @@ async function addBorrowerLocal(uid, input, userEmail = "") {
     return docRef.id;
 }
 export const updateBorrower = protectedOperation("updateBorrower", updateBorrowerLocal);
-async function updateBorrowerLocal(uid, borrower, patch, { saveVersion = true, userEmail = "" } = {}) {
+async function updateBorrowerLocal(uid, borrower, patch, { saveVersion = true, userEmail = "", effectiveYm = "" } = {}) {
     validateBorrowerPatch(borrower, patch);
-    const curActiveYm = getState().activeYm || getIstCurrentYm();
+    const rawActiveYm = getState().activeYm || getIstCurrentYm();
+    const curActiveYm = VALID_YM_RE.test(String(effectiveYm || "").trim())
+        ? String(effectiveYm).trim()
+        : rawActiveYm;
     await runAtomicBorrowerMutation(uid, borrower, (liveDoc) => {
         if (patch.originalPrincipal != null && toPaise(patch.originalPrincipal) !== getOpeningPrincipalPaise(liveDoc)) {
             throw new Error("मूळ मुद्दल बदलल्याने जुना हिशोब बदलेल. चालू मुद्दल सुधारा.");
@@ -388,6 +391,16 @@ async function updateBorrowerLocal(uid, borrower, patch, { saveVersion = true, u
             "ratePeriod" in normalizedPatch ||
             "startYm" in normalizedPatch);
         if (hasTermChange) {
+            const hasRateOrPrincipalTermEdit = (principalChanged ||
+                "rate" in normalizedPatch ||
+                "fixedMonthlyInterest" in normalizedPatch ||
+                "interestType" in normalizedPatch ||
+                "ratePeriod" in normalizedPatch);
+            const alreadyPaidInEditMonth = Boolean(liveDoc.paidMonths?.[curActiveYm] ||
+                toPaise(liveDoc.partialPayments?.[curActiveYm] || 0) > 0n);
+            if (hasRateOrPrincipalTermEdit && alreadyPaidInEditMonth) {
+                throw new Error(`${curActiveYm} महिन्याचे व्याज आधीच जमा झाले आहे. या महिन्याचे मुद्दल किंवा व्याजदर बदलता येणार नाही; कृपया पुढचा महिना (${nextYm(curActiveYm)}) निवडा किंवा आधी या महिन्याचे पेमेंट रीसेट करा.`);
+            }
             const termSync = syncTermsAfterPrincipalOrEdit(liveDoc, {
                 effectiveYm: curActiveYm,
                 nextPrincipal: principalChanged ? paiseToRupees(toPaise(normalizedPatch.principal)) : undefined,
@@ -612,6 +625,17 @@ export function buildPaymentAllocationPayload(liveBorrower, { targetYm, amtPaise
         }
     }
     if (extraLeftP > 0n && !sendExtraToWallet) {
+        const asOfDate = String(nowIso || "").slice(0, 10);
+        const prevLatePaidP = (Array.isArray(extraOut[targetYm]) ? extraOut[targetYm] : [])
+            .filter((x) => x && x.kind === "late_fee")
+            .reduce((s, x) => s + toPaise(x.amount || 0), 0n);
+        const lateInfo = computeLateFeeIstPaise(workingBorrower, targetYm, false, /^\d{4}-\d{2}-\d{2}$/.test(asOfDate) ? asOfDate : "");
+        const netLateFeeP = lateInfo.feePaise > prevLatePaidP ? lateInfo.feePaise - prevLatePaidP : 0n;
+        if (netLateFeeP > 0n) {
+            const cutLateP = extraLeftP < netLateFeeP ? extraLeftP : netLateFeeP;
+            newTransfers.push({ fromYm: targetYm, toYm: "late_fee", amount: paiseToRupees(cutLateP), kind: "late_fee", ts: nowIso });
+            extraLeftP -= cutLateP;
+        }
         let remainingCashPool = 0n;
         Object.entries(customCashPaid).forEach(([k, v]) => {
             if (VALID_YM_RE.test(k) && compareYm(k, targetYm) <= 0)
@@ -684,7 +708,7 @@ export function buildPaymentAllocationPayload(liveBorrower, { targetYm, amtPaise
         updatePayload[`extraOut.${targetYm}`] = [...existingOut, ...newTransfers];
         const groupedIn = {};
         newTransfers.forEach((tr) => {
-            if (tr.toYm && tr.toYm !== "custom" && tr.toYm !== "wallet") {
+            if (tr.toYm && tr.toYm !== "custom" && tr.toYm !== "wallet" && tr.toYm !== "late_fee") {
                 if (!groupedIn[tr.toYm])
                     groupedIn[tr.toYm] = Array.isArray(extraIn[tr.toYm]) ? [...extraIn[tr.toYm]] : [];
                 groupedIn[tr.toYm].push(tr);
@@ -696,6 +720,8 @@ export function buildPaymentAllocationPayload(liveBorrower, { targetYm, amtPaise
     const noteParts = newTransfers.map((tr) => {
         if (tr.kind === "past")
             return `एक्स्ट्रा ₹${tr.amount} → ${fmtYmMr(tr.toYm)} बाकी कपात`;
+        if (tr.kind === "late_fee")
+            return `एक्स्ट्रा ₹${tr.amount} → विलंब दंड (Late Fee) जमा`;
         if (tr.kind === "past_custom")
             return `एक्स्ट्रा ₹${tr.amount} → मागील मॅन्युअल बाकी कपात`;
         return `एक्स्ट्रा ₹${tr.amount} → स्वतंत्र अ‍ॅडव्हान्स वॉलेट`;
@@ -1235,6 +1261,11 @@ async function toggleOptInCompoundLocal(uid, borrower, userEmail = "") {
 export const runOptInCompound = protectedOperation("runOptInCompound", runOptInCompoundLocal);
 async function runOptInCompoundLocal(uid, borrower, activeYm, userEmail = "") {
     const evRes = await runAtomicBorrowerMutation(uid, borrower, (liveDoc) => {
+        const alreadyPaidInCompoundMonth = Boolean(liveDoc.paidMonths?.[activeYm] ||
+            toPaise(liveDoc.partialPayments?.[activeYm] || 0) > 0n);
+        if (alreadyPaidInCompoundMonth) {
+            throw new Error(`${activeYm} महिन्याचे व्याज आधीच जमा झाले आहे. चक्रवाढ करण्यासाठी पुढचा महिना (${nextYm(activeYm)}) निवडा.`);
+        }
         const ledger = computeBorrowerLedger(liveDoc, activeYm);
         const curDet = computeMonthInterestDetails(liveDoc, activeYm);
         const ev = evaluateCompound(liveDoc, activeYm, ledger.pastDuePaise);

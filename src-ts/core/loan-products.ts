@@ -187,8 +187,22 @@ export function evaluateGoldCollateral({
   loanPrincipal: number | string;
   maxLtvPct?: number | string;
 }) {
-  const grossMg = BigInt(Math.round(Math.max(0, Number(grossWeightGrams || 0)) * 1000));
-  const stoneMg = BigInt(Math.round(Math.max(0, Number(stoneWeightGrams || 0)) * 1000));
+  const gramsToMg = (v: number | string | undefined): bigint => {
+    const raw = String(v ?? "0").trim();
+    if (!raw || raw.startsWith("-")) return 0n;
+    const m = raw.match(/^(\d+)(?:\.(\d*))?$/);
+    if (!m) {
+      const n = Number(raw);
+      return Number.isFinite(n) && n > 0 ? BigInt(Math.round(n * 1000)) : 0n;
+    }
+    const whole = BigInt(m[1]);
+    const frac = (m[2] || "").padEnd(4, "0");
+    const base = BigInt(frac.slice(0, 3));
+    const roundUp = Number(frac[3]) >= 5 ? 1n : 0n;
+    return whole * 1000n + base + roundUp;
+  };
+  const grossMg = gramsToMg(grossWeightGrams);
+  const stoneMg = gramsToMg(stoneWeightGrams);
   if (grossMg <= 0n) throw new Error("सोन्याचे वजन शून्यापेक्षा जास्त असावे.");
   if (stoneMg >= grossMg) {
     throw new Error("निव्वळ सोन्याचे वजन शून्यापेक्षा जास्त असावे.");

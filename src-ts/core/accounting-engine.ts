@@ -243,15 +243,17 @@ export function buildTallyPrimeXml(journalEntries: JournalEntry[] = [], companyN
   const vouchersXml = (journalEntries || []).map((jv) => {
     const tallyDate = String(jv.date || getIstTodayIso()).replace(/-/g, "");
     const linesXml = (jv.lines || []).map((ln) => {
-      const debitVal = Number(ln.debit || 0);
-      const creditVal = Number(ln.credit || 0);
-      const isDebit = Number.isFinite(debitVal) && debitVal > 0;
-      const rawAmt = isDebit ? -Math.abs(debitVal) : (Number.isFinite(creditVal) ? Math.abs(creditVal) : 0);
-      const amt = Math.round(rawAmt * 100) / 100;
+      const debitP = toPaise(ln.debit || 0);
+      const creditP = toPaise(ln.credit || 0);
+      const isDebit = debitP > 0n;
+      const absP = isDebit ? debitP : (creditP > 0n ? creditP : 0n);
+      const whole = absP / 100n;
+      const frac = String(absP % 100n).padStart(2, "0");
+      const amtStr = isDebit ? `-${whole}.${frac}` : `${whole}.${frac}`;
       return `          <ALLLEDGERENTRIES.LIST>
             <LEDGERNAME>${xmlSafe(ln.accountName)}</LEDGERNAME>
             <ISDEEMEDPOSITIVE>${isDebit ? "Yes" : "No"}</ISDEEMEDPOSITIVE>
-            <AMOUNT>${amt.toFixed(2)}</AMOUNT>
+            <AMOUNT>${amtStr}</AMOUNT>
           </ALLLEDGERENTRIES.LIST>`;
     }).join("\n");
 
