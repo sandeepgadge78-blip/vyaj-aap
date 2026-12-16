@@ -894,6 +894,48 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
     const curPendPct = pendingInterest > 0n
         ? Number(divRoundHalfUp(toPaise(s.currentPending) * 100n, pendingInterest)) : 0;
     const pastPendPct = pendingInterest > 0n ? 100 - curPendPct : 0;
+    let curColP = 0n, pastColP = 0n, walletColP = 0n, lateFeeColP = 0n, closedColP = 0n;
+    for (const { b, ledger } of report.rows) {
+        if (ledger.collectedInMonthPaise <= 0n)
+            continue;
+        if (ledger.isClosed) {
+            closedColP += ledger.collectedInMonthPaise;
+            continue;
+        }
+        let rowPastP = toPaise((b.customCashPaid || {})[report.ym] || 0) + toPaise((b.manualDueCollected || {})[report.ym] || 0);
+        let rowWalletP = 0n, rowLateP = 0n;
+        for (const x of (ledger.extraOutList || [])) {
+            const aP = toPaise(x?.amount || 0);
+            if (aP <= 0n)
+                continue;
+            if (x.kind === "past")
+                rowPastP += aP;
+            else if (x.kind === "wallet")
+                rowWalletP += aP;
+            else if (x.kind === "late_fee")
+                rowLateP += aP;
+        }
+        const rowOtherP = rowPastP + rowWalletP + rowLateP;
+        const rowCurP = ledger.collectedInMonthPaise > rowOtherP ? ledger.collectedInMonthPaise - rowOtherP : 0n;
+        curColP += rowCurP;
+        pastColP += rowPastP;
+        walletColP += rowWalletP;
+        lateFeeColP += rowLateP;
+    }
+    const colParts = [];
+    if (curColP > 0n)
+        colParts.push(`चालू ${formatPaiseInr(curColP, false, hide)}`);
+    if (pastColP > 0n)
+        colParts.push(`मागील ${formatPaiseInr(pastColP, false, hide)}`);
+    if (walletColP > 0n)
+        colParts.push(`वॉलेट ${formatPaiseInr(walletColP, false, hide)}`);
+    if (lateFeeColP > 0n)
+        colParts.push(`दंड ${formatPaiseInr(lateFeeColP, false, hide)}`);
+    if (closedColP > 0n)
+        colParts.push(`बंद खाते ${formatPaiseInr(closedColP, false, hide)}`);
+    const collectedBreakdownHtml = (pastColP > 0n || walletColP > 0n || lateFeeColP > 0n || closedColP > 0n)
+        ? `<span class="split-sub" style="font-size:0.60rem; line-height:1.25;">${colParts.join(" • ")}</span>`
+        : "";
     const todayCnt = promises.today.length;
     const tmrCnt = promises.tomorrow.length;
     const ovCnt = promises.overdue.length;
@@ -1103,6 +1145,7 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
               <span class="split-lbl ok">जमा व्याज</span>
               <span class="split-amt ok">${formatRupeesInr(s.collectedInterest, hide)}</span>
               <span class="split-sub">${s.paidCount} खाती जमा</span>
+              ${collectedBreakdownHtml}
             </div>
             ${buildRingSvg(s.collectionPct, "#4ade80")}
           </div>
