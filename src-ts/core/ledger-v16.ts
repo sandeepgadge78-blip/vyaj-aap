@@ -497,8 +497,11 @@ export function computeMonthCollectionBreakdown(borrower: Borrower | null | unde
   const extraInMap = borrower?.extraIn || {};
 
   const paidEntry = paidMonths[ym];
+  const rawPaidP = paidEntry && typeof paidEntry === "object" && paidEntry.amount !== undefined && paidEntry.amount !== null && Number(paidEntry.amount) > 0
+    ? toPaise(paidEntry.amount)
+    : monthlyIntPaise;
   const paidThisMonthPaise = paidEntry
-    ? monthlyIntPaise
+    ? (rawPaidP > monthlyIntPaise ? monthlyIntPaise : rawPaidP)
     : (toPaise(partialPayments[ym] || 0) > monthlyIntPaise ? monthlyIntPaise : toPaise(partialPayments[ym] || 0));
 
   const extraOutList = Array.isArray(extraOutMap[ym]) ? extraOutMap[ym] : [];
@@ -624,8 +627,12 @@ export function computeBorrowerLedger(
     guard++;
     const cDet = computeMonthInterestDetails(borrower, cursor);
     const cIntP = cDet.interestPaise;
-    const cPaidP = paidMonths[cursor]
-      ? cIntP
+    const cPaidEntry = paidMonths[cursor];
+    const cRawPaidP = cPaidEntry && typeof cPaidEntry === "object" && cPaidEntry.amount !== undefined && cPaidEntry.amount !== null && Number(cPaidEntry.amount) > 0
+      ? toPaise(cPaidEntry.amount)
+      : cIntP;
+    const cPaidP = cPaidEntry
+      ? (cRawPaidP > cIntP ? cIntP : cRawPaidP)
       : (toPaise(partialPayments[cursor] || 0) > cIntP ? cIntP : toPaise(partialPayments[cursor] || 0));
     let cRemP = cIntP > cPaidP ? cIntP - cPaidP : 0n;
     if (cRemP > 0n && remainingCashPool > 0n) {

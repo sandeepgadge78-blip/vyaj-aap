@@ -1323,12 +1323,18 @@ async function addExtraPrincipalLocal(
   amount: number | string,
   note = "अतिरिक्त मुद्दल",
   userEmail = "",
-  { clearFixedInterest = false }: { clearFixedInterest?: boolean } = {}
+  { clearFixedInterest = false, effectiveYm = "" }: { clearFixedInterest?: boolean; effectiveYm?: string } = {}
 ): Promise<void> {
   validatePrincipalChange(borrower, amount, "add");
-  const curActiveYm = getState().activeYm || getIstCurrentYm();
+  const curActiveYm = (effectiveYm && VALID_YM_RE.test(effectiveYm))
+    ? effectiveYm
+    : (getState().activeYm || getIstCurrentYm());
 
   await runAtomicBorrowerMutation(uid, borrower, (liveDoc) => {
+    const alreadyPaidInTarget = Boolean(liveDoc.paidMonths?.[curActiveYm]) || toPaise(liveDoc.partialPayments?.[curActiveYm] || 0) > 0n;
+    if (alreadyPaidInTarget) {
+      throw new Error(`${fmtYmMr(curActiveYm)} मध्ये आधीच व्याज जमा झाले आहे! नवीन मुद्दल पुढच्या महिन्यापासून निवडा.`);
+    }
     const { amtP, curP } = validatePrincipalChange(liveDoc, amount, "add");
     const nextP = paiseToRupees(curP + amtP);
     const addedAmt = paiseToRupees(amtP);
@@ -1381,12 +1387,18 @@ async function reducePrincipalLocal(
   amount: number | string,
   note = "मुद्दल कपात",
   userEmail = "",
-  { clearFixedInterest = false }: { clearFixedInterest?: boolean } = {}
+  { clearFixedInterest = false, effectiveYm = "" }: { clearFixedInterest?: boolean; effectiveYm?: string } = {}
 ): Promise<void> {
   validatePrincipalChange(borrower, amount, "reduce");
-  const curActiveYm = getState().activeYm || getIstCurrentYm();
+  const curActiveYm = (effectiveYm && VALID_YM_RE.test(effectiveYm))
+    ? effectiveYm
+    : (getState().activeYm || getIstCurrentYm());
 
   await runAtomicBorrowerMutation(uid, borrower, (liveDoc) => {
+    const alreadyPaidInTarget = Boolean(liveDoc.paidMonths?.[curActiveYm]) || toPaise(liveDoc.partialPayments?.[curActiveYm] || 0) > 0n;
+    if (alreadyPaidInTarget) {
+      throw new Error(`${fmtYmMr(curActiveYm)} मध्ये आधीच व्याज जमा झाले आहे! मुद्दल कपात पुढच्या महिन्यापासून निवडा.`);
+    }
     const { amtP, curP } = validatePrincipalChange(liveDoc, amount, "reduce");
     const nextP = paiseToRupees(curP - amtP);
     const reducedAmt = paiseToRupees(amtP);
