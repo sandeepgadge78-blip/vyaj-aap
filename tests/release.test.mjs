@@ -78,7 +78,7 @@ test("worker fails incomplete installs, waits for old tabs, preserves unrelated 
   missing = false;
   await fire("install");
   await fire("activate");
-  assert.deepEqual(deleted, ["vyaj-infinity-cache-v3-5-2", "vyaj-infinity-cache-v3-5-3-r5", "vyaj-infinity-cache-v3-5-3-r6", "vyaj-infinity-cache-v3-5-3-r7", "vyaj-infinity-cache-v3-5-3-r8", "vyaj-infinity-cache-v3-5-3-r9", "vyaj-infinity-cache-v3-5-3-r10", "vyaj-infinity-cache-v3-5-3-r11"]);
+  assert.deepEqual(deleted, ["vyaj-infinity-cache-v3-5-2", "vyaj-infinity-cache-v3-5-3-r5", "vyaj-infinity-cache-v3-5-3-r6", "vyaj-infinity-cache-v3-5-3-r7", "vyaj-infinity-cache-v3-5-3-r8", "vyaj-infinity-cache-v3-5-3-r9", "vyaj-infinity-cache-v3-5-3-r10", "vyaj-infinity-cache-v3-5-3-r11", "vyaj-infinity-cache-v3-5-3-r12"]);
   offline = true;
   for (const path of [
     "index.html",
