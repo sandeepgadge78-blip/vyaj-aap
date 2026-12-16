@@ -3,11 +3,11 @@ import { auth } from "../core/firebase.js";
 import { getState, updateUi } from "../core/store.js";
 import { getFeatureState, setFeatureOverride } from "../core/feature-flags.js";
 import { saveBusinessProfile, saveAppSettings } from "../data/cashbook-repo.js";
-import { loadRecovery, performLiveBackup, loadLatestCloudBackup, openSnapshot, getLocalSnapshots, exportEncryptedBackupFile, restoreFromEncryptedText, restoreFromPayload, saveEmergencyLocalVault, saveMonthlyArchive, getWeeklyBackupReminderState } from "../data/backup-vault.js";
+import { loadRecovery, performLiveBackup, loadLatestCloudBackup, openSnapshot, getLocalSnapshots, exportEncryptedBackupFile, restoreFromEncryptedText, restoreFromPayload, saveEmergencyLocalVault, saveMonthlyArchive, getWeeklyBackupReminderState, encryptBackupPayload, decryptBackupPayload, generateRecoveryPasskey, runZeroWriteRestoreDrill, getBackupHealthMeta, listIdbEncryptedSnapshots, computeBackupDiffPreview, restoreSingleBorrowerFromBackup } from "../data/backup-vault.js";
 import { uploadEncryptedBackupToGoogleDrive, getLastGoogleDriveBackupMeta } from "../data/google-drive-vault.js";
 import { readAccountImage, localAccountImage, wipeAccountCloudData } from "../data/account-image.js";
 import { restoreBorrower, permanentDeleteBorrower } from "../data/borrowers-repo.js";
-import { esc, fmtDateShort, openModal, closeModal, openConfirmDialog, showToast } from "../ui/dom-utils.js";
+import { esc, fmtDateShort, openModal, closeModal, openConfirmDialog, openPromptDialog, showToast } from "../ui/dom-utils.js";
 import { removeFcmTokenOnSignOut } from "./reminders-fcm.js";
 const PIN_HASH_KEY = "vyaj_aap_pin_hash_v1";
 const PIN_ENABLED_KEY = "vyaj_aap_pin_enabled_v1";
@@ -1191,8 +1191,14 @@ export function openBackupVaultModal(onVaultUpdated = null) {
       </div>
 
       <div class="meta-box" style="margin-bottom:10px;">
-        <strong style="font-size:0.78rem; display:block; margin-bottom:2px;">🔐 AES-256-GCM + SHA-256 Encrypted Backup</strong>
-        <div class="muted" style="font-size:0.68rem; margin-bottom:6px;">${esc(formatWeeklyStatusLine(getWeeklyBackupReminderState(st.user?.uid)))}</div>
+        <strong style="font-size:0.78rem; display:block; margin-bottom:2px;">🔐 AES-256-GCM v17 (600k + gzip + AAD) Vault</strong>
+        <div class="muted" style="font-size:0.68rem; margin-bottom:4px;">${esc(formatWeeklyStatusLine(getWeeklyBackupReminderState(st.user?.uid)))}</div>
+        ${(() => {
+            const hMeta = getBackupHealthMeta(st.user?.uid);
+            return hMeta
+                ? `<div class="ok" style="font-size:0.67rem; margin-bottom:6px;">🩺 Backup Health: <strong>${Number(hMeta.healthScore || 0)}/100</strong> (v${hMeta.version || 17} • ${esc(hMeta.encoding || "raw")} • ${new Date(hMeta.verifiedAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })})</div>`
+                : `<div class="muted" style="font-size:0.67rem; margin-bottom:6px;">🩺 Backup Health: अजून Restore Drill तपासलेला नाही.</div>`;
+        })()}
         ${(() => {
             const gMeta = getLastGoogleDriveBackupMeta(st.user?.uid);
             return gMeta
@@ -1206,11 +1212,17 @@ export function openBackupVaultModal(onVaultUpdated = null) {
           <button type="button" class="teal xs" style="flex:1;" id="bvDriveDirectBtn">☁️ Direct Drive</button>
           <button type="button" class="warn xs" style="flex:1;" id="bvVaultSaveBtn">🛡️ Vault</button>
         </div>
+        <div class="row" style="gap:6px; margin-bottom:7px;">
+          <button type="button" class="sm" style="flex:1; font-size:0.72rem;" id="bvGenKeyBtn">🔑 Recovery Key</button>
+          <button type="button" class="teal xs" style="flex:1;" id="bvDrillBtn">🩺 Restore Drill</button>
+          <button type="button" class="primary xs" style="flex:1;" id="bvDiffBtn">🔍 Diff / १ खाते</button>
+        </div>
         <div class="row" style="gap:6px;">
           <input type="file" id="bvFileInp" accept=".json,.txt" style="flex:1; font-size:0.72rem;" />
           <button type="button" class="primary xs" id="bvImpEncBtn">🔓 Restore</button>
         </div>
         <div id="bvShaOut" class="muted" style="font-size:0.68rem; margin-top:6px; word-break:break-all;"></div>
+        <div id="bvIdbInfo" class="muted" style="font-size:0.66rem; margin-top:4px;"></div>
       </div>
 
       <strong style="font-size:0.78rem; display:block; margin-bottom:6px;">🕒 शेवटचे ३ सेफ्टी Snapshots (व्याज + उधारी + कॅशबुक)</strong>
@@ -1352,14 +1364,126 @@ export function openBackupVaultModal(onVaultUpdated = null) {
                         btn.disabled = false;
                     }
                 });
+                if (st.user?.uid) {
+                    listIdbEncryptedSnapshots(st.user.uid).then((idbList) => {
+                        const el = card.querySelector("#bvIdbInfo");
+                        if (el) {
+                            el.textContent = idbList.length
+                                ? `💾 IndexedDB Unlimited Vault: ${idbList.length} एन्क्रिप्टेड प्रती जतन (${Math.round((idbList[0]?.bytes || 0) / 1024)} KB ताजी प्रत • ${idbList[0]?.encoding || "raw"})`
+                                : "💾 IndexedDB Unlimited Vault तयार आहे (5 MB मर्यादा मुक्त).";
+                        }
+                    }).catch(() => { });
+                }
+                card.querySelector("#bvGenKeyBtn")?.addEventListener("click", async () => {
+                    const key = generateRecoveryPasskey();
+                    const passEl = card.querySelector("#bvPass");
+                    if (passEl) {
+                        passEl.value = key;
+                        passEl.type = "text";
+                    }
+                    try {
+                        await navigator.clipboard?.writeText(key);
+                    }
+                    catch { }
+                    const out = card.querySelector("#bvShaOut");
+                    if (out)
+                        out.textContent = `🔑 नवीन Recovery Key (वहीत सुरक्षित लिहून ठेवा): ${key}`;
+                    showToast("🔑 मजबूत Recovery Key तयार व कॉपी झाली!", "ok");
+                });
+                card.querySelector("#bvDrillBtn")?.addEventListener("click", async (ev) => {
+                    const btn = ev.currentTarget;
+                    if (btn?.disabled)
+                        return;
+                    const pass = card.querySelector("#bvPass")?.value || "";
+                    if (pass.trim().length < 6) {
+                        showToast("Restore Drill साठी किमान ६ अक्षरांची Passkey टाका.", "err");
+                        return;
+                    }
+                    btn.disabled = true;
+                    try {
+                        const file = card.querySelector("#bvFileInp")?.files?.[0];
+                        let encJson = "";
+                        let savePct = "";
+                        if (file) {
+                            encJson = await file.text();
+                        }
+                        else {
+                            const liveSnap = { borrowers: st.borrowers || [], udhaari: st.udhaari || [], cashbook: st.cashbook || [], documents: [] };
+                            const enc = await encryptBackupPayload(liveSnap, pass);
+                            encJson = enc.jsonString;
+                            const ratio = enc.rawBytes > 0 ? Math.max(0, Math.round((1 - enc.compressedBytes / enc.rawBytes) * 100)) : 0;
+                            savePct = ` • साईज बचत ${ratio}%`;
+                        }
+                        const report = await runZeroWriteRestoreDrill(encJson, pass, st.user?.uid);
+                        const out = card.querySelector("#bvShaOut");
+                        if (out)
+                            out.textContent = `🩺 Restore Drill पास: Health ${report.healthScore}/100 (v${report.version} • ${report.encoding}${savePct}) • खाती: ${report.counts.borrowers}, उधारी: ${report.counts.udhaari}, कॅशबुक: ${report.counts.cashbook}`;
+                        showToast(`✅ Restore Drill पास! Health Score: ${report.healthScore}/100`, "ok");
+                        renderInner();
+                    }
+                    catch (err) {
+                        showToast("❌ Restore Drill अयशस्वी: " + (err?.message || "Passkey/फाईल तपासा"), "err");
+                    }
+                    finally {
+                        btn.disabled = false;
+                    }
+                });
+                card.querySelector("#bvDiffBtn")?.addEventListener("click", async (ev) => {
+                    const btn = ev.currentTarget;
+                    if (btn?.disabled || !st.user)
+                        return;
+                    const file = card.querySelector("#bvFileInp")?.files?.[0];
+                    const pass = card.querySelector("#bvPass")?.value || "";
+                    if (!file || pass.trim().length < 6) {
+                        showToast("Diff पाहण्यासाठी Encrypted फाईल निवडा व Passkey टाका.", "err");
+                        return;
+                    }
+                    btn.disabled = true;
+                    try {
+                        const decrypted = await decryptBackupPayload(await file.text(), pass);
+                        const diff = computeBackupDiffPreview(decrypted, st.borrowers || []);
+                        const changedItems = [...diff.added, ...diff.modified];
+                        const out = card.querySelector("#bvShaOut");
+                        if (out) {
+                            out.textContent = `🔍 Diff: नवीन ${diff.added.length} • बदललेली ${diff.modified.length} • सारखी ${diff.unchangedCount} (एकूण ${diff.totalInBackup} खाती)`;
+                        }
+                        if (!changedItems.length) {
+                            showToast("✅ बॅकअप आणि सध्याचा डेटा १००% सारखा आहे — कोणताही बदल नाही.", "ok");
+                            return;
+                        }
+                        const pick = await openPromptDialog({
+                            title: "🔍 Visual Diff — १ खाते Selective Restore",
+                            message: `बॅकअपमध्ये ${diff.added.length} नवीन व ${diff.modified.length} बदललेली खाती आढळली. फक्त एकच खाते रिस्टोर करण्यासाठी खालील यादीतून निवडा:`,
+                            selectLabel: "रिस्टोर करायचे खाते निवडा",
+                            selectOptions: changedItems.slice(0, 40).map((it) => ({
+                                value: it.id,
+                                label: `${it.kind === "added" ? "🆕" : "✏️"} ${it.name} — ${it.summary}`
+                            })),
+                            defaultValue: "YES",
+                            placeholder: "खात्रीसाठी YES ठेवा",
+                            confirmText: "♻️ फक्त हे १ खाते Restore करा"
+                        });
+                        if (!pick || typeof pick === "string" || !pick.selected)
+                            return;
+                        const res = await restoreSingleBorrowerFromBackup(st.user.uid, decrypted, pick.selected, st.user.email, confirmChanges);
+                        showToast(formatRestoreToast(res), "ok");
+                    }
+                    catch (err) {
+                        showToast("❌ " + (err?.message || "Diff तपासताना एरर आला"), "err");
+                    }
+                    finally {
+                        btn.disabled = false;
+                    }
+                });
                 card.querySelector("#bvVaultSaveBtn")?.addEventListener("click", async (ev) => {
                     const btn = ev.currentTarget;
                     if (btn?.disabled)
                         return;
                     btn.disabled = true;
                     try {
-                        await saveEmergencyLocalVault(card.querySelector("#bvPass")?.value || "");
-                        showToast("🛡️ Emergency Local Vault सेव्ह झाले!", "ok");
+                        const vRes = await saveEmergencyLocalVault(card.querySelector("#bvPass")?.value || "");
+                        showToast(`🛡️ Emergency + IndexedDB Vault सेव्ह झाले! (${vRes.encoding})`, "ok");
+                        renderInner();
                     }
                     catch (err) {
                         showToast("❌ " + (err?.message || "एरर आला"), "err");

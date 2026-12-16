@@ -729,13 +729,202 @@ export async function exportEncryptedBackupFile(passkey, { share = false } = {})
     catch { }
     return { ...res, fileName, shared, partial: Boolean(payload.partial) };
 }
+const IDB_VAULT_DB = "vyaj_idb_vault_v1";
+const IDB_VAULT_STORE = "snapshots";
+const IDB_MAX_SNAPSHOTS = 20;
+function openVaultIdb() {
+    if (typeof indexedDB === "undefined")
+        return Promise.resolve(null);
+    return new Promise((resolve) => {
+        try {
+            const req = indexedDB.open(IDB_VAULT_DB, 1);
+            req.onupgradeneeded = () => {
+                const dbInst = req.result;
+                if (!dbInst.objectStoreNames.contains(IDB_VAULT_STORE)) {
+                    const store = dbInst.createObjectStore(IDB_VAULT_STORE, { keyPath: "id" });
+                    store.createIndex("uid_ts", ["uid", "ts"], { unique: false });
+                }
+            };
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => resolve(null);
+        }
+        catch {
+            resolve(null);
+        }
+    });
+}
+export async function saveIdbEncryptedSnapshot(uid, passkey, label = "Manual Vault Snapshot") {
+    const payload = await currentExport();
+    const res = await encryptBackupPayload(payload, passkey);
+    const ts = Date.now();
+    const id = `idb_${uid}_${ts}`;
+    const ownerUid = uid || payload.ownerUid || "anon";
+    const record = {
+        id,
+        uid: ownerUid,
+        ts,
+        label,
+        sha256: res.sha256,
+        encoding: res.encoding,
+        bytes: res.jsonString.length,
+        borrowerCount: Array.isArray(payload.borrowers) ? payload.borrowers.length : 0,
+        envelopeJson: res.jsonString
+    };
+    const idb = await openVaultIdb();
+    if (!idb) {
+        return { savedToIdb: false, sha256: res.sha256, encoding: res.encoding, rawBytes: res.rawBytes, compressedBytes: res.compressedBytes, id };
+    }
+    await new Promise((resolve, reject) => {
+        const tx = idb.transaction(IDB_VAULT_STORE, "readwrite");
+        tx.objectStore(IDB_VAULT_STORE).put(record);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error || new Error("IndexedDB write failed"));
+    });
+    const all = await listIdbEncryptedSnapshots(ownerUid);
+    if (all.length > IDB_MAX_SNAPSHOTS) {
+        const toDelete = all.slice(IDB_MAX_SNAPSHOTS).map((x) => x.id);
+        await new Promise((resolve) => {
+            const tx = idb.transaction(IDB_VAULT_STORE, "readwrite");
+            const store = tx.objectStore(IDB_VAULT_STORE);
+            toDelete.forEach((delId) => store.delete(delId));
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => resolve();
+        });
+    }
+    return { savedToIdb: true, sha256: res.sha256, encoding: res.encoding, rawBytes: res.rawBytes, compressedBytes: res.compressedBytes, id };
+}
+export async function listIdbEncryptedSnapshots(uid) {
+    const idb = await openVaultIdb();
+    if (!idb || !uid)
+        return [];
+    return new Promise((resolve) => {
+        try {
+            const tx = idb.transaction(IDB_VAULT_STORE, "readonly");
+            const req = tx.objectStore(IDB_VAULT_STORE).getAll();
+            req.onsuccess = () => {
+                const items = (Array.isArray(req.result) ? req.result : [])
+                    .filter((r) => r && r.uid === uid)
+                    .sort((a, b) => Number(b.ts || 0) - Number(a.ts || 0))
+                    .map((r) => ({
+                    id: String(r.id),
+                    uid: String(r.uid),
+                    ts: Number(r.ts || 0),
+                    label: String(r.label || "Vault Snapshot"),
+                    sha256: String(r.sha256 || ""),
+                    encoding: String(r.encoding || "raw"),
+                    bytes: Number(r.bytes || 0),
+                    borrowerCount: Number(r.borrowerCount || 0)
+                }));
+                resolve(items);
+            };
+            req.onerror = () => resolve([]);
+        }
+        catch {
+            resolve([]);
+        }
+    });
+}
+export async function loadIdbEncryptedSnapshot(id) {
+    const idb = await openVaultIdb();
+    if (!idb || !id)
+        return null;
+    return new Promise((resolve) => {
+        try {
+            const tx = idb.transaction(IDB_VAULT_STORE, "readonly");
+            const req = tx.objectStore(IDB_VAULT_STORE).get(id);
+            req.onsuccess = () => resolve(req.result?.envelopeJson ? String(req.result.envelopeJson) : null);
+            req.onerror = () => resolve(null);
+        }
+        catch {
+            resolve(null);
+        }
+    });
+}
+export function computeBackupDiffPreview(backupPayload, liveBorrowers = []) {
+    const liveMap = new Map();
+    (Array.isArray(liveBorrowers) ? liveBorrowers : []).forEach((b) => {
+        if (b && b.id)
+            liveMap.set(String(b.id), b);
+    });
+    const backupBorrowers = Array.isArray(backupPayload?.borrowers) ? backupPayload.borrowers : [];
+    const added = [];
+    const modified = [];
+    let unchangedCount = 0;
+    for (const b of backupBorrowers) {
+        if (!b || !b.id)
+            continue;
+        const id = String(b.id);
+        const name = String(b.name || id);
+        const live = liveMap.get(id);
+        if (!live) {
+            added.push({
+                id,
+                name,
+                kind: "added",
+                summary: `नवीन खाते (मुद्दल ₹${Number(b.principal || 0)})`
+            });
+            continue;
+        }
+        const changes = [];
+        if (Number(live.principal || 0) !== Number(b.principal || 0)) {
+            changes.push(`मुद्दल ₹${Number(live.principal || 0)} → ₹${Number(b.principal || 0)}`);
+        }
+        if (Number(live.rate || 0) !== Number(b.rate || 0)) {
+            changes.push(`दर ${Number(live.rate || 0)}% → ${Number(b.rate || 0)}%`);
+        }
+        if (String(live.accountStatus || "active") !== String(b.accountStatus || "active")) {
+            changes.push(`स्थिती ${live.accountStatus || "active"} → ${b.accountStatus || "active"}`);
+        }
+        const livePayCount = Array.isArray(live.paymentHistory) ? live.paymentHistory.length : 0;
+        const bakPayCount = Array.isArray(b.paymentHistory) ? b.paymentHistory.length : 0;
+        if (livePayCount !== bakPayCount) {
+            changes.push(`पावत्या ${livePayCount} → ${bakPayCount}`);
+        }
+        if (changes.length > 0) {
+            modified.push({ id, name, kind: "modified", summary: changes.join(" • ") });
+        }
+        else {
+            unchangedCount++;
+        }
+    }
+    return { added, modified, unchangedCount, totalInBackup: backupBorrowers.length };
+}
+export async function restoreSingleBorrowerFromBackup(uid, backupPayload, borrowerId, email, confirmChanges) {
+    const target = (Array.isArray(backupPayload?.borrowers) ? backupPayload.borrowers : [])
+        .find((b) => b && String(b.id) === String(borrowerId));
+    if (!target) {
+        throw new Error("निवडलेले खाते या बॅकअप फाईलमध्ये सापडले नाही.");
+    }
+    const singlePayload = {
+        ...backupPayload,
+        borrowers: [target],
+        udhaari: [],
+        cashbook: [],
+        documents: [],
+        monthlyArchives: []
+    };
+    delete singlePayload.profile;
+    delete singlePayload.appSettings;
+    return restoreFromPayload(uid, singlePayload, email, confirmChanges);
+}
 export async function saveEmergencyLocalVault(passkey) {
     const payload = await currentExport();
     const res = await encryptBackupPayload(payload, passkey);
     const key = scopedKey(LOCAL_VAULT_KEY, payload.ownerUid);
-    localStorage.setItem(key, res.jsonString);
-    await decryptBackupPayload(localStorage.getItem(key) || "", passkey);
-    return { sha256: res.sha256 };
+    let savedLocal = false;
+    try {
+        localStorage.setItem(key, res.jsonString);
+        await decryptBackupPayload(localStorage.getItem(key) || "", passkey);
+        savedLocal = true;
+    }
+    catch {
+        savedLocal = false;
+    }
+    const idbRes = await saveIdbEncryptedSnapshot(payload.ownerUid || auth.currentUser?.uid || "", passkey, "Emergency Local Vault").catch(() => null);
+    if (!savedLocal && !idbRes?.savedToIdb) {
+        throw new Error("स्थानिक स्टोरेज पूर्ण भरले आहे; कृपया Google Drive किंवा फाईल डाउनलोड वापरा.");
+    }
+    return { sha256: res.sha256, encoding: res.encoding, savedToIdb: Boolean(idbRes?.savedToIdb) };
 }
 function safeId(value) {
     if (typeof value !== "string" || !value || /[/]/.test(value) || value === "." || value === ".." || /^__.*__$/.test(value))
