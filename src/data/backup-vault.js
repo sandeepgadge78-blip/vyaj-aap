@@ -15,6 +15,9 @@ const LAST_META_KEY = "vyaj_aap_settings_live_backup_meta_v2";
 const LOCAL_VAULT_KEY = "hishob_emergency_vault";
 const WEEKLY_EXPORT_META_KEY = "vyaj_aap_weekly_enc_export_v1";
 const WEEKLY_DISMISS_DATE_KEY = "vyaj_aap_weekly_enc_dismiss_v1";
+const BACKUP_HEALTH_KEY = "vyaj_aap_backup_health_v1";
+const PBKDF2_ITER_V16 = 150000;
+const PBKDF2_ITER_V17 = 600000;
 const WEEKLY_BACKUP_INTERVAL_DAYS = 7;
 const CHUNK_CHAR_LIMIT = 140000;
 function uint8ToBase64(bytes) {
@@ -42,25 +45,74 @@ function computeQuickChecksum(str) {
 export async function computeSha256Hex(text) {
     return sha256HexFast(text);
 }
-async function deriveAesKey(passkey, saltBytes) {
+async function deriveAesKey(passkey, saltBytes, iterations = PBKDF2_ITER_V17) {
+    const safeIter = Number.isInteger(iterations) && iterations >= 100000 && iterations <= 2000000 ? iterations : PBKDF2_ITER_V17;
     const km = await crypto.subtle.importKey("raw", new TextEncoder().encode(passkey), "PBKDF2", false, ["deriveKey"]);
-    return crypto.subtle.deriveKey({ name: "PBKDF2", salt: saltBytes, iterations: 150000, hash: "SHA-256" }, km, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+    return crypto.subtle.deriveKey({ name: "PBKDF2", salt: saltBytes, iterations: safeIter, hash: "SHA-256" }, km, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+}
+async function compressPayloadBytes(rawBytes) {
+    const CS = globalThis.CompressionStream;
+    if (typeof CS !== "function" || typeof Response !== "function") {
+        return { bytes: rawBytes, encoding: "raw" };
+    }
+    try {
+        const stream = new Blob([rawBytes]).stream().pipeThrough(new CS("gzip"));
+        const buf = await new Response(stream).arrayBuffer();
+        const gz = new Uint8Array(buf);
+        return gz.length > 0 && gz.length < rawBytes.length
+            ? { bytes: gz, encoding: "gzip" }
+            : { bytes: rawBytes, encoding: "raw" };
+    }
+    catch {
+        return { bytes: rawBytes, encoding: "raw" };
+    }
+}
+async function decompressPayloadBytes(bytes, encoding) {
+    if (encoding !== "gzip")
+        return bytes;
+    const DS = globalThis.DecompressionStream;
+    if (typeof DS !== "function" || typeof Response !== "function") {
+        throw new Error("या ब्राउझरमध्ये gzip डीकॉम्प्रेशन उपलब्ध नाही.");
+    }
+    const stream = new Blob([bytes]).stream().pipeThrough(new DS("gzip"));
+    const buf = await new Response(stream).arrayBuffer();
+    return new Uint8Array(buf);
+}
+function buildV17Aad(iter, encoding, sha256) {
+    return new TextEncoder().encode(`VyajInfinityX|v17|${iter}|${encoding}|${sha256}`);
+}
+export function generateRecoveryPasskey() {
+    const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    const bytes = crypto.getRandomValues(new Uint8Array(20));
+    const chars = Array.from(bytes, (b) => alphabet[b % alphabet.length]);
+    const groups = [0, 4, 8, 12, 16].map((i) => chars.slice(i, i + 4).join(""));
+    return `VYAJ-${groups.join("-")}`;
 }
 export async function encryptBackupPayload(obj, passkey) {
     if (!passkey || String(passkey).trim().length < 6) {
         throw new Error("सुरक्षिततेसाठी किमान ६ अक्षरांची Passkey टाका.");
     }
     const plainText = JSON.stringify(obj);
+    const rawBytes = new TextEncoder().encode(plainText);
     const sha256 = await computeSha256Hex(plainText);
+    const { bytes: packedBytes, encoding } = await compressPayloadBytes(rawBytes);
     const salt = crypto.getRandomValues(new Uint8Array(16));
     const iv = crypto.getRandomValues(new Uint8Array(12));
-    const key = await deriveAesKey(passkey, salt);
-    const cipherBuf = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(plainText));
+    const iter = PBKDF2_ITER_V17;
+    const key = await deriveAesKey(passkey, salt, iter);
+    const aad = buildV17Aad(iter, encoding, sha256);
+    const cipherBuf = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: aad }, key, packedBytes);
     return {
         sha256,
+        encoding,
+        rawBytes: rawBytes.length,
+        compressedBytes: packedBytes.length,
         jsonString: JSON.stringify({
-            v: 16,
+            v: 17,
             app: "VyajInfinityX",
+            kdf: "PBKDF2-SHA256",
+            iter,
+            encoding,
             sha256,
             salt: uint8ToBase64(salt),
             iv: uint8ToBase64(iv),
@@ -82,11 +134,22 @@ export async function decryptBackupPayload(jsonText, passkey) {
     if (!parsed || !parsed.salt || !parsed.iv || !parsed.data) {
         throw new Error("ही वैध Encrypted Backup फाईल नाही.");
     }
-    const key = await deriveAesKey(passkey, base64ToUint8(parsed.salt));
+    const isV17 = Number(parsed.v || 16) >= 17;
+    const iter = isV17 ? Number(parsed.iter || PBKDF2_ITER_V17) : PBKDF2_ITER_V16;
+    const encoding = isV17 ? String(parsed.encoding || "raw") : "raw";
+    const key = await deriveAesKey(passkey, base64ToUint8(parsed.salt), iter);
     let plainText = "";
     try {
-        const plainBuf = await crypto.subtle.decrypt({ name: "AES-GCM", iv: base64ToUint8(parsed.iv) }, key, base64ToUint8(parsed.data));
-        plainText = new TextDecoder().decode(plainBuf);
+        const decryptParams = isV17
+            ? {
+                name: "AES-GCM",
+                iv: base64ToUint8(parsed.iv),
+                additionalData: buildV17Aad(iter, encoding, String(parsed.sha256 || ""))
+            }
+            : { name: "AES-GCM", iv: base64ToUint8(parsed.iv) };
+        const plainBuf = await crypto.subtle.decrypt(decryptParams, key, base64ToUint8(parsed.data));
+        const outBytes = await decompressPayloadBytes(new Uint8Array(plainBuf), encoding);
+        plainText = new TextDecoder().decode(outBytes);
     }
     catch {
         throw new Error("चुकीची Passkey किंवा खराब झालेली बॅकअप फाईल.");
@@ -103,6 +166,42 @@ export async function decryptBackupPayload(jsonText, passkey) {
     catch {
         throw new Error("डिक्रिप्ट केलेला डेटा खराब (Corrupted) आढळला.");
     }
+}
+export function getBackupHealthMeta(uid = auth.currentUser?.uid) {
+    return readLocal(scopedKey(BACKUP_HEALTH_KEY, uid), null);
+}
+export async function runZeroWriteRestoreDrill(encryptedJson, passkey, uid = auth.currentUser?.uid) {
+    const meta = JSON.parse(encryptedJson);
+    const decrypted = await decryptBackupPayload(encryptedJson, passkey);
+    verifyBackupPayload(decrypted);
+    const version = Number(meta?.v || 16);
+    const encoding = String(meta?.encoding || "raw");
+    const borrowers = Array.isArray(decrypted?.borrowers) ? decrypted.borrowers.length : 0;
+    const udhaari = Array.isArray(decrypted?.udhaari) ? decrypted.udhaari.length : 0;
+    const cashbook = countCashbookEntries(decrypted);
+    let healthScore = 70;
+    if (version >= 17)
+        healthScore += 15;
+    if (encoding === "gzip")
+        healthScore += 5;
+    if (meta?.sha256 && String(meta.sha256).length === 64)
+        healthScore += 10;
+    const verifiedAt = new Date().toISOString();
+    const report = {
+        ok: true,
+        healthScore: Math.min(100, healthScore),
+        version,
+        encoding,
+        verifiedAt,
+        counts: { borrowers, udhaari, cashbook }
+    };
+    if (uid) {
+        try {
+            localStorage.setItem(scopedKey(BACKUP_HEALTH_KEY, uid), JSON.stringify(report));
+        }
+        catch { }
+    }
+    return report;
 }
 export function verifyBackupPayload(parsedData) {
     const errors = [];
