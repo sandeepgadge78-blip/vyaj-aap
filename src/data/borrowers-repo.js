@@ -1084,10 +1084,16 @@ async function deleteManualPastDueLocal(uid, borrower, targetYm, userEmail = "")
 // ७. अतिरिक्त मुद्दल, मुद्दल कपात, Historical Lock, Compound, Atomic Wallet व Promises
 // =========================================================================
 export const addExtraPrincipal = protectedOperation("addExtraPrincipal", addExtraPrincipalLocal);
-async function addExtraPrincipalLocal(uid, borrower, amount, note = "अतिरिक्त मुद्दल", userEmail = "", { clearFixedInterest = false } = {}) {
+async function addExtraPrincipalLocal(uid, borrower, amount, note = "अतिरिक्त मुद्दल", userEmail = "", { clearFixedInterest = false, effectiveYm = "" } = {}) {
     validatePrincipalChange(borrower, amount, "add");
-    const curActiveYm = getState().activeYm || getIstCurrentYm();
+    const curActiveYm = (effectiveYm && VALID_YM_RE.test(effectiveYm))
+        ? effectiveYm
+        : (getState().activeYm || getIstCurrentYm());
     await runAtomicBorrowerMutation(uid, borrower, (liveDoc) => {
+        const alreadyPaidInTarget = Boolean(liveDoc.paidMonths?.[curActiveYm]) || toPaise(liveDoc.partialPayments?.[curActiveYm] || 0) > 0n;
+        if (alreadyPaidInTarget) {
+            throw new Error(`${fmtYmMr(curActiveYm)} मध्ये आधीच व्याज जमा झाले आहे! नवीन मुद्दल पुढच्या महिन्यापासून निवडा.`);
+        }
         const { amtP, curP } = validatePrincipalChange(liveDoc, amount, "add");
         const nextP = paiseToRupees(curP + amtP);
         const addedAmt = paiseToRupees(amtP);
@@ -1128,10 +1134,16 @@ async function addExtraPrincipalLocal(uid, borrower, amount, note = "अति�
     }, { ym: curActiveYm, extraYms: Array.from(new Set([curActiveYm, getIstCurrentYm()])) });
 }
 export const reducePrincipal = protectedOperation("reducePrincipal", reducePrincipalLocal);
-async function reducePrincipalLocal(uid, borrower, amount, note = "मुद्दल कपात", userEmail = "", { clearFixedInterest = false } = {}) {
+async function reducePrincipalLocal(uid, borrower, amount, note = "मुद्दल कपात", userEmail = "", { clearFixedInterest = false, effectiveYm = "" } = {}) {
     validatePrincipalChange(borrower, amount, "reduce");
-    const curActiveYm = getState().activeYm || getIstCurrentYm();
+    const curActiveYm = (effectiveYm && VALID_YM_RE.test(effectiveYm))
+        ? effectiveYm
+        : (getState().activeYm || getIstCurrentYm());
     await runAtomicBorrowerMutation(uid, borrower, (liveDoc) => {
+        const alreadyPaidInTarget = Boolean(liveDoc.paidMonths?.[curActiveYm]) || toPaise(liveDoc.partialPayments?.[curActiveYm] || 0) > 0n;
+        if (alreadyPaidInTarget) {
+            throw new Error(`${fmtYmMr(curActiveYm)} मध्ये आधीच व्याज जमा झाले आहे! मुद्दल कपात पुढच्या महिन्यापासून निवडा.`);
+        }
         const { amtP, curP } = validatePrincipalChange(liveDoc, amount, "reduce");
         const nextP = paiseToRupees(curP - amtP);
         const reducedAmt = paiseToRupees(amtP);

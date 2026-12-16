@@ -990,6 +990,12 @@ function bindListEvents(listEl: HTMLElement, rows: Array<{ b: Borrower; ledger: 
         }
         if (act === "add-prin") {
           await runLocked(async () => {
+            const curYm = getIstCurrentYm();
+            const defaultEffYm = ledger.paidThisMonthPaise > 0n ? nextYm(activeYm) : (activeYm < curYm ? curYm : activeYm);
+            const monthChoices = Array.from(new Set([activeYm, curYm, nextYm(activeYm), nextYm(curYm)]))
+              .filter((m) => !b.startYm || m >= b.startYm)
+              .sort()
+              .map((m) => ({ value: m, label: `${fmtYmMr(m)} (${m})`, selected: m === defaultEffYm }));
             const resPr = await openPromptDialog({
               title: `अतिरिक्त मुद्दल — ${b.name}`,
               message: `सध्याचे मुद्दल: ₹${ledger.principal.toLocaleString("en-IN")}`,
@@ -1003,6 +1009,8 @@ function bindListEvents(listEl: HTMLElement, rows: Array<{ b: Borrower; ledger: 
                 { label: "+₹10,000", value: "10000" },
                 { label: "+₹25,000", value: "25000" }
               ],
+              selectLabel: "नवीन मुद्दल कोणत्या महिन्यापासून लागू करायचे? *",
+              selectOptions: monthChoices,
               checkboxLabel: ledger.isFixedInterest
                 ? `निश्चित व्याज (₹${ledger.fixedInterest}) बंद करून ${Number(b.rate || 0)}% दराने व्याज मोजा`
                 : "",
@@ -1010,13 +1018,20 @@ function bindListEvents(listEl: HTMLElement, rows: Array<{ b: Borrower; ledger: 
             });
             const amt = Number(resPr?.value || 0);
             if (!resPr || amt <= 0) return;
-            await addExtraPrincipal(uid, getLiveB(), amt, "अतिरिक्त मुद्दल", email, { clearFixedInterest: Boolean(resPr.checked) });
-            showToast(`✅ अतिरिक्त मुद्दल +₹${amt.toLocaleString("en-IN")} जोडले!`, "ok");
+            const effYm = resPr.selected || defaultEffYm;
+            await addExtraPrincipal(uid, getLiveB(), amt, "अतिरिक्त मुद्दल", email, { clearFixedInterest: Boolean(resPr.checked), effectiveYm: effYm });
+            showToast(`✅ अतिरिक्त मुद्दल +₹${amt.toLocaleString("en-IN")} (${fmtYmMr(effYm)} पासून) जोडले!`, "ok");
           });
           return;
         }
         if (act === "red-prin") {
           await runLocked(async () => {
+            const curYm = getIstCurrentYm();
+            const defaultEffYm = ledger.paidThisMonthPaise > 0n ? nextYm(activeYm) : (activeYm < curYm ? curYm : activeYm);
+            const monthChoices = Array.from(new Set([activeYm, curYm, nextYm(activeYm), nextYm(curYm)]))
+              .filter((m) => !b.startYm || m >= b.startYm)
+              .sort()
+              .map((m) => ({ value: m, label: `${fmtYmMr(m)} (${m})`, selected: m === defaultEffYm }));
             const resPr = await openPromptDialog({
               title: `मुद्दल परत / कपात — ${b.name}`,
               message: `सध्याचे मुद्दल: ₹${ledger.principal.toLocaleString("en-IN")}`,
@@ -1029,6 +1044,8 @@ function bindListEvents(listEl: HTMLElement, rows: Array<{ b: Borrower; ledger: 
                 ...(ledger.principal > 0 ? [{ label: `पूर्ण (₹${ledger.principal})`, value: String(ledger.principal) }] : []),
                 ...(ledger.principal >= 10000 ? [{ label: "₹5,000", value: "5000" }, { label: "₹10,000", value: "10000" }] : [])
               ],
+              selectLabel: "मुद्दल कपात कोणत्या महिन्यापासून लागू करायची? *",
+              selectOptions: monthChoices,
               checkboxLabel: ledger.isFixedInterest
                 ? `निश्चित व्याज (₹${ledger.fixedInterest}) बंद करून ${Number(b.rate || 0)}% दराने व्याज मोजा`
                 : "",
@@ -1036,8 +1053,9 @@ function bindListEvents(listEl: HTMLElement, rows: Array<{ b: Borrower; ledger: 
             });
             const amt = Number(resPr?.value || 0);
             if (!resPr || amt <= 0) return;
-            await reducePrincipal(uid, getLiveB(), amt, "मुद्दल कपात", email, { clearFixedInterest: Boolean(resPr.checked) });
-            showToast(`✅ मुद्दल -₹${amt.toLocaleString("en-IN")} कमी झाले!`, "ok");
+            const effYm = resPr.selected || defaultEffYm;
+            await reducePrincipal(uid, getLiveB(), amt, "मुद्दल कपात", email, { clearFixedInterest: Boolean(resPr.checked), effectiveYm: effYm });
+            showToast(`✅ मुद्दल -₹${amt.toLocaleString("en-IN")} (${fmtYmMr(effYm)} पासून) कमी झाले!`, "ok");
           });
           return;
         }
