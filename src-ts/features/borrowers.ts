@@ -19,7 +19,7 @@ import { computeCustomerRisk, type CustomerRiskResult } from "./analytics-pro.js
 import { openForeclosureModal } from "./foreclosure.js";
 import {
   buildPassbookData, openPassbookModal, openDigitalReceiptModal,
-  openVachanChitthiModal, openDocsModal, openDrillListModal
+  openVachanChitthiModal, openDocsModal, openDrillListModal, renderBorrowerDocsTab
 } from "./borrowers-modals.js";
 import {
   esc, cleanMobile, fmtDateShort, prepareSmartSearch, showToast,
@@ -793,6 +793,8 @@ function buildExpandedTabsHtml(
         <textarea id="noteInp_${esc(bId)}" rows="2" style="width:100%;" placeholder="महत्त्वाची टीप लिहा...">${esc(b.note || "")}</textarea>
       </div>
     `;
+  } else if (tab === "docs") {
+    paneHtml = `<div id="bDocsHost_${esc(bId)}" data-docs-host="${esc(bId)}"><div class="muted" style="padding:12px; text-align:center;">⏳ कागदपत्रे लोड होत आहेत...</div></div>`;
   } else {
     paneHtml = `
       <div class="b-block">
@@ -802,7 +804,6 @@ function buildExpandedTabsHtml(
           <button type="button" class="primary sm" data-act="passbook" data-id="${esc(bId)}">📖 Passbook</button>
           <button type="button" class="success sm" data-act="receipt" data-id="${esc(bId)}">🧾 QR पावती</button>
           <button type="button" class="warn sm" data-act="vachan" data-id="${esc(bId)}">📄 वचनचिट्ठी</button>
-          <button type="button" class="purple sm" data-act="docs" data-id="${esc(bId)}">📁 डॉक्युमेंट्स</button>
           <button type="button" class="teal sm" data-act="foreclose" data-id="${esc(bId)}">🧮 आजचा बंद हिशोब</button>
           <button type="button" class="danger sm" data-act="close-acc" data-id="${esc(bId)}">✅ खाते बंद</button>
           <button type="button" class="danger sm" data-act="soft-del" data-id="${esc(bId)}">🗑️ Recycle Bin</button>
@@ -818,6 +819,7 @@ function buildExpandedTabsHtml(
         <button type="button" class="b-tab-btn ${tab === "loan" ? "is-active" : ""}" data-card-tab="loan" data-id="${esc(bId)}"><span>🏦</span><span>मुद्दल/दर</span></button>
         <button type="button" class="b-tab-btn ${tab === "contact" ? "is-active" : ""}" data-card-tab="contact" data-id="${esc(bId)}"><span>📅</span><span>वायदे/संपर्क</span></button>
         <button type="button" class="b-tab-btn ${tab === "tools" ? "is-active" : ""}" data-card-tab="tools" data-id="${esc(bId)}"><span>🧰</span><span>साधने</span></button>
+        <button type="button" class="b-tab-btn ${tab === "docs" ? "is-active" : ""}" data-card-tab="docs" data-id="${esc(bId)}"><span>📄</span><span>कागदपत्रे</span></button>
       </div>
       <div class="b-tab-body">${paneHtml}</div>
     </div>
@@ -840,6 +842,11 @@ function bindListEvents(listEl: HTMLElement, rows: Array<{ b: Borrower; ledger: 
       const bId = tabBtn.getAttribute("data-id") || "";
       activeTabByCard.set(bId, tabBtn.getAttribute("data-card-tab") || "ledger");
       renderBorrowersSection(listEl.parentElement, true);
+      if (tabBtn.getAttribute("data-card-tab") === "docs") {
+        const row = findRow(bId);
+        const host = listEl.querySelector(`[data-docs-host="${CSS.escape(bId)}"]`) as HTMLElement | null;
+        if (row && host) renderBorrowerDocsTab(host, row.b);
+      }
       return;
     }
 

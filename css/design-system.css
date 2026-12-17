@@ -381,7 +381,7 @@ body.light-mode .pill-btn.active { background: #1f242d; color: #fbfaf7; }
 
 /* 4-Tab Inner Shell */
 .b-tabs-wrap { border-top: 1px solid var(--border); background: var(--meta-bg); }
-.b-tab-nav { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; padding: 5px; border-bottom: 1px solid var(--border); }
+.b-tab-nav { display: grid; grid-template-columns: repeat(5, 1fr); gap: 3px; padding: 5px; border-bottom: 1px solid var(--border); }
 .b-tab-btn {
   display: flex; flex-direction: column; align-items: center; gap: 1px;
   padding: 5px 2px; font-size: 0.63rem; font-weight: 800; border-radius: 8px;

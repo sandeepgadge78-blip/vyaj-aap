@@ -745,3 +745,368 @@ export function openDrillListModal(drillType, onJumpBorrower) {
         }
     });
 }
+const BORROWER_DOC_SLOTS = [
+    { code: "PROMISSORY", label: "Promissory Note (प्रॉमिसरी नोट)", shortLabel: "Promissory Note", core: true },
+    { code: "FORM10", label: "Form No-10 (फॉर्म नं. १०)", shortLabel: "Form No-10", core: true },
+    { code: "OFFICE_ID", label: "Office ID (ऑफिस आयडी)", shortLabel: "Office ID", core: true },
+    { code: "PAYSLIP_1", label: "Payment Slip — महिना १", shortLabel: "Payment Slip 1", core: true, metaPlaceholder: "महिना (उदा. ऑक्टो २०२६)" },
+    { code: "PAYSLIP_2", label: "Payment Slip — महिना २", shortLabel: "Payment Slip 2", core: true, metaPlaceholder: "महिना (उदा. नोव्हें २०२६)" },
+    { code: "PAYSLIP_3", label: "Payment Slip — महिना ३", shortLabel: "Payment Slip 3", core: true, metaPlaceholder: "महिना (उदा. डिसें २०२६)" },
+    { code: "LIGHT_BILL", label: "Light Bill (लाईट बिल)", shortLabel: "Light Bill", core: true },
+    { code: "BANK_CHEQUE", label: "Bank Cheque (बँक चेक)", shortLabel: "Bank Cheque", core: true, metaPlaceholder: "बँक व चेक नं. (उदा. SBI #452189)" },
+    { code: "OTHER_1", label: "इतर कागदपत्र १", shortLabel: "इतर १", core: false, isCustomName: true, metaPlaceholder: "कागदपत्राचे नाव लिहा (उदा. आधार कार्ड)" },
+    { code: "OTHER_2", label: "इतर कागदपत्र २", shortLabel: "इतर २", core: false, isCustomName: true, metaPlaceholder: "कागदपत्राचे नाव लिहा (उदा. पॅन कार्ड)" },
+    { code: "OTHER_3", label: "इतर कागदपत्र ३", shortLabel: "इतर ३", core: false, isCustomName: true, metaPlaceholder: "कागदपत्राचे नाव लिहा (उदा. सातबारा / करार)" },
+    { code: "OTHER_4", label: "इतर कागदपत्र ४", shortLabel: "इतर ४", core: false, isCustomName: true, metaPlaceholder: "कागदपत्राचे नाव लिहा" }
+];
+function parseDocTag(docName) {
+    const raw = String(docName || "").trim();
+    const m = /^\[([A-Z0-9_]+)\]\s*(.*)$/.exec(raw);
+    if (!m)
+        return { code: "", displayName: raw || "कागदपत्र" };
+    return { code: m[1], displayName: m[2] || m[1] };
+}
+function isPdfDataUrl(url) {
+    return /^data:application\/pdf;base64,/i.test(String(url || "").trim());
+}
+function readFileAsDataUrl(file) {
+    return new Promise((resolve, reject) => {
+        const fr = new FileReader();
+        fr.onload = () => resolve(String(fr.result || ""));
+        fr.onerror = () => reject(new Error("फाईल वाचताना एरर आला."));
+        fr.readAsDataURL(file);
+    });
+}
+function downloadDataUrlFile(dataUrl, baseName) {
+    const isPdf = isPdfDataUrl(dataUrl);
+    const ext = isPdf ? "pdf" : (/^data:image\/png/i.test(dataUrl) ? "png" : (/^data:image\/webp/i.test(dataUrl) ? "webp" : "jpg"));
+    const safe = String(baseName || "document").replace(/[^a-zA-Z0-9\u0900-\u097F_-]+/g, "_").slice(0, 60);
+    const a = document.createElement("a");
+    a.href = dataUrl;
+    a.download = `${safe}.${ext}`;
+    a.click();
+}
+function openDocPreviewModal(title, dataUrl, uploadedAt = "") {
+    const isPdf = isPdfDataUrl(dataUrl);
+    let blobUrl = "";
+    let previewHtml = "";
+    if (isPdf) {
+        try {
+            const b64 = dataUrl.split(",")[1] || "";
+            const bin = atob(b64);
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++)
+                bytes[i] = bin.charCodeAt(i);
+            blobUrl = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
+            previewHtml = `
+        <iframe src="${esc(blobUrl)}" style="width:100%; height:62vh; border:1px solid var(--border); border-radius:8px; background:#fff;"></iframe>
+        <div class="muted" style="font-size:0.7rem; margin-top:6px;">मोबाईल ब्राउझरमध्ये PDF थेट न दिसल्यास खालील <strong>डाउनलोड / उघडा</strong> बटण दाबा.</div>
+      `;
+        }
+        catch {
+            previewHtml = `<div class="muted" style="padding:16px; text-align:center;">📄 PDF प्रीव्ह्यू लोड झाला नाही — खालील डाउनलोड बटण वापरा.</div>`;
+        }
+    }
+    else if (isSafeImageDataUrl(dataUrl)) {
+        previewHtml = `<div style="text-align:center;"><img src="${esc(dataUrl)}" alt="${esc(title)}" style="max-width:100%; max-height:66vh; border-radius:8px; border:1px solid var(--border);" /></div>`;
+    }
+    else {
+        previewHtml = `<div class="muted" style="padding:16px; text-align:center;">📄 फाईल फॉरमॅट प्रीव्ह्यू उपलब्ध नाही.</div>`;
+    }
+    openModal("docPreviewModal", `
+    <div class="modal-head">
+      <h3 style="font-size:0.9rem;">📄 ${esc(title)}</h3>
+      <button type="button" class="sm" id="dpCloseBtn">✕ बंद</button>
+    </div>
+    ${uploadedAt ? `<div class="muted" style="font-size:0.7rem; margin-bottom:8px;">अपलोड दिनांक: ${esc(fmtDateShort(uploadedAt))} • ${isPdf ? "PDF" : "फोटो"}</div>` : ""}
+    ${previewHtml}
+    <div class="row" style="gap:6px; margin-top:10px;">
+      <button type="button" class="success sm" style="flex:1;" id="dpDlBtn">📥 डाउनलोड करा</button>
+      ${blobUrl ? `<a href="${esc(blobUrl)}" target="_blank" rel="noopener" class="primary sm" style="flex:1; text-align:center; text-decoration:none; padding:8px 10px; border-radius:8px;">🔗 नवीन टॅबमध्ये उघडा</a>` : ""}
+    </div>
+  `, {
+        onAfterRender: (card) => {
+            if (!card)
+                return;
+            card.querySelector("#dpCloseBtn")?.addEventListener("click", () => {
+                if (blobUrl)
+                    setTimeout(() => URL.revokeObjectURL(blobUrl), 500);
+                closeModal("docPreviewModal");
+            });
+            card.querySelector("#dpDlBtn")?.addEventListener("click", () => downloadDataUrlFile(dataUrl, title));
+        }
+    });
+}
+export async function renderBorrowerDocsTab(hostEl, b) {
+    if (!hostEl || !b?.id)
+        return;
+    const st = getState();
+    const uid = st.user?.uid || "";
+    if (!uid)
+        return;
+    hostEl.innerHTML = `<div class="muted" style="padding:14px; text-align:center;">⏳ कागदपत्रे लोड होत आहेत...</div>`;
+    try {
+        const docs = await listBorrowerDocuments(uid, b.id);
+        const byCode = new Map();
+        const legacyDocs = [];
+        for (const d of docs) {
+            const { code, displayName } = parseDocTag(String(d.docName || ""));
+            if (code && BORROWER_DOC_SLOTS.some((s) => s.code === code) && !byCode.has(code)) {
+                byCode.set(code, { ...d, _displayName: displayName, _code: code });
+            }
+            else {
+                legacyDocs.push({ ...d, _displayName: displayName || String(d.docName || "कागदपत्र") });
+            }
+        }
+        const coreSlots = BORROWER_DOC_SLOTS.filter((s) => s.core);
+        const otherSlots = BORROWER_DOC_SLOTS.filter((s) => !s.core);
+        const coreDone = coreSlots.filter((s) => byCode.has(s.code)).length;
+        const corePct = Math.round((coreDone / coreSlots.length) * 100);
+        const barColor = coreDone === coreSlots.length ? "var(--ok)" : (coreDone >= 4 ? "var(--warn)" : "var(--err)");
+        const renderSlotRow = (slot) => {
+            const existing = byCode.get(slot.code);
+            const rawSrc = String(existing?.dataUrl || existing?.payload || "");
+            const isPdf = existing ? isPdfDataUrl(rawSrc) : false;
+            const kb = existing ? Math.max(1, Math.round((rawSrc.length * 0.75) / 1024)) : 0;
+            const existingLabel = existing?._displayName || slot.label;
+            const inpId = `docMeta_${b.id}_${slot.code}`;
+            const fileId = `docFile_${b.id}_${slot.code}`;
+            return `
+        <div class="meta-box" style="margin-bottom:7px; padding:8px 9px; border-left:3px solid ${existing ? "var(--ok)" : "var(--border)"};">
+          <div class="row-between" style="gap:6px; align-items:flex-start;">
+            <div style="min-width:0; flex:1;">
+              <div style="font-weight:800; font-size:0.78rem;">${existing ? "✅" : "⬜"} ${esc(slot.label)}</div>
+              ${existing
+                ? `<div class="ok" style="font-size:0.67rem; margin-top:2px; word-break:break-word;">${isPdf ? "📄 PDF" : "🖼️ फोटो"} • ${esc(existingLabel)} • ${kb} KB • ${esc(fmtDateShort(existing.uploadedAt || ""))}</div>`
+                : `<div class="muted" style="font-size:0.66rem; margin-top:2px;">अजून अपलोड केलेले नाही (PDF किंवा फोटो)</div>`}
+            </div>
+            <div class="row" style="gap:4px; flex-shrink:0;">
+              ${existing ? `<button type="button" class="primary xs" data-doc-view="${esc(slot.code)}">👁️ पहा</button>` : ""}
+              ${existing ? `<button type="button" class="teal xs" data-doc-dl="${esc(slot.code)}" title="डाउनलोड">📥</button>` : ""}
+              ${existing ? `<button type="button" class="danger xs" data-doc-del="${esc(slot.code)}" title="डिलीट">🗑️</button>` : ""}
+            </div>
+          </div>
+          <div class="row" style="gap:5px; margin-top:6px; align-items:center;">
+            ${(slot.metaPlaceholder || slot.isCustomName)
+                ? `<input type="text" id="${esc(inpId)}" value="${esc(existing && slot.isCustomName ? existingLabel : "")}" placeholder="${esc(slot.metaPlaceholder || "")}" style="flex:1; min-width:110px; font-size:0.72rem; padding:5px 7px;" />`
+                : ""}
+            <input type="file" id="${esc(fileId)}" accept="application/pdf,image/jpeg,image/png,image/webp" style="display:none;" data-doc-file="${esc(slot.code)}" />
+            <button type="button" class="${existing ? "warn" : "success"} xs" style="${(slot.metaPlaceholder || slot.isCustomName) ? "" : "width:100%;"}" data-doc-pick="${esc(slot.code)}">${existing ? "🔄 बदला (PDF/फोटो)" : "⬆️ PDF / फोटो Upload"}</button>
+          </div>
+        </div>
+      `;
+        };
+        const legacyHtml = legacyDocs.length
+            ? `
+        <div class="b-block" style="margin-top:8px;">
+          <div class="b-block-title"><span>📁 जुनी अपलोड केलेली कागदपत्रे (${legacyDocs.length})</span></div>
+          ${legacyDocs.map((d, idx) => `
+            <div class="meta-box row-between" style="margin-bottom:5px; padding:6px 8px;">
+              <div style="min-width:0; flex:1;">
+                <strong style="font-size:0.75rem;">${isPdfDataUrl(d.dataUrl || "") ? "📄" : "🖼️"} ${esc(d._displayName)}</strong>
+                <div class="muted" style="font-size:0.65rem;">${esc(fmtDateShort(d.uploadedAt || ""))}</div>
+              </div>
+              <div class="row" style="gap:4px;">
+                <button type="button" class="primary xs" data-leg-view="${idx}">👁️ पहा</button>
+                <button type="button" class="teal xs" data-leg-dl="${idx}">📥</button>
+                <button type="button" class="danger xs" data-leg-del="${idx}">🗑️</button>
+              </div>
+            </div>
+          `).join("")}
+        </div>
+      `
+            : "";
+        hostEl.innerHTML = `
+      <div class="b-block">
+        <div class="b-block-title">
+          <span>📄 कागदपत्रे चेकलिस्ट (${coreDone}/${coreSlots.length} पूर्ण • ${corePct}%)</span>
+          <button type="button" class="primary xs" data-doc-print="1">🖨️ Dossier प्रिंट</button>
+        </div>
+        <div style="height:6px; background:rgba(255,255,255,0.08); border-radius:99px; overflow:hidden; margin-bottom:8px;">
+          <div style="height:100%; width:${corePct}%; background:${barColor}; transition:width 0.25s;"></div>
+        </div>
+        <div class="muted" style="font-size:0.66rem; margin-bottom:8px;">फोटो आपोआप ~120 KB WebP कॉम्प्रेस होतात • PDF कमाल मर्यादा 250 KB</div>
+        ${coreSlots.map(renderSlotRow).join("")}
+      </div>
+
+      <div class="b-block" style="margin-top:8px;">
+        <div class="b-block-title"><span>➕ Other Documents (कस्टम नावासह ४ कागदपत्रे)</span></div>
+        ${otherSlots.map(renderSlotRow).join("")}
+      </div>
+
+      ${legacyHtml}
+    `;
+        hostEl.querySelectorAll("[data-doc-pick]").forEach((el) => {
+            el.addEventListener("click", () => {
+                const code = el.getAttribute("data-doc-pick") || "";
+                const slot = BORROWER_DOC_SLOTS.find((s) => s.code === code);
+                if (slot?.isCustomName) {
+                    const inp = hostEl.querySelector(`#docMeta_${CSS.escape(b.id || "")}_${CSS.escape(code)}`);
+                    if (!inp?.value.trim()) {
+                        showToast("कृपया आधी कागदपत्राचे नाव लिहा, मग फाईल निवडा.", "err");
+                        inp?.focus();
+                        return;
+                    }
+                }
+                const fInp = hostEl.querySelector(`#docFile_${CSS.escape(b.id || "")}_${CSS.escape(code)}`);
+                fInp?.click();
+            });
+        });
+        hostEl.querySelectorAll("[data-doc-file]").forEach((el) => {
+            el.addEventListener("change", async () => {
+                const inp = el;
+                const file = inp.files?.[0];
+                const code = inp.getAttribute("data-doc-file") || "";
+                const slot = BORROWER_DOC_SLOTS.find((s) => s.code === code);
+                if (!file || !slot)
+                    return;
+                const metaInp = hostEl.querySelector(`#docMeta_${CSS.escape(b.id || "")}_${CSS.escape(code)}`);
+                const metaVal = metaInp?.value.trim() || "";
+                if (slot.isCustomName && !metaVal) {
+                    showToast("कृपया कागदपत्राचे नाव लिहा.", "err");
+                    inp.value = "";
+                    return;
+                }
+                const pickBtn = hostEl.querySelector(`[data-doc-pick="${CSS.escape(code)}"]`);
+                if (pickBtn) {
+                    pickBtn.disabled = true;
+                    pickBtn.textContent = "⏳ अपलोड होत आहे...";
+                }
+                try {
+                    let dataUrl = "";
+                    const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+                    if (isPdf) {
+                        if (file.size > 255 * 1024) {
+                            throw new Error("PDF साईझ 250 KB पेक्षा जास्त आहे. कृपया कॉम्प्रेस PDF किंवा फोटो अपलोड करा.");
+                        }
+                        dataUrl = await readFileAsDataUrl(file);
+                        if (!isPdfDataUrl(dataUrl))
+                            throw new Error("वैध PDF फाईल निवडा.");
+                    }
+                    else {
+                        if (file.size > 6 * 1024 * 1024)
+                            throw new Error("फोटो 6 MB पेक्षा लहान असावा.");
+                        dataUrl = await compressImageFileToDataUrl(file, { maxDim: 900, quality: 0.65, maxChars: 195000 });
+                    }
+                    const finalDisplay = slot.isCustomName
+                        ? metaVal
+                        : (metaVal ? `${slot.shortLabel} • ${metaVal}` : slot.shortLabel);
+                    const taggedDocName = `[${slot.code}] ${finalDisplay}`.slice(0, 160);
+                    const curSt = getState();
+                    const oldDoc = byCode.get(slot.code);
+                    await addBorrowerDocument(uid, b, {
+                        docName: taggedDocName,
+                        dataUrl,
+                        userEmail: curSt.user?.email || ""
+                    });
+                    if (oldDoc?.id) {
+                        await deleteBorrowerDocument(uid, b, String(oldDoc.id), String(oldDoc.docName || ""), curSt.user?.email || "").catch(() => { });
+                    }
+                    showToast(`✅ ${finalDisplay} सुरक्षित सेव्ह झाले!`, "ok");
+                    await renderBorrowerDocsTab(hostEl, b);
+                }
+                catch (err) {
+                    showToast("❌ " + (err?.message || "अपलोड एरर"), "err");
+                    if (pickBtn) {
+                        pickBtn.disabled = false;
+                        pickBtn.textContent = byCode.has(code) ? "🔄 बदला (PDF/फोटो)" : "⬆️ PDF / फोटो Upload";
+                    }
+                    inp.value = "";
+                }
+            });
+        });
+        hostEl.querySelectorAll("[data-doc-view]").forEach((el) => {
+            el.addEventListener("click", () => {
+                const code = el.getAttribute("data-doc-view") || "";
+                const d = byCode.get(code);
+                if (!d)
+                    return;
+                openDocPreviewModal(String(d._displayName || code), String(d.dataUrl || d.payload || ""), String(d.uploadedAt || ""));
+            });
+        });
+        hostEl.querySelectorAll("[data-doc-dl]").forEach((el) => {
+            el.addEventListener("click", () => {
+                const code = el.getAttribute("data-doc-dl") || "";
+                const d = byCode.get(code);
+                if (!d)
+                    return;
+                downloadDataUrlFile(String(d.dataUrl || d.payload || ""), `${b.name || "doc"}_${d._displayName || code}`);
+            });
+        });
+        hostEl.querySelectorAll("[data-doc-del]").forEach((el) => {
+            el.addEventListener("click", async () => {
+                const code = el.getAttribute("data-doc-del") || "";
+                const d = byCode.get(code);
+                if (!d)
+                    return;
+                if (!await openConfirmDialog({ title: "कागदपत्र डिलीट करा", message: `'${d._displayName}' कायमचे डिलीट करायचे का?`, confirmText: "डिलीट करा", danger: true }))
+                    return;
+                try {
+                    const curSt = getState();
+                    await deleteBorrowerDocument(uid, b, String(d.id), String(d.docName || ""), curSt.user?.email || "");
+                    showToast("🗑️ कागदपत्र डिलीट झाले.", "ok");
+                    await renderBorrowerDocsTab(hostEl, b);
+                }
+                catch (err) {
+                    showToast("❌ " + (err?.message || "डिलीट एरर"), "err");
+                }
+            });
+        });
+        hostEl.querySelectorAll("[data-leg-view]").forEach((el) => {
+            el.addEventListener("click", () => {
+                const d = legacyDocs[Number(el.getAttribute("data-leg-view"))];
+                if (d)
+                    openDocPreviewModal(String(d._displayName), String(d.dataUrl || d.payload || ""), String(d.uploadedAt || ""));
+            });
+        });
+        hostEl.querySelectorAll("[data-leg-dl]").forEach((el) => {
+            el.addEventListener("click", () => {
+                const d = legacyDocs[Number(el.getAttribute("data-leg-dl"))];
+                if (d)
+                    downloadDataUrlFile(String(d.dataUrl || d.payload || ""), `${b.name || "doc"}_${d._displayName}`);
+            });
+        });
+        hostEl.querySelectorAll("[data-leg-del]").forEach((el) => {
+            el.addEventListener("click", async () => {
+                const d = legacyDocs[Number(el.getAttribute("data-leg-del"))];
+                if (!d)
+                    return;
+                if (!await openConfirmDialog({ title: "कागदपत्र डिलीट करा", message: `'${d._displayName}' कायमचे डिलीट करायचे का?`, confirmText: "डिलीट करा", danger: true }))
+                    return;
+                try {
+                    const curSt = getState();
+                    await deleteBorrowerDocument(uid, b, String(d.id), String(d.docName || ""), curSt.user?.email || "");
+                    await renderBorrowerDocsTab(hostEl, b);
+                }
+                catch (err) {
+                    showToast("❌ " + (err?.message || "डिलीट एरर"), "err");
+                }
+            });
+        });
+        hostEl.querySelector("[data-doc-print]")?.addEventListener("click", () => {
+            const biz = String(getState().profile?.bizName || "व्याज हिशोब वही");
+            const rowsHtml = BORROWER_DOC_SLOTS.map((slot, i) => {
+                const d = byCode.get(slot.code);
+                return `<tr><td style="padding:6px; border:1px solid #ccc;">${i + 1}</td><td style="padding:6px; border:1px solid #ccc;">${esc(slot.label)}</td><td style="padding:6px; border:1px solid #ccc;">${d ? `✅ ${esc(d._displayName)} (${esc(fmtDateShort(d.uploadedAt || ""))})` : "❌ बाकी"}</td></tr>`;
+            }).join("");
+            const imgsHtml = Array.from(byCode.values())
+                .filter((d) => isSafeImageDataUrl(String(d.dataUrl || "")))
+                .map((d) => `<div style="page-break-inside:avoid; margin-top:14px;"><h4>${esc(d._displayName)}</h4><img src="${esc(d.dataUrl)}" style="max-width:100%; max-height:420px; border:1px solid #ddd;" /></div>`)
+                .join("");
+            printPureWhiteA4(`
+        <div style="font-family:sans-serif; padding:16px; color:#111;">
+          <h2 style="margin:0 0 4px;">${esc(biz)} — कागदपत्रे अहवाल (Document Dossier)</h2>
+          <p style="margin:0 0 12px; font-size:13px;">ग्राहक: <strong>${esc(b.name || "")}</strong> • मोबाईल: ${esc(b.mobile || "-")} • मुख्य कागदपत्रे: ${coreDone}/${coreSlots.length} (${corePct}%)</p>
+          <table style="width:100%; border-collapse:collapse; font-size:12px;">
+            <thead><tr style="background:#f3f4f6;"><th style="padding:6px; border:1px solid #ccc;">क्र.</th><th style="padding:6px; border:1px solid #ccc;">कागदपत्र</th><th style="padding:6px; border:1px solid #ccc;">स्थिती</th></tr></thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+          ${imgsHtml}
+        </div>
+      `);
+        });
+    }
+    catch (err) {
+        hostEl.innerHTML = `<div class="err" style="padding:10px;">❌ ${esc(err?.message || "कागदपत्रे लोड करताना एरर आला")}</div>`;
+    }
+}
