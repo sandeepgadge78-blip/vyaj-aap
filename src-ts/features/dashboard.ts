@@ -833,7 +833,7 @@ export function openPendingSplitModal(initialTab: "current" | "past" = "current"
           <h3>${svgIcon("barChart", 16)} बाकी व्याज विभागणी (${esc(fmtYmMr(report.ym))})</h3>
           <div class="muted">एकूण थकबाकी: <strong class="err">${formatRupeesInr(s.totalPending, ui.hideAmounts)}</strong></div>
         </div>
-        <button type="button" class="sm" id="psCloseBtn">बंद</button>
+        <div class="row" style="gap:5px; flex-shrink:0;"><button type="button" class="primary sm" id="psPrintPdfBtn">🖨️ PDF / प्रिंट</button><button type="button" class="sm" id="psCloseBtn">बंद</button></div>
       </div>
       <div class="tab-row-2">
         <button type="button" class="seg-btn ${!isPast ? "is-active" : ""}" data-pstab="current">चालू महिना (${s.curPendingCount}) • ${formatRupeesInr(s.currentPending, ui.hideAmounts)}</button>
@@ -847,6 +847,63 @@ export function openPendingSplitModal(initialTab: "current" | "past" = "current"
       onAfterRender: (card) => {
         if (!card) return;
         card.querySelector("#psCloseBtn")?.addEventListener("click", () => closeModal("pendingSplitModal"));
+        card.querySelector("#psPrintPdfBtn")?.addEventListener("click", () => {
+          // VYAJ_PENDING_PDF_PRINT
+          if (!filtered.length) { showToast("प्रिंट करण्यासाठी कोणतीही बाकी नोंद नाही.", "err"); return; }
+          const biz = String(profile?.bizName || "व्याज हिशोब वही");
+          const todayStr = fmtDateShort(getIstTodayIso(0));
+          const titleStr = isPast
+            ? `मागील महिने थकबाकी अहवाल (महिनावार यादी) — ${fmtYmMr(report.ym)}`
+            : `चालू महिना बाकी व्याज अहवाल — ${fmtYmMr(report.ym)}`;
+          const grandPaise = filtered.reduce((acc, x) => acc + toPaise(isPast ? x.ledger.pastDue : x.ledger.remainingThisMonth), 0n);
+          const rowsHtml = filtered.map(({ b, ledger }, idx) => {
+            const amtPaise = toPaise(isPast ? ledger.pastDue : ledger.remainingThisMonth);
+            const mob = cleanMobile(b.mobile);
+            let detailHtml = "";
+            let monthsCnt = "-";
+            if (isPast) {
+              const pms = Array.isArray((ledger as any).pastPendingMonths) ? (ledger as any).pastPendingMonths : [];
+              monthsCnt = pms.length ? `${pms.length} म.` : "-";
+              detailHtml = pms.length
+                ? pms.map((pm: any) => `<div>• ${esc(fmtYmMr(pm.ym))}: <strong>${esc(formatPaiseInr(pm.remainingPaise))}${pm.hasManual ? " (मॅन्युअल)" : ""}</strong></div>`).join("")
+                : esc(ledger.pastBreakdownText || "-");
+            } else {
+              detailHtml = `मासिक व्याज: ${esc(formatRupeesInr(ledger.monthlyInterest, false))} • जमा: ${esc(formatRupeesInr(ledger.collectedInMonth, false))}`;
+            }
+            return `<tr>
+              <td style="padding:6px; border:1px solid #cbd5e1; text-align:center; vertical-align:top;">${idx + 1}</td>
+              <td style="padding:6px; border:1px solid #cbd5e1; vertical-align:top;"><strong>${esc(b.name || "ग्राहक")}</strong>${mob ? `<div style="font-size:11px; color:#475569;">${esc(mob)}</div>` : ""}</td>
+              <td style="padding:6px; border:1px solid #cbd5e1; vertical-align:top; line-height:1.45;">${detailHtml}</td>
+              ${isPast ? `<td style="padding:6px; border:1px solid #cbd5e1; text-align:center; vertical-align:top;">${esc(monthsCnt)}</td>` : ""}
+              <td style="padding:6px; border:1px solid #cbd5e1; text-align:right; vertical-align:top; font-weight:800; white-space:nowrap;">${esc(formatPaiseInr(amtPaise))}</td>
+            </tr>`;
+          }).join("");
+          printPureWhiteA4(`
+            <div style="font-family:sans-serif; padding:14px; color:#0f172a;">
+              <h2 style="margin:0 0 4px; font-size:18px;">${esc(biz)}</h2>
+              <div style="font-size:14px; font-weight:700; margin-bottom:4px;">${esc(titleStr)}</div>
+              <div style="font-size:12px; color:#475569; margin-bottom:10px;">प्रिंट दिनांक: ${esc(todayStr)} • एकूण थकीत खाती: <strong>${filtered.length}</strong> • एकूण बाकी: <strong>${esc(formatPaiseInr(grandPaise))}</strong></div>
+              <table style="width:100%; border-collapse:collapse; font-size:12px;">
+                <thead>
+                  <tr style="background:#f1f5f9;">
+                    <th style="padding:6px; border:1px solid #cbd5e1; width:34px;">क्र.</th>
+                    <th style="padding:6px; border:1px solid #cbd5e1; text-align:left;">ग्राहक नाव / मोबाईल</th>
+                    <th style="padding:6px; border:1px solid #cbd5e1; text-align:left;">${isPast ? "कोणत्या महिन्यांची किती बाकी" : "तपशील"}</th>
+                    ${isPast ? '<th style="padding:6px; border:1px solid #cbd5e1; width:56px;">महिने</th>' : ""}
+                    <th style="padding:6px; border:1px solid #cbd5e1; text-align:right; width:96px;">एकूण बाकी</th>
+                  </tr>
+                </thead>
+                <tbody>${rowsHtml}</tbody>
+                <tfoot>
+                  <tr style="background:#f8fafc; font-weight:900;">
+                    <td colspan="${isPast ? 4 : 3}" style="padding:7px; border:1px solid #cbd5e1; text-align:right;">एकूण Grand Total (${filtered.length} खाती)</td>
+                    <td style="padding:7px; border:1px solid #cbd5e1; text-align:right; white-space:nowrap;">${esc(formatPaiseInr(grandPaise))}</td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          `);
+        });
         card.querySelectorAll("[data-pstab]").forEach((btn) => {
           btn.addEventListener("click", () => {
             pendingModalTab = btn.getAttribute("data-pstab") as typeof pendingModalTab;

@@ -1261,7 +1261,14 @@ function bindListEvents(listEl, rows, activeYm) {
         const front = target.closest("[data-toggle-card]");
         if (front) {
             const id = front.getAttribute("data-toggle-card");
+            // VYAJ_AUTO_RESET_TAB
+            if (openCardId && openCardId !== id)
+                activeTabByCard.delete(openCardId);
+            if (openCardId === id && id)
+                activeTabByCard.delete(id);
             openCardId = openCardId === id ? null : id;
+            if (openCardId)
+                activeTabByCard.set(openCardId, "ledger");
             renderBorrowersSection(listEl.parentElement, true);
         }
     };

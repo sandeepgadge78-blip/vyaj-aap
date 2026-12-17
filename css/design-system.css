@@ -640,3 +640,26 @@ body.light-mode .dr-sticky-head {
   padding: 0 2px;
   border-radius: 3px;
 }
+
+
+/* VYAJ_COMPACT_PRO_UI_V1 — Slim Mobile Density (Zero Feature Loss) */
+.mode-strip { padding: 3px 6px; margin-bottom: 5px; border-radius: 10px; }
+.mode-pill { min-height: 28px !important; padding: 3px 9px !important; font-size: 0.67rem !important; }
+.mode-strip button:not(.mode-pill) { min-height: 28px !important; min-width: 30px; padding: 3px 7px !important; }
+.alert-bar { margin-bottom: 5px; border-radius: 10px; }
+.alert-bar-head { padding: 5px 8px; gap: 6px; }
+.pro-strip-grid { gap: 4px; margin-bottom: 6px; }
+.pro-strip-grid button { min-height: 32px !important; padding: 4px 3px !important; font-size: 0.64rem !important; border-radius: 8px; }
+.search-input { padding: 7px 10px; margin-bottom: 5px; font-size: 0.8rem; border-radius: 10px; }
+.pill-strip { gap: 4px; margin-bottom: 6px; }
+.pill-btn { min-height: 28px !important; padding: 3px 8px !important; font-size: 0.67rem !important; }
+.b-card { margin-bottom: 6px; border-radius: 11px; }
+.b-card-front { padding: 6px 8px; }
+.b-card-name { font-size: 0.84rem; gap: 4px; }
+.b-chips { gap: 3px; margin-top: 3px; }
+.b-chips .badge, .b-card-front .badge { padding: 1px 6px; font-size: 0.62rem; }
+.b-kpi-3 { margin-top: 4px; padding: 4px 4px; border-radius: 8px; }
+.b-kpi-lbl { font-size: 0.58rem; }
+.b-kpi-val { font-size: 0.8rem; margin-top: 1px; }
+.b-card-foot { margin-top: 4px; padding-top: 4px; font-size: 0.68rem; }
+.b-card-front button.xs { min-height: 26px !important; padding: 3px 8px !important; font-size: 0.68rem !important; border-radius: 7px; }
