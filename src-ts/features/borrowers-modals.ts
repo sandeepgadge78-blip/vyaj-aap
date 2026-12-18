@@ -817,9 +817,125 @@ function downloadDataUrlFile(dataUrl: string, baseName: string): void {
   a.click();
 }
 
-function openDocPreviewModal(title: string, dataUrl: string, uploadedAt = ""): void {
+function transformImageForPrint(dataUrl: string, rotDeg = 0, bwMode = false): Promise<string> {
+  const deg = ((rotDeg % 360) + 360) % 360;
+  if (deg === 0 && !bwMode) return Promise.resolve(dataUrl);
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const swap = deg === 90 || deg === 270;
+        const w = swap ? img.naturalHeight : img.naturalWidth;
+        const h = swap ? img.naturalWidth : img.naturalHeight;
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, w);
+        canvas.height = Math.max(1, h);
+        const ctx = canvas.getContext("2d");
+        if (!ctx) { resolve(dataUrl); return; }
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        if (bwMode) ctx.filter = "grayscale(100%) contrast(145%) brightness(106%)";
+        ctx.translate(canvas.width / 2, canvas.height / 2);
+        ctx.rotate((deg * Math.PI) / 180);
+        ctx.drawImage(img, -img.naturalWidth / 2, -img.naturalHeight / 2);
+        resolve(canvas.toDataURL("image/jpeg", 0.92));
+      } catch {
+        resolve(dataUrl);
+      }
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
+
+async function printFullSizeDocsA4(
+  customerName: string,
+  items: Array<{ dataUrl: string; rotDeg?: number; bw?: boolean }>,
+  checklistHtml = ""
+): Promise<void> {
+  const processed: string[] = [];
+  for (const item of items) {
+    if (!isSafeImageDataUrl(item.dataUrl)) continue;
+    const out = await transformImageForPrint(item.dataUrl, item.rotDeg || 0, Boolean(item.bw));
+    processed.push(out);
+  }
+  if (!checklistHtml && !processed.length) {
+    showToast("प्रिंट करण्यासाठी कोणताही फोटो उपलब्ध नाही.", "err");
+    return;
+  }
+  const pagesHtml = processed.map((srcUrl, idx) => {
+    const isFirst = !checklistHtml && idx === 0;
+    return `
+      <div class="doc-a4-page${isFirst ? " first-page" : ""}">
+        <div class="doc-a4-cust">${esc(customerName || "")}</div>
+        <div class="doc-a4-img-wrap">
+          <img src="${esc(srcUrl)}" class="doc-a4-img" />
+        </div>
+      </div>
+    `;
+  }).join("");
+
+  printPureWhiteA4(`
+    <style>
+      @page { size: A4 portrait; margin: 10mm; }
+      .doc-a4-page {
+        page-break-before: always;
+        break-before: page;
+        page-break-inside: avoid;
+        break-inside: avoid;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: flex-start;
+        width: 100%;
+        min-height: 266mm;
+        box-sizing: border-box;
+        padding: 1mm 0;
+        color: #111;
+      }
+      .doc-a4-page.first-page {
+        page-break-before: auto;
+        break-before: auto;
+      }
+      .doc-a4-cust {
+        width: 100%;
+        text-align: center;
+        font-family: sans-serif;
+        font-size: 16px;
+        font-weight: 800;
+        color: #111;
+        padding-bottom: 4mm;
+        margin-bottom: 4mm;
+        border-bottom: 1px solid #cbd5e1;
+      }
+      .doc-a4-img-wrap {
+        width: 100%;
+        flex: 1;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .doc-a4-img {
+        width: 100%;
+        max-width: 100%;
+        max-height: 248mm;
+        height: auto;
+        object-fit: contain;
+        display: block;
+        margin: 0 auto;
+      }
+    </style>
+    ${checklistHtml}
+    ${pagesHtml}
+  `);
+}
+
+function openDocPreviewModal(title: string, dataUrl: string, uploadedAt = "", customerName = ""): void {
   const isPdf = isPdfDataUrl(dataUrl);
+  const isImg = !isPdf && isSafeImageDataUrl(dataUrl);
   let blobUrl = "";
+  let rotDeg = 0;
+  let bwMode = false;
   let previewHtml = "";
   if (isPdf) {
     try {
@@ -835,8 +951,18 @@ function openDocPreviewModal(title: string, dataUrl: string, uploadedAt = ""): v
     } catch {
       previewHtml = `<div class="muted" style="padding:16px; text-align:center;">📄 PDF प्रीव्ह्यू लोड झाला नाही — खालील डाउनलोड बटण वापरा.</div>`;
     }
-  } else if (isSafeImageDataUrl(dataUrl)) {
-    previewHtml = `<div style="text-align:center;"><img src="${esc(dataUrl)}" alt="${esc(title)}" style="max-width:100%; max-height:66vh; border-radius:8px; border:1px solid var(--border);" /></div>`;
+  } else if (isImg) {
+    previewHtml = `
+      <div style="text-align:center; overflow:auto; max-height:60vh; padding:4px; background:rgba(0,0,0,0.18); border-radius:8px;">
+        <img id="dpImgEl" src="${esc(dataUrl)}" alt="${esc(title)}" style="max-width:100%; max-height:58vh; border-radius:6px; transition:transform 0.2s;" />
+      </div>
+      <div class="row" style="gap:6px; margin-top:8px; align-items:center; flex-wrap:wrap;">
+        <button type="button" class="warn xs" id="dpRotBtn">🔄 90° फिरवा (0°)</button>
+        <label style="display:inline-flex; align-items:center; gap:5px; font-size:0.74rem; cursor:pointer;">
+          <input type="checkbox" id="dpBwChk" /> 🧾 झेरॉक्स (B&W)
+        </label>
+      </div>
+    `;
   } else {
     previewHtml = `<div class="muted" style="padding:16px; text-align:center;">📄 फाईल फॉरमॅट प्रीव्ह्यू उपलब्ध नाही.</div>`;
   }
@@ -848,7 +974,8 @@ function openDocPreviewModal(title: string, dataUrl: string, uploadedAt = ""): v
     </div>
     ${uploadedAt ? `<div class="muted" style="font-size:0.7rem; margin-bottom:8px;">अपलोड दिनांक: ${esc(fmtDateShort(uploadedAt))} • ${isPdf ? "PDF" : "फोटो"}</div>` : ""}
     ${previewHtml}
-    <div class="row" style="gap:6px; margin-top:10px;">
+    <div class="row" style="gap:6px; margin-top:10px; flex-wrap:wrap;">
+      ${isImg ? `<button type="button" class="primary sm" style="flex:1;" id="dpPrintBtn">🖨️ A4 प्रिंट / PDF</button>` : ""}
       <button type="button" class="success sm" style="flex:1;" id="dpDlBtn">📥 डाउनलोड करा</button>
       ${blobUrl ? `<a href="${esc(blobUrl)}" target="_blank" rel="noopener" class="primary sm" style="flex:1; text-align:center; text-decoration:none; padding:8px 10px; border-radius:8px;">🔗 नवीन टॅबमध्ये उघडा</a>` : ""}
     </div>
@@ -860,6 +987,131 @@ function openDocPreviewModal(title: string, dataUrl: string, uploadedAt = ""): v
         closeModal("docPreviewModal");
       });
       card.querySelector("#dpDlBtn")?.addEventListener("click", () => downloadDataUrlFile(dataUrl, title));
+      const imgEl = card.querySelector("#dpImgEl") as HTMLImageElement | null;
+      const rotBtn = card.querySelector("#dpRotBtn") as HTMLButtonElement | null;
+      const bwChk = card.querySelector("#dpBwChk") as HTMLInputElement | null;
+      const refreshImg = async () => {
+        if (!imgEl) return;
+        imgEl.src = await transformImageForPrint(dataUrl, rotDeg, bwMode);
+        if (rotBtn) rotBtn.textContent = `🔄 90° फिरवा (${rotDeg}°)`;
+      };
+      rotBtn?.addEventListener("click", () => {
+        rotDeg = (rotDeg + 90) % 360;
+        refreshImg();
+      });
+      bwChk?.addEventListener("change", () => {
+        bwMode = Boolean(bwChk.checked);
+        refreshImg();
+      });
+      card.querySelector("#dpPrintBtn")?.addEventListener("click", async () => {
+        closeModal("docPreviewModal");
+        await printFullSizeDocsA4(customerName || title, [{ dataUrl, rotDeg, bw: bwMode }]);
+      });
+    }
+  });
+}
+
+function openDossierPrintModal(
+  b: Borrower,
+  byCode: Map<string, Record<string, any>>,
+  legacyDocs: Array<Record<string, any>>,
+  coreDone: number,
+  coreTotal: number,
+  corePct: number
+): void {
+  const allDocs: Array<{ key: string; label: string; dataUrl: string; isPdf: boolean }> = [];
+  for (const slot of BORROWER_DOC_SLOTS) {
+    const d = byCode.get(slot.code);
+    if (!d) continue;
+    const url = String(d.dataUrl || d.payload || "");
+    allDocs.push({ key: slot.code, label: String(d._displayName || slot.label), dataUrl: url, isPdf: isPdfDataUrl(url) });
+  }
+  legacyDocs.forEach((d, i) => {
+    const url = String(d.dataUrl || d.payload || "");
+    allDocs.push({ key: `LEG_${i}`, label: String(d._displayName || "कागदपत्र"), dataUrl: url, isPdf: isPdfDataUrl(url) });
+  });
+
+  const imgDocs = allDocs.filter((x) => !x.isPdf && isSafeImageDataUrl(x.dataUrl));
+  const pdfDocs = allDocs.filter((x) => x.isPdf);
+  const rotMap = new Map<string, number>();
+
+  openModal("dossierPrintModal", `
+    <div class="modal-head">
+      <div>
+        <h3 style="font-size:0.92rem;">🖨️ फुल-साईझ A4 प्रिंट / PDF</h3>
+        <div class="muted" style="font-size:0.7rem;">ग्राहक: <strong>${esc(b.name || "")}</strong> • प्रत्येक कागदपत्र पूर्ण A4 पानावर</div>
+      </div>
+      <button type="button" class="sm" id="dpmCloseBtn">✕ बंद</button>
+    </div>
+    <div class="meta-box" style="margin-bottom:8px; padding:8px;">
+      <label style="display:flex; align-items:center; gap:7px; font-size:0.78rem; margin-bottom:6px; cursor:pointer;">
+        <input type="checkbox" id="dpmChecklistChk" /> ☑️ पान १ वर कागदपत्रे चेकलिस्ट तक्ता जोडा
+      </label>
+      <label style="display:flex; align-items:center; gap:7px; font-size:0.78rem; cursor:pointer;">
+        <input type="checkbox" id="dpmBwChk" /> 🧾 झेरॉक्स (Black & White) स्कॅनर मोड
+      </label>
+    </div>
+    <div style="font-size:0.74rem; font-weight:800; margin-bottom:5px;">निवडक कागदपत्रे (${imgDocs.length} फोटो):</div>
+    <div style="max-height:42vh; overflow-y:auto; margin-bottom:8px;">
+      ${imgDocs.length
+        ? imgDocs.map((d) => `
+          <div class="meta-box row-between" style="margin-bottom:5px; padding:6px 8px; gap:6px;">
+            <label style="display:flex; align-items:center; gap:7px; flex:1; min-width:0; cursor:pointer; font-size:0.76rem;">
+              <input type="checkbox" data-dpm-sel="${esc(d.key)}" checked />
+              <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(d.label)}</span>
+            </label>
+            <button type="button" class="warn xs" data-dpm-rot="${esc(d.key)}">🔄 0°</button>
+          </div>
+        `).join("")
+        : `<div class="muted" style="padding:12px; text-align:center;">प्रिंट करण्यासाठी कोणताही फोटो अपलोड केलेला नाही.</div>`
+      }
+      ${pdfDocs.length ? `<div class="muted" style="font-size:0.68rem; margin-top:6px;">टीप: ${pdfDocs.length} PDF फाईल्स थेट त्यांच्या 👁️ पहा / 📥 डाउनलोड बटणावरून प्रिंट करता येतील.</div>` : ""}
+    </div>
+    <button type="button" class="primary" style="width:100%;" id="dpmGoPrintBtn">🖨️ फुल-साईझ A4 PDF / प्रिंट काढा</button>
+  `, {
+    onAfterRender: (card) => {
+      if (!card) return;
+      card.querySelector("#dpmCloseBtn")?.addEventListener("click", () => closeModal("dossierPrintModal"));
+      card.querySelectorAll("[data-dpm-rot]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const k = btn.getAttribute("data-dpm-rot") || "";
+          const next = ((rotMap.get(k) || 0) + 90) % 360;
+          rotMap.set(k, next);
+          btn.textContent = `🔄 ${next}°`;
+        });
+      });
+      card.querySelector("#dpmGoPrintBtn")?.addEventListener("click", async () => {
+        const incChecklist = Boolean((card.querySelector("#dpmChecklistChk") as HTMLInputElement | null)?.checked);
+        const bw = Boolean((card.querySelector("#dpmBwChk") as HTMLInputElement | null)?.checked);
+        const selectedKeys = new Set<string>();
+        card.querySelectorAll("[data-dpm-sel]").forEach((el) => {
+          const chk = el as HTMLInputElement;
+          if (chk.checked) selectedKeys.add(chk.getAttribute("data-dpm-sel") || "");
+        });
+        const chosen = imgDocs
+          .filter((d) => selectedKeys.has(d.key))
+          .map((d) => ({ dataUrl: d.dataUrl, rotDeg: rotMap.get(d.key) || 0, bw }));
+
+        let checklistHtml = "";
+        if (incChecklist) {
+          const rowsHtml = BORROWER_DOC_SLOTS.map((slot, i) => {
+            const d = byCode.get(slot.code);
+            return `<tr><td style="padding:6px; border:1px solid #ccc;">${i + 1}</td><td style="padding:6px; border:1px solid #ccc;">${esc(slot.label)}</td><td style="padding:6px; border:1px solid #ccc;">${d ? `✅ ${esc(d._displayName)}` : "❌ बाकी"}</td></tr>`;
+          }).join("");
+          checklistHtml = `
+            <div style="font-family:sans-serif; padding:8px; color:#111;">
+              <h2 style="margin:0 0 8px; text-align:center;">${esc(b.name || "")}</h2>
+              <p style="margin:0 0 10px; font-size:12px; text-align:center;">मुख्य कागदपत्रे: ${coreDone}/${coreTotal} (${corePct}%)</p>
+              <table style="width:100%; border-collapse:collapse; font-size:12px;">
+                <thead><tr style="background:#f3f4f6;"><th style="padding:6px; border:1px solid #ccc;">क्र.</th><th style="padding:6px; border:1px solid #ccc;">कागदपत्र</th><th style="padding:6px; border:1px solid #ccc;">स्थिती</th></tr></thead>
+                <tbody>${rowsHtml}</tbody>
+              </table>
+            </div>
+          `;
+        }
+        closeModal("dossierPrintModal");
+        await printFullSizeDocsA4(String(b.name || ""), chosen, checklistHtml);
+      });
     }
   });
 }
@@ -912,6 +1164,7 @@ export async function renderBorrowerDocsTab(hostEl: HTMLElement | null, b: Borro
             </div>
             <div class="row" style="gap:4px; flex-shrink:0;">
               ${existing ? `<button type="button" class="primary xs" data-doc-view="${esc(slot.code)}">👁️ पहा</button>` : ""}
+              ${existing && !isPdf ? `<button type="button" class="success xs" data-doc-print-one="${esc(slot.code)}" title="A4 प्रिंट">🖨️</button>` : ""}
               ${existing ? `<button type="button" class="teal xs" data-doc-dl="${esc(slot.code)}" title="डाउनलोड">📥</button>` : ""}
               ${existing ? `<button type="button" class="danger xs" data-doc-del="${esc(slot.code)}" title="डिलीट">🗑️</button>` : ""}
             </div>
@@ -940,6 +1193,7 @@ export async function renderBorrowerDocsTab(hostEl: HTMLElement | null, b: Borro
               </div>
               <div class="row" style="gap:4px;">
                 <button type="button" class="primary xs" data-leg-view="${idx}">👁️ पहा</button>
+                ${!isPdfDataUrl(d.dataUrl || "") ? `<button type="button" class="success xs" data-leg-print="${idx}" title="A4 प्रिंट">🖨️</button>` : ""}
                 <button type="button" class="teal xs" data-leg-dl="${idx}">📥</button>
                 <button type="button" class="danger xs" data-leg-del="${idx}">🗑️</button>
               </div>
@@ -953,12 +1207,12 @@ export async function renderBorrowerDocsTab(hostEl: HTMLElement | null, b: Borro
       <div class="b-block">
         <div class="b-block-title">
           <span>📄 कागदपत्रे चेकलिस्ट (${coreDone}/${coreSlots.length} पूर्ण • ${corePct}%)</span>
-          <button type="button" class="primary xs" data-doc-print="1">🖨️ Dossier प्रिंट</button>
+          <button type="button" class="primary xs" data-doc-print="1">🖨️ A4 प्रिंट / PDF</button>
         </div>
         <div style="height:6px; background:rgba(255,255,255,0.08); border-radius:99px; overflow:hidden; margin-bottom:8px;">
           <div style="height:100%; width:${corePct}%; background:${barColor}; transition:width 0.25s;"></div>
         </div>
-        <div class="muted" style="font-size:0.66rem; margin-bottom:8px;">फोटो आपोआप ~120 KB WebP कॉम्प्रेस होतात • PDF कमाल मर्यादा 250 KB</div>
+        <div class="muted" style="font-size:0.66rem; margin-bottom:8px;">फोटो आपोआप 1280px शार्प WebP (~150 KB) सेव्ह होतात • PDF मर्यादा 250 KB</div>
         ${coreSlots.map(renderSlotRow).join("")}
       </div>
 
@@ -1014,7 +1268,7 @@ export async function renderBorrowerDocsTab(hostEl: HTMLElement | null, b: Borro
             if (!isPdfDataUrl(dataUrl)) throw new Error("वैध PDF फाईल निवडा.");
           } else {
             if (file.size > 6 * 1024 * 1024) throw new Error("फोटो 6 MB पेक्षा लहान असावा.");
-            dataUrl = await compressImageFileToDataUrl(file, { maxDim: 900, quality: 0.65, maxChars: 195000 });
+            dataUrl = await compressImageFileToDataUrl(file, { maxDim: 1280, quality: 0.72, maxChars: 195000 });
           }
 
           const finalDisplay = slot.isCustomName
@@ -1047,7 +1301,16 @@ export async function renderBorrowerDocsTab(hostEl: HTMLElement | null, b: Borro
         const code = el.getAttribute("data-doc-view") || "";
         const d = byCode.get(code);
         if (!d) return;
-        openDocPreviewModal(String(d._displayName || code), String(d.dataUrl || d.payload || ""), String(d.uploadedAt || ""));
+        openDocPreviewModal(String(d._displayName || code), String(d.dataUrl || d.payload || ""), String(d.uploadedAt || ""), String(b.name || ""));
+      });
+    });
+
+    hostEl.querySelectorAll("[data-doc-print-one]").forEach((el) => {
+      el.addEventListener("click", async () => {
+        const code = el.getAttribute("data-doc-print-one") || "";
+        const d = byCode.get(code);
+        if (!d) return;
+        await printFullSizeDocsA4(String(b.name || ""), [{ dataUrl: String(d.dataUrl || d.payload || "") }]);
       });
     });
 
@@ -1080,7 +1343,13 @@ export async function renderBorrowerDocsTab(hostEl: HTMLElement | null, b: Borro
     hostEl.querySelectorAll("[data-leg-view]").forEach((el) => {
       el.addEventListener("click", () => {
         const d = legacyDocs[Number(el.getAttribute("data-leg-view"))];
-        if (d) openDocPreviewModal(String(d._displayName), String(d.dataUrl || d.payload || ""), String(d.uploadedAt || ""));
+        if (d) openDocPreviewModal(String(d._displayName), String(d.dataUrl || d.payload || ""), String(d.uploadedAt || ""), String(b.name || ""));
+      });
+    });
+    hostEl.querySelectorAll("[data-leg-print]").forEach((el) => {
+      el.addEventListener("click", async () => {
+        const d = legacyDocs[Number(el.getAttribute("data-leg-print"))];
+        if (d) await printFullSizeDocsA4(String(b.name || ""), [{ dataUrl: String(d.dataUrl || d.payload || "") }]);
       });
     });
     hostEl.querySelectorAll("[data-leg-dl]").forEach((el) => {
@@ -1105,26 +1374,7 @@ export async function renderBorrowerDocsTab(hostEl: HTMLElement | null, b: Borro
     });
 
     hostEl.querySelector("[data-doc-print]")?.addEventListener("click", () => {
-      const biz = String(getState().profile?.bizName || "व्याज हिशोब वही");
-      const rowsHtml = BORROWER_DOC_SLOTS.map((slot, i) => {
-        const d = byCode.get(slot.code);
-        return `<tr><td style="padding:6px; border:1px solid #ccc;">${i + 1}</td><td style="padding:6px; border:1px solid #ccc;">${esc(slot.label)}</td><td style="padding:6px; border:1px solid #ccc;">${d ? `✅ ${esc(d._displayName)} (${esc(fmtDateShort(d.uploadedAt || ""))})` : "❌ बाकी"}</td></tr>`;
-      }).join("");
-      const imgsHtml = Array.from(byCode.values())
-        .filter((d) => isSafeImageDataUrl(String(d.dataUrl || "")))
-        .map((d) => `<div style="page-break-inside:avoid; margin-top:14px;"><h4>${esc(d._displayName)}</h4><img src="${esc(d.dataUrl)}" style="max-width:100%; max-height:420px; border:1px solid #ddd;" /></div>`)
-        .join("");
-      printPureWhiteA4(`
-        <div style="font-family:sans-serif; padding:16px; color:#111;">
-          <h2 style="margin:0 0 4px;">${esc(biz)} — कागदपत्रे अहवाल (Document Dossier)</h2>
-          <p style="margin:0 0 12px; font-size:13px;">ग्राहक: <strong>${esc(b.name || "")}</strong> • मोबाईल: ${esc(b.mobile || "-")} • मुख्य कागदपत्रे: ${coreDone}/${coreSlots.length} (${corePct}%)</p>
-          <table style="width:100%; border-collapse:collapse; font-size:12px;">
-            <thead><tr style="background:#f3f4f6;"><th style="padding:6px; border:1px solid #ccc;">क्र.</th><th style="padding:6px; border:1px solid #ccc;">कागदपत्र</th><th style="padding:6px; border:1px solid #ccc;">स्थिती</th></tr></thead>
-            <tbody>${rowsHtml}</tbody>
-          </table>
-          ${imgsHtml}
-        </div>
-      `);
+      openDossierPrintModal(b, byCode, legacyDocs, coreDone, coreSlots.length, corePct);
     });
   } catch (err: any) {
     hostEl.innerHTML = `<div class="err" style="padding:10px;">❌ ${esc(err?.message || "कागदपत्रे लोड करताना एरर आला")}</div>`;
