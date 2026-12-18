@@ -853,3 +853,28 @@ export async function syncSingleCaseLiveFromEcourts(existing, cfg) {
         summary: changes.length ? changes.join(" • ") : "माहिती आधीच अद्ययावत आहे"
     };
 }
+export function computeCourtInterestPaise(principalInr, annualPct, startIso, endIso) {
+    const pPaise = toPaise(principalInr > 0 ? principalInr : 0);
+    if (pPaise <= 0n || !Number.isFinite(annualPct) || annualPct <= 0 || !startIso) {
+        return { days: 0, interestPaise: 0n, totalPaise: pPaise };
+    }
+    const sMs = Date.parse(`${startIso}T00:00:00Z`);
+    const eMs = Date.parse(`${endIso || getIstTodayIso(0)}T00:00:00Z`);
+    if (!Number.isFinite(sMs) || !Number.isFinite(eMs) || eMs <= sMs) {
+        return { days: 0, interestPaise: 0n, totalPaise: pPaise };
+    }
+    const days = Math.floor((eMs - sMs) / 86400000);
+    const bps = BigInt(Math.round(annualPct * 100));
+    const interestPaise = (pPaise * bps * BigInt(days)) / 3650000n;
+    return { days, interestPaise, totalPaise: pPaise + interestPaise };
+}
+export function computeMaharashtraSec43RefundPaise(courtFeePaidInr, mode) {
+    const feePaise = toPaise(courtFeePaidInr > 0 ? courtFeePaidInr : 0);
+    if (feePaise <= 0n || !mode)
+        return { pct: 0, refundPaise: 0n };
+    if (/Lok Adalat|Mediation|Sec 21|Sec 89/i.test(mode))
+        return { pct: 100, refundPaise: feePaise };
+    if (/Consent|OTS|Compromise/i.test(mode))
+        return { pct: 50, refundPaise: feePaise / 2n };
+    return { pct: 0, refundPaise: 0n };
+}
