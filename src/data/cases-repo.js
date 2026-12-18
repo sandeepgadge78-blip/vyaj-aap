@@ -727,3 +727,129 @@ export function computeCasesPortfolioTotals(cases) {
     const netPendingPaise = gross > recoveredPaise ? gross - recoveredPaise : 0n;
     return { totalCount: cases.length, activeCount, upcoming7Count, claimPaise, expensesPaise, recoveredPaise, netPendingPaise };
 }
+const ECOURTS_LIVE_CFG_KEY = "vyaj_aap_ecourts_live_cfg_v1";
+export function loadEcourtsLiveConfig() {
+    try {
+        const raw = localStorage.getItem(ECOURTS_LIVE_CFG_KEY);
+        if (raw) {
+            const p = JSON.parse(raw);
+            const provider = p.provider === "kleopatra" || p.provider === "custom" ? p.provider : "ecourtsindia";
+            return {
+                provider,
+                proxyUrl: typeof p.proxyUrl === "string" ? p.proxyUrl.trim().replace(/\/+$/, "") : "",
+                proxyAuthToken: typeof p.proxyAuthToken === "string" ? p.proxyAuthToken.trim() : "",
+                apiKey: typeof p.apiKey === "string" ? p.apiKey.trim() : ""
+            };
+        }
+    }
+    catch { /* ignore */ }
+    return { provider: "ecourtsindia", proxyUrl: "", proxyAuthToken: "", apiKey: "" };
+}
+export function saveEcourtsLiveConfig(cfg) {
+    localStorage.setItem(ECOURTS_LIVE_CFG_KEY, JSON.stringify({
+        provider: cfg.provider,
+        proxyUrl: cfg.proxyUrl.trim().replace(/\/+$/, ""),
+        proxyAuthToken: (cfg.proxyAuthToken || "").trim(),
+        apiKey: (cfg.apiKey || "").trim()
+    }));
+}
+function buildEcourtsHeaders(cfg) {
+    const h = { "Content-Type": "application/json", Accept: "application/json" };
+    if (cfg.proxyAuthToken?.trim())
+        h["X-Proxy-Token"] = cfg.proxyAuthToken.trim();
+    if (cfg.apiKey?.trim())
+        h["X-Ecourts-Api-Key"] = cfg.apiKey.trim();
+    return h;
+}
+export async function testEcourtsLiveProxy(cfg) {
+    const base = cfg.proxyUrl.trim().replace(/\/+$/, "");
+    if (!/^https?:\/\/.+/i.test(base))
+        return { ok: false, message: "कृपया https:// ने सुरू होणारी वैध Proxy URL टाका." };
+    try {
+        const res = await fetch(`${base}/health`, { method: "GET", headers: buildEcourtsHeaders(cfg) });
+        if (!res.ok)
+            return { ok: false, message: `Proxy HTTP ${res.status}` };
+        const body = await res.json().catch(() => ({}));
+        return { ok: true, message: body.hasServerApiKey === true ? "कनेक्ट झाले (Server API Key सक्रिय)" : "कनेक्ट झाले (Client API Key मोड)" };
+    }
+    catch (e) {
+        return { ok: false, message: e instanceof Error ? `नेटवर्क/CORS त्रुटी: ${e.message}` : "कनेक्शन अयशस्वी" };
+    }
+}
+function pickLiveStr(obj, keys) {
+    if (!obj)
+        return "";
+    for (const k of keys) {
+        const v = obj[k];
+        if (typeof v === "string" && v.trim())
+            return v.trim();
+    }
+    return "";
+}
+export async function syncSingleCaseLiveFromEcourts(existing, cfg) {
+    const cnr = String(existing.cnr || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+    if (!/^[A-Z]{4}\d{12}$/.test(cnr))
+        throw new Error("या केससाठी वैध १६-अक्षरी CNR नंबर नाही.");
+    const base = cfg.proxyUrl.trim().replace(/\/+$/, "");
+    if (!/^https?:\/\/.+/i.test(base))
+        throw new Error("आधी अपलोड/Sync टॅबमध्ये Proxy URL सेव्ह करा.");
+    const res = await fetch(`${base}/api/ecourts/case`, {
+        method: "POST",
+        headers: buildEcourtsHeaders(cfg),
+        body: JSON.stringify({ cnr, provider: cfg.provider, refresh: true })
+    });
+    if (!res.ok) {
+        const txt = await res.text().catch(() => "");
+        throw new Error(`eCourts त्रुटी (HTTP ${res.status}): ${txt.slice(0, 120)}`);
+    }
+    const raw = await res.json();
+    const data = (raw.data && typeof raw.data === "object" ? raw.data : raw);
+    const ccd = (data.courtCaseData && typeof data.courtCaseData === "object" ? data.courtCaseData : data);
+    const statusObj = (ccd.caseStatus && typeof ccd.caseStatus === "object" ? ccd.caseStatus : ccd);
+    const nextIso = parseFlexibleDateIso(pickLiveStr(statusObj, ["nextHearingDate", "next_hearing_date", "date_next_list", "nextDate"]) ||
+        pickLiveStr(ccd, ["nextHearingDate", "next_hearing_date", "date_next_list"]));
+    const decisionIso = parseFlexibleDateIso(pickLiveStr(statusObj, ["decisionDate", "date_of_decision", "disposalDate"]) ||
+        pickLiveStr(ccd, ["decisionDate", "date_of_decision"]));
+    const dispNature = pickLiveStr(statusObj, ["natureOfDisposal", "disp_name", "disposalNature"]);
+    const rawStage = pickLiveStr(statusObj, ["caseStage", "stageOfCase", "purpose_name", "stage", "status"]);
+    const courtName = pickLiveStr(ccd, ["courtName", "establishment_name", "court"]);
+    const judgeName = pickLiveStr(statusObj, ["courtNumberAndJudge", "court_no_desg_name", "judgeName", "judge"]);
+    const changes = [];
+    const merged = { ...existing, hearings: [...(existing.hearings || [])], updatedAt: new Date().toISOString() };
+    if (nextIso && (!merged.nextHearingDate || nextIso > merged.nextHearingDate)) {
+        if (merged.nextHearingDate && merged.nextHearingDate !== nextIso) {
+            merged.hearings.unshift({
+                date: merged.nextHearingDate,
+                stage: merged.stage,
+                orderNote: "eCourts Live Sync द्वारे नवीन तारीख अपडेट",
+                nextDate: nextIso
+            });
+        }
+        merged.nextHearingDate = nextIso;
+        changes.push(`पुढची तारीख: ${nextIso}`);
+    }
+    if (dispNature || /disposed|decided|dismissed|decreed/i.test(rawStage)) {
+        merged.status = "closed";
+        merged.stage = dispNature ? `निकाली (${dispNature})` : "निकाली (Disposed)";
+        if (decisionIso)
+            merged.nextHearingDate = decisionIso;
+        changes.push(`स्थिती: ${merged.stage}`);
+    }
+    else if (rawStage && rawStage !== merged.stage) {
+        merged.stage = rawStage;
+        changes.push(`स्टेज: ${rawStage}`);
+    }
+    if (courtName && !merged.courtName) {
+        merged.courtName = courtName;
+        changes.push("कोर्ट अपडेट");
+    }
+    if (judgeName && judgeName !== merged.judgeName) {
+        merged.judgeName = judgeName;
+        changes.push("न्यायाधीश/रूम अपडेट");
+    }
+    return {
+        updated: merged,
+        changed: changes.length > 0,
+        summary: changes.length ? changes.join(" • ") : "माहिती आधीच अद्ययावत आहे"
+    };
+}
