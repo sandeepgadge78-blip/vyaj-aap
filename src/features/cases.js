@@ -1,7 +1,7 @@
 // व्याज Infinity X - स्वतंत्र न्यायालयीन केसेस प्रणाली (Full-Screen Court Cases OS — Phase 1)
 import { getState } from "../core/store.js";
 import { formatPaiseInr, getIstTodayIso, toPaise } from "../core/ledger-v16.js";
-import { CASE_TYPE_LABELS, CASE_STAGES, listCourtCases, saveCourtCase, deleteCourtCase, diffDaysFromToday, computeNi138Deadlines, parseUploadedCaseFile, parseRawCaseText, buildCaseUpsertPlan, computeCasesPortfolioTotals } from "../data/cases-repo.js";
+import { CASE_TYPE_LABELS, CASE_STAGES, listCourtCases, saveCourtCase, deleteCourtCase, diffDaysFromToday, computeNi138Deadlines, parseUploadedCaseFile, parseRawCaseText, buildCaseUpsertPlan, computeCasesPortfolioTotals, loadEcourtsLiveConfig, saveEcourtsLiveConfig, testEcourtsLiveProxy, syncSingleCaseLiveFromEcourts } from "../data/cases-repo.js";
 import { esc, fmtDateShort, cleanMobile, showToast, triggerCall, openWhatsApp, openModal, closeModal, openConfirmDialog, printPureWhiteA4 } from "../ui/dom-utils.js";
 let casesCache = [];
 let casesSearch = "";
@@ -501,6 +501,105 @@ function openCaseMoneyModal(c) {
         }
     });
 }
+// VYAJ_CASES_LIVE_SYNC_UI_V1
+function renderLiveEcourtsPanelHtml() {
+    const cfg = loadEcourtsLiveConfig();
+    const activeWithCnr = casesCache.filter((c) => c.status === "active" && /^[A-Z]{4}\d{12}$/.test(String(c.cnr || "").toUpperCase().replace(/[^A-Z0-9]/g, "")));
+    return `
+    <div class="meta-box" style="margin-bottom:10px; padding:10px; border-left:3px solid var(--accent);">
+      <div style="font-weight:900; font-size:0.86rem; margin-bottom:4px;">🌐 थेट eCourts Live Auto-Sync (Cloudflare Worker)</div>
+      <div class="muted" style="font-size:0.72rem; margin-bottom:8px;">तुमच्या Cloudflare Worker Proxy द्वारे सर्व चालू केसेसची (${activeWithCnr.length} CNR) पुढची तारीख व स्टेज एका क्लिकवर अपडेट करा.</div>
+      <div class="field-group"><label for="ecProxyUrl">Cloudflare Worker Proxy URL</label><input type="url" id="ecProxyUrl" value="${esc(cfg.proxyUrl)}" placeholder="https://vyaj-ecourts-proxy.yourname.workers.dev" /></div>
+      <div class="grid-2">
+        <div class="field-group"><label for="ecProvider">API Provider</label>
+          <select id="ecProvider">
+            <option value="ecourtsindia" ${cfg.provider === "ecourtsindia" ? "selected" : ""}>eCourtsIndia API</option>
+            <option value="kleopatra" ${cfg.provider === "kleopatra" ? "selected" : ""}>Kleopatra API</option>
+            <option value="custom" ${cfg.provider === "custom" ? "selected" : ""}>Custom Proxy</option>
+          </select>
+        </div>
+        <div class="field-group"><label for="ecProxyTok">Proxy Token (ऐच्छिक)</label><input type="password" id="ecProxyTok" value="${esc(cfg.proxyAuthToken || "")}" placeholder="X-Proxy-Token" /></div>
+      </div>
+      <div class="field-group"><label for="ecApiKey">API Key (Worker Secret नसेल तरच)</label><input type="password" id="ecApiKey" value="${esc(cfg.apiKey || "")}" placeholder="ऐच्छिक API Key" /></div>
+      <div class="row" style="gap:6px; margin-bottom:7px; flex-wrap:wrap;">
+        <button type="button" class="sm" style="flex:1;" id="ecSaveCfgBtn">💾 सेटिंग सेव्ह</button>
+        <button type="button" class="teal sm" style="flex:1;" id="ecTestCfgBtn">🔌 कनेक्शन तपासा</button>
+      </div>
+      <button type="button" class="success" style="width:100%;" id="ecBulkSyncBtn">🔄 सर्व ${activeWithCnr.length} चालू केसेस Live Sync करा</button>
+      <div id="ecLiveLog" style="margin-top:7px; font-size:0.72rem;"></div>
+    </div>
+  `;
+}
+function bindLiveEcourtsPanel(root) {
+    const readForm = () => ({
+        provider: (root.querySelector("#ecProvider")?.value || "ecourtsindia"),
+        proxyUrl: (root.querySelector("#ecProxyUrl")?.value || "").trim(),
+        proxyAuthToken: (root.querySelector("#ecProxyTok")?.value || "").trim(),
+        apiKey: (root.querySelector("#ecApiKey")?.value || "").trim()
+    });
+    const logEl = root.querySelector("#ecLiveLog");
+    root.querySelector("#ecSaveCfgBtn")?.addEventListener("click", () => {
+        saveEcourtsLiveConfig(readForm());
+        showToast("✅ eCourts Proxy सेटिंग सेव्ह झाले.", "ok");
+    });
+    root.querySelector("#ecTestCfgBtn")?.addEventListener("click", async () => {
+        const cfg = readForm();
+        saveEcourtsLiveConfig(cfg);
+        if (logEl)
+            logEl.innerHTML = `<div class="muted">⏳ कनेक्शन तपासत आहे...</div>`;
+        const res = await testEcourtsLiveProxy(cfg);
+        if (logEl)
+            logEl.innerHTML = `<div class="${res.ok ? "ok" : "err"}" style="font-weight:700;">${res.ok ? "✅" : "❌"} ${esc(res.message)}</div>`;
+        showToast(res.message, res.ok ? "ok" : "err");
+    });
+    const bulkBtn = root.querySelector("#ecBulkSyncBtn");
+    bulkBtn?.addEventListener("click", async () => {
+        const uid = getState().user?.uid;
+        if (!uid)
+            return;
+        const cfg = readForm();
+        saveEcourtsLiveConfig(cfg);
+        if (!/^https?:\/\/.+/i.test(cfg.proxyUrl)) {
+            showToast("आधी वैध Cloudflare Worker Proxy URL टाका.", "err");
+            return;
+        }
+        const targets = casesCache.filter((c) => c.status === "active" && /^[A-Z]{4}\d{12}$/.test(String(c.cnr || "").toUpperCase().replace(/[^A-Z0-9]/g, "")));
+        if (!targets.length) {
+            showToast("Live Sync साठी कोणतीही चालू CNR केस नाही.", "err");
+            return;
+        }
+        bulkBtn.disabled = true;
+        let updatedCount = 0;
+        let failedCount = 0;
+        const rows = [];
+        for (let i = 0; i < targets.length; i++) {
+            const c = targets[i];
+            bulkBtn.textContent = `⏳ Live Sync (${i + 1}/${targets.length}): ${c.borrowerName.slice(0, 14)}...`;
+            try {
+                const res = await syncSingleCaseLiveFromEcourts(c, cfg);
+                if (res.changed) {
+                    await saveCourtCase(uid, res.updated);
+                    updatedCount++;
+                    rows.push(`<div class="ok">✅ <strong>${esc(c.borrowerName)}</strong>: ${esc(res.summary)}</div>`);
+                }
+                else {
+                    rows.push(`<div class="muted">• ${esc(c.borrowerName)}: अद्ययावत</div>`);
+                }
+            }
+            catch (e) {
+                failedCount++;
+                const msg = e instanceof Error ? e.message : "त्रुटी";
+                rows.push(`<div class="err">❌ <strong>${esc(c.borrowerName)}</strong>: ${esc(msg)}</div>`);
+            }
+            if (logEl)
+                logEl.innerHTML = rows.join("");
+        }
+        casesCache = await listCourtCases(uid);
+        bulkBtn.disabled = false;
+        bulkBtn.textContent = `🔄 सर्व ${targets.length} चालू केसेस Live Sync करा`;
+        showToast(`Live Sync पूर्ण: अपडेट ${updatedCount} • त्रुटी ${failedCount}`, failedCount ? "info" : "ok", 4000);
+    });
+}
 function renderSmartUploadBoxHtml(prefix) {
     return `
     <div class="meta-box" style="margin-bottom:8px; font-size:0.75rem; line-height:1.45;">
@@ -655,6 +754,7 @@ function renderCaseDetailViewHtml(c) {
       </div>
       <div class="row" style="gap:6px; margin-top:8px; flex-wrap:wrap;">
         ${vcUrl ? `<a href="${esc(vcUrl)}" target="_blank" rel="noopener" class="pill-btn active" style="text-decoration:none; background:#0ea5e9; color:#fff; border-color:#0ea5e9;">🎥 VC जॉईन करा</a>` : ""}
+        ${c.cnr ? `<button type="button" class="primary xs" id="cdLiveSyncBtn">🔄 Live Sync</button>` : ""}
         ${c.cnr ? `<a href="https://services.ecourts.gov.in/ecourtindia_v6/" target="_blank" rel="noopener" class="pill-btn" style="text-decoration:none;">🌐 eCourts पोर्टल</a>` : ""}
         ${c.cnr ? `<a href="sms:9766899899?body=ECOURTS%20${encodeURIComponent(c.cnr)}" class="pill-btn" style="text-decoration:none;">💬 eCourts SMS</a>` : ""}
         ${advMob.length >= 10 ? `<button type="button" class="teal xs" id="cdWaAdvBtn">WA वकील</button>` : ""}
@@ -834,7 +934,7 @@ function renderWorkspaceDom() {
         bodyHtml = renderCalendarTabHtml();
     }
     else if (activeOsTab === "sync") {
-        bodyHtml = renderSmartUploadBoxHtml("cosUp");
+        bodyHtml = renderLiveEcourtsPanelHtml() + renderSmartUploadBoxHtml("cosUp");
     }
     else {
         bodyHtml = renderReportsTabHtml();
@@ -870,6 +970,43 @@ function renderWorkspaceDom() {
     const byId = (id) => casesCache.find((x) => x.id === id);
     if (selectedCase) {
         shell.querySelector("#cdBackListBtn")?.addEventListener("click", () => { selectedCaseId = null; renderWorkspaceDom(); });
+        shell.querySelector("#cdLiveSyncBtn")?.addEventListener("click", async () => {
+            const cfg = loadEcourtsLiveConfig();
+            if (!cfg.proxyUrl) {
+                activeOsTab = "sync";
+                selectedCaseId = null;
+                renderWorkspaceDom();
+                showToast("आधी Cloudflare Worker Proxy URL सेट करा.", "info");
+                return;
+            }
+            const btn = shell.querySelector("#cdLiveSyncBtn");
+            if (btn) {
+                btn.disabled = true;
+                btn.textContent = "⏳ सिंक...";
+            }
+            try {
+                const res = await syncSingleCaseLiveFromEcourts(selectedCase, cfg);
+                if (res.changed) {
+                    await saveCourtCase(workspaceUid, res.updated);
+                    showToast(`✅ ${res.summary}`, "ok", 3500);
+                    await refreshWorkspace();
+                }
+                else {
+                    showToast("ℹ️ केसची तारीख आधीच अद्ययावत आहे.", "info");
+                    if (btn) {
+                        btn.disabled = false;
+                        btn.textContent = "🔄 Live Sync";
+                    }
+                }
+            }
+            catch (e) {
+                showToast(e instanceof Error ? e.message : "Live Sync अयशस्वी", "err", 4000);
+                if (btn) {
+                    btn.disabled = false;
+                    btn.textContent = "🔄 Live Sync";
+                }
+            }
+        });
         shell.querySelector("#cdEditBtn")?.addEventListener("click", () => openCaseFormModal(selectedCase));
         shell.querySelector("#cdPdfBtn")?.addEventListener("click", () => printSingleCasePdf(selectedCase));
         shell.querySelector("#cdAddHearBtn")?.addEventListener("click", () => openAddHearingModal(selectedCase));
@@ -912,6 +1049,7 @@ function renderWorkspaceDom() {
         shell.querySelector("#calIcsBtn")?.addEventListener("click", () => downloadHearingsIcs(casesCache));
     }
     else if (activeOsTab === "sync") {
+        bindLiveEcourtsPanel(shell);
         bindSmartUploadBox(shell, "cosUp", async () => {
             activeOsTab = "cases";
             await refreshWorkspace();
