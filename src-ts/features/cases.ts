@@ -416,10 +416,16 @@ function openSmartCaseUploadModal(): void {
         try {
           let createdCnt = 0;
           let updatedCnt = 0;
-          for (const p of plans) {
-            await saveCourtCase(uid, p.mergedCase);
-            if (p.action === "create") createdCnt++;
-            else updatedCnt++;
+          let doneCnt = 0;
+          for (let i = 0; i < plans.length; i += 5) {
+            const batch = plans.slice(i, i + 5);
+            await Promise.all(batch.map(async (p) => {
+              await saveCourtCase(uid, p.mergedCase);
+              if (p.action === "create") createdCnt++;
+              else updatedCnt++;
+              doneCnt++;
+            }));
+            commitBtn.textContent = `⏳ सेव्ह होत आहे (${doneCnt}/${plans.length})...`;
           }
           showToast(`✅ पूर्ण! नवीन: ${createdCnt} • अपडेट: ${updatedCnt}`, "ok");
           closeModal("smartCaseUploadModal");

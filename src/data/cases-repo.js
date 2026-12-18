@@ -46,7 +46,7 @@ function writeCachedCases(uid, list) {
 }
 function normalizeCaseRecord(raw, id) {
     const stage = String(raw.stage || "केस दाखल");
-    const status = raw.status === "closed" || stage === "निकाली / तडजोड" ? "closed" : "active";
+    const status = raw.status === "closed" || stage.startsWith("निकाली") ? "closed" : "active";
     return {
         id: String(raw.id || id),
         borrowerId: raw.borrowerId ? String(raw.borrowerId) : "",
@@ -378,35 +378,85 @@ export function parseRawCaseText(rawText, fileName, borrowers) {
         .trim();
     if (!clean)
         return [];
-    if (/^[\[{]/.test(clean)) {
+    if (/^["\[{]/.test(clean)) {
         try {
-            const parsed = JSON.parse(clean);
-            const arr = Array.isArray(parsed) ? parsed : (Array.isArray(parsed.cases) ? parsed.cases : [parsed]);
-            return arr.filter((x) => x && typeof x === "object").map((x) => linkBorrowerIfFound({
-                borrowerName: String(x.borrowerName || x.respondent || x.accused || x.partyName || x.name || "अज्ञात ग्राहक").trim(),
-                mobile: String(x.mobile || x.phone || "").trim(),
-                caseType: (CASE_TYPE_LABELS[x.caseType] ? x.caseType : detectCaseType(JSON.stringify(x))),
-                cnr: String(x.cnr || x.cnrNumber || x.CNR || "").trim().toUpperCase(),
-                caseNo: String(x.caseNo || x.caseNumber || x.registrationNo || "").trim(),
-                courtName: String(x.courtName || x.court || "").trim(),
-                judgeName: String(x.judgeName || x.judge || "").trim(),
-                filingDate: parseFlexibleDateIso(String(x.filingDate || "")),
-                stage: String(x.stage || x.caseStage || detectStage(JSON.stringify(x))),
-                nextHearingDate: parseFlexibleDateIso(String(x.nextHearingDate || x.nextDate || "")),
-                advocateName: String(x.advocateName || x.advocate || "").trim(),
-                advocateMobile: String(x.advocateMobile || "").trim(),
-                oppositeAdvocate: String(x.oppositeAdvocate || "").trim(),
-                claimAmount: parseAmountNum(x.claimAmount || x.amount || 0),
-                expensesTotal: parseAmountNum(x.expensesTotal || x.expenses || 0),
-                recoveredTotal: parseAmountNum(x.recoveredTotal || x.recovered || 0),
-                chequeBounceDate: parseFlexibleDateIso(String(x.chequeBounceDate || "")),
-                noticeDate: parseFlexibleDateIso(String(x.noticeDate || "")),
-                notes: String(x.notes || x.orderNote || "").trim(),
-                sourceFileName: fileName
-            }, borrowers));
+            let parsed = JSON.parse(clean);
+            for (let depth = 0; depth < 3 && typeof parsed === "string"; depth++) {
+                const inner = parsed.trim();
+                if (/^["\[{]/.test(inner))
+                    parsed = JSON.parse(inner);
+                else
+                    break;
+            }
+            const rawArr = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.cases) ? parsed.cases : [parsed]);
+            const objs = rawArr
+                .map((item) => {
+                if (typeof item === "string") {
+                    try {
+                        return JSON.parse(item);
+                    }
+                    catch {
+                        return null;
+                    }
+                }
+                return item;
+            })
+                .filter((x) => x && typeof x === "object");
+            if (objs.length > 0) {
+                return objs.map((x) => {
+                    const isEcourts = Boolean(x.cino || x.resparty_name || x.petparty_name || x.date_next_list);
+                    const rawRes = String(x.resparty_name || x.borrowerName || x.respondent || x.accused || x.partyName || x.name || "अज्ञात ग्राहक").trim();
+                    const rawType = String(x.type_name || x.caseType || "");
+                    const regNoStr = x.reg_no && x.reg_year ? `${rawType ? rawType + " " : ""}${x.reg_no}/${x.reg_year}` : "";
+                    const decisionDate = parseFlexibleDateIso(String(x.date_of_decision || ""));
+                    const dispName = String(x.disp_name || "").trim();
+                    const isDisposed = Boolean(decisionDate || dispName || x.status === "closed");
+                    const purpose = String(x.purpose_name || x.stage || x.caseStage || "").trim();
+                    const stage = isDisposed
+                        ? (dispName ? `निकाली (${dispName})` : "निकाली / तडजोड")
+                        : (purpose || detectStage(JSON.stringify(x)));
+                    const noteParts = [];
+                    if (x.petparty_name)
+                        noteParts.push(`वादी: ${String(x.petparty_name).trim()}`);
+                    const marathiRes = String(x.lresparty_name || "").trim();
+                    if (marathiRes.length >= 4)
+                        noteParts.push(`मराठी नाव: ${marathiRes}`);
+                    if (decisionDate)
+                        noteParts.push(`निर्णय दिनांक: ${decisionDate}`);
+                    if (x.note && String(x.note).trim())
+                        noteParts.push(String(x.note).trim());
+                    if (!isEcourts && x.notes)
+                        noteParts.push(String(x.notes).trim());
+                    return linkBorrowerIfFound({
+                        borrowerName: rawRes,
+                        mobile: String(x.mobile || x.phone || "").trim(),
+                        caseType: (CASE_TYPE_LABELS[x.caseType] ? x.caseType : detectCaseType(rawType || JSON.stringify(x))),
+                        cnr: String(x.cino || x.cnr || x.cnrNumber || x.CNR || "").trim().toUpperCase(),
+                        caseNo: (regNoStr || String(x.case_no || x.caseNo || x.caseNumber || x.registrationNo || "")).trim(),
+                        courtName: String(x.establishment_name || x.courtName || x.court || x.district_name || "").trim(),
+                        judgeName: String(x.court_no_desg_name || x.judgeName || x.judge || "").trim(),
+                        filingDate: parseFlexibleDateIso(String(x.filingDate || "")) || (x.fil_year && Number(x.fil_year) > 1990 ? `${x.fil_year}-01-01` : (x.reg_year && Number(x.reg_year) > 1990 ? `${x.reg_year}-01-01` : "")),
+                        stage,
+                        status: isDisposed ? "closed" : "active",
+                        nextHearingDate: parseFlexibleDateIso(String(x.date_next_list || x.nextHearingDate || x.nextDate || "")),
+                        lastHearingDate: parseFlexibleDateIso(String(x.date_last_list || "")),
+                        advocateName: String(x.advocateName || x.advocate || "").trim(),
+                        advocateMobile: String(x.advocateMobile || "").trim(),
+                        oppositeAdvocate: String(x.oppositeAdvocate || "").trim(),
+                        claimAmount: parseAmountNum(x.claimAmount || x.amount || 0),
+                        expensesTotal: parseAmountNum(x.expensesTotal || x.expenses || 0),
+                        recoveredTotal: parseAmountNum(x.recoveredTotal || x.recovered || 0),
+                        chequeBounceDate: parseFlexibleDateIso(String(x.chequeBounceDate || "")),
+                        noticeDate: parseFlexibleDateIso(String(x.noticeDate || "")),
+                        notes: noteParts.join(" • "),
+                        orderNote: isDisposed ? `निर्णय: ${dispName || "निकाली"}` : (purpose ? `eCourts: ${purpose}` : `eCourts सिंक: ${fileName}`),
+                        sourceFileName: fileName
+                    }, borrowers);
+                });
+            }
         }
         catch {
-            // fall through
+            // fall through to CSV / free text
         }
     }
     const firstLine = clean.split(/\r?\n/)[0] || "";
@@ -563,7 +613,7 @@ export function buildCaseUpsertPlan(existingCases, draft) {
         const hearings = [];
         if (draft.nextHearingDate || draft.orderNote) {
             hearings.push({
-                date: todayIso,
+                date: draft.lastHearingDate || todayIso,
                 stage: draft.stage || "केस दाखल",
                 orderNote: draft.orderNote || `स्मार्ट अपलोड (${draft.sourceFileName || "मजकूर"})`,
                 nextDate: draft.nextHearingDate || ""
@@ -581,7 +631,7 @@ export function buildCaseUpsertPlan(existingCases, draft) {
             judgeName: draft.judgeName || "",
             filingDate: draft.filingDate || todayIso,
             stage: draft.stage || "केस दाखल",
-            status: draft.stage === "निकाली / तडजोड" ? "closed" : "active",
+            status: (draft.status === "closed" || String(draft.stage || "").startsWith("निकाली")) ? "closed" : "active",
             nextHearingDate: draft.nextHearingDate || "",
             advocateName: draft.advocateName || "",
             advocateMobile: draft.advocateMobile || "",
@@ -643,7 +693,7 @@ export function buildCaseUpsertPlan(existingCases, draft) {
         }
         if (draft.stage) {
             merged.stage = draft.stage;
-            if (draft.stage === "निकाली / तडजोड")
+            if (draft.status === "closed" || draft.stage.startsWith("निकाली"))
                 merged.status = "closed";
             changes.push(`स्टेज: ${draft.stage}`);
         }
