@@ -1,4 +1,4 @@
-// व्याज Infinity X - न्यायालयीन केसेस (Court Cases) Hub, Smart Upload & Full PDF Print (src-ts/features/cases.ts)
+// व्याज Infinity X - स्वतंत्र न्यायालयीन केसेस प्रणाली (Full-Screen Court Cases OS — Phase 1)
 
 import { getState } from "../core/store.js";
 import { formatPaiseInr, getIstTodayIso, toPaise } from "../core/ledger-v16.js";
@@ -12,12 +12,35 @@ import {
   openModal, closeModal, openConfirmDialog, printPureWhiteA4
 } from "../ui/dom-utils.js";
 
+type CasesOsTab = "cases" | "calendar" | "sync" | "reports";
+type CasesFilter = "all" | "active" | "upcoming7" | "awaiting" | "ni138" | "closed";
+
 let casesCache: CourtCase[] = [];
 let casesSearch = "";
-let casesFilter: "all" | "active" | "upcoming7" | "ni138" | "closed" = "all";
+let casesFilter: CasesFilter = "all";
+let activeOsTab: CasesOsTab = "cases";
+let selectedCaseId: string | null = null;
+let workspaceUid = "";
 
-function formatHearingBadge(iso?: string): string {
-  if (!iso) return `<span class="muted">📅 तारीख नाही</span>`;
+function extractVcUrl(c: CourtCase): string | null {
+  const hay = `${c.judgeName || ""} ${c.courtName || ""} ${c.notes || ""}`;
+  const m = hay.match(/(?:https?:\/\/)?(meet\.google\.com\/[a-z0-9-]+|zoom\.us\/j\/\d+[^\s]*)/i);
+  if (!m || !m[1]) return null;
+  return `https://${m[1].replace(/[.,;)\]]+$/, "")}`;
+}
+
+function isAwaitingNextDate(c: CourtCase): boolean {
+  if (c.status !== "active") return false;
+  if (!c.nextHearingDate) return true;
+  const d = diffDaysFromToday(c.nextHearingDate);
+  return d !== null && d < 0;
+}
+
+function formatHearingBadge(iso?: string, status?: string): string {
+  if (status === "closed") {
+    return iso ? `<span class="muted">⚖️ निकाल: ${esc(fmtDateShort(iso))}</span>` : `<span class="muted">⚖️ निकाली</span>`;
+  }
+  if (!iso) return `<span class="err" style="font-weight:800;">⚠️ तारीख प्रलंबित</span>`;
   const d = diffDaysFromToday(iso);
   if (d === 0) return `<span class="err" style="font-weight:900;">🔴 आज तारीख! (${esc(fmtDateShort(iso))})</span>`;
   if (d === 1) return `<span class="warn-text" style="font-weight:900;">🟠 उद्या (${esc(fmtDateShort(iso))})</span>`;
@@ -26,66 +49,198 @@ function formatHearingBadge(iso?: string): string {
   return `<span style="color:var(--accent); font-weight:700;">📅 ${esc(fmtDateShort(iso))}</span>`;
 }
 
+function sortActiveCases(list: CourtCase[]): CourtCase[] {
+  return [...list].sort((a, b) => {
+    const da = a.nextHearingDate || "9999-12-31";
+    const db = b.nextHearingDate || "9999-12-31";
+    if (da !== db) return da.localeCompare(db);
+    return a.borrowerName.localeCompare(b.borrowerName);
+  });
+}
+
+function sortClosedCases(list: CourtCase[]): CourtCase[] {
+  return [...list].sort((a, b) => {
+    const da = a.nextHearingDate || "0000-00-00";
+    const db = b.nextHearingDate || "0000-00-00";
+    if (da !== db) return db.localeCompare(da);
+    return a.borrowerName.localeCompare(b.borrowerName);
+  });
+}
+
 function getFilteredCases(): CourtCase[] {
   const q = casesSearch.trim().toLowerCase();
-  return casesCache.filter((c) => {
+  const matched = casesCache.filter((c) => {
     if (casesFilter === "active" && c.status !== "active") return false;
     if (casesFilter === "closed" && c.status !== "closed") return false;
     if (casesFilter === "ni138" && c.caseType !== "ni138") return false;
+    if (casesFilter === "awaiting" && !isAwaitingNextDate(c)) return false;
     if (casesFilter === "upcoming7") {
       if (c.status !== "active") return false;
       const d = diffDaysFromToday(c.nextHearingDate || "");
       if (d === null || d < 0 || d > 7) return false;
     }
     if (!q) return true;
-    return `${c.borrowerName} ${c.mobile || ""} ${c.cnr || ""} ${c.caseNo || ""} ${c.courtName || ""} ${c.advocateName || ""} ${c.stage}`.toLowerCase().includes(q);
+    return `${c.borrowerName} ${c.mobile || ""} ${c.cnr || ""} ${c.caseNo || ""} ${c.courtName || ""} ${c.judgeName || ""} ${c.advocateName || ""} ${c.stage}`.toLowerCase().includes(q);
   });
+  const act = sortActiveCases(matched.filter((c) => c.status === "active"));
+  const cls = sortClosedCases(matched.filter((c) => c.status !== "active"));
+  return [...act, ...cls];
 }
 
-function printAllCasesListPdf(list: CourtCase[]): void {
-  if (!list.length) { showToast("प्रिंट करण्यासाठी कोणतीही केस नोंद नाही.", "err"); return; }
-  const biz = String(getState().profile?.bizName || "व्याज हिशोब वही");
-  const todayStr = fmtDateShort(getIstTodayIso(0));
-  const totals = computeCasesPortfolioTotals(list);
-  const rowsHtml = list.map((c, idx) => `
+function buildPdfRowsHtml(rows: CourtCase[], isClosedSection: boolean): string {
+  return rows.map((c, idx) => `
     <tr>
-      <td style="padding:6px; border:1px solid #cbd5e1; text-align:center;">${idx + 1}</td>
-      <td style="padding:6px; border:1px solid #cbd5e1;"><strong>${esc(c.borrowerName)}</strong>${c.mobile ? `<div style="font-size:10px; color:#475569;">${esc(c.mobile)}</div>` : ""}</td>
-      <td style="padding:6px; border:1px solid #cbd5e1;"><div>${esc(CASE_TYPE_LABELS[c.caseType] || c.caseType)}</div>${c.cnr ? `<div style="font-size:10px; font-weight:700;">CNR: ${esc(c.cnr)}</div>` : ""}${c.caseNo ? `<div style="font-size:10px; color:#475569;">क्र.: ${esc(c.caseNo)}</div>` : ""}</td>
-      <td style="padding:6px; border:1px solid #cbd5e1;"><div>${esc(c.courtName || "-")}</div>${c.advocateName ? `<div style="font-size:10px; color:#475569;">वकील: ${esc(c.advocateName)}</div>` : ""}</td>
-      <td style="padding:6px; border:1px solid #cbd5e1;">${esc(c.stage)}</td>
-      <td style="padding:6px; border:1px solid #cbd5e1; white-space:nowrap;">${c.nextHearingDate ? esc(fmtDateShort(c.nextHearingDate)) : "-"}</td>
-      <td style="padding:6px; border:1px solid #cbd5e1; text-align:right; white-space:nowrap;"><strong>${esc(formatPaiseInr(toPaise(c.claimAmount)))}</strong><div style="font-size:10px; color:#475569;">खर्च: ${esc(formatPaiseInr(toPaise(c.expensesTotal)))} • जमा: ${esc(formatPaiseInr(toPaise(c.recoveredTotal)))}</div></td>
+      <td style="padding:5px 6px; border:1px solid #cbd5e1; text-align:center;">${idx + 1}</td>
+      <td style="padding:5px 6px; border:1px solid #cbd5e1;"><strong>${esc(c.borrowerName)}</strong>${c.mobile ? `<div style="font-size:10px; color:#475569;">${esc(c.mobile)}</div>` : ""}</td>
+      <td style="padding:5px 6px; border:1px solid #cbd5e1;"><div>${esc(CASE_TYPE_LABELS[c.caseType] || c.caseType)}</div>${c.cnr ? `<div style="font-size:10px; font-weight:700;">CNR: ${esc(c.cnr)}</div>` : ""}${c.caseNo ? `<div style="font-size:10px; color:#475569;">क्र.: ${esc(c.caseNo)}</div>` : ""}</td>
+      <td style="padding:5px 6px; border:1px solid #cbd5e1;"><div>${esc(c.courtName || "-")}</div>${c.advocateName ? `<div style="font-size:10px; color:#475569;">वकील: ${esc(c.advocateName)}</div>` : ""}</td>
+      <td style="padding:5px 6px; border:1px solid #cbd5e1;">${esc(c.stage)}</td>
+      <td style="padding:5px 6px; border:1px solid #cbd5e1; white-space:nowrap;">${c.nextHearingDate ? esc(fmtDateShort(c.nextHearingDate)) : (isClosedSection ? "निकाली" : "प्रलंबित")}</td>
+      <td style="padding:5px 6px; border:1px solid #cbd5e1; text-align:right; white-space:nowrap;"><strong>${esc(formatPaiseInr(toPaise(c.claimAmount)))}</strong><div style="font-size:10px; color:#475569;">खर्च: ${esc(formatPaiseInr(toPaise(c.expensesTotal)))} • जमा: ${esc(formatPaiseInr(toPaise(c.recoveredTotal)))}</div></td>
     </tr>
   `).join("");
+}
 
-  printPureWhiteA4(`
-    <style>@page { size: A4 landscape; margin: 10mm; }</style>
-    <div style="font-family:sans-serif; padding:10px; color:#0f172a;">
-      <h2 style="margin:0 0 3px; font-size:18px;">${esc(biz)} — संपूर्ण न्यायालयीन केसेस यादी (Court Cases Register)</h2>
-      <div style="font-size:12px; color:#475569; margin-bottom:10px;">प्रिंट दिनांक: ${esc(todayStr)} • एकूण केसेस: <strong>${totals.totalCount}</strong> (सक्रिय: ${totals.activeCount}) • एकूण दावा: <strong>${esc(formatPaiseInr(totals.claimPaise))}</strong> • एकूण खर्च: <strong>${esc(formatPaiseInr(totals.expensesPaise))}</strong> • वसुली: <strong>${esc(formatPaiseInr(totals.recoveredPaise))}</strong> • निव्वळ बाकी: <strong>${esc(formatPaiseInr(totals.netPendingPaise))}</strong></div>
-      <table style="width:100%; border-collapse:collapse; font-size:11px;">
-        <thead>
-          <tr style="background:#f1f5f9;">
-            <th style="padding:6px; border:1px solid #cbd5e1; width:28px;">क्र.</th>
-            <th style="padding:6px; border:1px solid #cbd5e1; text-align:left;">ग्राहक / प्रतिवादी</th>
-            <th style="padding:6px; border:1px solid #cbd5e1; text-align:left;">केस प्रकार / CNR / क्र.</th>
-            <th style="padding:6px; border:1px solid #cbd5e1; text-align:left;">कोर्ट व वकील</th>
-            <th style="padding:6px; border:1px solid #cbd5e1; text-align:left;">सध्याचा स्टेज</th>
-            <th style="padding:6px; border:1px solid #cbd5e1; text-align:left;">पुढची तारीख</th>
-            <th style="padding:6px; border:1px solid #cbd5e1; text-align:right;">दावा / खर्च / वसुली</th>
-          </tr>
-        </thead>
-        <tbody>${rowsHtml}</tbody>
+function printAllCasesListPdf(list: CourtCase[], mode: "both" | "active" | "closed" = "both"): void {
+  const activeList = sortActiveCases(list.filter((c) => c.status === "active"));
+  const closedList = sortClosedCases(list.filter((c) => c.status !== "active"));
+  const targetList = mode === "active" ? activeList : mode === "closed" ? closedList : [...activeList, ...closedList];
+  if (!targetList.length) { showToast("प्रिंट करण्यासाठी कोणतीही केस नोंद नाही.", "err"); return; }
+
+  const biz = String(getState().profile?.bizName || "व्याज हिशोब वही");
+  const todayStr = fmtDateShort(getIstTodayIso(0));
+  const totals = computeCasesPortfolioTotals(targetList);
+  const actTotals = computeCasesPortfolioTotals(activeList);
+  const clsTotals = computeCasesPortfolioTotals(closedList);
+
+  const tableHeader = (dateColLabel: string) => `
+    <thead>
+      <tr style="background:#f1f5f9;">
+        <th style="padding:6px; border:1px solid #cbd5e1; width:28px;">क्र.</th>
+        <th style="padding:6px; border:1px solid #cbd5e1; text-align:left;">ग्राहक / प्रतिवादी</th>
+        <th style="padding:6px; border:1px solid #cbd5e1; text-align:left;">केस प्रकार / CNR / क्र.</th>
+        <th style="padding:6px; border:1px solid #cbd5e1; text-align:left;">कोर्ट व वकील</th>
+        <th style="padding:6px; border:1px solid #cbd5e1; text-align:left;">स्टेज / निकाल</th>
+        <th style="padding:6px; border:1px solid #cbd5e1; text-align:left;">${esc(dateColLabel)}</th>
+        <th style="padding:6px; border:1px solid #cbd5e1; text-align:right;">दावा / खर्च / वसुली</th>
+      </tr>
+    </thead>
+  `;
+
+  const activeSectionHtml = (mode === "both" || mode === "active") && activeList.length
+    ? `
+      <h3 style="margin:10px 0 5px; font-size:14px; color:#0f766e; border-bottom:2px solid #0f766e; padding-bottom:3px;">🟢 विभाग १: चालू / सक्रिय केसेस (${activeList.length} केसेस — पुढच्या तारखेनुसार क्रमाने)</h3>
+      <table style="width:100%; border-collapse:collapse; font-size:11px; margin-bottom:12px;">
+        ${tableHeader("पुढची तारीख")}
+        <tbody>${buildPdfRowsHtml(activeList, false)}</tbody>
         <tfoot>
-          <tr style="background:#f8fafc; font-weight:900;">
-            <td colspan="6" style="padding:7px; border:1px solid #cbd5e1; text-align:right;">एकूण Grand Total (${list.length} केसेस) — निव्वळ बाकी: ${esc(formatPaiseInr(totals.netPendingPaise))}</td>
-            <td style="padding:7px; border:1px solid #cbd5e1; text-align:right; white-space:nowrap;">${esc(formatPaiseInr(totals.claimPaise))}</td>
+          <tr style="background:#f0fdfa; font-weight:800;">
+            <td colspan="6" style="padding:6px; border:1px solid #cbd5e1; text-align:right;">चालू केसेस एकूण (${activeList.length}) — निव्वळ बाकी: ${esc(formatPaiseInr(actTotals.netPendingPaise))}</td>
+            <td style="padding:6px; border:1px solid #cbd5e1; text-align:right; white-space:nowrap;">${esc(formatPaiseInr(actTotals.claimPaise))}</td>
           </tr>
         </tfoot>
       </table>
+    ` : "";
+
+  const closedSectionHtml = (mode === "both" || mode === "closed") && closedList.length
+    ? `
+      <h3 style="margin:14px 0 5px; font-size:14px; color:#334155; border-bottom:2px solid #475569; padding-bottom:3px;">⚖️ विभाग ${mode === "both" ? "२" : "१"}: निकाली / Judgment झालेल्या केसेस (${closedList.length} केसेस)</h3>
+      <table style="width:100%; border-collapse:collapse; font-size:11px; margin-bottom:10px;">
+        ${tableHeader("निकाल तारीख")}
+        <tbody>${buildPdfRowsHtml(closedList, true)}</tbody>
+        <tfoot>
+          <tr style="background:#f8fafc; font-weight:800;">
+            <td colspan="6" style="padding:6px; border:1px solid #cbd5e1; text-align:right;">निकाली केसेस एकूण (${closedList.length}) — वसुली: ${esc(formatPaiseInr(clsTotals.recoveredPaise))}</td>
+            <td style="padding:6px; border:1px solid #cbd5e1; text-align:right; white-space:nowrap;">${esc(formatPaiseInr(clsTotals.claimPaise))}</td>
+          </tr>
+        </tfoot>
+      </table>
+    ` : "";
+
+  printPureWhiteA4(`
+    <style>@page { size: A4 landscape; margin: 10mm; }</style>
+    <div style="font-family:sans-serif; padding:8px; color:#0f172a;">
+      <h2 style="margin:0 0 3px; font-size:18px;">${esc(biz)} — संपूर्ण न्यायालयीन केसेस रजिस्टर (Court Cases Register)</h2>
+      <div style="font-size:12px; color:#475569; margin-bottom:10px;">
+        प्रिंट दिनांक: ${esc(todayStr)} • एकूण: <strong>${totals.totalCount}</strong> (चालू: <strong>${activeList.length}</strong> • निकाली: <strong>${closedList.length}</strong>) • एकूण दावा: <strong>${esc(formatPaiseInr(totals.claimPaise))}</strong> • खर्च: <strong>${esc(formatPaiseInr(totals.expensesPaise))}</strong> • वसुली: <strong>${esc(formatPaiseInr(totals.recoveredPaise))}</strong>
+      </div>
+      ${activeSectionHtml}
+      ${closedSectionHtml}
     </div>
   `);
+}
+
+function downloadCasesCsv(list: CourtCase[]): void {
+  if (!list.length) { showToast("निर्यात करण्यासाठी कोणतीही केस नाही.", "err"); return; }
+  const ordered = [...sortActiveCases(list.filter((c) => c.status === "active")), ...sortClosedCases(list.filter((c) => c.status !== "active"))];
+  const cell = (v: unknown): string => {
+    const s = String(v ?? "").replace(/"/g, '""');
+    const safe = /^[=+\-@]/.test(s) ? `'${s}` : s;
+    return `"${safe}"`;
+  };
+  const header = ["Status", "Borrower / Party", "Mobile", "Case Type", "Case No", "CNR", "Court", "Judge / VC", "Stage / Disposal", "Next / Decision Date", "Claim (INR)", "Expenses (INR)", "Recovered (INR)", "Advocate"].map(cell).join(",");
+  const lines = ordered.map((c) => [
+    c.status === "active" ? "ACTIVE" : "CLOSED",
+    c.borrowerName, c.mobile || "", CASE_TYPE_LABELS[c.caseType] || c.caseType,
+    c.caseNo || "", c.cnr || "", c.courtName || "", c.judgeName || "",
+    c.stage, c.nextHearingDate || "", c.claimAmount, c.expensesTotal, c.recoveredTotal, c.advocateName || ""
+  ].map(cell).join(","));
+  const blob = new Blob(["\uFEFF" + [header, ...lines].join("\r\n")], { type: "text/csv;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `court-cases-${getIstTodayIso(0)}.csv`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+  showToast("📊 Excel/CSV फाईल डाऊनलोड झाली.", "ok");
+}
+
+function downloadHearingsIcs(list: CourtCase[]): void {
+  const upcoming = sortActiveCases(list.filter((c) => {
+    if (c.status !== "active" || !c.nextHearingDate) return false;
+    const d = diffDaysFromToday(c.nextHearingDate);
+    return d !== null && d >= 0;
+  }));
+  if (!upcoming.length) { showToast("कॅलेंडरसाठी कोणत्याही आगामी सुनावण्या नाहीत.", "err"); return; }
+  const escIcs = (s: string) => s.replace(/\\/g, "\\\\").replace(/\n/g, "\\n").replace(/,/g, "\\,").replace(/;/g, "\\;");
+  const events = upcoming.map((c) => {
+    const ymd = (c.nextHearingDate || "").replace(/-/g, "");
+    const vc = extractVcUrl(c);
+    const desc = `CNR: ${c.cnr || "-"}\\nCase No: ${c.caseNo || "-"}\\nCourt: ${c.courtName || "-"}\\nStage: ${c.stage}${vc ? `\\nVC: ${vc}` : ""}`;
+    return [
+      "BEGIN:VEVENT",
+      `UID:vyaj-case-${c.id}-${ymd}@vyaj-aap`,
+      `DTSTART;VALUE=DATE:${ymd}`,
+      `SUMMARY:${escIcs(`⚖️ ${c.borrowerName} (${c.caseNo || c.cnr || "Court"})`)}`,
+      `LOCATION:${escIcs(c.courtName || "")}`,
+      `DESCRIPTION:${desc}`,
+      "BEGIN:VALARM",
+      "TRIGGER:-P1D",
+      "ACTION:DISPLAY",
+      `DESCRIPTION:${escIcs(`उद्या सुनावणी: ${c.borrowerName}`)}`,
+      "END:VALARM",
+      "END:VEVENT"
+    ].join("\r\n");
+  }).join("\r\n");
+  const ics = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Vyaj Infinity X//Court Cases OS//MR", events, "END:VCALENDAR"].join("\r\n");
+  const blob = new Blob([ics], { type: "text/calendar;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `court-hearings-${getIstTodayIso(0)}.ics`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+  showToast(`📆 ${upcoming.length} सुनावण्या कॅलेंडर (.ics) मध्ये डाऊनलोड झाल्या.`, "ok");
+}
+
+function shareCauseListWhatsApp(list: CourtCase[]): void {
+  const upcoming = sortActiveCases(list.filter((c) => {
+    if (c.status !== "active" || !c.nextHearingDate) return false;
+    const d = diffDaysFromToday(c.nextHearingDate);
+    return d !== null && d >= 0 && d <= 14;
+  }));
+  if (!upcoming.length) { showToast("पुढच्या १४ दिवसांत कोणत्याही सुनावण्या नाहीत.", "err"); return; }
+  const lines = upcoming.map((c, i) => `${i + 1}. *${c.borrowerName}* — 📅 ${fmtDateShort(c.nextHearingDate)}\n   CNR: ${c.cnr || "-"} | ${c.caseNo || "-"}\n   कोर्ट: ${c.courtName || "-"} | स्टेज: ${c.stage}`);
+  const msg = `⚖️ *आगामी सुनावणी यादी (Cause List)*\nदिनांक: ${fmtDateShort(getIstTodayIso(0))}\n\n${lines.join("\n\n")}`;
+  openWhatsApp("", msg);
 }
 
 function printSingleCasePdf(c: CourtCase): void {
@@ -93,479 +248,688 @@ function printSingleCasePdf(c: CourtCase): void {
     ? c.hearings.map((h, i) => `<tr><td style="padding:5px; border:1px solid #cbd5e1; text-align:center;">${i + 1}</td><td style="padding:5px; border:1px solid #cbd5e1;">${esc(fmtDateShort(h.date))}</td><td style="padding:5px; border:1px solid #cbd5e1;">${esc(h.stage)}</td><td style="padding:5px; border:1px solid #cbd5e1;">${esc(h.orderNote || "-")}</td><td style="padding:5px; border:1px solid #cbd5e1;">${h.nextDate ? esc(fmtDateShort(h.nextDate)) : "-"}</td></tr>`).join("")
     : `<tr><td colspan="5" style="padding:8px; border:1px solid #cbd5e1; text-align:center; color:#64748b;">अजून सुनावणी नोंद नाही.</td></tr>`;
   const ni = c.caseType === "ni138" ? computeNi138Deadlines(c.chequeBounceDate, c.noticeDate) : null;
+  const ledgerHtml = (c.ledgerEntries || []).length
+    ? c.ledgerEntries.map((l, i) => `<tr><td style="padding:5px; border:1px solid #cbd5e1; text-align:center;">${i + 1}</td><td style="padding:5px; border:1px solid #cbd5e1;">${esc(fmtDateShort(l.date))}</td><td style="padding:5px; border:1px solid #cbd5e1;">${l.kind === "recovery" ? "वसुली जमा" : "खर्च"}</td><td style="padding:5px; border:1px solid #cbd5e1;">${esc(l.note || "-")}</td><td style="padding:5px; border:1px solid #cbd5e1; text-align:right;">${esc(formatPaiseInr(toPaise(l.amount)))}</td></tr>`).join("")
+    : `<tr><td colspan="5" style="padding:8px; border:1px solid #cbd5e1; text-align:center; color:#64748b;">खर्च किंवा वसुली नोंद नाही.</td></tr>`;
+
   printPureWhiteA4(`
     <style>@page { size: A4 portrait; margin: 12mm; }</style>
     <div style="font-family:sans-serif; padding:10px; color:#0f172a;">
-      <h2 style="margin:0 0 6px; border-bottom:2px solid #0f172a; padding-bottom:6px;">⚖️ केस फाईल अहवाल — ${esc(c.borrowerName)}</h2>
+      <h2 style="margin:0 0 4px;">⚖️ केस तपशील अहवाल — ${esc(c.borrowerName)}</h2>
+      <div style="font-size:12px; color:#475569; margin-bottom:10px;">प्रकार: ${esc(CASE_TYPE_LABELS[c.caseType])} • स्थिती: ${c.status === "closed" ? "निकाली" : "चालू"} • स्टेज: ${esc(c.stage)} • CNR: ${esc(c.cnr || "-")} • केस क्र.: ${esc(c.caseNo || "-")}</div>
       <table style="width:100%; border-collapse:collapse; font-size:12px; margin-bottom:12px;">
-        <tr><td style="padding:6px; border:1px solid #cbd5e1; width:35%;"><strong>केस प्रकार</strong></td><td style="padding:6px; border:1px solid #cbd5e1;">${esc(CASE_TYPE_LABELS[c.caseType])}</td></tr>
-        <tr><td style="padding:6px; border:1px solid #cbd5e1;"><strong>CNR / केस क्रमांक</strong></td><td style="padding:6px; border:1px solid #cbd5e1;">${esc(c.cnr || "-")} / ${esc(c.caseNo || "-")}</td></tr>
-        <tr><td style="padding:6px; border:1px solid #cbd5e1;"><strong>कोर्ट / न्यायाधीश</strong></td><td style="padding:6px; border:1px solid #cbd5e1;">${esc(c.courtName || "-")} ${c.judgeName ? `(${esc(c.judgeName)})` : ""}</td></tr>
-        <tr><td style="padding:6px; border:1px solid #cbd5e1;"><strong>वकील (आपले / समोरचे)</strong></td><td style="padding:6px; border:1px solid #cbd5e1;">${esc(c.advocateName || "-")} ${c.advocateMobile ? `(${esc(c.advocateMobile)})` : ""} / ${esc(c.oppositeAdvocate || "-")}</td></tr>
-        <tr><td style="padding:6px; border:1px solid #cbd5e1;"><strong>सध्याचा स्टेज / पुढची तारीख</strong></td><td style="padding:6px; border:1px solid #cbd5e1;">${esc(c.stage)} • ${c.nextHearingDate ? esc(fmtDateShort(c.nextHearingDate)) : "-"}</td></tr>
-        <tr><td style="padding:6px; border:1px solid #cbd5e1;"><strong>दावा / खर्च / वसुली</strong></td><td style="padding:6px; border:1px solid #cbd5e1;">दावा: <strong>${esc(formatPaiseInr(toPaise(c.claimAmount)))}</strong> • खर्च: ${esc(formatPaiseInr(toPaise(c.expensesTotal)))} • वसुली: ${esc(formatPaiseInr(toPaise(c.recoveredTotal)))}</td></tr>
-        ${ni && (ni.noticeDeadline || ni.filingDeadline) ? `<tr><td style="padding:6px; border:1px solid #cbd5e1;"><strong>NI 138 मुदत तारखा</strong></td><td style="padding:6px; border:1px solid #cbd5e1;">नोटीस शेवट: ${ni.noticeDeadline ? esc(fmtDateShort(ni.noticeDeadline)) : "-"} • केस दाखल शेवट: ${ni.filingDeadline ? esc(fmtDateShort(ni.filingDeadline)) : "-"}</td></tr>` : ""}
+        <tr><td style="padding:6px; border:1px solid #cbd5e1;"><strong>कोर्ट:</strong> ${esc(c.courtName || "-")}</td><td style="padding:6px; border:1px solid #cbd5e1;"><strong>न्यायाधीश:</strong> ${esc(c.judgeName || "-")}</td></tr>
+        <tr><td style="padding:6px; border:1px solid #cbd5e1;"><strong>वकील:</strong> ${esc(c.advocateName || "-")} ${c.advocateMobile ? `(${esc(c.advocateMobile)})` : ""}</td><td style="padding:6px; border:1px solid #cbd5e1;"><strong>पुढची / निकाल तारीख:</strong> ${c.nextHearingDate ? esc(fmtDateShort(c.nextHearingDate)) : "-"}</td></tr>
+        <tr><td style="padding:6px; border:1px solid #cbd5e1;"><strong>दावा रक्कम:</strong> ${esc(formatPaiseInr(toPaise(c.claimAmount)))}</td><td style="padding:6px; border:1px solid #cbd5e1;"><strong>खर्च:</strong> ${esc(formatPaiseInr(toPaise(c.expensesTotal)))} • <strong>वसुली:</strong> ${esc(formatPaiseInr(toPaise(c.recoveredTotal)))}</td></tr>
       </table>
-      ${c.notes ? `<div style="margin-bottom:12px; padding:8px; border:1px solid #cbd5e1; font-size:12px;"><strong>टीप:</strong> ${esc(c.notes)}</div>` : ""}
+      ${ni ? `<div style="padding:8px; border:1px solid #f59e0b; background:#fffbeb; font-size:12px; margin-bottom:12px;"><strong>NI Act 138 मुदती:</strong> चेक बाउन्स: ${esc(c.chequeBounceDate || "-")} | नोटीस शेवटची तारीख: ${esc(ni.noticeDeadline || "-")} | केस दाखल शेवटची तारीख: ${esc(ni.filingDeadline || "-")}</div>` : ""}
       <h3 style="margin:0 0 6px; font-size:14px;">📅 सुनावणी इतिहास (Hearing Timeline)</h3>
-      <table style="width:100%; border-collapse:collapse; font-size:11px;">
-        <thead><tr style="background:#f1f5f9;"><th style="padding:5px; border:1px solid #cbd5e1;">क्र.</th><th style="padding:5px; border:1px solid #cbd5e1;">दिनांक</th><th style="padding:5px; border:1px solid #cbd5e1;">स्टेज</th><th style="padding:5px; border:1px solid #cbd5e1;">कोर्ट ऑर्डर / टीप</th><th style="padding:5px; border:1px solid #cbd5e1;">पुढची तारीख</th></tr></thead>
+      <table style="width:100%; border-collapse:collapse; font-size:11px; margin-bottom:12px;">
+        <thead><tr style="background:#f1f5f9;"><th style="padding:5px; border:1px solid #cbd5e1;">क्र.</th><th style="padding:5px; border:1px solid #cbd5e1;">दिनांक</th><th style="padding:5px; border:1px solid #cbd5e1;">स्टेज</th><th style="padding:5px; border:1px solid #cbd5e1;">कोर्ट आदेश / नोंद</th><th style="padding:5px; border:1px solid #cbd5e1;">पुढची तारीख</th></tr></thead>
         <tbody>${hearingsHtml}</tbody>
+      </table>
+      <h3 style="margin:0 0 6px; font-size:14px;">💰 वकील / कोर्ट खर्च व वसुली</h3>
+      <table style="width:100%; border-collapse:collapse; font-size:11px;">
+        <thead><tr style="background:#f1f5f9;"><th style="padding:5px; border:1px solid #cbd5e1;">क्र.</th><th style="padding:5px; border:1px solid #cbd5e1;">दिनांक</th><th style="padding:5px; border:1px solid #cbd5e1;">प्रकार</th><th style="padding:5px; border:1px solid #cbd5e1;">तपशील</th><th style="padding:5px; border:1px solid #cbd5e1; text-align:right;">रक्कम</th></tr></thead>
+        <tbody>${ledgerHtml}</tbody>
       </table>
     </div>
   `);
 }
 
 function openCaseFormModal(existing?: CourtCase): void {
-  const st = getState();
-  const uid = st.user?.uid || "";
-  const borrowers = (st.borrowers || []).filter((b) => b && !b.isDeleted);
-  const c: Partial<CourtCase> = existing || { caseType: "ni138", stage: "केस दाखल", status: "active", filingDate: getIstTodayIso(0), claimAmount: 0, expensesTotal: 0, recoveredTotal: 0 };
+  const uid = getState().user?.uid;
+  if (!uid) return;
+  const borrowers = getState().borrowers || [];
+  const bOpts = `<option value="">-- ग्राहक लिंक करा (ऐच्छिक) --</option>` + borrowers.map((b) =>
+    `<option value="${esc(b.id)}" ${existing?.borrowerId === b.id ? "selected" : ""}>${esc(b.name)}${b.mobile ? ` (${esc(b.mobile)})` : ""}</option>`
+  ).join("");
+  const typeOpts = (Object.keys(CASE_TYPE_LABELS) as CaseTypeCode[]).map((k) =>
+    `<option value="${k}" ${(existing?.caseType || "ni138") === k ? "selected" : ""}>${esc(CASE_TYPE_LABELS[k])}</option>`
+  ).join("");
+  const stageOpts = CASE_STAGES.map((st) => `<option value="${esc(st)}" ${(existing?.stage || CASE_STAGES[0]) === st ? "selected" : ""}>${esc(st)}</option>`).join("");
 
   openModal("caseFormModal", `
     <div class="modal-head">
-      <h3>${existing ? "✏️ केस तपशील एडिट करा" : "⚖️ नवीन कोर्ट केस जोडा"}</h3>
-      <button type="button" class="sm" id="cfCloseBtn">✕ बंद</button>
+      <h3>${existing ? "✏️ केस तपशील संपादन" : "⚖️ नवीन कोर्ट केस नोंदवा"}</h3>
+      <button type="button" class="sm" id="cfCloseBtn">✕</button>
     </div>
-    <div style="max-height:70vh; overflow-y:auto; padding-right:2px;">
-      <label class="field-lbl">ग्राहक यादीतून निवडा (ऑटो-फिलसाठी)</label>
-      <select id="cfBorrowerSel" style="width:100%; margin-bottom:7px;">
-        <option value="">-- बाहेरील व्यक्ती / स्वतः नाव लिहा --</option>
-        ${borrowers.map((b) => `<option value="${esc(b.id)}" ${c.borrowerId === b.id ? "selected" : ""}>${esc(b.name || "")} (${esc(b.mobile || "-")}) • ₹${Number(b.principal || 0).toLocaleString("en-IN")}</option>`).join("")}
-      </select>
-      <div class="grid-2" style="gap:6px; margin-bottom:6px;">
-        <div><label class="field-lbl">प्रतिवादी / ग्राहकाचे नाव *</label><input id="cfName" type="text" value="${esc(c.borrowerName || "")}" placeholder="पूर्ण नाव" style="width:100%;" /></div>
-        <div><label class="field-lbl">मोबाईल क्र.</label><input id="cfMobile" type="tel" value="${esc(c.mobile || "")}" placeholder="10 अंकी नंबर" style="width:100%;" /></div>
-      </div>
-      <div class="grid-2" style="gap:6px; margin-bottom:6px;">
-        <div>
-          <label class="field-lbl">केस प्रकार</label>
-          <select id="cfType" style="width:100%;">
-            ${Object.entries(CASE_TYPE_LABELS).map(([k, v]) => `<option value="${k}" ${c.caseType === k ? "selected" : ""}>${esc(v)}</option>`).join("")}
-          </select>
-        </div>
-        <div>
-          <label class="field-lbl">सध्याचा स्टेज</label>
-          <select id="cfStage" style="width:100%;">
-            ${CASE_STAGES.map((stg) => `<option value="${esc(stg)}" ${c.stage === stg ? "selected" : ""}>${esc(stg)}</option>`).join("")}
-          </select>
-        </div>
-      </div>
-      <div class="grid-2" style="gap:6px; margin-bottom:6px;">
-        <div><label class="field-lbl">१६-अंकी CNR नंबर</label><input id="cfCnr" type="text" value="${esc(c.cnr || "")}" placeholder="उदा. MHPU010012342026" style="width:100%; text-transform:uppercase;" /></div>
-        <div><label class="field-lbl">केस नंबर</label><input id="cfCaseNo" type="text" value="${esc(c.caseNo || "")}" placeholder="उदा. SCC/452/2026" style="width:100%;" /></div>
-      </div>
-      <div class="grid-2" style="gap:6px; margin-bottom:6px;">
-        <div><label class="field-lbl">कोर्टाचे नाव व शहर</label><input id="cfCourt" type="text" value="${esc(c.courtName || "")}" placeholder="उदा. JMFC कुर्ला, मुंबई" style="width:100%;" /></div>
-        <div><label class="field-lbl">न्यायाधीश / रूम क्र.</label><input id="cfJudge" type="text" value="${esc(c.judgeName || "")}" placeholder="कोर्ट रूम / न्यायाधीश" style="width:100%;" /></div>
-      </div>
-      <div class="grid-2" style="gap:6px; margin-bottom:6px;">
-        <div><label class="field-lbl">दाखल दिनांक</label><input id="cfFiling" type="date" value="${esc(c.filingDate || "")}" style="width:100%;" /></div>
-        <div><label class="field-lbl">पुढची सुनावणी तारीख</label><input id="cfNextDate" type="date" value="${esc(c.nextHearingDate || "")}" style="width:100%;" /></div>
-      </div>
-      <div class="grid-3" style="display:grid; grid-template-columns:repeat(3,1fr); gap:6px; margin-bottom:6px;">
-        <div><label class="field-lbl">दावा रक्कम (₹)</label><input id="cfClaim" type="number" value="${Number(c.claimAmount || 0)}" style="width:100%;" /></div>
-        <div><label class="field-lbl">कोर्ट/वकील खर्च</label><input id="cfExp" type="number" value="${Number(c.expensesTotal || 0)}" style="width:100%;" /></div>
-        <div><label class="field-lbl">वसुली जमा (₹)</label><input id="cfRec" type="number" value="${Number(c.recoveredTotal || 0)}" style="width:100%;" /></div>
-      </div>
-      <div class="grid-2" style="gap:6px; margin-bottom:6px;">
-        <div><label class="field-lbl">आपले वकील नाव</label><input id="cfAdv" type="text" value="${esc(c.advocateName || "")}" placeholder="वकिलांचे नाव" style="width:100%;" /></div>
-        <div><label class="field-lbl">वकील मोबाईल</label><input id="cfAdvMob" type="tel" value="${esc(c.advocateMobile || "")}" placeholder="10 अंकी नंबर" style="width:100%;" /></div>
-      </div>
-      <div class="grid-2" style="gap:6px; margin-bottom:6px;">
-        <div><label class="field-lbl">चेक बाऊन्स दिनांक (138 साठी)</label><input id="cfBounce" type="date" value="${esc(c.chequeBounceDate || "")}" style="width:100%;" /></div>
-        <div><label class="field-lbl">कायदेशीर नोटीस दिनांक</label><input id="cfNotice" type="date" value="${esc(c.noticeDate || "")}" style="width:100%;" /></div>
-      </div>
-      <label class="field-lbl">समोरचे वकील / महत्त्वाची टीप</label>
-      <textarea id="cfNotes" rows="2" style="width:100%; margin-bottom:8px;" placeholder="केसचा तपशील, चेक नंबर, ऑर्डर टीप...">${esc(c.notes || "")}</textarea>
+    <div class="field-group">
+      <label for="cfBorrowerSel">विद्यमान ग्राहक निवडा (ऑटो-लिंक)</label>
+      <select id="cfBorrowerSel">${bOpts}</select>
     </div>
-    <button type="button" class="success" style="width:100%;" id="cfSaveBtn">💾 केस सुरक्षित सेव्ह करा</button>
+    <div class="grid-2">
+      <div class="field-group"><label for="cfName">ग्राहक / प्रतिवादी नाव *</label><input type="text" id="cfName" value="${esc(existing?.borrowerName || "")}" placeholder="उदा. राजेश पाटील" /></div>
+      <div class="field-group"><label for="cfMob">मोबाईल</label><input type="tel" id="cfMob" value="${esc(existing?.mobile || "")}" placeholder="10 अंकी नंबर" /></div>
+    </div>
+    <div class="grid-2">
+      <div class="field-group"><label for="cfType">केस प्रकार</label><select id="cfType">${typeOpts}</select></div>
+      <div class="field-group"><label for="cfStage">सध्याचा स्टेज</label><select id="cfStage">${stageOpts}</select></div>
+    </div>
+    <div class="grid-2">
+      <div class="field-group"><label for="cfCnr">CNR नंबर (16 अक्षरी)</label><input type="text" id="cfCnr" value="${esc(existing?.cnr || "")}" placeholder="MHCC010012342026" /></div>
+      <div class="field-group"><label for="cfCaseNo">केस क्रमांक</label><input type="text" id="cfCaseNo" value="${esc(existing?.caseNo || "")}" placeholder="SCC/1245/2026" /></div>
+    </div>
+    <div class="grid-2">
+      <div class="field-group"><label for="cfCourt">कोर्टाचे नाव</label><input type="text" id="cfCourt" value="${esc(existing?.courtName || "")}" placeholder="JMFC / सिटी सिव्हिल कोर्ट" /></div>
+      <div class="field-group"><label for="cfJudge">न्यायाधीश / कोर्ट रूम / VC</label><input type="text" id="cfJudge" value="${esc(existing?.judgeName || "")}" placeholder="कोर्ट रूम क्र. / VC लिंक" /></div>
+    </div>
+    <div class="grid-2">
+      <div class="field-group"><label for="cfClaim">दावा रक्कम (₹)</label><input type="number" id="cfClaim" value="${esc(existing?.claimAmount || "")}" placeholder="50000" /></div>
+      <div class="field-group"><label for="cfNext">पुढची / निकाल तारीख</label><input type="date" id="cfNext" value="${esc(existing?.nextHearingDate || "")}" /></div>
+    </div>
+    <div class="grid-2">
+      <div class="field-group"><label for="cfAdvName">वकीलाचे नाव</label><input type="text" id="cfAdvName" value="${esc(existing?.advocateName || "")}" placeholder="Adv. नाव" /></div>
+      <div class="field-group"><label for="cfAdvMob">वकील मोबाईल</label><input type="tel" id="cfAdvMob" value="${esc(existing?.advocateMobile || "")}" placeholder="10 अंकी नंबर" /></div>
+    </div>
+    <div class="grid-2">
+      <div class="field-group"><label for="cfBounce">चेक बाउन्स तारीख (NI 138)</label><input type="date" id="cfBounce" value="${esc(existing?.chequeBounceDate || "")}" /></div>
+      <div class="field-group"><label for="cfNotice">नोटीस तारीख (NI 138)</label><input type="date" id="cfNotice" value="${esc(existing?.noticeDate || "")}" /></div>
+    </div>
+    <div class="grid-2">
+      <div class="field-group"><label for="cfFiling">दाखल तारीख</label><input type="date" id="cfFiling" value="${esc(existing?.filingDate || getIstTodayIso(0))}" /></div>
+      <div class="field-group"><label for="cfStatus">केस स्थिती</label>
+        <select id="cfStatus">
+          <option value="active" ${(existing?.status || "active") === "active" ? "selected" : ""}>सक्रिय (चालू)</option>
+          <option value="closed" ${existing?.status === "closed" ? "selected" : ""}>निकाली / बंद</option>
+        </select>
+      </div>
+    </div>
+    <div class="field-group"><label for="cfNotes">महत्त्वाची टिप / आदेश</label><textarea id="cfNotes" rows="2" placeholder="केसचा सारांश किंवा महत्त्वाचे मुद्दे...">${esc(existing?.notes || "")}</textarea></div>
+    <div class="row" style="gap:8px; margin-top:10px;">
+      <button type="button" class="success" style="flex:1;" id="cfSaveBtn">💾 सेव्ह करा</button>
+      <button type="button" id="cfCancelBtn">रद्द करा</button>
+    </div>
   `, {
     onAfterRender: (card) => {
       if (!card) return;
-      card.querySelector("#cfCloseBtn")?.addEventListener("click", () => { closeModal("caseFormModal"); openCourtCasesModal(); });
+      card.querySelector("#cfCloseBtn")?.addEventListener("click", () => closeModal("caseFormModal"));
+      card.querySelector("#cfCancelBtn")?.addEventListener("click", () => closeModal("caseFormModal"));
       const bSel = card.querySelector("#cfBorrowerSel") as HTMLSelectElement | null;
       bSel?.addEventListener("change", () => {
         const b = borrowers.find((x) => x.id === bSel.value);
         if (!b) return;
-        const setV = (id: string, v: string) => { const el = card.querySelector(id) as HTMLInputElement | null; if (el) el.value = v; };
-        setV("#cfName", String(b.name || ""));
-        setV("#cfMobile", String(b.mobile || ""));
-        if (b.principal) setV("#cfClaim", String(b.principal));
+        const nameEl = card.querySelector("#cfName") as HTMLInputElement | null;
+        const mobEl = card.querySelector("#cfMob") as HTMLInputElement | null;
+        const claimEl = card.querySelector("#cfClaim") as HTMLInputElement | null;
+        if (nameEl && !nameEl.value.trim()) nameEl.value = b.name || "";
+        if (mobEl && !mobEl.value.trim() && b.mobile) mobEl.value = b.mobile;
+        if (claimEl && (!claimEl.value || Number(claimEl.value) === 0)) claimEl.value = String(b.principal || 0);
       });
       card.querySelector("#cfSaveBtn")?.addEventListener("click", async () => {
-        const val = (id: string) => String((card.querySelector(id) as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement | null)?.value || "").trim();
-        const name = val("#cfName");
-        if (!name) { showToast("कृपया प्रतिवादी / ग्राहकाचे नाव टाका.", "err"); return; }
-        try {
-          const stage = val("#cfStage") || "केस दाखल";
-          await saveCourtCase(uid, {
-            id: existing?.id || "",
-            borrowerId: val("#cfBorrowerSel"),
-            borrowerName: name,
-            mobile: val("#cfMobile"),
-            caseType: (val("#cfType") as CaseTypeCode) || "ni138",
-            cnr: val("#cfCnr").toUpperCase(),
-            caseNo: val("#cfCaseNo"),
-            courtName: val("#cfCourt"),
-            judgeName: val("#cfJudge"),
-            filingDate: val("#cfFiling"),
-            stage,
-            status: stage === "निकाली / तडजोड" ? "closed" : "active",
-            nextHearingDate: val("#cfNextDate"),
-            advocateName: val("#cfAdv"),
-            advocateMobile: val("#cfAdvMob"),
-            oppositeAdvocate: existing?.oppositeAdvocate || "",
-            claimAmount: Number(val("#cfClaim") || 0) || 0,
-            expensesTotal: Number(val("#cfExp") || 0) || 0,
-            recoveredTotal: Number(val("#cfRec") || 0) || 0,
-            chequeBounceDate: val("#cfBounce"),
-            noticeDate: val("#cfNotice"),
-            notes: val("#cfNotes"),
-            hearings: existing?.hearings || [],
-            ledgerEntries: existing?.ledgerEntries || [],
-            createdAt: existing?.createdAt || new Date().toISOString(),
-            updatedAt: new Date().toISOString()
-          });
-          showToast("✅ कोर्ट केस सुरक्षित सेव्ह झाली!", "ok");
-          closeModal("caseFormModal");
-          await openCourtCasesModal();
-        } catch (err: any) {
-          showToast("❌ " + (err?.message || "सेव्ह एरर"), "err");
-        }
+        const name = ((card.querySelector("#cfName") as HTMLInputElement)?.value || "").trim();
+        if (!name) { showToast("ग्राहक / प्रतिवादी नाव आवश्यक आहे.", "err"); return; }
+        const val = (id: string) => ((card.querySelector(`#${id}`) as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement)?.value || "").trim();
+        const now = new Date().toISOString();
+        const stageVal = val("cfStage") || CASE_STAGES[0];
+        const statusVal = (val("cfStatus") === "closed" || /निकाली/i.test(stageVal)) ? "closed" : "active";
+        const record: CourtCase = {
+          id: existing?.id || `case_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          borrowerId: val("cfBorrowerSel") || undefined,
+          borrowerName: name,
+          mobile: cleanMobile(val("cfMob")) || undefined,
+          caseType: (val("cfType") as CaseTypeCode) || "ni138",
+          cnr: val("cfCnr").toUpperCase() || undefined,
+          caseNo: val("cfCaseNo") || undefined,
+          courtName: val("cfCourt") || undefined,
+          judgeName: val("cfJudge") || undefined,
+          advocateName: val("cfAdvName") || undefined,
+          advocateMobile: cleanMobile(val("cfAdvMob")) || undefined,
+          filingDate: val("cfFiling") || getIstTodayIso(0),
+          chequeBounceDate: val("cfBounce") || undefined,
+          noticeDate: val("cfNotice") || undefined,
+          claimAmount: Number(val("cfClaim")) || 0,
+          stage: stageVal,
+          nextHearingDate: val("cfNext") || undefined,
+          status: statusVal,
+          notes: val("cfNotes") || undefined,
+          hearings: existing?.hearings || [],
+          ledgerEntries: existing?.ledgerEntries || [],
+          expensesTotal: existing?.expensesTotal || 0,
+          recoveredTotal: existing?.recoveredTotal || 0,
+          createdAt: existing?.createdAt || now,
+          updatedAt: now
+        };
+        await saveCourtCase(uid, record);
+        closeModal("caseFormModal");
+        showToast(existing ? "✅ केस तपशील अपडेट झाला." : "✅ नवीन कोर्ट केस सेव्ह झाली.", "ok");
+        await refreshWorkspace();
       });
     }
   });
 }
 
 function openAddHearingModal(c: CourtCase): void {
-  const uid = getState().user?.uid || "";
+  const uid = getState().user?.uid;
+  if (!uid) return;
+  const stageOpts = CASE_STAGES.map((st) => `<option value="${esc(st)}" ${c.stage === st ? "selected" : ""}>${esc(st)}</option>`).join("");
   openModal("caseHearingModal", `
     <div class="modal-head">
-      <h3>📅 सुनावणी / तारीख नोंद — ${esc(c.borrowerName)}</h3>
-      <button type="button" class="sm" id="chCloseBtn">✕ बंद</button>
+      <h3>📅 सुनावणी नोंद — ${esc(c.borrowerName)}</h3>
+      <button type="button" class="sm" id="chCloseBtn">✕</button>
     </div>
-    <div class="grid-2" style="gap:6px; margin-bottom:6px;">
-      <div><label class="field-lbl">सुनावणी दिनांक</label><input id="chDate" type="date" value="${esc(c.nextHearingDate || getIstTodayIso(0))}" style="width:100%;" /></div>
-      <div><label class="field-lbl">पुढची तारीख (Next Date)</label><input id="chNext" type="date" value="" style="width:100%;" /></div>
+    <div class="grid-2">
+      <div class="field-group"><label for="chDate">आजची सुनावणी तारीख</label><input type="date" id="chDate" value="${esc(c.nextHearingDate || getIstTodayIso(0))}" /></div>
+      <div class="field-group"><label for="chNext">पुढची तारीख</label><input type="date" id="chNext" value="" /></div>
     </div>
-    <label class="field-lbl">नवीन स्टेज</label>
-    <select id="chStage" style="width:100%; margin-bottom:6px;">
-      ${CASE_STAGES.map((stg) => `<option value="${esc(stg)}" ${c.stage === stg ? "selected" : ""}>${esc(stg)}</option>`).join("")}
-    </select>
-    <label class="field-lbl">कोर्टात काय झाले / ऑर्डर नोट</label>
-    <textarea id="chNote" rows="2" style="width:100%; margin-bottom:8px;" placeholder="उदा. समन्स बजावले, पुढील तारखेस पुरावा सादर..."></textarea>
-    <button type="button" class="success" style="width:100%;" id="chSaveBtn">✅ सुनावणी व पुढची तारीख सेव्ह करा</button>
+    <div class="field-group"><label for="chStage">नवीन स्टेज</label><select id="chStage">${stageOpts}</select></div>
+    <div class="field-group"><label for="chNote">कोर्टाचा आदेश / काय घडले?</label><textarea id="chNote" rows="2" placeholder="उदा. समन्स बजावले, पुढील तारीख पुराव्यासाठी..."></textarea></div>
+    <div class="row" style="gap:8px; margin-top:10px;">
+      <button type="button" class="success" style="flex:1;" id="chSaveBtn">💾 सुनावणी सेव्ह करा</button>
+      <button type="button" id="chCancelBtn">रद्द करा</button>
+    </div>
   `, {
     onAfterRender: (card) => {
       if (!card) return;
-      card.querySelector("#chCloseBtn")?.addEventListener("click", () => { closeModal("caseHearingModal"); openCourtCasesModal(); });
+      card.querySelector("#chCloseBtn")?.addEventListener("click", () => closeModal("caseHearingModal"));
+      card.querySelector("#chCancelBtn")?.addEventListener("click", () => closeModal("caseHearingModal"));
       card.querySelector("#chSaveBtn")?.addEventListener("click", async () => {
-        const val = (id: string) => String((card.querySelector(id) as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement | null)?.value || "").trim();
-        const stage = val("#chStage") || c.stage;
-        const nextDate = val("#chNext");
+        const date = ((card.querySelector("#chDate") as HTMLInputElement)?.value || getIstTodayIso(0)).trim();
+        const nextDate = ((card.querySelector("#chNext") as HTMLInputElement)?.value || "").trim();
+        const stage = ((card.querySelector("#chStage") as HTMLSelectElement)?.value || c.stage).trim();
+        const orderNote = ((card.querySelector("#chNote") as HTMLTextAreaElement)?.value || "").trim();
         const updated: CourtCase = {
           ...c,
           stage,
-          status: stage === "निकाली / तडजोड" ? "closed" : "active",
           nextHearingDate: nextDate || c.nextHearingDate,
-          hearings: [{ date: val("#chDate") || getIstTodayIso(0), stage, orderNote: val("#chNote"), nextDate }, ...(c.hearings || [])]
+          status: /निकाली/i.test(stage) ? "closed" : c.status,
+          hearings: [{ date, stage, orderNote, nextDate: nextDate || undefined }, ...(c.hearings || [])],
+          updatedAt: new Date().toISOString()
         };
-        try {
-          await saveCourtCase(uid, updated);
-          showToast("✅ सुनावणी नोंद सेव्ह झाली!", "ok");
-          closeModal("caseHearingModal");
-          await openCourtCasesModal();
-        } catch (err: any) {
-          showToast("❌ " + (err?.message || "एरर"), "err");
-        }
+        await saveCourtCase(uid, updated);
+        closeModal("caseHearingModal");
+        showToast("📅 सुनावणी व पुढची तारीख अपडेट झाली.", "ok");
+        await refreshWorkspace();
       });
     }
   });
 }
 
 function openCaseMoneyModal(c: CourtCase): void {
-  const uid = getState().user?.uid || "";
+  const uid = getState().user?.uid;
+  if (!uid) return;
   openModal("caseMoneyModal", `
     <div class="modal-head">
-      <h3>💰 खर्च / वसुली नोंद — ${esc(c.borrowerName)}</h3>
-      <button type="button" class="sm" id="cmCloseBtn">✕ बंद</button>
+      <h3>💰 खर्च / वसुली — ${esc(c.borrowerName)}</h3>
+      <button type="button" class="sm" id="cmCloseBtn">✕</button>
     </div>
-    <div class="grid-2" style="gap:6px; margin-bottom:6px;">
-      <div>
-        <label class="field-lbl">प्रकार</label>
-        <select id="cmKind" style="width:100%;">
-          <option value="expense">💸 वकील / कोर्ट खर्च</option>
-          <option value="recovery">✅ कोर्टातून / तडजोड वसुली</option>
+    <div class="grid-2">
+      <div class="field-group"><label for="cmKind">प्रकार</label>
+        <select id="cmKind">
+          <option value="expense">वकील / कोर्ट खर्च</option>
+          <option value="recovery">कोर्ट / तडजोड वसुली जमा</option>
         </select>
       </div>
-      <div><label class="field-lbl">रक्कम (₹)</label><input id="cmAmt" type="number" placeholder="उदा. 5000" style="width:100%;" /></div>
+      <div class="field-group"><label for="cmAmt">रक्कम (₹)</label><input type="number" id="cmAmt" placeholder="2000" /></div>
     </div>
-    <label class="field-lbl">तपशील</label>
-    <input id="cmNote" type="text" placeholder="उदा. वकील फी हप्ता / लोक अदालत तडजोड" style="width:100%; margin-bottom:8px;" />
-    <button type="button" class="success" style="width:100%;" id="cmSaveBtn">💾 नोंद सेव्ह करा</button>
+    <div class="grid-2">
+      <div class="field-group"><label for="cmDate">दिनांक</label><input type="date" id="cmDate" value="${esc(getIstTodayIso(0))}" /></div>
+      <div class="field-group"><label for="cmNote">तपशील</label><input type="text" id="cmNote" placeholder="वकील फी / स्टॅम्प / कोर्ट जमा" /></div>
+    </div>
+    <div class="row" style="gap:8px; margin-top:10px;">
+      <button type="button" class="success" style="flex:1;" id="cmSaveBtn">💾 नोंद सेव्ह करा</button>
+      <button type="button" id="cmCancelBtn">रद्द करा</button>
+    </div>
   `, {
     onAfterRender: (card) => {
       if (!card) return;
-      card.querySelector("#cmCloseBtn")?.addEventListener("click", () => { closeModal("caseMoneyModal"); openCourtCasesModal(); });
+      card.querySelector("#cmCloseBtn")?.addEventListener("click", () => closeModal("caseMoneyModal"));
+      card.querySelector("#cmCancelBtn")?.addEventListener("click", () => closeModal("caseMoneyModal"));
       card.querySelector("#cmSaveBtn")?.addEventListener("click", async () => {
-        const kind = String((card.querySelector("#cmKind") as HTMLSelectElement | null)?.value || "expense") as "expense" | "recovery";
-        const amt = Number((card.querySelector("#cmAmt") as HTMLInputElement | null)?.value || 0);
-        const note = String((card.querySelector("#cmNote") as HTMLInputElement | null)?.value || "").trim();
-        if (!Number.isFinite(amt) || amt <= 0) { showToast("योग्य रक्कम टाका.", "err"); return; }
-        const updated: CourtCase = {
-          ...c,
-          expensesTotal: kind === "expense" ? (c.expensesTotal || 0) + amt : (c.expensesTotal || 0),
-          recoveredTotal: kind === "recovery" ? (c.recoveredTotal || 0) + amt : (c.recoveredTotal || 0),
-          ledgerEntries: [{ date: getIstTodayIso(0), kind, amount: amt, note }, ...(c.ledgerEntries || [])]
-        };
-        try {
-          await saveCourtCase(uid, updated);
-          showToast("✅ रक्कम अद्ययावत झाली!", "ok");
-          closeModal("caseMoneyModal");
-          await openCourtCasesModal();
-        } catch (err: any) {
-          showToast("❌ " + (err?.message || "एरर"), "err");
-        }
+        const kind = ((card.querySelector("#cmKind") as HTMLSelectElement)?.value === "recovery" ? "recovery" : "expense") as "expense" | "recovery";
+        const amount = Number((card.querySelector("#cmAmt") as HTMLInputElement)?.value || 0);
+        if (!Number.isFinite(amount) || amount <= 0) { showToast("योग्य रक्कम टाका.", "err"); return; }
+        const date = ((card.querySelector("#cmDate") as HTMLInputElement)?.value || getIstTodayIso(0)).trim();
+        const note = ((card.querySelector("#cmNote") as HTMLInputElement)?.value || "").trim();
+        const newLedger = [{ date, kind, amount, note }, ...(c.ledgerEntries || [])];
+        const expensesTotal = newLedger.filter((x) => x.kind === "expense").reduce((a, b) => a + b.amount, 0);
+        const recoveredTotal = newLedger.filter((x) => x.kind === "recovery").reduce((a, b) => a + b.amount, 0);
+        await saveCourtCase(uid, { ...c, ledgerEntries: newLedger, expensesTotal, recoveredTotal, updatedAt: new Date().toISOString() });
+        closeModal("caseMoneyModal");
+        showToast(kind === "recovery" ? "✅ वसुली नोंदवली गेली." : "✅ केस खर्च नोंदवला गेला.", "ok");
+        await refreshWorkspace();
       });
     }
   });
 }
 
-function openSmartCaseUploadModal(): void {
-  const st = getState();
-  const uid = st.user?.uid || "";
-  const borrowers = (st.borrowers || []).filter((b) => b && !b.isDeleted);
-  let plans: CaseUpsertPlan[] = [];
-
-  openModal("smartCaseUploadModal", `
-    <div class="modal-head">
-      <div>
-        <h3>📥 सुपर अ‍ॅडव्हान्स स्मार्ट केस अपलोड</h3>
-        <div class="muted" style="font-size:0.7rem;">PDF, TXT, CSV, JSON, HTML किंवा कोणतीही फाईल अपलोड करा — नवीन असेल तर नवीन केस बनेल, जुनी असेल तर आपोआप अ‍ॅडजस्ट/मर्ज होईल!</div>
-      </div>
-      <button type="button" class="sm" id="scuCloseBtn">✕ बंद</button>
+function renderSmartUploadBoxHtml(prefix: string): string {
+  return `
+    <div class="meta-box" style="margin-bottom:8px; font-size:0.75rem; line-height:1.45;">
+      <strong>📥 सुपर स्मार्ट अपलोड (eCourts myCases.txt + PDF/CSV/JSON/TXT)</strong><br />
+      सरकारी eCourts ॲपची <code>myCases.txt</code> किंवा कोणतीही फाईल अपलोड करा. नवीन केसेस आपोआप तयार होतील आणि जुन्या केसेसची पुढची तारीख व निकाल अचूक अपडेट होईल.
     </div>
-    <div class="meta-box" style="margin-bottom:8px; padding:10px; text-align:center;">
-      <input type="file" id="scuFileInp" accept=".pdf,.txt,.csv,.json,.html,.htm,.md,.rtf,*/*" style="display:none;" />
-      <button type="button" class="primary" style="width:100%;" id="scuPickBtn">📂 फाईल निवडा (PDF / TXT / CSV / JSON / कोणतीही)</button>
-      <div class="muted" style="font-size:0.66rem; margin-top:6px;">किंवा खाली eCourts / कोर्ट ऑर्डरचा मजकूर थेट पेस्ट करा:</div>
-      <textarea id="scuTextInp" rows="3" style="width:100%; margin-top:5px; font-size:0.74rem;" placeholder="CNR, केस क्र., कोर्ट नाव, प्रतिवादी नाव, पुढची तारीख इ. मजकूर पेस्ट करा..."></textarea>
-      <button type="button" class="teal sm" style="width:100%; margin-top:5px;" id="scuParseTextBtn">🔍 मजकूर स्कॅन व मॅच करा</button>
+    <div class="field-group">
+      <label for="${prefix}File">फाईल निवडा (myCases.txt / PDF / CSV / JSON / HTML)</label>
+      <input type="file" id="${prefix}File" accept=".pdf,.txt,.csv,.json,.html,.htm,.md,.rtf,text/plain,application/pdf,application/json,text/csv" />
     </div>
-    <div id="scuPreviewHost" style="max-height:36vh; overflow-y:auto; margin-bottom:8px;"></div>
-    <button type="button" class="success" style="width:100%; display:none;" id="scuCommitBtn">✅ सर्व केसेस सुरक्षित सेव्ह / अपडेट करा</button>
-  `, {
-    onAfterRender: (card) => {
-      if (!card) return;
-      const previewHost = card.querySelector("#scuPreviewHost") as HTMLElement | null;
-      const commitBtn = card.querySelector("#scuCommitBtn") as HTMLButtonElement | null;
-      const fileInp = card.querySelector("#scuFileInp") as HTMLInputElement | null;
+    <div class="field-group">
+      <label for="${prefix}Text">किंवा eCourts वेबसाईट / SMS मजकूर थेट पेस्ट करा</label>
+      <textarea id="${prefix}Text" rows="3" placeholder="उदा. eCourts CNR स्टेटस किंवा तारीख SMS पेस्ट करा..."></textarea>
+    </div>
+    <div class="row" style="gap:8px; margin-bottom:8px;">
+      <button type="button" class="primary sm" style="flex:1;" id="${prefix}AnalyzeBtn">🔍 डेटा तपासा (Auto-Detect)</button>
+      <button type="button" class="success sm hidden" style="flex:1;" id="${prefix}ApplyBtn">✅ सर्व सेव्ह / अपडेट करा</button>
+    </div>
+    <div id="${prefix}Preview" style="max-height:42vh; overflow-y:auto;"></div>
+  `;
+}
 
-      const renderPlans = (warning?: string) => {
-        if (!previewHost || !commitBtn) return;
-        if (warning) {
-          previewHost.innerHTML = `<div class="meta-box err" style="padding:8px; font-size:0.74rem;">⚠️ ${esc(warning)}</div>`;
-          commitBtn.style.display = "none";
-          return;
-        }
-        if (!plans.length) {
-          previewHost.innerHTML = `<div class="muted" style="text-align:center; padding:10px;">कोणताही वैध केस डेटा सापडला नाही.</div>`;
-          commitBtn.style.display = "none";
-          return;
-        }
-        previewHost.innerHTML = plans.map((p, idx) => `
-          <div class="meta-box" style="margin-bottom:6px; padding:8px; border-left:3px solid ${p.action === "create" ? "var(--ok)" : "var(--warn)"};">
-            <div class="row-between" style="gap:6px;">
-              <strong style="font-size:0.78rem;">${idx + 1}. ${esc(p.mergedCase.borrowerName)}</strong>
-              <span class="badge ${p.action === "create" ? "paid" : "partial"}">${p.action === "create" ? "🆕 नवीन केस" : "🔄 जुनी अपडेट"}</span>
-            </div>
-            <div class="muted" style="font-size:0.68rem; margin-top:2px;">${esc(p.matchReason)} • ${esc(CASE_TYPE_LABELS[p.mergedCase.caseType])} ${p.mergedCase.cnr ? `• CNR: ${esc(p.mergedCase.cnr)}` : ""}</div>
-            <div style="font-size:0.68rem; margin-top:3px; color:var(--accent);">${p.changes.map((ch) => esc(ch)).join(" • ")}</div>
-          </div>
-        `).join("");
-        commitBtn.style.display = "block";
-        commitBtn.textContent = `✅ ${plans.length} केस${plans.length > 1 ? "ेस" : ""} सेव्ह / अपडेट करा`;
-      };
+function bindSmartUploadBox(root: HTMLElement, prefix: string, onApplied: () => Promise<void>): void {
+  const uid = getState().user?.uid;
+  if (!uid) return;
+  const borrowers = getState().borrowers || [];
+  let currentPlans: CaseUpsertPlan[] = [];
+  const fileEl = root.querySelector(`#${prefix}File`) as HTMLInputElement | null;
+  const textEl = root.querySelector(`#${prefix}Text`) as HTMLTextAreaElement | null;
+  const previewEl = root.querySelector(`#${prefix}Preview`) as HTMLElement | null;
+  const applyBtn = root.querySelector(`#${prefix}ApplyBtn`) as HTMLButtonElement | null;
 
-      card.querySelector("#scuCloseBtn")?.addEventListener("click", () => { closeModal("smartCaseUploadModal"); openCourtCasesModal(); });
-      card.querySelector("#scuPickBtn")?.addEventListener("click", () => fileInp?.click());
-      fileInp?.addEventListener("change", async () => {
-        const file = fileInp.files?.[0];
-        if (!file) return;
-        if (previewHost) previewHost.innerHTML = `<div class="muted" style="text-align:center; padding:10px;">⏳ फाईल स्कॅन होत आहे...</div>`;
-        try {
-          const { drafts, warning } = await parseUploadedCaseFile(file, borrowers);
-          plans = drafts.map((d) => buildCaseUpsertPlan(casesCache, d));
-          renderPlans(warning);
-        } catch (err: any) {
-          renderPlans(err?.message || "फाईल वाचताना एरर आला.");
-        }
-      });
-      card.querySelector("#scuParseTextBtn")?.addEventListener("click", () => {
-        const txt = String((card.querySelector("#scuTextInp") as HTMLTextAreaElement | null)?.value || "").trim();
-        if (!txt) { showToast("कृपया आधी मजकूर पेस्ट करा.", "err"); return; }
-        const drafts = parseRawCaseText(txt, "pasted_text.txt", borrowers);
-        plans = drafts.map((d) => buildCaseUpsertPlan(casesCache, d));
-        renderPlans();
-      });
-      commitBtn?.addEventListener("click", async () => {
-        if (!plans.length) return;
-        commitBtn.disabled = true;
-        commitBtn.textContent = "⏳ सेव्ह होत आहे...";
-        try {
-          let createdCnt = 0;
-          let updatedCnt = 0;
-          let doneCnt = 0;
-          for (let i = 0; i < plans.length; i += 5) {
-            const batch = plans.slice(i, i + 5);
-            await Promise.all(batch.map(async (p) => {
-              await saveCourtCase(uid, p.mergedCase);
-              if (p.action === "create") createdCnt++;
-              else updatedCnt++;
-              doneCnt++;
-            }));
-            commitBtn.textContent = `⏳ सेव्ह होत आहे (${doneCnt}/${plans.length})...`;
-          }
-          showToast(`✅ पूर्ण! नवीन: ${createdCnt} • अपडेट: ${updatedCnt}`, "ok");
-          closeModal("smartCaseUploadModal");
-          await openCourtCasesModal();
-        } catch (err: any) {
-          showToast("❌ " + (err?.message || "सेव्ह एरर"), "err");
-          commitBtn.disabled = false;
-        }
-      });
+  const renderPlans = (warning?: string) => {
+    if (!previewEl || !applyBtn) return;
+    if (!currentPlans.length) {
+      previewEl.innerHTML = `<div class="muted" style="text-align:center; padding:12px;">${esc(warning || "डेटा सापडला नाही. कृपया योग्य फाईल निवडा किंवा मजकूर पेस्ट करा.")}</div>`;
+      applyBtn.classList.add("hidden");
+      return;
     }
+    const newCnt = currentPlans.filter((p) => p.action === "create").length;
+    const updCnt = currentPlans.filter((p) => p.action === "update").length;
+    previewEl.innerHTML = `
+      ${warning ? `<div class="warn-text" style="font-size:0.74rem; margin-bottom:6px;">⚠️ ${esc(warning)}</div>` : ""}
+      <div class="meta-box" style="margin-bottom:6px; font-size:0.76rem;">
+        एकूण ओळखलेल्या केसेस: <strong>${currentPlans.length}</strong> • <span class="ok">नवीन: ${newCnt}</span> • <span style="color:var(--accent);">अपडेट (मर्ज): ${updCnt}</span>
+      </div>
+      ${currentPlans.map((p, idx) => `
+        <div class="meta-box" style="margin-bottom:6px; padding:7px 9px; border-left:3px solid ${p.action === "create" ? "var(--ok)" : "var(--accent)"};">
+          <div class="row-between" style="gap:6px;">
+            <strong style="font-size:0.8rem;">${idx + 1}. ${esc(p.mergedCase.borrowerName)}</strong>
+            <span class="badge ${p.action === "create" ? "paid" : "partial"}">${p.action === "create" ? "✨ नवीन केस" : "🔄 जुनी अपडेट"}</span>
+          </div>
+          <div class="muted" style="font-size:0.7rem; margin-top:2px;">
+            ${p.mergedCase.cnr ? `CNR: <strong>${esc(p.mergedCase.cnr)}</strong> • ` : ""}${p.mergedCase.caseNo ? `क्र.: ${esc(p.mergedCase.caseNo)} • ` : ""}${esc(p.mergedCase.stage)} • तारीख: <strong>${p.mergedCase.nextHearingDate ? esc(fmtDateShort(p.mergedCase.nextHearingDate)) : "-"}</strong>
+          </div>
+          <div style="font-size:0.68rem; color:var(--accent); margin-top:2px;">${esc((p.changes || []).join(" • "))}</div>
+        </div>
+      `).join("")}
+    `;
+    applyBtn.textContent = `✅ सर्व ${currentPlans.length} केसेस सेव्ह / अपडेट करा`;
+    applyBtn.classList.remove("hidden");
+  };
+
+  const runAnalyze = async () => {
+    if (!previewEl) return;
+    previewEl.innerHTML = `<div class="muted" style="text-align:center; padding:12px;">⏳ फाईल वाचत आहे व जुन्या केसेसशी जुळवत आहे...</div>`;
+    let drafts: Awaited<ReturnType<typeof parseUploadedCaseFile>>["drafts"] = [];
+    let warning: string | undefined;
+    const f = fileEl?.files?.[0];
+    if (f) {
+      const res = await parseUploadedCaseFile(f, borrowers);
+      drafts = res.drafts;
+      warning = res.warning;
+    } else if (textEl && textEl.value.trim()) {
+      drafts = parseRawCaseText(textEl.value, "Pasted_Case_Text", borrowers);
+    } else {
+      showToast("कृपया फाईल निवडा किंवा मजकूर पेस्ट करा.", "err");
+      previewEl.innerHTML = "";
+      return;
+    }
+    const workingList = [...casesCache];
+    currentPlans = drafts.map((d) => {
+      const plan = buildCaseUpsertPlan(workingList, d);
+      const idx = workingList.findIndex((x) => x.id === plan.mergedCase.id);
+      if (idx >= 0) workingList[idx] = plan.mergedCase; else workingList.push(plan.mergedCase);
+      return plan;
+    });
+    renderPlans(warning);
+  };
+
+  fileEl?.addEventListener("change", () => { void runAnalyze(); });
+  root.querySelector(`#${prefix}AnalyzeBtn`)?.addEventListener("click", () => { void runAnalyze(); });
+  applyBtn?.addEventListener("click", async () => {
+    if (!currentPlans.length) return;
+    applyBtn.disabled = true;
+    let created = 0;
+    let updated = 0;
+    const batchSize = 5;
+    for (let i = 0; i < currentPlans.length; i += batchSize) {
+      const chunk = currentPlans.slice(i, i + batchSize);
+      applyBtn.textContent = `⏳ सेव्ह होत आहे (${Math.min(i + chunk.length, currentPlans.length)}/${currentPlans.length})...`;
+      await Promise.all(chunk.map(async (p) => {
+        await saveCourtCase(uid, p.mergedCase);
+        if (p.action === "create") created++; else updated++;
+      }));
+    }
+    showToast(`✅ पूर्ण! नवीन केसेस: ${created} • अपडेट: ${updated}`, "ok", 4000);
+    await onApplied();
   });
+}
+
+function renderCaseDetailViewHtml(c: CourtCase): string {
+  const mob = cleanMobile(c.mobile);
+  const advMob = cleanMobile(c.advocateMobile);
+  const vcUrl = extractVcUrl(c);
+  const netP = toPaise(c.claimAmount) + toPaise(c.expensesTotal) - toPaise(c.recoveredTotal);
+  const ni = c.caseType === "ni138" && (c.chequeBounceDate || c.noticeDate)
+    ? computeNi138Deadlines(c.chequeBounceDate, c.noticeDate) : null;
+  const hearings = c.hearings || [];
+  const ledger = c.ledgerEntries || [];
+
+  return `
+    <div class="row-between" style="margin-bottom:8px; gap:6px;">
+      <button type="button" class="sm" id="cdBackListBtn">← सर्व केसेस</button>
+      <div class="row" style="gap:5px;">
+        <button type="button" class="warn sm" id="cdEditBtn">✏️ एडिट</button>
+        <button type="button" class="success sm" id="cdPdfBtn">🖨️ केस PDF</button>
+        <button type="button" class="danger sm" id="cdDelBtn">🗑️</button>
+      </div>
+    </div>
+
+    <div class="meta-box" style="padding:10px 12px; margin-bottom:8px; border-left:4px solid ${c.status === "closed" ? "#64748b" : "var(--warn)"};">
+      <div class="row-between" style="gap:8px; align-items:flex-start;">
+        <div>
+          <div style="font-weight:900; font-size:1rem;">⚖️ ${esc(c.borrowerName)}</div>
+          <div style="margin-top:3px;"><span class="badge ${c.status === "closed" ? "" : "partial"}">${esc(c.stage)}</span> <span class="badge">${esc(CASE_TYPE_LABELS[c.caseType] || c.caseType)}</span></div>
+        </div>
+        <div style="text-align:right; font-size:0.78rem;">${formatHearingBadge(c.nextHearingDate, c.status)}</div>
+      </div>
+      <div class="muted" style="font-size:0.74rem; margin-top:6px; line-height:1.5;">
+        ${c.cnr ? `<div>CNR: <strong style="color:var(--text);">${esc(c.cnr)}</strong></div>` : ""}
+        ${c.caseNo ? `<div>केस क्रमांक: <strong style="color:var(--text);">${esc(c.caseNo)}</strong></div>` : ""}
+        ${c.courtName ? `<div>कोर्ट: <strong style="color:var(--text);">${esc(c.courtName)}</strong></div>` : ""}
+        ${c.judgeName ? `<div>न्यायाधीश / रूम: ${esc(c.judgeName)}</div>` : ""}
+        ${c.advocateName ? `<div>वकील: ${esc(c.advocateName)} ${advMob ? `(${esc(advMob)})` : ""}</div>` : ""}
+      </div>
+      <div class="row" style="gap:6px; margin-top:8px; flex-wrap:wrap;">
+        ${vcUrl ? `<a href="${esc(vcUrl)}" target="_blank" rel="noopener" class="pill-btn active" style="text-decoration:none; background:#0ea5e9; color:#fff; border-color:#0ea5e9;">🎥 VC जॉईन करा</a>` : ""}
+        ${c.cnr ? `<a href="https://services.ecourts.gov.in/ecourtindia_v6/" target="_blank" rel="noopener" class="pill-btn" style="text-decoration:none;">🌐 eCourts पोर्टल</a>` : ""}
+        ${c.cnr ? `<a href="sms:9766899899?body=ECOURTS%20${encodeURIComponent(c.cnr)}" class="pill-btn" style="text-decoration:none;">💬 eCourts SMS</a>` : ""}
+        ${advMob.length >= 10 ? `<button type="button" class="teal xs" id="cdWaAdvBtn">WA वकील</button>` : ""}
+        ${mob.length >= 10 ? `<button type="button" class="success xs" id="cdCallBtn">📞 कॉल</button>` : ""}
+      </div>
+    </div>
+
+    <div style="display:grid; grid-template-columns:repeat(4,1fr); gap:5px; margin-bottom:8px; text-align:center;">
+      <div class="meta-box" style="padding:6px 4px;"><div class="muted" style="font-size:0.62rem;">दावा</div><strong class="gold-text" style="font-size:0.78rem;">${esc(formatPaiseInr(toPaise(c.claimAmount)))}</strong></div>
+      <div class="meta-box" style="padding:6px 4px;"><div class="muted" style="font-size:0.62rem;">खर्च</div><strong class="warn-text" style="font-size:0.78rem;">${esc(formatPaiseInr(toPaise(c.expensesTotal)))}</strong></div>
+      <div class="meta-box" style="padding:6px 4px;"><div class="muted" style="font-size:0.62rem;">वसुली</div><strong class="ok" style="font-size:0.78rem;">${esc(formatPaiseInr(toPaise(c.recoveredTotal)))}</strong></div>
+      <div class="meta-box" style="padding:6px 4px;"><div class="muted" style="font-size:0.62rem;">बाकी</div><strong class="err" style="font-size:0.78rem;">${esc(formatPaiseInr(netP > 0n ? netP : 0n))}</strong></div>
+    </div>
+
+    ${ni ? `<div class="meta-box" style="margin-bottom:8px; padding:7px 9px; border-left:3px solid var(--warn); font-size:0.73rem;">⏱️ <strong>NI Act 138 मुदती:</strong> ${ni.noticeDeadline ? `नोटीस शेवट ${esc(fmtDateShort(ni.noticeDeadline))}` : ""}${ni.filingDeadline ? ` • केस दाखल शेवट ${esc(fmtDateShort(ni.filingDeadline))}` : ""}</div>` : ""}
+
+    <div class="meta-box" style="padding:9px 10px; margin-bottom:8px;">
+      <div class="row-between" style="margin-bottom:6px;">
+        <strong style="font-size:0.82rem;">📅 सुनावणी इतिहास (${hearings.length} तारखा)</strong>
+        <button type="button" class="primary xs" id="cdAddHearBtn">➕ नवीन तारीख</button>
+      </div>
+      ${hearings.length
+        ? hearings.map((h) => `<div style="padding:5px 0; border-top:1px solid var(--border); font-size:0.73rem;"><strong>${esc(fmtDateShort(h.date))}</strong> • <span class="badge">${esc(h.stage)}</span>${h.nextDate ? ` → पुढची: <strong>${esc(fmtDateShort(h.nextDate))}</strong>` : ""}${h.orderNote ? `<div class="muted" style="margin-top:2px;">${esc(h.orderNote)}</div>` : ""}</div>`).join("")
+        : `<div class="muted" style="font-size:0.72rem;">अजून सुनावणी नोंदवलेली नाही.</div>`}
+    </div>
+
+    <div class="meta-box" style="padding:9px 10px; margin-bottom:8px;">
+      <div class="row-between" style="margin-bottom:6px;">
+        <strong style="font-size:0.82rem;">💰 वकील / कोर्ट खर्च व वसुली (${ledger.length})</strong>
+        <button type="button" class="teal xs" id="cdAddMoneyBtn">➕ खर्च / वसुली</button>
+      </div>
+      ${ledger.length
+        ? ledger.map((l) => `<div class="row-between" style="padding:5px 0; border-top:1px solid var(--border); font-size:0.73rem;"><span>${esc(fmtDateShort(l.date))} • ${l.kind === "recovery" ? "🟢 वसुली" : "🟠 खर्च"} ${l.note ? `(${esc(l.note)})` : ""}</span><strong class="${l.kind === "recovery" ? "ok" : "warn-text"}">${esc(formatPaiseInr(toPaise(l.amount)))}</strong></div>`).join("")
+        : `<div class="muted" style="font-size:0.72rem;">अजून खर्च किंवा वसुली नोंद नाही.</div>`}
+    </div>
+    ${c.notes ? `<div class="meta-box" style="padding:8px 10px; font-size:0.74rem;"><strong>📝 टिप:</strong><div class="muted" style="margin-top:3px; white-space:pre-wrap;">${esc(c.notes)}</div></div>` : ""}
+  `;
+}
+
+function renderCasesTabHtml(): string {
+  const totals = computeCasesPortfolioTotals(casesCache);
+  const awaitingCount = casesCache.filter(isAwaitingNextDate).length;
+  const closedCount = casesCache.filter((c) => c.status !== "active").length;
+  const filtered = getFilteredCases();
+
+  const cardsHtml = filtered.length
+    ? filtered.map((c) => {
+        const vcUrl = extractVcUrl(c);
+        const netP = toPaise(c.claimAmount) + toPaise(c.expensesTotal) - toPaise(c.recoveredTotal);
+        return `
+          <div class="meta-box cases-os-card" data-c-open="${esc(c.id)}" style="margin-bottom:7px; padding:9px 10px; cursor:pointer; border-left:3px solid ${c.status === "closed" ? "#64748b" : isAwaitingNextDate(c) ? "var(--danger)" : "var(--ok)"};">
+            <div class="row-between" style="gap:6px; align-items:flex-start;">
+              <div style="min-width:0; flex:1;">
+                <div style="font-weight:900; font-size:0.86rem;">⚖️ ${esc(c.borrowerName)} <span class="badge ${c.status === "closed" ? "" : "partial"}">${esc(c.stage)}</span></div>
+                <div class="muted" style="font-size:0.7rem; margin-top:2px;">${esc(CASE_TYPE_LABELS[c.caseType] || c.caseType)} ${c.caseNo ? `• ${esc(c.caseNo)}` : ""} ${c.courtName ? `• ${esc(c.courtName)}` : ""}</div>
+                ${c.cnr ? `<div style="font-size:0.69rem; margin-top:2px;">CNR: <strong>${esc(c.cnr)}</strong>${vcUrl ? ` <a href="${esc(vcUrl)}" target="_blank" rel="noopener" data-stop-open="1" style="color:#38bdf8; font-weight:800; margin-left:6px;">🎥 VC जॉईन</a>` : ""}</div>` : ""}
+              </div>
+              <div style="text-align:right; font-size:0.72rem; white-space:nowrap;">
+                <div>${formatHearingBadge(c.nextHearingDate, c.status)}</div>
+                <strong class="gold-text" style="font-size:0.82rem;">${esc(formatPaiseInr(toPaise(c.claimAmount)))}</strong>
+              </div>
+            </div>
+            <div class="row-between" style="margin-top:6px; gap:6px; align-items:center;">
+              <div class="muted" style="font-size:0.67rem;">खर्च: ${esc(formatPaiseInr(toPaise(c.expensesTotal)))} • वसुली: <strong class="ok">${esc(formatPaiseInr(toPaise(c.recoveredTotal)))}</strong> • बाकी: <strong class="err">${esc(formatPaiseInr(netP > 0n ? netP : 0n))}</strong></div>
+              <div class="row" style="gap:4px;">
+                <button type="button" class="primary xs" data-stop-open="1" data-c-hear="${esc(c.id)}">📅</button>
+                <button type="button" class="teal xs" data-stop-open="1" data-c-money="${esc(c.id)}">💰</button>
+                <button type="button" class="success xs" data-stop-open="1" data-c-pdf="${esc(c.id)}">🖨️</button>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join("")
+    : `<div class="muted" style="text-align:center; padding:24px;">या फिल्टरमध्ये कोणतीही केस नाही. वरच्या <strong>➕ नवीन</strong> किंवा <strong>🔄 अपलोड / Sync</strong> टॅबमधून केसेस जोडा.</div>`;
+
+  return `
+    <div style="display:grid; grid-template-columns:repeat(4,1fr); gap:5px; margin-bottom:8px; text-align:center;">
+      <div class="meta-box" style="padding:6px 4px;"><div class="muted" style="font-size:0.62rem;">चालू केसेस</div><strong class="ok" style="font-size:0.88rem;">${totals.activeCount}</strong></div>
+      <div class="meta-box" style="padding:6px 4px;"><div class="muted" style="font-size:0.62rem;">निकाली</div><strong style="font-size:0.88rem;">${closedCount}</strong></div>
+      <div class="meta-box" style="padding:6px 4px;"><div class="muted" style="font-size:0.62rem;">एकूण दावा</div><strong class="gold-text" style="font-size:0.78rem;">${esc(formatPaiseInr(totals.claimPaise))}</strong></div>
+      <div class="meta-box" style="padding:6px 4px;"><div class="muted" style="font-size:0.62rem;">एकूण वसुली</div><strong class="ok" style="font-size:0.78rem;">${esc(formatPaiseInr(totals.recoveredPaise))}</strong></div>
+    </div>
+    <input type="text" id="ccSearchInp" class="search-input" value="${esc(casesSearch)}" placeholder="नाव, CNR, केस क्र., कोर्ट, जज किंवा वकील शोधा..." />
+    <div class="pill-strip" style="margin-bottom:8px;">
+      <button type="button" class="pill-btn ${casesFilter === "all" ? "active" : ""}" data-cf="all">सर्व (${casesCache.length})</button>
+      <button type="button" class="pill-btn ${casesFilter === "active" ? "active" : ""}" data-cf="active">चालू (${totals.activeCount})</button>
+      <button type="button" class="pill-btn ${casesFilter === "upcoming7" ? "active" : ""}" data-cf="upcoming7">७ दिवस (${totals.upcoming7Count})</button>
+      <button type="button" class="pill-btn ${casesFilter === "awaiting" ? "active" : ""}" data-cf="awaiting">⚠️ प्रलंबित (${awaitingCount})</button>
+      <button type="button" class="pill-btn ${casesFilter === "ni138" ? "active" : ""}" data-cf="ni138">138 चेक</button>
+      <button type="button" class="pill-btn ${casesFilter === "closed" ? "active" : ""}" data-cf="closed">निकाली (${closedCount})</button>
+    </div>
+    <div>${cardsHtml}</div>
+  `;
+}
+
+function renderCalendarTabHtml(): string {
+  const activeCases = sortActiveCases(casesCache.filter((c) => c.status === "active"));
+  const overdue = activeCases.filter((c) => { const d = diffDaysFromToday(c.nextHearingDate || ""); return d !== null && d < 0; });
+  const upcoming = activeCases.filter((c) => { const d = diffDaysFromToday(c.nextHearingDate || ""); return d !== null && d >= 0; });
+  const noDate = activeCases.filter((c) => !c.nextHearingDate);
+
+  const rowHtml = (c: CourtCase) => {
+    const vc = extractVcUrl(c);
+    return `
+      <div class="meta-box" data-c-open="${esc(c.id)}" style="margin-bottom:6px; padding:8px 10px; cursor:pointer;">
+        <div class="row-between" style="gap:6px;">
+          <strong style="font-size:0.84rem;">⚖️ ${esc(c.borrowerName)}</strong>
+          <span style="font-size:0.74rem;">${formatHearingBadge(c.nextHearingDate, c.status)}</span>
+        </div>
+        <div class="muted" style="font-size:0.7rem; margin-top:2px;">${esc(c.caseNo || c.cnr || "-")} • ${esc(c.courtName || "-")} • ${esc(c.stage)}</div>
+        <div class="row" style="gap:6px; margin-top:5px;">
+          <button type="button" class="primary xs" data-stop-open="1" data-c-hear="${esc(c.id)}">📅 तारीख अपडेट</button>
+          ${vc ? `<a href="${esc(vc)}" target="_blank" rel="noopener" data-stop-open="1" class="pill-btn active" style="text-decoration:none; font-size:0.68rem; padding:3px 8px;">🎥 VC जॉईन</a>` : ""}
+        </div>
+      </div>
+    `;
+  };
+
+  return `
+    <div class="row" style="gap:6px; margin-bottom:10px; flex-wrap:wrap;">
+      <button type="button" class="success sm" style="flex:1;" id="calWaBtn">📤 WhatsApp कॉज लिस्ट</button>
+      <button type="button" class="primary sm" style="flex:1;" id="calIcsBtn">📆 .ics कॅलेंडर Export</button>
+    </div>
+    ${overdue.length ? `<h4 style="margin:6px 0; color:var(--danger); font-size:0.82rem;">⚠️ तारीख उलटली / अपडेट प्रलंबित (${overdue.length})</h4>${overdue.map(rowHtml).join("")}` : ""}
+    <h4 style="margin:8px 0 6px; color:var(--ok); font-size:0.82rem;">📅 आगामी सुनावण्या (${upcoming.length})</h4>
+    ${upcoming.length ? upcoming.map(rowHtml).join("") : `<div class="muted" style="font-size:0.76rem; padding:8px 0;">आगामी सुनावण्या नोंदवलेल्या नाहीत.</div>`}
+    ${noDate.length ? `<h4 style="margin:10px 0 6px; color:var(--warn); font-size:0.82rem;">⏳ तारीख नसलेल्या चालू केसेस (${noDate.length})</h4>${noDate.map(rowHtml).join("")}` : ""}
+  `;
+}
+
+function renderReportsTabHtml(): string {
+  const actCount = casesCache.filter((c) => c.status === "active").length;
+  const clsCount = casesCache.filter((c) => c.status !== "active").length;
+  return `
+    <div class="meta-box" style="padding:11px; margin-bottom:8px;">
+      <div style="font-weight:900; font-size:0.88rem; margin-bottom:4px;">🖨️ दोन-विभाग संपूर्ण यादी PDF (तुमच्या सूचनेनुसार)</div>
+      <div class="muted" style="font-size:0.74rem; margin-bottom:8px;">एकाच A4 Landscape PDF मध्ये <strong>आधी सर्व चालू केसेस (${actCount})</strong> पुढच्या तारखेनुसार क्रमाने आणि खाली वेगळ्या विभागात <strong>निकाली / Judgment केसेस (${clsCount})</strong> निकालाच्या तारखेसह येतील.</div>
+      <button type="button" class="warn" style="width:100%;" id="repPdfBothBtn">🖨️ संपूर्ण यादी PDF (चालू + निकाली)</button>
+    </div>
+    <div class="grid-2" style="gap:6px; margin-bottom:8px;">
+      <button type="button" class="primary sm" id="repPdfActiveBtn">🟢 फक्त चालू केसेस PDF (${actCount})</button>
+      <button type="button" class="sm" id="repPdfClosedBtn">⚖️ फक्त निकाली केसेस PDF (${clsCount})</button>
+    </div>
+    <div class="meta-box" style="padding:11px;">
+      <div style="font-weight:900; font-size:0.86rem; margin-bottom:4px;">📊 Excel / CSV बॅकअप</div>
+      <div class="muted" style="font-size:0.73rem; margin-bottom:8px;">सर्व केसेस (चालू आधी, नंतर निकाली) Excel मध्ये उघडण्यासाठी CSV फाईल डाऊनलोड करा.</div>
+      <button type="button" class="success sm" style="width:100%;" id="repCsvBtn">📥 Excel / CSV डाऊनलोड करा</button>
+    </div>
+  `;
+}
+
+function closeCourtCasesWorkspace(): void {
+  const el = document.getElementById("courtCasesWorkspace");
+  if (el) el.remove();
+  selectedCaseId = null;
+}
+
+async function refreshWorkspace(): Promise<void> {
+  if (!workspaceUid) return;
+  casesCache = await listCourtCases(workspaceUid);
+  renderWorkspaceDom();
+}
+
+function renderWorkspaceDom(): void {
+  let shell = document.getElementById("courtCasesWorkspace");
+  if (!shell) {
+    shell = document.createElement("div");
+    shell.id = "courtCasesWorkspace";
+    shell.className = "cases-os-shell";
+    document.body.appendChild(shell);
+  }
+  const totals = computeCasesPortfolioTotals(casesCache);
+  const awaitingCount = casesCache.filter(isAwaitingNextDate).length;
+  const selectedCase = selectedCaseId ? casesCache.find((x) => x.id === selectedCaseId) || null : null;
+  if (selectedCaseId && !selectedCase) selectedCaseId = null;
+
+  let bodyHtml = "";
+  if (selectedCase) {
+    bodyHtml = renderCaseDetailViewHtml(selectedCase);
+  } else if (activeOsTab === "cases") {
+    bodyHtml = renderCasesTabHtml();
+  } else if (activeOsTab === "calendar") {
+    bodyHtml = renderCalendarTabHtml();
+  } else if (activeOsTab === "sync") {
+    bodyHtml = renderSmartUploadBoxHtml("cosUp");
+  } else {
+    bodyHtml = renderReportsTabHtml();
+  }
+
+  shell.innerHTML = `
+    <div class="cases-os-header">
+      <button type="button" class="sm" id="cosExitBtn">← मुख्य खाती</button>
+      <div style="flex:1; min-width:0; text-align:center;">
+        <div style="font-weight:900; font-size:0.95rem; color:var(--accent);">⚖️ न्यायालयीन केसेस OS</div>
+        <div class="muted" style="font-size:0.65rem;">चालू: ${totals.activeCount} • ७ दिवस: ${totals.upcoming7Count} • प्रलंबित: ${awaitingCount}</div>
+      </div>
+      <button type="button" class="success sm" id="cosNewBtn">➕ नवीन</button>
+    </div>
+    ${!selectedCase ? `
+      <div class="cases-os-tabs">
+        <button type="button" class="cases-os-tab ${activeOsTab === "cases" ? "active" : ""}" data-os-tab="cases">📋 केसेस</button>
+        <button type="button" class="cases-os-tab ${activeOsTab === "calendar" ? "active" : ""}" data-os-tab="calendar">📅 कॅलेंडर</button>
+        <button type="button" class="cases-os-tab ${activeOsTab === "sync" ? "active" : ""}" data-os-tab="sync">🔄 अपलोड/Sync</button>
+        <button type="button" class="cases-os-tab ${activeOsTab === "reports" ? "active" : ""}" data-os-tab="reports">🖨️ अहवाल/PDF</button>
+      </div>
+    ` : ""}
+    <div class="cases-os-body">${bodyHtml}</div>
+  `;
+
+  shell.querySelector("#cosExitBtn")?.addEventListener("click", closeCourtCasesWorkspace);
+  shell.querySelector("#cosNewBtn")?.addEventListener("click", () => openCaseFormModal());
+  shell.querySelectorAll("[data-os-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      activeOsTab = (btn.getAttribute("data-os-tab") || "cases") as CasesOsTab;
+      selectedCaseId = null;
+      renderWorkspaceDom();
+    });
+  });
+
+  const byId = (id: string | null) => casesCache.find((x) => x.id === id);
+
+  if (selectedCase) {
+    shell.querySelector("#cdBackListBtn")?.addEventListener("click", () => { selectedCaseId = null; renderWorkspaceDom(); });
+    shell.querySelector("#cdEditBtn")?.addEventListener("click", () => openCaseFormModal(selectedCase));
+    shell.querySelector("#cdPdfBtn")?.addEventListener("click", () => printSingleCasePdf(selectedCase));
+    shell.querySelector("#cdAddHearBtn")?.addEventListener("click", () => openAddHearingModal(selectedCase));
+    shell.querySelector("#cdAddMoneyBtn")?.addEventListener("click", () => openCaseMoneyModal(selectedCase));
+    shell.querySelector("#cdCallBtn")?.addEventListener("click", () => triggerCall(selectedCase.mobile));
+    shell.querySelector("#cdWaAdvBtn")?.addEventListener("click", () => {
+      openWhatsApp(selectedCase.advocateMobile, `नमस्कार Adv. ${selectedCase.advocateName || ""},\nकेस अपडेट: *${selectedCase.borrowerName}*\nCNR: ${selectedCase.cnr || "-"} | केस क्र.: ${selectedCase.caseNo || "-"}\nस्टेज: ${selectedCase.stage} | पुढची तारीख: ${selectedCase.nextHearingDate ? fmtDateShort(selectedCase.nextHearingDate) : "-"}`);
+    });
+    shell.querySelector("#cdDelBtn")?.addEventListener("click", async () => {
+      if (!await openConfirmDialog({ title: "केस डिलीट करा", message: `'${selectedCase.borrowerName}' ची केस कायमची डिलीट करायची का?`, confirmText: "डिलीट करा", danger: true })) return;
+      await deleteCourtCase(workspaceUid, selectedCase.id);
+      selectedCaseId = null;
+      showToast("🗑️ केस डिलीट झाली.", "ok");
+      await refreshWorkspace();
+    });
+    return;
+  }
+
+  if (activeOsTab === "cases") {
+    const sInp = shell.querySelector("#ccSearchInp") as HTMLInputElement | null;
+    sInp?.addEventListener("input", () => {
+      casesSearch = sInp.value;
+      const pos = sInp.selectionStart || casesSearch.length;
+      renderWorkspaceDom();
+      const next = document.getElementById("ccSearchInp") as HTMLInputElement | null;
+      if (next) { next.focus(); next.setSelectionRange(pos, pos); }
+    });
+    shell.querySelectorAll("[data-cf]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        casesFilter = (btn.getAttribute("data-cf") || "all") as CasesFilter;
+        renderWorkspaceDom();
+      });
+    });
+  } else if (activeOsTab === "calendar") {
+    shell.querySelector("#calWaBtn")?.addEventListener("click", () => shareCauseListWhatsApp(casesCache));
+    shell.querySelector("#calIcsBtn")?.addEventListener("click", () => downloadHearingsIcs(casesCache));
+  } else if (activeOsTab === "sync") {
+    bindSmartUploadBox(shell, "cosUp", async () => {
+      activeOsTab = "cases";
+      await refreshWorkspace();
+    });
+  } else if (activeOsTab === "reports") {
+    shell.querySelector("#repPdfBothBtn")?.addEventListener("click", () => printAllCasesListPdf(casesCache, "both"));
+    shell.querySelector("#repPdfActiveBtn")?.addEventListener("click", () => printAllCasesListPdf(casesCache, "active"));
+    shell.querySelector("#repPdfClosedBtn")?.addEventListener("click", () => printAllCasesListPdf(casesCache, "closed"));
+    shell.querySelector("#repCsvBtn")?.addEventListener("click", () => downloadCasesCsv(casesCache));
+  }
+
+  shell.querySelectorAll("[data-c-open]").forEach((cardEl) => {
+    cardEl.addEventListener("click", (ev) => {
+      if ((ev.target as HTMLElement | null)?.closest("[data-stop-open]")) return;
+      selectedCaseId = cardEl.getAttribute("data-c-open");
+      renderWorkspaceDom();
+    });
+  });
+  shell.querySelectorAll("[data-c-hear]").forEach((btn) => btn.addEventListener("click", () => { const c = byId(btn.getAttribute("data-c-hear")); if (c) openAddHearingModal(c); }));
+  shell.querySelectorAll("[data-c-money]").forEach((btn) => btn.addEventListener("click", () => { const c = byId(btn.getAttribute("data-c-money")); if (c) openCaseMoneyModal(c); }));
+  shell.querySelectorAll("[data-c-pdf]").forEach((btn) => btn.addEventListener("click", () => { const c = byId(btn.getAttribute("data-c-pdf")); if (c) printSingleCasePdf(c); }));
 }
 
 export async function openCourtCasesModal(): Promise<void> {
-  const st = getState();
-  const uid = st.user?.uid || "";
+  const uid = getState().user?.uid;
   if (!uid) { showToast("कृपया आधी लॉगिन करा.", "err"); return; }
+  workspaceUid = uid;
+  selectedCaseId = null;
+  activeOsTab = "cases";
   casesCache = await listCourtCases(uid);
-
-  const renderInner = () => {
-    const filtered = getFilteredCases();
-    const totals = computeCasesPortfolioTotals(casesCache);
-    const upcoming = casesCache
-      .filter((c) => {
-        if (c.status !== "active") return false;
-        const d = diffDaysFromToday(c.nextHearingDate || "");
-        return d !== null && d <= 7;
-      })
-      .slice(0, 3);
-
-    const cardsHtml = filtered.length
-      ? filtered.map((c) => {
-          const mob = cleanMobile(c.mobile);
-          const advMob = cleanMobile(c.advocateMobile);
-          const ni = c.caseType === "ni138" && (c.chequeBounceDate || c.noticeDate)
-            ? computeNi138Deadlines(c.chequeBounceDate, c.noticeDate)
-            : null;
-          const netP = toPaise(c.claimAmount) + toPaise(c.expensesTotal) - toPaise(c.recoveredTotal);
-          return `
-            <div class="meta-box" style="margin-bottom:7px; padding:8px 9px; border-left:3px solid ${c.status === "closed" ? "#64748b" : "var(--warn)"};">
-              <div class="row-between" style="gap:6px; align-items:flex-start;">
-                <div style="min-width:0; flex:1;">
-                  <div style="font-weight:900; font-size:0.84rem;">⚖️ ${esc(c.borrowerName)} <span class="badge ${c.status === "closed" ? "" : "partial"}">${esc(c.stage)}</span></div>
-                  <div class="muted" style="font-size:0.68rem; margin-top:2px;">${esc(CASE_TYPE_LABELS[c.caseType])} ${c.caseNo ? `• ${esc(c.caseNo)}` : ""} ${c.courtName ? `• ${esc(c.courtName)}` : ""}</div>
-                  ${c.cnr ? `<div style="font-size:0.68rem; margin-top:2px;">CNR: <strong>${esc(c.cnr)}</strong> <a href="https://services.ecourts.gov.in/ecourtindia_v6/" target="_blank" rel="noopener" style="color:var(--accent); margin-left:4px;">🌐 eCourts</a> <a href="sms:9766899899?body=ECOURTS%20${encodeURIComponent(c.cnr)}" style="color:var(--ok); margin-left:4px;">💬 SMS</a></div>` : ""}
-                </div>
-                <div style="text-align:right; font-size:0.72rem; white-space:nowrap;">
-                  <div>${formatHearingBadge(c.nextHearingDate)}</div>
-                  <strong class="gold-text" style="font-size:0.82rem;">${esc(formatPaiseInr(toPaise(c.claimAmount)))}</strong>
-                </div>
-              </div>
-              <div class="muted" style="font-size:0.67rem; margin-top:4px;">
-                खर्च: <strong>${esc(formatPaiseInr(toPaise(c.expensesTotal)))}</strong> • वसुली: <strong class="ok">${esc(formatPaiseInr(toPaise(c.recoveredTotal)))}</strong> • निव्वळ बाकी: <strong class="err">${esc(formatPaiseInr(netP > 0n ? netP : 0n))}</strong>
-              </div>
-              ${ni ? `<div style="font-size:0.66rem; margin-top:3px; color:var(--warn);">⏱️ NI 138 मुदत: ${ni.noticeDeadline ? `नोटीस शेवट ${esc(fmtDateShort(ni.noticeDeadline))}` : ""}${ni.filingDeadline ? ` • केस दाखल शेवट ${esc(fmtDateShort(ni.filingDeadline))}` : ""}</div>` : ""}
-              ${c.advocateName ? `<div class="muted" style="font-size:0.66rem; margin-top:2px;">👨‍⚖️ वकील: ${esc(c.advocateName)} ${advMob ? `(${esc(advMob)})` : ""}</div>` : ""}
-              <div class="row" style="gap:4px; margin-top:6px; flex-wrap:wrap;">
-                <button type="button" class="primary xs" data-c-hear="${esc(c.id)}">📅 तारीख</button>
-                <button type="button" class="teal xs" data-c-money="${esc(c.id)}">💰 खर्च/वसुली</button>
-                <button type="button" class="warn xs" data-c-edit="${esc(c.id)}">✏️ एडिट</button>
-                <button type="button" class="success xs" data-c-pdf="${esc(c.id)}">🖨️ PDF</button>
-                ${advMob.length >= 10 ? `<button type="button" class="teal xs" data-c-wa="${esc(c.id)}">WA वकील</button>` : (mob.length >= 10 ? `<button type="button" class="success xs" data-c-call="${esc(mob)}">📞</button>` : "")}
-                <button type="button" class="danger xs" data-c-del="${esc(c.id)}">🗑️</button>
-              </div>
-            </div>
-          `;
-        }).join("")
-      : `<div class="muted" style="text-align:center; padding:18px;">अजून कोणतीही कोर्ट केस जोडलेली नाही. वरच्या <strong>➕ नवीन केस</strong> किंवा <strong>📥 स्मार्ट अपलोड</strong> बटणावरून सुरू करा.</div>`;
-
-    openModal("courtCasesModal", `
-      <div class="modal-head">
-        <div>
-          <h3>⚖️ न्यायालयीन केसेस (Court Cases)</h3>
-          <div class="muted" style="font-size:0.7rem;">सक्रिय: <strong>${totals.activeCount}</strong> • आगामी ७ दिवस: <strong class="warn-text">${totals.upcoming7Count}</strong> • निव्वळ बाकी: <strong class="err">${esc(formatPaiseInr(totals.netPendingPaise))}</strong></div>
-        </div>
-        <button type="button" class="sm" id="ccCloseBtn">✕ बंद</button>
-      </div>
-      <div class="row" style="gap:5px; margin-bottom:7px; flex-wrap:wrap;">
-        <button type="button" class="success sm" style="flex:1;" id="ccAddBtn">➕ नवीन केस</button>
-        <button type="button" class="primary sm" style="flex:1;" id="ccUploadBtn">📥 स्मार्ट अपलोड</button>
-        <button type="button" class="warn sm" style="flex:1;" id="ccPrintAllBtn">🖨️ संपूर्ण यादी PDF</button>
-      </div>
-      <div class="grid-3" style="display:grid; grid-template-columns:repeat(3,1fr); gap:5px; margin-bottom:7px; text-align:center;">
-        <div class="meta-box" style="padding:5px;"><div class="muted" style="font-size:0.62rem;">एकूण दावा</div><strong class="gold-text" style="font-size:0.78rem;">${esc(formatPaiseInr(totals.claimPaise))}</strong></div>
-        <div class="meta-box" style="padding:5px;"><div class="muted" style="font-size:0.62rem;">वकील/कोर्ट खर्च</div><strong class="warn-text" style="font-size:0.78rem;">${esc(formatPaiseInr(totals.expensesPaise))}</strong></div>
-        <div class="meta-box" style="padding:5px;"><div class="muted" style="font-size:0.62rem;">एकूण वसुली</div><strong class="ok" style="font-size:0.78rem;">${esc(formatPaiseInr(totals.recoveredPaise))}</strong></div>
-      </div>
-      ${upcoming.length ? `<div class="meta-box" style="margin-bottom:7px; padding:6px 8px; border-left:3px solid var(--danger); font-size:0.7rem;">🔔 <strong>जवळच्या तारखा:</strong> ${upcoming.map((u) => `${esc(u.borrowerName)} (${esc(fmtDateShort(u.nextHearingDate || ""))})`).join(" • ")}</div>` : ""}
-      <input type="text" id="ccSearchInp" class="search-input" value="${esc(casesSearch)}" placeholder="नाव, CNR, केस क्र., कोर्ट किंवा वकील शोधा..." />
-      <div class="pill-strip" style="margin-bottom:7px;">
-        <button type="button" class="pill-btn ${casesFilter === "all" ? "active" : ""}" data-cf="all">सर्व (${casesCache.length})</button>
-        <button type="button" class="pill-btn ${casesFilter === "active" ? "active" : ""}" data-cf="active">सक्रिय (${totals.activeCount})</button>
-        <button type="button" class="pill-btn ${casesFilter === "upcoming7" ? "active" : ""}" data-cf="upcoming7">७ दिवस (${totals.upcoming7Count})</button>
-        <button type="button" class="pill-btn ${casesFilter === "ni138" ? "active" : ""}" data-cf="ni138">138 चेक</button>
-        <button type="button" class="pill-btn ${casesFilter === "closed" ? "active" : ""}" data-cf="closed">निकाली</button>
-      </div>
-      <div style="max-height:46vh; overflow-y:auto;">${cardsHtml}</div>
-    `, {
-      onAfterRender: (card) => {
-        if (!card) return;
-        card.querySelector("#ccCloseBtn")?.addEventListener("click", () => closeModal("courtCasesModal"));
-        card.querySelector("#ccAddBtn")?.addEventListener("click", () => openCaseFormModal());
-        card.querySelector("#ccUploadBtn")?.addEventListener("click", () => openSmartCaseUploadModal());
-        card.querySelector("#ccPrintAllBtn")?.addEventListener("click", () => printAllCasesListPdf(filtered));
-        const sInp = card.querySelector("#ccSearchInp") as HTMLInputElement | null;
-        sInp?.addEventListener("input", () => {
-          casesSearch = sInp.value;
-          const pos = sInp.selectionStart || casesSearch.length;
-          renderInner();
-          const next = document.getElementById("ccSearchInp") as HTMLInputElement | null;
-          if (next) { next.focus(); next.setSelectionRange(pos, pos); }
-        });
-        card.querySelectorAll("[data-cf]").forEach((btn) => {
-          btn.addEventListener("click", () => {
-            casesFilter = (btn.getAttribute("data-cf") || "all") as typeof casesFilter;
-            renderInner();
-          });
-        });
-        const byId = (id: string | null) => casesCache.find((x) => x.id === id);
-        card.querySelectorAll("[data-c-hear]").forEach((btn) => btn.addEventListener("click", () => { const c = byId(btn.getAttribute("data-c-hear")); if (c) openAddHearingModal(c); }));
-        card.querySelectorAll("[data-c-money]").forEach((btn) => btn.addEventListener("click", () => { const c = byId(btn.getAttribute("data-c-money")); if (c) openCaseMoneyModal(c); }));
-        card.querySelectorAll("[data-c-edit]").forEach((btn) => btn.addEventListener("click", () => { const c = byId(btn.getAttribute("data-c-edit")); if (c) openCaseFormModal(c); }));
-        card.querySelectorAll("[data-c-pdf]").forEach((btn) => btn.addEventListener("click", () => { const c = byId(btn.getAttribute("data-c-pdf")); if (c) printSingleCasePdf(c); }));
-        card.querySelectorAll("[data-c-call]").forEach((btn) => btn.addEventListener("click", () => triggerCall(btn.getAttribute("data-c-call"))));
-        card.querySelectorAll("[data-c-wa]").forEach((btn) => btn.addEventListener("click", () => {
-          const c = byId(btn.getAttribute("data-c-wa"));
-          if (!c) return;
-          openWhatsApp(c.advocateMobile, `नमस्कार Adv. ${c.advocateName || ""},\nकेस अपडेट: *${c.borrowerName}*\nCNR: ${c.cnr || "-"} | केस क्र.: ${c.caseNo || "-"}\nस्टेज: ${c.stage} | पुढची तारीख: ${c.nextHearingDate ? fmtDateShort(c.nextHearingDate) : "-"}`);
-        }));
-        card.querySelectorAll("[data-c-del]").forEach((btn) => btn.addEventListener("click", async () => {
-          const c = byId(btn.getAttribute("data-c-del"));
-          if (!c) return;
-          if (!await openConfirmDialog({ title: "केस डिलीट करा", message: `'${c.borrowerName}' ची केस कायमची डिलीट करायची का?`, confirmText: "डिलीट करा", danger: true })) return;
-          await deleteCourtCase(uid, c.id);
-          showToast("🗑️ केस डिलीट झाली.", "ok");
-          casesCache = await listCourtCases(uid);
-          renderInner();
-        }));
-      }
-    });
-  };
-  renderInner();
+  renderWorkspaceDom();
 }
