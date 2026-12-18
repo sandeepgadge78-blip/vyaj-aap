@@ -67,6 +67,21 @@ export interface CourtCase {
   notes?: string;
   hearings: CaseHearing[];
   ledgerEntries: CaseLedgerEntry[];
+  priority?: CasePriority;
+  tasks?: CaseTask[];
+  noticeRpadNo?: string;
+  order37Stage?: string;
+  decreePrincipal?: number;
+  courtInterestPct?: number;
+  courtInterestStartDate?: string;
+  courtDepositedTotal?: number;
+  courtWithdrawnTotal?: number;
+  advocateFeeAgreed?: number;
+  advocateFeePaid?: number;
+  settlementAmount?: number;
+  settlementMode?: string;
+  courtFeePaid?: number;
+  courtFeeRefundStatus?: string;
   sourceFileName?: string;
   createdAt: string;
   updatedAt: string;
@@ -916,4 +931,44 @@ export async function syncSingleCaseLiveFromEcourts(
     changed: changes.length > 0,
     summary: changes.length ? changes.join(" • ") : "माहिती आधीच अद्ययावत आहे"
   };
+}
+
+// VYAJ_CASES_PRO_P3_V1: Pro Litigation Types & BigInt Calculators
+export type CasePriority = "urgent" | "high" | "normal";
+
+export interface CaseTask {
+  id: string;
+  title: string;
+  dueDate?: string;
+  done: boolean;
+  priority: CasePriority;
+}
+
+export function computeCourtInterestPaise(
+  principalInr: number,
+  annualPct: number,
+  startIso?: string,
+  endIso?: string
+): { days: number; interestPaise: bigint; totalPaise: bigint } {
+  const pPaise = toPaise(principalInr > 0 ? principalInr : 0);
+  if (pPaise <= 0n || !Number.isFinite(annualPct) || annualPct <= 0 || !startIso) {
+    return { days: 0, interestPaise: 0n, totalPaise: pPaise };
+  }
+  const sMs = Date.parse(`${startIso}T00:00:00Z`);
+  const eMs = Date.parse(`${endIso || getIstTodayIso(0)}T00:00:00Z`);
+  if (!Number.isFinite(sMs) || !Number.isFinite(eMs) || eMs <= sMs) {
+    return { days: 0, interestPaise: 0n, totalPaise: pPaise };
+  }
+  const days = Math.floor((eMs - sMs) / 86400000);
+  const bps = BigInt(Math.round(annualPct * 100));
+  const interestPaise = (pPaise * bps * BigInt(days)) / 3650000n;
+  return { days, interestPaise, totalPaise: pPaise + interestPaise };
+}
+
+export function computeMaharashtraSec43RefundPaise(courtFeePaidInr: number, mode?: string): { pct: number; refundPaise: bigint } {
+  const feePaise = toPaise(courtFeePaidInr > 0 ? courtFeePaidInr : 0);
+  if (feePaise <= 0n || !mode) return { pct: 0, refundPaise: 0n };
+  if (/Lok Adalat|Mediation|Sec 21|Sec 89/i.test(mode)) return { pct: 100, refundPaise: feePaise };
+  if (/Consent|OTS|Compromise/i.test(mode)) return { pct: 50, refundPaise: feePaise / 2n };
+  return { pct: 0, refundPaise: 0n };
 }
