@@ -1062,6 +1062,15 @@ service cloud.firestore {
         allow delete: if false;
       }
 
+      match /courtCases/{caseId} {
+        allow read: if isOwner(uid);
+        allow create, update: if isOwner(uid)
+          && request.resource.data.keys().size() <= 40
+          && (!('cnr' in request.resource.data) || (request.resource.data.cnr is string && request.resource.data.cnr.size() <= 32))
+          && (!('borrowerName' in request.resource.data) || (request.resource.data.borrowerName is string && request.resource.data.borrowerName.size() <= 160));
+        allow delete: if isOwner(uid);
+      }
+
       match /auditLogs/{id} {
         allow read: if isOwner(uid);
         allow create: if (isOwner(uid)

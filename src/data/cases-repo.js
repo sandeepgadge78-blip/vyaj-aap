@@ -1,0 +1,679 @@
+// व्याज Infinity X - न्यायालयीन केसेस (Court Cases) Repository & Multi-Format Smart Parser (src-ts/data/cases-repo.ts)
+import { db } from "../core/firebase.js";
+import { getIstTodayIso, toPaise } from "../core/ledger-v16.js";
+export const CASE_TYPE_LABELS = {
+    ni138: "चेक बाऊन्स (NI Act 138)",
+    summary37: "Summary Suit (Order 37)",
+    civil: "दिवाणी वसुली दावा (Civil Suit)",
+    execution: "दरखास्त (Execution)",
+    notice: "कायदेशीर नोटीस / लोक अदालत"
+};
+export const CASE_STAGES = [
+    "नोटीस पाठवली",
+    "केस दाखल",
+    "समन्स / वॉरंट",
+    "हजेरी (Appearance)",
+    "जबाब / Plea",
+    "पुरावा (Evidence)",
+    "उलटतपासणी (Cross)",
+    "युक्तिवाद (Arguments)",
+    "निकाल / हुकूमनामा",
+    "दरखास्त (Execution)",
+    "निकाली / तडजोड"
+];
+function cacheKey(uid) {
+    return `vyaj_court_cases_v1_${uid}`;
+}
+function readCachedCases(uid) {
+    try {
+        const raw = localStorage.getItem(cacheKey(uid));
+        if (!raw)
+            return [];
+        const arr = JSON.parse(raw);
+        return Array.isArray(arr) ? arr : [];
+    }
+    catch {
+        return [];
+    }
+}
+function writeCachedCases(uid, list) {
+    try {
+        localStorage.setItem(cacheKey(uid), JSON.stringify(list));
+    }
+    catch {
+        // ignore storage quota
+    }
+}
+function normalizeCaseRecord(raw, id) {
+    const stage = String(raw.stage || "केस दाखल");
+    const status = raw.status === "closed" || stage === "निकाली / तडजोड" ? "closed" : "active";
+    return {
+        id: String(raw.id || id),
+        borrowerId: raw.borrowerId ? String(raw.borrowerId) : "",
+        borrowerName: String(raw.borrowerName || "ग्राहक").trim(),
+        mobile: String(raw.mobile || "").trim(),
+        caseType: (CASE_TYPE_LABELS[raw.caseType] ? raw.caseType : "ni138"),
+        cnr: String(raw.cnr || "").trim().toUpperCase(),
+        caseNo: String(raw.caseNo || "").trim(),
+        courtName: String(raw.courtName || "").trim(),
+        judgeName: String(raw.judgeName || "").trim(),
+        filingDate: String(raw.filingDate || "").trim(),
+        stage,
+        status,
+        nextHearingDate: String(raw.nextHearingDate || "").trim(),
+        advocateName: String(raw.advocateName || "").trim(),
+        advocateMobile: String(raw.advocateMobile || "").trim(),
+        oppositeAdvocate: String(raw.oppositeAdvocate || "").trim(),
+        claimAmount: Math.max(0, Number(raw.claimAmount || 0) || 0),
+        expensesTotal: Math.max(0, Number(raw.expensesTotal || 0) || 0),
+        recoveredTotal: Math.max(0, Number(raw.recoveredTotal || 0) || 0),
+        chequeBounceDate: String(raw.chequeBounceDate || "").trim(),
+        noticeDate: String(raw.noticeDate || "").trim(),
+        notes: String(raw.notes || "").trim(),
+        hearings: Array.isArray(raw.hearings) ? raw.hearings : [],
+        ledgerEntries: Array.isArray(raw.ledgerEntries) ? raw.ledgerEntries : [],
+        sourceFileName: String(raw.sourceFileName || "").trim(),
+        createdAt: String(raw.createdAt || new Date().toISOString()),
+        updatedAt: String(raw.updatedAt || new Date().toISOString())
+    };
+}
+export async function listCourtCases(uid) {
+    if (!uid)
+        return [];
+    try {
+        const snap = await db.collection("users").doc(uid).collection("courtCases").get();
+        const list = snap.docs.map((d) => normalizeCaseRecord(d.data() || {}, d.id));
+        list.sort((a, b) => {
+            if (a.status !== b.status)
+                return a.status === "active" ? -1 : 1;
+            const ad = a.nextHearingDate || "9999-12-31";
+            const bd = b.nextHearingDate || "9999-12-31";
+            return ad.localeCompare(bd);
+        });
+        writeCachedCases(uid, list);
+        return list;
+    }
+    catch {
+        return readCachedCases(uid);
+    }
+}
+export async function saveCourtCase(uid, item) {
+    if (!uid)
+        throw new Error("लॉगिन आवश्यक आहे.");
+    const col = db.collection("users").doc(uid).collection("courtCases");
+    const nowIso = new Date().toISOString();
+    const id = item.id || col.doc().id;
+    const clean = normalizeCaseRecord({ ...item, id, createdAt: item.createdAt || nowIso, updatedAt: nowIso }, id);
+    await col.doc(id).set(clean, { merge: true });
+    const cached = readCachedCases(uid).filter((x) => x.id !== id);
+    cached.unshift(clean);
+    writeCachedCases(uid, cached);
+    return clean;
+}
+export async function deleteCourtCase(uid, caseId) {
+    if (!uid || !caseId)
+        return;
+    await db.collection("users").doc(uid).collection("courtCases").doc(caseId).delete();
+    writeCachedCases(uid, readCachedCases(uid).filter((x) => x.id !== caseId));
+}
+function addDaysIso(iso, days) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || "").trim());
+    if (!m)
+        return "";
+    const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + days));
+    return dt.toISOString().slice(0, 10);
+}
+export function diffDaysFromToday(iso) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || "").trim());
+    if (!m)
+        return null;
+    const today = getIstTodayIso(0);
+    const t = /^(\d{4})-(\d{2})-(\d{2})$/.exec(today);
+    if (!t)
+        return null;
+    const targetMs = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    const todayMs = Date.UTC(Number(t[1]), Number(t[2]) - 1, Number(t[3]));
+    return Math.round((targetMs - todayMs) / 86400000);
+}
+export function computeNi138Deadlines(bounceDateIso, noticeDateIso) {
+    const noticeDeadline = bounceDateIso ? addDaysIso(bounceDateIso, 30) : "";
+    const waitEndDate = noticeDateIso ? addDaysIso(noticeDateIso, 15) : "";
+    const filingDeadline = noticeDateIso ? addDaysIso(noticeDateIso, 45) : "";
+    return {
+        noticeDeadline,
+        noticeDaysLeft: noticeDeadline ? diffDaysFromToday(noticeDeadline) : null,
+        waitEndDate,
+        filingDeadline,
+        filingDaysLeft: filingDeadline ? diffDaysFromToday(filingDeadline) : null
+    };
+}
+const MONTH_MAP = {
+    jan: "01", january: "01", feb: "02", february: "02", mar: "03", march: "03",
+    apr: "04", april: "04", may: "05", jun: "06", june: "06", jul: "07", july: "07",
+    aug: "08", august: "08", sep: "09", sept: "09", september: "09",
+    oct: "10", october: "10", nov: "11", november: "11", dec: "12", december: "12"
+};
+export function parseFlexibleDateIso(raw) {
+    const s = String(raw || "").trim();
+    if (!s)
+        return "";
+    let m = /\b(\d{4})[-/](\d{1,2})[-/](\d{1,2})\b/.exec(s);
+    if (m)
+        return `${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}`;
+    m = /\b(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})\b/.exec(s);
+    if (m)
+        return `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`;
+    m = /\b(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]{3,9})[.,]?\s+(\d{4})\b/i.exec(s);
+    if (m) {
+        const mm = MONTH_MAP[m[2].toLowerCase()];
+        if (mm)
+            return `${m[3]}-${mm}-${m[1].padStart(2, "0")}`;
+    }
+    return "";
+}
+function normStr(s) {
+    return String(s || "").toLowerCase().replace(/[^a-z0-9\u0900-\u097f]+/g, " ").trim();
+}
+function parseAmountNum(raw) {
+    if (typeof raw === "number" && Number.isFinite(raw))
+        return Math.max(0, raw);
+    const cleaned = String(raw || "").replace(/[₹,\s]/g, "").replace(/^(?:rs\.?|inr)/i, "");
+    const n = Number(cleaned);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+}
+function detectCaseType(text) {
+    const t = text.toLowerCase();
+    if (/138|negotiable|cheque\s*bounce|चेक\s*बाऊन्स|n\.?i\.?\s*act/i.test(t))
+        return "ni138";
+    if (/order\s*37|summary\s*suit|सारांश\s*दावा/i.test(t))
+        return "summary37";
+    if (/execution|darkhast|दरखास्त|exe\.?\s*no/i.test(t))
+        return "execution";
+    if (/legal\s*notice|lok\s*adalat|कायदेशीर\s*नोटीस|लोक\s*अदालत/i.test(t))
+        return "notice";
+    return "civil";
+}
+function detectStage(text) {
+    const t = text.toLowerCase();
+    if (/disposed|settled|compromise|withdrawn|निकाली|तडजोड/i.test(t))
+        return "निकाली / तडजोड";
+    if (/execution|darkhast|दरखास्त/i.test(t))
+        return "दरखास्त (Execution)";
+    if (/judgment|order\s*pronounced|decree|निकाल|हुकूमनामा/i.test(t))
+        return "निकाल / हुकूमनामा";
+    if (/argument|final\s*hearing|युक्तिवाद/i.test(t))
+        return "युक्तिवाद (Arguments)";
+    if (/cross[-\s]?exam|उलटतपासणी/i.test(t))
+        return "उलटतपासणी (Cross)";
+    if (/evidence|affidavit|पुरावा/i.test(t))
+        return "पुरावा (Evidence)";
+    if (/plea|written\s*statement|जबाब/i.test(t))
+        return "जबाब / Plea";
+    if (/appearance|हजेरी/i.test(t))
+        return "हजेरी (Appearance)";
+    if (/summons|warrant|bailable|nbw|समन्स|वॉरंट/i.test(t))
+        return "समन्स / वॉरंट";
+    if (/notice|नोटीस/i.test(t))
+        return "नोटीस पाठवली";
+    return "केस दाखल";
+}
+async function decompressBytes(bytes) {
+    if (typeof DecompressionStream === "undefined")
+        return null;
+    for (const algo of ["deflate", "deflate-raw"]) {
+        try {
+            const ds = new DecompressionStream(algo);
+            const writer = ds.writable.getWriter();
+            const input = algo === "deflate-raw" && bytes.length > 2 ? bytes.slice(2) : bytes;
+            writer.write(input);
+            writer.close();
+            const out = await new Response(ds.readable).arrayBuffer();
+            if (out.byteLength > 0)
+                return new Uint8Array(out);
+        }
+        catch {
+            // try next algorithm
+        }
+    }
+    return null;
+}
+function extractPdfOperatorsText(streamText) {
+    const chunks = [];
+    const tjMatches = streamText.match(/\((?:\\.|[^\\()])*\)\s*Tj/g) || [];
+    for (const m of tjMatches) {
+        const inner = m.slice(1, m.lastIndexOf(")")).replace(/\\([()\\])/g, "$1").replace(/\\n/g, " ");
+        if (inner.trim())
+            chunks.push(inner);
+    }
+    const arrMatches = streamText.match(/\[(?:[^\]]*)\]\s*TJ/g) || [];
+    for (const m of arrMatches) {
+        const parts = m.match(/\((?:\\.|[^\\()])*\)/g) || [];
+        const line = parts.map((p) => p.slice(1, -1).replace(/\\([()\\])/g, "$1")).join("");
+        if (line.trim())
+            chunks.push(line);
+    }
+    return chunks.join(" ");
+}
+export async function extractTextFromPdfBuffer(buf) {
+    const bytes = new Uint8Array(buf);
+    const latin1 = new TextDecoder("latin1").decode(bytes);
+    const parts = [];
+    let pos = 0;
+    let streamsChecked = 0;
+    while (pos < latin1.length && streamsChecked < 80) {
+        const sIdx = latin1.indexOf("stream", pos);
+        if (sIdx < 0)
+            break;
+        let start = sIdx + 6;
+        if (latin1[start] === "\r" && latin1[start + 1] === "\n")
+            start += 2;
+        else if (latin1[start] === "\n" || latin1[start] === "\r")
+            start += 1;
+        const eIdx = latin1.indexOf("endstream", start);
+        if (eIdx < 0)
+            break;
+        streamsChecked++;
+        const headerSlice = latin1.slice(Math.max(0, sIdx - 220), sIdx);
+        const rawSlice = bytes.slice(start, eIdx);
+        let decodedText = "";
+        if (/FlateDecode/i.test(headerSlice)) {
+            const dec = await decompressBytes(rawSlice);
+            if (dec)
+                decodedText = new TextDecoder("utf-8", { fatal: false }).decode(dec);
+        }
+        else if (!/DCTDecode|JPXDecode|Image/i.test(headerSlice)) {
+            decodedText = new TextDecoder("utf-8", { fatal: false }).decode(rawSlice);
+        }
+        if (decodedText) {
+            const opText = extractPdfOperatorsText(decodedText);
+            if (opText.trim())
+                parts.push(opText);
+        }
+        pos = eIdx + 9;
+    }
+    const combined = parts.join("\n").replace(/\s+/g, " ").trim();
+    if (combined.length >= 20)
+        return { text: combined, isScannedPdf: false };
+    const fallback = (latin1.match(/[A-Za-z0-9₹.,:/@#\-\s]{12,}/g) || [])
+        .filter((x) => !/^(?:endobj|endstream|xref|trailer|FlateDecode|FontDescriptor)/i.test(x.trim()))
+        .join(" ")
+        .replace(/\s+/g, " ")
+        .trim();
+    return { text: fallback.length >= 40 ? fallback : "", isScannedPdf: fallback.length < 40 };
+}
+function parseCsvRows(text) {
+    const rows = [];
+    let row = [];
+    let cell = "";
+    let inQ = false;
+    for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        if (inQ) {
+            if (ch === '"' && text[i + 1] === '"') {
+                cell += '"';
+                i++;
+            }
+            else if (ch === '"')
+                inQ = false;
+            else
+                cell += ch;
+        }
+        else if (ch === '"') {
+            inQ = true;
+        }
+        else if (ch === ",") {
+            row.push(cell.trim());
+            cell = "";
+        }
+        else if (ch === "\n" || ch === "\r") {
+            if (ch === "\r" && text[i + 1] === "\n")
+                i++;
+            row.push(cell.trim());
+            if (row.some((c) => c.length > 0))
+                rows.push(row);
+            row = [];
+            cell = "";
+        }
+        else {
+            cell += ch;
+        }
+    }
+    if (cell.length > 0 || row.length > 0) {
+        row.push(cell.trim());
+        if (row.some((c) => c.length > 0))
+            rows.push(row);
+    }
+    return rows;
+}
+function linkBorrowerIfFound(draft, borrowers) {
+    if (!borrowers.length)
+        return draft;
+    const dName = normStr(draft.borrowerName);
+    const dMob = String(draft.mobile || "").replace(/\D/g, "").slice(-10);
+    const matched = borrowers.find((b) => {
+        const bMob = String(b.mobile || "").replace(/\D/g, "").slice(-10);
+        if (dMob.length === 10 && bMob === dMob)
+            return true;
+        const bName = normStr(b.name || "");
+        return Boolean(dName && bName && (bName === dName || bName.includes(dName) || dName.includes(bName)));
+    });
+    if (matched) {
+        draft.borrowerId = matched.id || "";
+        if (!draft.borrowerName || draft.borrowerName === "अज्ञात ग्राहक")
+            draft.borrowerName = String(matched.name || "");
+        if (!draft.mobile && matched.mobile)
+            draft.mobile = String(matched.mobile);
+        if (!draft.claimAmount && matched.principal)
+            draft.claimAmount = Number(matched.principal) || 0;
+    }
+    return draft;
+}
+export function parseRawCaseText(rawText, fileName, borrowers) {
+    const clean = String(rawText || "")
+        .replace(/<script[\s\S]*?<\/script>/gi, " ")
+        .replace(/<style[\s\S]*?<\/style>/gi, " ")
+        .replace(/<[^>]+>/g, "\n")
+        .replace(/&nbsp;/gi, " ")
+        .replace(/&amp;/gi, "&")
+        .trim();
+    if (!clean)
+        return [];
+    if (/^[\[{]/.test(clean)) {
+        try {
+            const parsed = JSON.parse(clean);
+            const arr = Array.isArray(parsed) ? parsed : (Array.isArray(parsed.cases) ? parsed.cases : [parsed]);
+            return arr.filter((x) => x && typeof x === "object").map((x) => linkBorrowerIfFound({
+                borrowerName: String(x.borrowerName || x.respondent || x.accused || x.partyName || x.name || "अज्ञात ग्राहक").trim(),
+                mobile: String(x.mobile || x.phone || "").trim(),
+                caseType: (CASE_TYPE_LABELS[x.caseType] ? x.caseType : detectCaseType(JSON.stringify(x))),
+                cnr: String(x.cnr || x.cnrNumber || x.CNR || "").trim().toUpperCase(),
+                caseNo: String(x.caseNo || x.caseNumber || x.registrationNo || "").trim(),
+                courtName: String(x.courtName || x.court || "").trim(),
+                judgeName: String(x.judgeName || x.judge || "").trim(),
+                filingDate: parseFlexibleDateIso(String(x.filingDate || "")),
+                stage: String(x.stage || x.caseStage || detectStage(JSON.stringify(x))),
+                nextHearingDate: parseFlexibleDateIso(String(x.nextHearingDate || x.nextDate || "")),
+                advocateName: String(x.advocateName || x.advocate || "").trim(),
+                advocateMobile: String(x.advocateMobile || "").trim(),
+                oppositeAdvocate: String(x.oppositeAdvocate || "").trim(),
+                claimAmount: parseAmountNum(x.claimAmount || x.amount || 0),
+                expensesTotal: parseAmountNum(x.expensesTotal || x.expenses || 0),
+                recoveredTotal: parseAmountNum(x.recoveredTotal || x.recovered || 0),
+                chequeBounceDate: parseFlexibleDateIso(String(x.chequeBounceDate || "")),
+                noticeDate: parseFlexibleDateIso(String(x.noticeDate || "")),
+                notes: String(x.notes || x.orderNote || "").trim(),
+                sourceFileName: fileName
+            }, borrowers));
+        }
+        catch {
+            // fall through
+        }
+    }
+    const firstLine = clean.split(/\r?\n/)[0] || "";
+    if (fileName.toLowerCase().endsWith(".csv") || (firstLine.split(",").length >= 4 && clean.includes("\n"))) {
+        const rows = parseCsvRows(clean);
+        if (rows.length >= 2) {
+            const hdr = rows[0].map((h) => h.toLowerCase());
+            const col = (...keys) => hdr.findIndex((h) => keys.some((k) => h.includes(k)));
+            const iName = col("name", "borrower", "respondent", "accused", "party", "ग्राहक");
+            const iCnr = col("cnr");
+            const iNo = col("case no", "case_no", "caseno", "reg");
+            const iCourt = col("court", "कोर्ट");
+            const iJudge = col("judge", "bench", "न्यायाधीश");
+            const iStage = col("stage", "status", "purpose", "स्टेज");
+            const iNext = col("next", "hearing", "tarikh", "पुढची");
+            const iFile = col("filing", "filed", "दाखल");
+            const iClaim = col("claim", "amount", "दावा", "रक्कम");
+            const iExp = col("expense", "fee", "खर्च");
+            const iRec = col("recover", "paid", "वसुली");
+            const iAdv = col("advocate", "lawyer", "वकील");
+            const iMob = col("mobile", "phone", "मोबाईल");
+            const iNote = col("note", "order", "remark", "टीप");
+            if (iName >= 0 || iCnr >= 0 || iNo >= 0) {
+                return rows.slice(1).map((r) => {
+                    const joined = r.join(" ");
+                    return linkBorrowerIfFound({
+                        borrowerName: (iName >= 0 ? r[iName] : "") || "अज्ञात ग्राहक",
+                        mobile: iMob >= 0 ? r[iMob] : "",
+                        caseType: detectCaseType(joined),
+                        cnr: (iCnr >= 0 ? r[iCnr] : "").toUpperCase(),
+                        caseNo: iNo >= 0 ? r[iNo] : "",
+                        courtName: iCourt >= 0 ? r[iCourt] : "",
+                        judgeName: iJudge >= 0 ? r[iJudge] : "",
+                        filingDate: iFile >= 0 ? parseFlexibleDateIso(r[iFile]) : "",
+                        stage: (iStage >= 0 && r[iStage]) ? r[iStage] : detectStage(joined),
+                        nextHearingDate: iNext >= 0 ? parseFlexibleDateIso(r[iNext]) : "",
+                        advocateName: iAdv >= 0 ? r[iAdv] : "",
+                        claimAmount: iClaim >= 0 ? parseAmountNum(r[iClaim]) : 0,
+                        expensesTotal: iExp >= 0 ? parseAmountNum(r[iExp]) : 0,
+                        recoveredTotal: iRec >= 0 ? parseAmountNum(r[iRec]) : 0,
+                        notes: iNote >= 0 ? r[iNote] : "",
+                        sourceFileName: fileName
+                    }, borrowers);
+                }).filter((d) => d.borrowerName !== "अज्ञात ग्राहक" || d.cnr || d.caseNo);
+            }
+        }
+    }
+    const cnrMatch = /\b([A-Z]{4}\d{12})\b/i.exec(clean);
+    const caseNoMatch = /(?:SCC|RCC|RCS|Spl\.?\s*C\.?\s*S\.?|Summary\s*Suit|Cri\.?\s*M\.?\s*A\.?|Reg\.?\s*C\.?\s*S\.?|Exe\.?|Darkhast|Case\s*No\.?)[:\s#-]*([A-Z0-9\/\-]{2,26})/i.exec(clean);
+    const nextDateMatch = /(?:Next\s*Hearing\s*Date|Next\s*Date|Next\s*Purpose\s*Date|पुढची\s*तारीख|सुनावणी\s*दिनांक)[:\s-]*([^\n,;]{6,26})/i.exec(clean);
+    const filingDateMatch = /(?:Filing\s*Date|Date\s*of\s*Filing|Registration\s*Date|दाखल\s*दिनांक)[:\s-]*([^\n,;]{6,26})/i.exec(clean);
+    const bounceDateMatch = /(?:Bounce\s*Date|Cheque\s*Return\s*Date|Dishonour\s*Date|चेक\s*बाऊन्स\s*दिनांक)[:\s-]*([^\n,;]{6,26})/i.exec(clean);
+    const noticeDateMatch = /(?:Notice\s*Date|Legal\s*Notice\s*Date|नोटीस\s*दिनांक)[:\s-]*([^\n,;]{6,26})/i.exec(clean);
+    const courtMatch = /(?:Court\s*Name|Court\s*Number\s*and\s*Judge|In\s*the\s*Court\s*of|कोर्टाचे\s*नाव|न्यायालय)[:\s-]*([^\n]{3,90})/i.exec(clean);
+    const judgeMatch = /(?:Judge|Bench|Coram|Hon'?ble|न्यायाधीश)[:\s-]*([^\n]{3,70})/i.exec(clean);
+    const stageMatch = /(?:Case\s*Stage|Purpose|Stage|स्टेज)[:\s-]*([^\n]{3,60})/i.exec(clean);
+    const advMatch = /(?:Advocate|Counsel|वकील)[:\s-]*([^\n,;]{3,55})/i.exec(clean);
+    const amtMatch = /(?:Claim\s*Amount|Cheque\s*Amount|Suit\s*Amount|Amount|दावा\s*रक्कम|रक्कम)[:\s-]*(?:₹|Rs\.?|INR)?\s*([0-9,]+(?:\.\d{1,2})?)/i.exec(clean)
+        || /(?:₹|Rs\.?|INR)\s*([0-9,]{3,14}(?:\.\d{1,2})?)/i.exec(clean);
+    const mobMatch = /\b([6-9]\d{9})\b/.exec(clean);
+    let partyName = "";
+    const partyPatterns = [
+        /(?:Respondent|Accused|Defendant|Opposite\s*Party|प्रतिवादी|आरोपी|ग्राहक)\s*(?:and\s*Advocate)?[:\s-]*\n?\s*(?:1\)?\s*)?([^\n]{3,65})/i,
+        /(?:Versus|V\/s\.?|Vs\.?)\s*\n?\s*(?:1\)?\s*)?([^\n]{3,65})/i
+    ];
+    for (const re of partyPatterns) {
+        const pm = re.exec(clean);
+        if (pm?.[1]) {
+            const cand = pm[1].replace(/Advocate.*$/i, "").replace(/[.,;:\-]+$/, "").trim();
+            if (cand.length >= 3) {
+                partyName = cand;
+                break;
+            }
+        }
+    }
+    if (!partyName) {
+        const low = normStr(clean);
+        const hit = borrowers.find((b) => {
+            const bn = normStr(b.name || "");
+            return bn.length >= 4 && low.includes(bn);
+        });
+        if (hit)
+            partyName = String(hit.name || "");
+    }
+    if (!partyName) {
+        partyName = fileName.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim() || "अज्ञात ग्राहक";
+    }
+    return [linkBorrowerIfFound({
+            borrowerName: partyName.slice(0, 120),
+            mobile: mobMatch?.[1] || "",
+            caseType: detectCaseType(clean),
+            cnr: cnrMatch?.[1]?.toUpperCase() || "",
+            caseNo: caseNoMatch ? caseNoMatch[0].replace(/\s+/g, " ").trim().slice(0, 40) : "",
+            courtName: courtMatch?.[1]?.trim().slice(0, 90) || "",
+            judgeName: judgeMatch?.[1]?.trim().slice(0, 70) || "",
+            filingDate: filingDateMatch ? parseFlexibleDateIso(filingDateMatch[1]) : "",
+            stage: stageMatch?.[1] ? detectStage(stageMatch[1]) : detectStage(clean),
+            nextHearingDate: nextDateMatch ? parseFlexibleDateIso(nextDateMatch[1]) : "",
+            advocateName: advMatch?.[1]?.trim().slice(0, 55) || "",
+            claimAmount: amtMatch ? parseAmountNum(amtMatch[1]) : 0,
+            chequeBounceDate: bounceDateMatch ? parseFlexibleDateIso(bounceDateMatch[1]) : "",
+            noticeDate: noticeDateMatch ? parseFlexibleDateIso(noticeDateMatch[1]) : "",
+            orderNote: `फाईल अपलोड: ${fileName}`,
+            notes: clean.slice(0, 260),
+            sourceFileName: fileName
+        }, borrowers)];
+}
+export async function parseUploadedCaseFile(file, borrowers) {
+    const name = file.name || "case_file";
+    const isPdf = file.type === "application/pdf" || name.toLowerCase().endsWith(".pdf");
+    if (isPdf) {
+        const buf = await file.arrayBuffer();
+        const { text, isScannedPdf } = await extractTextFromPdfBuffer(buf);
+        if (!text || isScannedPdf) {
+            return {
+                drafts: [],
+                warning: "ही PDF स्कॅन केलेली इमेज PDF आहे (यात मजकूर लेयर नाही). कृपया eCourts मधील मजकूर खालील बॉक्समध्ये पेस्ट करा किंवा .txt/.csv/.json फाईल अपलोड करा."
+            };
+        }
+        return { drafts: parseRawCaseText(text, name, borrowers) };
+    }
+    const text = await file.text();
+    return { drafts: parseRawCaseText(text, name, borrowers) };
+}
+export function buildCaseUpsertPlan(existingCases, draft) {
+    const dCnr = String(draft.cnr || "").trim().toUpperCase();
+    const dNo = normStr(draft.caseNo || "");
+    const dName = normStr(draft.borrowerName || "");
+    let match;
+    let matchReason = "";
+    if (dCnr) {
+        match = existingCases.find((c) => c.cnr && c.cnr.toUpperCase() === dCnr);
+        if (match)
+            matchReason = `CNR जुळला (${dCnr})`;
+    }
+    if (!match && dNo) {
+        match = existingCases.find((c) => c.caseNo && normStr(c.caseNo) === dNo);
+        if (match)
+            matchReason = `केस क्र. जुळला (${draft.caseNo})`;
+    }
+    if (!match && draft.borrowerId) {
+        match = existingCases.find((c) => c.borrowerId && c.borrowerId === draft.borrowerId);
+        if (match)
+            matchReason = `ग्राहक खाते जुळले (${match.borrowerName})`;
+    }
+    if (!match && dName && dName !== normStr("अज्ञात ग्राहक")) {
+        match = existingCases.find((c) => normStr(c.borrowerName) === dName);
+        if (match)
+            matchReason = `नाव जुळले (${match.borrowerName})`;
+    }
+    const nowIso = new Date().toISOString();
+    const todayIso = getIstTodayIso(0);
+    if (!match) {
+        const hearings = [];
+        if (draft.nextHearingDate || draft.orderNote) {
+            hearings.push({
+                date: todayIso,
+                stage: draft.stage || "केस दाखल",
+                orderNote: draft.orderNote || `स्मार्ट अपलोड (${draft.sourceFileName || "मजकूर"})`,
+                nextDate: draft.nextHearingDate || ""
+            });
+        }
+        const created = normalizeCaseRecord({
+            id: "",
+            borrowerId: draft.borrowerId || "",
+            borrowerName: draft.borrowerName || "अज्ञात ग्राहक",
+            mobile: draft.mobile || "",
+            caseType: draft.caseType || "ni138",
+            cnr: dCnr,
+            caseNo: draft.caseNo || "",
+            courtName: draft.courtName || "",
+            judgeName: draft.judgeName || "",
+            filingDate: draft.filingDate || todayIso,
+            stage: draft.stage || "केस दाखल",
+            status: draft.stage === "निकाली / तडजोड" ? "closed" : "active",
+            nextHearingDate: draft.nextHearingDate || "",
+            advocateName: draft.advocateName || "",
+            advocateMobile: draft.advocateMobile || "",
+            oppositeAdvocate: draft.oppositeAdvocate || "",
+            claimAmount: draft.claimAmount || 0,
+            expensesTotal: draft.expensesTotal || 0,
+            recoveredTotal: draft.recoveredTotal || 0,
+            chequeBounceDate: draft.chequeBounceDate || "",
+            noticeDate: draft.noticeDate || "",
+            notes: draft.notes || "",
+            hearings,
+            ledgerEntries: [],
+            sourceFileName: draft.sourceFileName || "",
+            createdAt: nowIso,
+            updatedAt: nowIso
+        }, "");
+        return { action: "create", matchReason: "नवीन केस तयार होईल", mergedCase: created, changes: ["नवीन केस फाईल तयार"] };
+    }
+    const changes = [];
+    const merged = {
+        ...match,
+        hearings: [...(match.hearings || [])],
+        ledgerEntries: [...(match.ledgerEntries || [])],
+        updatedAt: nowIso
+    };
+    const applyStr = (key, val, label) => {
+        const cleanVal = String(val || "").trim();
+        if (cleanVal && cleanVal !== String(merged[key] || "").trim()) {
+            merged[key] = cleanVal;
+            changes.push(`${label}: ${cleanVal}`);
+        }
+    };
+    applyStr("cnr", dCnr, "CNR");
+    applyStr("caseNo", draft.caseNo, "केस क्र.");
+    applyStr("courtName", draft.courtName, "कोर्ट");
+    applyStr("judgeName", draft.judgeName, "न्यायाधीश");
+    applyStr("filingDate", draft.filingDate, "दाखल दिनांक");
+    applyStr("advocateName", draft.advocateName, "वकील");
+    applyStr("advocateMobile", draft.advocateMobile, "वकील मोबाईल");
+    applyStr("mobile", draft.mobile, "मोबाईल");
+    applyStr("chequeBounceDate", draft.chequeBounceDate, "बाऊन्स दिनांक");
+    applyStr("noticeDate", draft.noticeDate, "नोटीस दिनांक");
+    if (draft.borrowerId && !merged.borrowerId)
+        merged.borrowerId = draft.borrowerId;
+    if (draft.claimAmount && draft.claimAmount > 0 && draft.claimAmount !== merged.claimAmount) {
+        merged.claimAmount = draft.claimAmount;
+        changes.push(`दावा रक्कम: ₹${draft.claimAmount.toLocaleString("en-IN")}`);
+    }
+    const nextChanged = Boolean(draft.nextHearingDate && draft.nextHearingDate !== merged.nextHearingDate);
+    const stageChanged = Boolean(draft.stage && draft.stage !== merged.stage);
+    if (nextChanged || stageChanged) {
+        if (merged.nextHearingDate) {
+            merged.hearings.unshift({
+                date: merged.nextHearingDate,
+                stage: merged.stage,
+                orderNote: draft.orderNote || `स्मार्ट अपलोड अपडेट (${draft.sourceFileName || "फाईल"})`,
+                nextDate: draft.nextHearingDate || ""
+            });
+        }
+        if (draft.stage) {
+            merged.stage = draft.stage;
+            if (draft.stage === "निकाली / तडजोड")
+                merged.status = "closed";
+            changes.push(`स्टेज: ${draft.stage}`);
+        }
+        if (draft.nextHearingDate) {
+            merged.nextHearingDate = draft.nextHearingDate;
+            changes.push(`पुढची तारीख: ${draft.nextHearingDate}`);
+        }
+    }
+    if (!changes.length)
+        changes.push("फाईलमधील माहिती आधीच अद्ययावत आहे (तारीख सिंक)");
+    return { action: "update", matchReason, existingCase: match, mergedCase: merged, changes };
+}
+export function computeCasesPortfolioTotals(cases) {
+    let activeCount = 0;
+    let upcoming7Count = 0;
+    let claimPaise = 0n;
+    let expensesPaise = 0n;
+    let recoveredPaise = 0n;
+    for (const c of cases) {
+        if (c.status === "active") {
+            activeCount++;
+            const d = diffDaysFromToday(c.nextHearingDate || "");
+            if (d !== null && d >= 0 && d <= 7)
+                upcoming7Count++;
+        }
+        claimPaise += toPaise(c.claimAmount || 0);
+        expensesPaise += toPaise(c.expensesTotal || 0);
+        recoveredPaise += toPaise(c.recoveredTotal || 0);
+    }
+    const gross = claimPaise + expensesPaise;
+    const netPendingPaise = gross > recoveredPaise ? gross - recoveredPaise : 0n;
+    return { totalCount: cases.length, activeCount, upcoming7Count, claimPaise, expensesPaise, recoveredPaise, netPendingPaise };
+}
