@@ -252,7 +252,7 @@ body.light-mode .month-hero-card {
   display: inline-flex; align-items: center; gap: 5px;
 }
 .hero-action-grid {
-  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px;
+  display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px;
   margin-bottom: 8px;
 }
 .hero-action-grid button {
