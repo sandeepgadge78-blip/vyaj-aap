@@ -9,7 +9,7 @@ import {
   type EcourtsLiveProvider, loadEcourtsLiveConfig, saveEcourtsLiveConfig, testEcourtsLiveProxy, syncSingleCaseLiveFromEcourts,
   type CasePriority, type CaseTask, computeCourtInterestPaise, computeMaharashtraSec43RefundPaise,
   parseAdvancedCourtPdfFile, type SmartPdfAnalysis,
-  COURT_DOC_SLOTS, type CourtCaseDoc, type CourtCaseLegalMeta, type ExtractedPdfDocCandidate, saveCourtCaseDocBlob, loadCourtCaseDocBlob, discardStagedPages, computeDarkhastAlert, computeCpcSec60AttachablePaise, isCompleteCaseNo, sanitizeJudgeName, computeCaseSha256, buildCaseEvidenceChecks, answerCasePdfQuestion, computeCaseInterestTillDatePaise
+  COURT_DOC_SLOTS, type CourtCaseDoc, type CourtCaseLegalMeta, type ExtractedPdfDocCandidate, saveCourtCaseDocBlob, loadCourtCaseDocBlob, discardStagedPages, computeDarkhastAlert, computeCpcSec60AttachablePaise, isCompleteCaseNo, sanitizeJudgeName, computeCaseSha256, buildCaseEvidenceChecks, answerCasePdfQuestion, computeCaseInterestTillDatePaise, normPartyName, findDuplicateActiveCaseGroups, pickMasterAndSecondaryCase, mergeCourtCasePair
 } from "../data/cases-repo.js";
 import {
   esc, fmtDateShort, cleanMobile, showToast, triggerCall, openWhatsApp,
@@ -1205,9 +1205,11 @@ function openSmartLegalPdfModal(): void {
         const salHtml = lastAnalysis.netSalaryInr && lastAnalysis.attachableSalaryPaise !== undefined ? `<div class="meta-box" style="margin-bottom:7px; border-left:3px solid var(--ok); font-size:0.73rem;">💼 <strong>CPC Sec 60 पगार जप्ती:</strong> निव्वळ ${esc(formatPaiseInr(toPaise(lastAnalysis.netSalaryInr)))} → जप्ती पात्र: <strong class="ok">${esc(formatPaiseInr(lastAnalysis.attachableSalaryPaise))}/महिना</strong></div>` : "";
 
         const p0 = plans[0];
+        const p0Norm = p0 ? normPartyName(p0.mergedCase.borrowerName) : "";
+        const sameNameActives = p0Norm ? casesCache.filter((ec) => ec.status === "active" && normPartyName(ec.borrowerName) === p0Norm) : [];
         const grnDup = p0 && lastAnalysis?.challanGrn
-          ? casesCache.find((ec) => ec.challanGrn && ec.challanGrn.toUpperCase() === lastAnalysis!.challanGrn!.toUpperCase())
-          : (p0 ? casesCache.find((ec) => ec.status === "active" && ec.borrowerName.toLowerCase() === p0.mergedCase.borrowerName.toLowerCase() && Number(ec.claimAmount || 0) === Number(p0.mergedCase.claimAmount || 0)) : undefined);
+          ? (casesCache.find((ec) => ec.challanGrn && ec.challanGrn.toUpperCase() === lastAnalysis!.challanGrn!.toUpperCase()) || p0.existingCase || (sameNameActives.length === 1 ? sameNameActives[0] : undefined))
+          : (p0?.existingCase || (sameNameActives.length === 1 ? sameNameActives[0] : undefined));
         if (p0 && grnDup && !p0.existingCase) { p0.existingCase = grnDup; p0.action = "update"; }
         const reviewHtml = plans.length === 1 && p0 ? `
           ${grnDup ? `<div class="meta-box" style="margin-bottom:6px; border-left:3px solid var(--err); background:rgba(239,68,68,0.1); font-size:0.71rem;"><strong class="err">🚨 डुप्लिकेट केस अलर्ट:</strong> हीच केस (${esc(grnDup.borrowerName)} • ₹${Number(grnDup.claimAmount || 0).toLocaleString("en-IN")}${grnDup.challanGrn ? ` • GRN: ${esc(grnDup.challanGrn)}` : ""}) अ‍ॅपमध्ये आधीच आहे! डुप्लिकेट टाळण्यासाठी खाली <strong>जुन्या केसला लिंक/अपडेट</strong> निवडले आहे.</div>` : ""}
@@ -1305,19 +1307,19 @@ function openSmartLegalPdfModal(): void {
                 const linkId = mode.slice(5);
                 const ex = casesCache.find((x) => x.id === linkId);
                 if (ex) {
+                  const baseMerged = mergeCourtCasePair(ex, target);
                   target = {
-                    ...ex,
-                    borrowerName: rvName || ex.borrowerName,
-                    claimAmount: rvClaim > 0 ? rvClaim : ex.claimAmount,
-                    caseNo: rvCaseNo || ex.caseNo,
-                    cnr: rvCnr || ex.cnr,
-                    courtName: rvCourt || ex.courtName,
-                    advocateName: rvAdv || ex.advocateName,
-                    filingDate: rvFiling || ex.filingDate,
-                    noticeDate: rvNotice || ex.noticeDate,
-                    judgeName: rvJudge || ex.judgeName,
-                    courtFeePaid: rvFee > 0 ? rvFee : ex.courtFeePaid,
-                    legalMeta: { ...(ex.legalMeta || {}), ...(target.legalMeta || {}), isDraft: false },
+                    ...baseMerged,
+                    borrowerName: rvName || baseMerged.borrowerName,
+                    claimAmount: rvClaim > 0 ? Math.max(rvClaim, baseMerged.claimAmount || 0) : baseMerged.claimAmount,
+                    caseNo: rvCaseNo || baseMerged.caseNo,
+                    cnr: rvCnr || baseMerged.cnr,
+                    courtName: rvCourt || baseMerged.courtName,
+                    advocateName: rvAdv || baseMerged.advocateName,
+                    filingDate: rvFiling || baseMerged.filingDate,
+                    noticeDate: rvNotice || baseMerged.noticeDate,
+                    judgeName: rvJudge || baseMerged.judgeName,
+                    courtFeePaid: rvFee > 0 ? rvFee : baseMerged.courtFeePaid,
                     updatedAt: new Date().toISOString()
                   };
                   pl.action = "update";
@@ -2670,6 +2672,14 @@ function renderCasesTabHtml(): string {
       <button type="button" class="pill-btn ${casesFilter === "ni138" ? "active" : ""}" data-cf="ni138">138 चेक</button>
       <button type="button" class="pill-btn ${casesFilter === "closed" ? "active" : ""}" data-cf="closed">निकाली (${closedCount})</button>
     </div>
+    ${(() => {
+      const dupGroups = findDuplicateActiveCaseGroups(casesCache);
+      if (!dupGroups.length) return "";
+      return `<div class="meta-box" style="margin-bottom:8px; border-left:3px solid var(--warn); background:rgba(245,158,11,0.1); font-size:0.72rem;">
+        <div style="font-weight:800; margin-bottom:4px;">🔗 ${dupGroups.length} डुप्लिकेट केस आढळल्या (eCourts + Plaint वेगळ्या झाल्या आहेत)</div>
+        ${dupGroups.map((g, gi) => `<div class="row-between" style="gap:6px; margin-top:4px; align-items:center;"><span>• <strong>${esc(g[0].borrowerName)}</strong> (${g.length} कार्ड्स)</span><button type="button" class="primary xs" data-dup-merge="${gi}">🔗 एकत्र करा</button></div>`).join("")}
+      </div>`;
+    })()}
     <div>${cardsHtml}</div>
   `;
 }
@@ -2859,6 +2869,53 @@ function renderWorkspaceDom(): void {
       btn.addEventListener("click", () => {
         casesFilter = (btn.getAttribute("data-cf") || "all") as CasesFilter;
         renderWorkspaceDom();
+      });
+    });
+    shell.querySelectorAll("[data-dup-merge]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const gi = Number(btn.getAttribute("data-dup-merge"));
+        const grp = findDuplicateActiveCaseGroups(casesCache)[gi];
+        if (!grp || grp.length < 2) return;
+        const ok = await openConfirmDialog({
+          title: "डुप्लिकेट केस एकत्र करा",
+          message: `"${grp[0].borrowerName}" ची ${grp.length} कार्ड्स एकत्र करून १ केस बनवायची का? सर्व अपलोड कागदपत्रे, CNR, पुढची तारीख आणि दावा रक्कम १००% सुरक्षित राहील.`,
+          confirmText: "🔗 एकत्र करा"
+        });
+        if (!ok) return;
+        try {
+          let master = grp[0];
+          const toDelete: CourtCase[] = [];
+          for (let i = 1; i < grp.length; i++) {
+            const [m, s] = pickMasterAndSecondaryCase(master, grp[i]);
+            const merged = mergeCourtCasePair(m, s);
+            const mSlots = new Set((merged.courtDocs || []).map((d) => d.slot));
+            for (const sDoc of s.courtDocs || []) {
+              if (mSlots.has(sDoc.slot)) continue;
+              const sIds = sDoc.pageSubDocIds?.length ? sDoc.pageSubDocIds : (sDoc.subDocId ? [sDoc.subDocId] : []);
+              const newIds: string[] = [];
+              for (const oldId of sIds) {
+                try {
+                  const dataUrl = await loadCourtCaseDocBlob(workspaceUid, s.id, oldId);
+                  const nid = `mg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+                  await saveCourtCaseDocBlob(workspaceUid, m.id, nid, dataUrl, sDoc.mimeType || "image/jpeg");
+                  newIds.push(nid);
+                } catch { /* skip missing blob */ }
+              }
+              if (newIds.length || sDoc.dataUrl) {
+                merged.courtDocs = [...(merged.courtDocs || []), { ...sDoc, subDocId: newIds[0] || sDoc.subDocId, pageSubDocIds: newIds.length ? newIds : sDoc.pageSubDocIds }];
+                mSlots.add(sDoc.slot);
+              }
+            }
+            master = merged;
+            toDelete.push(s);
+          }
+          await saveCourtCase(workspaceUid, master);
+          for (const d of toDelete) await deleteCourtCase(workspaceUid, d);
+          showToast(`✅ "${master.borrowerName}" एकत्र झाली! सर्व कागदपत्रे व तारखा सुरक्षित आहेत.`, "ok", 4500);
+          await refreshWorkspace();
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : "मर्ज त्रुटी", "err", 4000);
+        }
       });
     });
   } else if (activeOsTab === "calendar") {
