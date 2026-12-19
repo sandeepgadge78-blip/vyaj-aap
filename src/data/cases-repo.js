@@ -261,6 +261,9 @@ export function parseFlexibleDateIso(raw) {
 function normStr(s) {
     return String(s || "").toLowerCase().replace(/[^a-z0-9\u0900-\u097f]+/g, " ").trim();
 }
+export function normPartyName(s) {
+    return normStr(String(s || "").replace(/^(?:(?:mr|mrs|ms|miss|smt|shri|shree|dr|adv|sau|late|prop|m\/s)\.?\s+)+/i, ""));
+}
 function parseAmountNum(raw) {
     if (typeof raw === "number" && Number.isFinite(raw))
         return Math.max(0, raw);
@@ -270,7 +273,7 @@ function parseAmountNum(raw) {
 }
 function detectCaseType(text) {
     const t = text.toLowerCase();
-    if (/summary\s*suit|order\s*xxxvii|u\/[o0]\.?\s*xxxvii|order\s*37|सारांश\s*दावा/i.test(t))
+    if (/summary\s*(?:civil\s*)?suit|order\s*xxxvii|u\/[o0]\.?\s*xxxvii|order\s*37|सारांश\s*दावा/i.test(t))
         return "summary37";
     if (/\b(?:sec(?:tion)?\.?\s*138|u\/s\.?\s*138|n\.?i\.?\s*act|negotiable\s*instruments|cheque\s*bounce|चेक\s*बाऊन्स)\b/i.test(t))
         return "ni138";
@@ -671,13 +674,13 @@ function parseCsvRows(text) {
 function linkBorrowerIfFound(draft, borrowers) {
     if (!borrowers.length)
         return draft;
-    const dName = normStr(draft.borrowerName);
+    const dName = normPartyName(draft.borrowerName);
     const dMob = String(draft.mobile || "").replace(/\D/g, "").slice(-10);
     const matched = borrowers.find((b) => {
         const bMob = String(b.mobile || "").replace(/\D/g, "").slice(-10);
         if (dMob.length === 10 && bMob === dMob)
             return true;
-        const bName = normStr(b.name || "");
+        const bName = normPartyName(b.name || "");
         return Boolean(dName && bName && (bName === dName || bName.includes(dName) || dName.includes(bName)));
     });
     if (matched) {
@@ -907,7 +910,8 @@ export async function parseUploadedCaseFile(file, borrowers) {
 export function buildCaseUpsertPlan(existingCases, draft) {
     const dCnr = String(draft.cnr || "").trim().toUpperCase();
     const dNo = normStr(draft.caseNo || "");
-    const dName = normStr(draft.borrowerName || "");
+    const dName = normPartyName(draft.borrowerName || "");
+    const draftIsClosed = draft.status === "closed" || String(draft.stage || "").startsWith("निकाली");
     let match;
     let matchReason = "";
     const validCaseNo = isCompleteCaseNo(draft.caseNo) ? String(draft.caseNo || "").trim() : "";
@@ -923,10 +927,27 @@ export function buildCaseUpsertPlan(existingCases, draft) {
         if (match)
             matchReason = `केस क्र. जुळला (${validCaseNo})`;
     }
+    if (!match && !draftIsClosed && dName && dName !== normPartyName("अज्ञात ग्राहक")) {
+        const sameActive = existingCases.filter((c) => c.status === "active" && normPartyName(c.borrowerName) === dName);
+        if (dCnr) {
+            const pendingPlaints = sameActive.filter((c) => !c.cnr);
+            if (pendingPlaints.length === 1) {
+                match = pendingPlaints[0];
+                matchReason = "eCourts ↔ Plaint ऑटो-लिंक (नाव जुळले)";
+            }
+        }
+        else {
+            const ecMatches = sameActive.filter((c) => Boolean(c.cnr));
+            if (ecMatches.length === 1) {
+                match = ecMatches[0];
+                matchReason = "Plaint ↔ eCourts ऑटो-लिंक (नाव जुळले)";
+            }
+        }
+    }
     if (!match) {
         for (const c of existingCases) {
             const sameBorrower = Boolean(draft.borrowerId && c.borrowerId && c.borrowerId === draft.borrowerId);
-            const sameName = Boolean(dName && dName !== normStr("अज्ञात ग्राहक") && normStr(c.borrowerName) === dName);
+            const sameName = Boolean(dName && dName !== normPartyName("अज्ञात ग्राहक") && normPartyName(c.borrowerName) === dName);
             if (sameBorrower || sameName)
                 candidateMatches.push(c);
         }
@@ -995,17 +1016,26 @@ export function buildCaseUpsertPlan(existingCases, draft) {
     applyStr("caseNo", validCaseNo, "केस क्र.");
     applyStr("courtName", draft.courtName, "कोर्ट");
     applyStr("judgeName", safeJudge, "न्यायाधीश");
-    applyStr("filingDate", draft.filingDate, "दाखल दिनांक");
+    if (draft.filingDate && !(draft.filingDate.endsWith("-01-01") && merged.filingDate && !merged.filingDate.endsWith("-01-01"))) {
+        applyStr("filingDate", draft.filingDate, "दाखल दिनांक");
+    }
     applyStr("advocateName", draft.advocateName, "वकील");
     applyStr("advocateMobile", draft.advocateMobile, "वकील मोबाईल");
     applyStr("mobile", draft.mobile, "मोबाईल");
     applyStr("chequeBounceDate", draft.chequeBounceDate, "बाऊन्स दिनांक");
     applyStr("noticeDate", draft.noticeDate, "नोटीस दिनांक");
+    if (draft.caseType && draft.caseType !== "civil" && merged.caseType === "civil") {
+        merged.caseType = draft.caseType;
+        changes.push(`प्रकार: ${CASE_TYPE_LABELS[draft.caseType] || draft.caseType}`);
+    }
     if (draft.borrowerId && !merged.borrowerId)
         merged.borrowerId = draft.borrowerId;
-    if (draft.claimAmount && draft.claimAmount > 0 && draft.claimAmount !== merged.claimAmount) {
+    if (draft.claimAmount && draft.claimAmount > 0 && (!merged.claimAmount || draft.claimAmount > merged.claimAmount)) {
         merged.claimAmount = draft.claimAmount;
         changes.push(`दावा रक्कम: ₹${draft.claimAmount.toLocaleString("en-IN")}`);
+    }
+    if (draft.notes && draft.notes.trim() && !(merged.notes || "").includes(draft.notes.trim().slice(0, 24))) {
+        merged.notes = [merged.notes, draft.notes.trim()].filter(Boolean).join(" • ").slice(0, 600);
     }
     const nextChanged = Boolean(draft.nextHearingDate && draft.nextHearingDate !== merged.nextHearingDate);
     const stageChanged = Boolean(draft.stage && draft.stage !== merged.stage);
@@ -1032,6 +1062,109 @@ export function buildCaseUpsertPlan(existingCases, draft) {
     if (!changes.length)
         changes.push("फाईलमधील माहिती आधीच अद्ययावत आहे (तारीख सिंक)");
     return { action: "update", matchReason, existingCase: match, mergedCase: merged, changes };
+}
+function totalDocPagesCount(c) {
+    return (c.courtDocs || []).reduce((acc, d) => acc + Math.max(1, d.pageSubDocIds?.length || d.pageCount || 1), 0);
+}
+export function findDuplicateActiveCaseGroups(cases) {
+    const byName = new Map();
+    const skip = normPartyName("अज्ञात ग्राहक");
+    for (const c of cases) {
+        if (c.status !== "active")
+            continue;
+        const k = normPartyName(c.borrowerName);
+        if (!k || k === skip)
+            continue;
+        const arr = byName.get(k) || [];
+        arr.push(c);
+        byName.set(k, arr);
+    }
+    const out = [];
+    for (const grp of byName.values()) {
+        if (grp.length < 2)
+            continue;
+        const hasMissingCnr = grp.some((c) => !c.cnr);
+        const cnrs = grp.map((c) => String(c.cnr || "").toUpperCase()).filter(Boolean);
+        const hasDupCnr = cnrs.length !== new Set(cnrs).size;
+        if (hasMissingCnr || hasDupCnr)
+            out.push(grp);
+    }
+    return out;
+}
+export function pickMasterAndSecondaryCase(a, b) {
+    const pa = totalDocPagesCount(a);
+    const pb = totalDocPagesCount(b);
+    if (pa !== pb)
+        return pa > pb ? [a, b] : [b, a];
+    if (Boolean(a.cnr) !== Boolean(b.cnr))
+        return a.cnr ? [a, b] : [b, a];
+    return (a.createdAt || "") <= (b.createdAt || "") ? [a, b] : [b, a];
+}
+export function mergeCourtCasePair(master, sec) {
+    const pickDate = (d1, d2) => {
+        if (d1 && !d1.endsWith("-01-01"))
+            return d1;
+        if (d2 && !d2.endsWith("-01-01"))
+            return d2;
+        return d1 || d2 || "";
+    };
+    const pickNext = (d1, d2) => (d1 && d2 ? (d1 >= d2 ? d1 : d2) : (d1 || d2 || ""));
+    const hMap = new Map();
+    for (const h of [...(master.hearings || []), ...(sec.hearings || [])]) {
+        const k = `${h.date || ""}|${h.nextDate || ""}|${h.stage || ""}`;
+        if (!hMap.has(k))
+            hMap.set(k, h);
+    }
+    const lSeen = new Set((master.ledgerEntries || []).map((x) => `${x.date}|${x.kind}|${x.amount}|${x.note}`));
+    const mergedLedger = [...(master.ledgerEntries || [])];
+    for (const le of sec.ledgerEntries || []) {
+        const k = `${le.date}|${le.kind}|${le.amount}|${le.note}`;
+        if (!lSeen.has(k)) {
+            lSeen.add(k);
+            mergedLedger.push(le);
+        }
+    }
+    const mergedNotes = [master.notes, sec.notes]
+        .map((x) => String(x || "").trim())
+        .filter((v, i, arr) => v && (i === 0 || !arr[0].includes(v.slice(0, 24))))
+        .join(" • ")
+        .slice(0, 600);
+    const mergedType = master.caseType !== "civil" ? master.caseType : (sec.caseType || master.caseType);
+    const mergedStage = master.stage && master.stage !== "केस दाखल" ? master.stage : (sec.stage || master.stage);
+    return {
+        ...sec,
+        ...master,
+        id: master.id,
+        borrowerId: master.borrowerId || sec.borrowerId || "",
+        borrowerName: master.borrowerName.length >= sec.borrowerName.length ? master.borrowerName : sec.borrowerName,
+        mobile: master.mobile || sec.mobile || "",
+        caseType: mergedType,
+        cnr: master.cnr || sec.cnr || "",
+        caseNo: isCompleteCaseNo(master.caseNo) ? master.caseNo : (isCompleteCaseNo(sec.caseNo) ? sec.caseNo : (master.caseNo || sec.caseNo || "")),
+        courtName: master.courtName || sec.courtName || "",
+        judgeName: master.judgeName || sec.judgeName || "",
+        filingDate: pickDate(master.filingDate, sec.filingDate),
+        stage: mergedStage,
+        status: (master.status === "closed" || sec.status === "closed") ? "closed" : "active",
+        nextHearingDate: pickNext(master.nextHearingDate, sec.nextHearingDate),
+        advocateName: master.advocateName || sec.advocateName || "",
+        advocateMobile: master.advocateMobile || sec.advocateMobile || "",
+        oppositeAdvocate: master.oppositeAdvocate || sec.oppositeAdvocate || "",
+        claimAmount: Math.max(Number(master.claimAmount || 0), Number(sec.claimAmount || 0)),
+        courtFeePaid: Math.max(Number(master.courtFeePaid || 0), Number(sec.courtFeePaid || 0)),
+        expensesTotal: Math.max(Number(master.expensesTotal || 0), Number(sec.expensesTotal || 0)),
+        recoveredTotal: Math.max(Number(master.recoveredTotal || 0), Number(sec.recoveredTotal || 0)),
+        challanGrn: master.challanGrn || sec.challanGrn || "",
+        loanDate: master.loanDate || sec.loanDate || "",
+        chequeBounceDate: master.chequeBounceDate || sec.chequeBounceDate || "",
+        noticeDate: master.noticeDate || sec.noticeDate || "",
+        notes: mergedNotes,
+        hearings: Array.from(hMap.values()),
+        ledgerEntries: mergedLedger,
+        courtDocs: [...(master.courtDocs || [])],
+        legalMeta: { ...(sec.legalMeta || {}), ...(master.legalMeta || {}), isDraft: false },
+        updatedAt: new Date().toISOString()
+    };
 }
 export function computeCasesPortfolioTotals(cases) {
     let activeCount = 0;
