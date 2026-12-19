@@ -1252,7 +1252,8 @@ function openSmartLegalPdfModal() {
                     return pl;
                 });
                 const auditHtml = lastAnalysis.auditWarnings.length ? `<div class="meta-box" style="margin-bottom:7px; border-left:3px solid var(--err); background:rgba(239,68,68,0.08); font-size:0.72rem;"><strong class="err">🚨 Legal Audit (${lastAnalysis.auditWarnings.length}):</strong>${lastAnalysis.auditWarnings.map((w) => `<div style="margin-top:3px;">• ${esc(w)}</div>`).join("")}</div>` : "";
-                const docsHtml = lastAnalysis.extractedDocs.length ? `<div class="meta-box" style="margin-bottom:7px; border-left:3px solid var(--ok); font-size:0.72rem;"><div style="font-weight:800; margin-bottom:4px;">📂 PDF मधून आपोआप आढळलेली HD कागदपत्रे (${lastAnalysis.extractedDocs.length} स्लॉट्स • संपूर्ण पाने):</div>${lastAnalysis.extractedDocs.map((ed, i) => { const pc = ed.pageCount || 1; const rng = ed.endPageNumber && ed.endPageNumber > ed.pageNumber ? `प.${ed.pageNumber}–${ed.endPageNumber} (${pc} पाने)` : `प.${ed.pageNumber}`; return `<label style="display:flex; align-items:center; gap:6px; cursor:pointer; font-size:0.71rem; margin-bottom:3px;"><input type="checkbox" class="sp-doc-chk" data-doc-idx="${i}" checked /><span><strong>${esc(ed.label)}</strong> ${ed.exhibitTag ? `<span class="badge">${esc(ed.exhibitTag)}</span>` : ""} <span class="muted">(${rng})</span></span></label>`; }).join("")}</div>` : "";
+                const totalExtractedPages = lastAnalysis.extractedDocs.reduce((acc, ed) => acc + (ed.pageCount || 1), 0);
+                const docsHtml = lastAnalysis.extractedDocs.length ? `<div class="meta-box" style="margin-bottom:7px; border-left:3px solid var(--ok); font-size:0.72rem;"><div style="font-weight:800; margin-bottom:5px;">📂 सर्व ${totalExtractedPages} पाने सुरक्षित (${lastAnalysis.extractedDocs.length} विभाग • ० पाने मिस) — गरज असल्यास विभाग बदला:</div>${lastAnalysis.extractedDocs.map((ed, i) => { const pc = ed.pageCount || 1; const rng = ed.endPageNumber && ed.endPageNumber > ed.pageNumber ? `प.${ed.pageNumber}–${ed.endPageNumber} (${pc}p)` : `प.${ed.pageNumber}`; const hasStd = COURT_DOC_SLOTS.some((s) => s.key === ed.slot); return `<div style="display:flex; align-items:center; gap:5px; margin-bottom:4px; flex-wrap:wrap;"><input type="checkbox" class="sp-doc-chk" data-doc-idx="${i}" checked /><select class="sp-doc-slot" data-doc-idx="${i}" style="flex:1; min-width:165px; font-size:0.69rem; padding:3px 5px;">${!hasStd ? `<option value="${esc(ed.slot)}" selected>${esc(ed.label)}</option>` : ""}${COURT_DOC_SLOTS.map((s) => `<option value="${esc(s.key)}" ${s.key === ed.slot ? "selected" : ""}>${esc(s.label)}</option>`).join("")}</select><span class="muted" style="font-size:0.66rem; white-space:nowrap;">${rng}</span></div>`; }).join("")}</div>` : "";
                 const salHtml = lastAnalysis.netSalaryInr && lastAnalysis.attachableSalaryPaise !== undefined ? `<div class="meta-box" style="margin-bottom:7px; border-left:3px solid var(--ok); font-size:0.73rem;">💼 <strong>CPC Sec 60 पगार जप्ती:</strong> निव्वळ ${esc(formatPaiseInr(toPaise(lastAnalysis.netSalaryInr)))} → जप्ती पात्र: <strong class="ok">${esc(formatPaiseInr(lastAnalysis.attachableSalaryPaise))}/महिना</strong></div>` : "";
                 const p0 = plans[0];
                 const grnDup = p0 && lastAnalysis?.challanGrn
@@ -1273,6 +1274,8 @@ function openSmartLegalPdfModal() {
               <div><label style="font-size:0.65rem;">CNR क्र.</label><input type="text" id="spRevCnr" value="${esc(p0.mergedCase.cnr || "")}" placeholder="16 अक्षरी CNR" /></div>
               <div><label style="font-size:0.65rem;">दाखल दिनांक ${p0.mergedCase.filingDate ? "✅" : "<span class=\"warn-text\">(Review)</span>"}</label><input type="date" id="spRevFiling" value="${esc(p0.mergedCase.filingDate || "")}" /></div>
               <div><label style="font-size:0.65rem;">नोटीस दिनांक (प.37)</label><input type="date" id="spRevNotice" value="${esc(p0.mergedCase.noticeDate || "")}" /></div>
+              <div><label style="font-size:0.65rem;">कोर्टाचे नाव</label><input type="text" id="spRevCourt" value="${esc(p0.mergedCase.courtName || "")}" placeholder="कोर्टाचे नाव" /></div>
+              <div><label style="font-size:0.65rem;">वकील नाव</label><input type="text" id="spRevAdv" value="${esc(p0.mergedCase.advocateName || "")}" placeholder="वकिलाचे नाव" /></div>
               <div><label style="font-size:0.65rem;">न्यायाधीश (पुरावा नसल्यास रिक्त)</label><input type="text" id="spRevJudge" value="${esc(sanitizeJudgeName(p0.mergedCase.judgeName))}" placeholder="रिक्त ठेवा" /></div>
               <div><label style="font-size:0.65rem;">कोर्ट फी चलन (₹)</label><input type="number" id="spRevFee" value="${esc(p0.mergedCase.courtFeePaid || 0)}" /></div>
             </div>
@@ -1359,6 +1362,8 @@ function openSmartLegalPdfModal() {
                             const rvCnr = String(card.querySelector("#spRevCnr")?.value || "").trim().toUpperCase();
                             const rvFiling = String(card.querySelector("#spRevFiling")?.value || "").trim();
                             const rvNotice = String(card.querySelector("#spRevNotice")?.value || "").trim();
+                            const rvCourt = String(card.querySelector("#spRevCourt")?.value || "").trim();
+                            const rvAdv = String(card.querySelector("#spRevAdv")?.value || "").trim();
                             const rvJudge = sanitizeJudgeName(card.querySelector("#spRevJudge")?.value || "");
                             const rvFee = Number(card.querySelector("#spRevFee")?.value || 0);
                             if (mode.startsWith("link:")) {
@@ -1371,6 +1376,8 @@ function openSmartLegalPdfModal() {
                                         claimAmount: rvClaim > 0 ? rvClaim : ex.claimAmount,
                                         caseNo: rvCaseNo || ex.caseNo,
                                         cnr: rvCnr || ex.cnr,
+                                        courtName: rvCourt || ex.courtName,
+                                        advocateName: rvAdv || ex.advocateName,
                                         filingDate: rvFiling || ex.filingDate,
                                         noticeDate: rvNotice || ex.noticeDate,
                                         judgeName: rvJudge || ex.judgeName,
@@ -1389,6 +1396,10 @@ function openSmartLegalPdfModal() {
                                     target.claimAmount = rvClaim;
                                 target.caseNo = rvCaseNo;
                                 target.cnr = rvCnr;
+                                if (rvCourt)
+                                    target.courtName = rvCourt;
+                                if (rvAdv)
+                                    target.advocateName = rvAdv;
                                 target.filingDate = rvFiling;
                                 target.noticeDate = rvNotice;
                                 target.judgeName = rvJudge;
@@ -1403,9 +1414,13 @@ function openSmartLegalPdfModal() {
                         const staged = [];
                         try {
                             for (const index of checkedIdxs) {
-                                const cand = lastAnalysis?.extractedDocs[index];
-                                if (!cand)
+                                const rawCand = lastAnalysis?.extractedDocs[index];
+                                if (!rawCand)
                                     throw new Error("कागदपत्र सापडले नाही.");
+                                const selEl = card.querySelector(`.sp-doc-slot[data-doc-idx="${index}"]`);
+                                const chosenSlot = selEl?.value || rawCand.slot;
+                                const chosenLabel = COURT_DOC_SLOTS.find((s) => s.key === chosenSlot)?.label || rawCand.label;
+                                const cand = chosenSlot !== rawCand.slot ? { ...rawCand, slot: chosenSlot, label: chosenLabel } : rawCand;
                                 const res = await persistMultiPageExtractedDoc(uid, target.id, target.courtDocs || [], cand, srcName);
                                 if (!res.saved)
                                     throw new Error("अपूर्ण कागदपत्र");
