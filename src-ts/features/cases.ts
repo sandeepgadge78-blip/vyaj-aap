@@ -22,6 +22,9 @@ let casesSearch = "";
 let casesFilter: CasesFilter = "all";
 let activeOsTab: CasesOsTab = "cases";
 let selectedCaseId: string | null = null;
+type CaseCardInnerTab = "summary" | "stages" | "finance" | "hearings" | "docs";
+let expandedCaseId: string | null = null;
+let expandedCaseTab: CaseCardInnerTab = "summary";
 let workspaceUid = "";
 
 function extractVcUrl(c: CourtCase): string | null {
@@ -1075,6 +1078,129 @@ function renderCaseDetailViewHtml(c: CourtCase): string {
   `;
 }
 
+// VYAJ_CASES_BORROWER_CARD_UI_A
+function sendCaseWhatsAppBrief(c: CourtCase): void {
+  const ci = computeCourtInterestPaise(c.decreePrincipal || c.claimAmount || 0, c.courtInterestPct || 0, c.courtInterestStartDate);
+  const grossRec = ci.totalPaise + toPaise(c.expensesTotal || 0);
+  const recP = toPaise(c.recoveredTotal || 0);
+  const netRec = grossRec > recP ? grossRec - recP : 0n;
+  const msg = [
+    `⚖️ *केस संक्षिप्त अहवाल (Case Brief)*`,
+    `पक्षकार: *${c.borrowerName}*`,
+    `प्रकार: ${CASE_TYPE_LABELS[c.caseType] || c.caseType} | क्र.: ${c.caseNo || "-"}`,
+    `CNR: ${c.cnr || "-"}`,
+    `कोर्ट: ${c.courtName || "-"}`,
+    `स्टेज: ${c.stage} | पुढची तारीख: ${c.nextHearingDate ? fmtDateShort(c.nextHearingDate) : "-"}`,
+    `दावा/डिक्री: ${formatPaiseInr(toPaise(c.decreePrincipal || c.claimAmount || 0))}`,
+    c.courtInterestPct ? `कोर्ट व्याज (${c.courtInterestPct}%): ${formatPaiseInr(ci.interestPaise)}` : "",
+    `एकूण वसूलपात्र बाकी: *${formatPaiseInr(netRec)}*`
+  ].filter(Boolean).join("\n");
+  openWhatsApp(c.advocateMobile || "", msg);
+}
+
+function renderExpandedCasePaneHtml(c: CourtCase, tab: CaseCardInnerTab): string {
+  const ci = computeCourtInterestPaise(c.decreePrincipal || c.claimAmount || 0, c.courtInterestPct || 0, c.courtInterestStartDate);
+  const depP = toPaise(c.courtDepositedTotal || 0);
+  const wdrP = toPaise(c.courtWithdrawnTotal || 0);
+  const pendCourtP = depP > wdrP ? depP - wdrP : 0n;
+  const advAgreeP = toPaise(c.advocateFeeAgreed || 0);
+  const advPaidP = toPaise(c.advocateFeePaid || 0);
+  const advPendP = advAgreeP > advPaidP ? advAgreeP - advPaidP : 0n;
+  const recP = toPaise(c.recoveredTotal || 0);
+  const expP = toPaise(c.expensesTotal || 0);
+  const grossP = ci.totalPaise + expP;
+  const netRecP = grossP > recP ? grossP - recP : 0n;
+  const vcUrl = extractVcUrl(c);
+
+  if (tab === "summary") {
+    return `
+      <div class="case-kpi-8">
+        <div class="case-kpi-box"><span>मूळ दावा / डिक्री</span><strong class="gold-text">${esc(formatPaiseInr(toPaise(c.decreePrincipal || c.claimAmount || 0)))}</strong></div>
+        <div class="case-kpi-box"><span>कोर्ट व्याज दर</span><strong>${c.courtInterestPct ? `${esc(c.courtInterestPct)}% p.a.` : "-"}</strong></div>
+        <div class="case-kpi-box"><span>बाकी कोर्ट व्याज</span><strong class="warn-text">${esc(formatPaiseInr(ci.interestPaise))}</strong></div>
+        <div class="case-kpi-box"><span>एकूण वसूलपात्र</span><strong class="err">${esc(formatPaiseInr(netRecP))}</strong></div>
+        <div class="case-kpi-box"><span>एकूण वसुली</span><strong class="ok">${esc(formatPaiseInr(recP))}</strong></div>
+        <div class="case-kpi-box"><span>कोर्टात शिल्लक</span><strong class="warn-text">${esc(formatPaiseInr(pendCourtP))}</strong></div>
+        <div class="case-kpi-box"><span>वकील फी बाकी</span><strong class="err">${esc(formatPaiseInr(advPendP))}</strong></div>
+        <div class="case-kpi-box"><span>वकील/कोर्ट खर्च</span><strong>${esc(formatPaiseInr(expP))}</strong></div>
+      </div>
+      <div class="muted" style="font-size:0.7rem; margin:6px 0; line-height:1.45;">
+        ${c.cnr ? `<div>CNR: <strong style="color:var(--text);">${esc(c.cnr)}</strong> ${c.caseNo ? `• क्र.: ${esc(c.caseNo)}` : ""}</div>` : ""}
+        ${c.courtName ? `<div>कोर्ट: ${esc(c.courtName)} ${c.judgeName ? `• ${esc(c.judgeName)}` : ""}</div>` : ""}
+        ${c.advocateName ? `<div>वकील: ${esc(c.advocateName)} ${c.advocateMobile ? `(${esc(c.advocateMobile)})` : ""}</div>` : ""}
+      </div>
+      <div class="row" style="gap:5px; flex-wrap:wrap; margin-top:6px;">
+        ${c.cnr ? `<button type="button" class="primary xs" data-stop-open="1" data-ic-sync="${esc(c.id)}">🔄 Sync eCourts</button>` : ""}
+        <button type="button" class="teal xs" data-stop-open="1" data-ic-brief="${esc(c.id)}">📤 WhatsApp Brief</button>
+        ${vcUrl ? `<a href="${esc(vcUrl)}" target="_blank" rel="noopener" data-stop-open="1" class="pill-btn active" style="text-decoration:none; font-size:0.68rem; padding:3px 7px;">🎥 VC जॉईन</a>` : ""}
+        ${c.cnr ? `<a href="https://services.ecourts.gov.in/ecourtindia_v6/" target="_blank" rel="noopener" data-stop-open="1" class="pill-btn" style="text-decoration:none; font-size:0.68rem; padding:3px 7px;">🌐 eCourts</a>` : ""}
+        <button type="button" class="warn xs" data-stop-open="1" data-ic-edit="${esc(c.id)}">✏️ एडिट</button>
+        <button type="button" class="success xs" data-stop-open="1" data-c-pdf="${esc(c.id)}">🖨️ PDF</button>
+        <button type="button" class="xs" data-stop-open="1" data-ic-full="${esc(c.id)}">🔍 पूर्ण पान</button>
+        <button type="button" class="danger xs" data-stop-open="1" data-ic-del="${esc(c.id)}">🗑️</button>
+      </div>
+    `;
+  }
+
+  if (tab === "stages") {
+    const ni = c.caseType === "ni138" && (c.chequeBounceDate || c.noticeDate)
+      ? computeNi138Deadlines(c.chequeBounceDate, c.noticeDate) : null;
+    const ref = computeMaharashtraSec43RefundPaise(c.courtFeePaid || 0, c.settlementMode);
+    return `
+      <div style="font-size:0.74rem; line-height:1.55;">
+        <div><strong>सध्याचा स्टेज:</strong> <span class="badge partial">${esc(c.stage)}</span> • <strong>Order 37 / Darkhast:</strong> ${esc(c.order37Stage || "सेट केलेले नाही")}</div>
+        ${ni ? `<div class="warn-text" style="margin-top:4px;">⏱️ NI 138: ${ni.noticeDeadline ? `नोटीस शेवट ${esc(fmtDateShort(ni.noticeDeadline))}` : ""}${ni.filingDeadline ? ` • दाखल शेवट ${esc(fmtDateShort(ni.filingDeadline))}` : ""}</div>` : ""}
+        ${c.settlementMode ? `<div class="ok" style="margin-top:4px;">🤝 तडजोड (${esc(c.settlementMode)}): ${esc(formatPaiseInr(toPaise(c.settlementAmount || 0)))} • Sec 43 रिफंड (${ref.pct}%): ${esc(formatPaiseInr(ref.refundPaise))}</div>` : ""}
+        ${c.notes ? `<div class="muted" style="margin-top:4px;">📝 ${esc(c.notes)}</div>` : ""}
+      </div>
+      <div class="row" style="gap:6px; margin-top:8px; flex-wrap:wrap;">
+        <button type="button" class="warn xs" data-stop-open="1" data-ic-profin="${esc(c.id)}">⚙️ Order 37 / डिक्री / तडजोड अपडेट</button>
+        ${c.caseType === "notice" ? `<button type="button" class="success xs" data-stop-open="1" data-conv-notice="${esc(c.id)}">⚖️ कोर्ट केस बनवा</button>` : ""}
+      </div>
+    `;
+  }
+
+  if (tab === "finance") {
+    const entries = c.ledgerEntries || [];
+    return `
+      <div class="row" style="gap:6px; margin-bottom:7px; flex-wrap:wrap;">
+        <button type="button" class="teal xs" style="flex:1;" data-stop-open="1" data-c-money="${esc(c.id)}">➕ खर्च / वसुली जोडा</button>
+        <button type="button" class="warn xs" style="flex:1;" data-stop-open="1" data-ic-profin="${esc(c.id)}">⚙️ व्याज / डिपॉझिट / वकील फी</button>
+      </div>
+      ${entries.length
+        ? entries.slice(0, 6).map((l) => `<div class="row-between" style="padding:4px 0; border-top:1px solid var(--border); font-size:0.72rem;"><span>${esc(fmtDateShort(l.date))} • ${l.kind === "recovery" ? "🟢 वसुली" : "🟠 खर्च"} ${l.note ? `(${esc(l.note)})` : ""}</span><strong class="${l.kind === "recovery" ? "ok" : "warn-text"}">${esc(formatPaiseInr(toPaise(l.amount)))}</strong></div>`).join("")
+        : `<div class="muted" style="font-size:0.72rem;">अजून खर्च किंवा वसुली नोंद नाही.</div>`}
+    `;
+  }
+
+  if (tab === "hearings") {
+    const hearings = c.hearings || [];
+    const tasks = c.tasks || [];
+    return `
+      <div class="row" style="gap:6px; margin-bottom:7px;">
+        <button type="button" class="primary xs" style="flex:1;" data-stop-open="1" data-c-hear="${esc(c.id)}">➕ नवीन तारीख</button>
+        <button type="button" class="success xs" style="flex:1;" data-stop-open="1" data-ic-task="${esc(c.id)}">➕ काम जोडा</button>
+      </div>
+      <div style="font-size:0.72rem; font-weight:800; margin-bottom:3px;">📅 सुनावण्या (${hearings.length})</div>
+      ${hearings.length
+        ? hearings.slice(0, 5).map((h) => `<div style="padding:4px 0; border-top:1px solid var(--border); font-size:0.71rem;"><strong>${esc(fmtDateShort(h.date))}</strong> • ${esc(h.stage)}${h.nextDate ? ` → <strong>${esc(fmtDateShort(h.nextDate))}</strong>` : ""}${h.orderNote ? `<div class="muted">${esc(h.orderNote)}</div>` : ""}</div>`).join("")
+        : `<div class="muted" style="font-size:0.71rem; margin-bottom:6px;">सुनावणी इतिहास रिकामा आहे.</div>`}
+      ${tasks.length ? `<div style="font-size:0.72rem; font-weight:800; margin:6px 0 3px;">✅ कामे (${tasks.filter((t) => !t.done).length} प्रलंबित)</div>` + tasks.slice(0, 5).map((t) => `<div class="row-between" style="padding:3px 0; border-top:1px solid var(--border); font-size:0.71rem;"><span style="${t.done ? "text-decoration:line-through; opacity:0.6;" : ""}">${t.priority === "urgent" ? "🔴" : t.priority === "high" ? "🟠" : "🟢"} ${esc(t.title)}</span>${!t.done ? `<button type="button" class="success xs" data-stop-open="1" data-gtk-done="${esc(c.id)}|${esc(t.id)}">✓</button>` : `<span class="ok">✓</span>`}</div>`).join("") : ""}
+    `;
+  }
+
+  return `
+    ${c.borrowerId
+      ? `<button type="button" class="primary sm" style="width:100%; margin-bottom:7px;" data-stop-open="1" data-ic-docs="${esc(c.borrowerId)}">📄 लिंक केलेल्या ग्राहकाची कागदपत्रे उघडा (Promissory Note / Form 10 / Cheque)</button>`
+      : `<div class="muted" style="font-size:0.72rem; margin-bottom:7px;">ग्राहकाची कागदपत्रे थेट पाहण्यासाठी <strong>✏️ एडिट</strong> मधून ग्राहक लिंक करा.</div>`}
+    <div class="muted" style="font-size:0.7rem; line-height:1.5;">कोर्ट कागदपत्रे स्लॉट्स: Plaint • Summons • Judgment • Decree • Darkhast • Show Cause • Garnishee</div>
+    <div class="row" style="gap:6px; margin-top:7px;">
+      <button type="button" class="success xs" style="flex:1;" data-stop-open="1" data-c-pdf="${esc(c.id)}">🖨️ केस अहवाल PDF</button>
+      <button type="button" class="warn xs" style="flex:1;" data-stop-open="1" data-ic-edit="${esc(c.id)}">🔗 ग्राहक लिंक / एडिट</button>
+    </div>
+  `;
+}
+
 function renderCasesTabHtml(): string {
   const totals = computeCasesPortfolioTotals(casesCache);
   const awaitingCount = casesCache.filter(isAwaitingNextDate).length;
@@ -1082,34 +1208,72 @@ function renderCasesTabHtml(): string {
   const filtered = getFilteredCases();
 
   const cardsHtml = filtered.length
-    ? filtered.map((c) => {
+    ? filtered.map((c, idx) => {
+        const isOpen = expandedCaseId === c.id;
+        const tab: CaseCardInnerTab = isOpen ? expandedCaseTab : "summary";
         const vcUrl = extractVcUrl(c);
-        const netP = toPaise(c.claimAmount) + toPaise(c.expensesTotal) - toPaise(c.recoveredTotal);
+        const callNum = cleanMobile(c.mobile) || cleanMobile(c.advocateMobile);
+        const ci = computeCourtInterestPaise(c.decreePrincipal || c.claimAmount || 0, c.courtInterestPct || 0, c.courtInterestStartDate);
+        const grossP = ci.totalPaise + toPaise(c.expensesTotal || 0);
+        const recP = toPaise(c.recoveredTotal || 0);
+        const netP = grossP > recP ? grossP - recP : 0n;
+        const prioBadge = c.priority === "urgent"
+          ? `<span class="badge" style="background:rgba(239,68,68,0.18); color:#f87171;">• Urgent</span>`
+          : c.priority === "high"
+            ? `<span class="badge" style="background:rgba(245,158,11,0.18); color:#fbbf24;">• High</span>`
+            : "";
+
         return `
-          <div class="meta-box cases-os-card" data-c-open="${esc(c.id)}" style="margin-bottom:7px; padding:9px 10px; cursor:pointer; border-left:3px solid ${c.status === "closed" ? "#64748b" : isAwaitingNextDate(c) ? "var(--danger)" : "var(--ok)"};">
-            <div class="row-between" style="gap:6px; align-items:flex-start;">
-              <div style="min-width:0; flex:1;">
-                <div style="font-weight:900; font-size:0.86rem;">⚖️ ${esc(c.borrowerName)} <span class="badge ${c.status === "closed" ? "" : "partial"}">${esc(c.stage)}</span></div>
-                <div class="muted" style="font-size:0.7rem; margin-top:2px;">${esc(CASE_TYPE_LABELS[c.caseType] || c.caseType)} ${c.caseNo ? `• ${esc(c.caseNo)}` : ""} ${c.courtName ? `• ${esc(c.courtName)}` : ""}</div>
-                ${c.cnr ? `<div style="font-size:0.69rem; margin-top:2px;">CNR: <strong>${esc(c.cnr)}</strong>${vcUrl ? ` <a href="${esc(vcUrl)}" target="_blank" rel="noopener" data-stop-open="1" style="color:#38bdf8; font-weight:800; margin-left:6px;">🎥 VC जॉईन</a>` : ""}</div>` : ""}
+          <div class="case-b-card ${isOpen ? "is-open" : ""}" style="border-left:3px solid ${c.status === "closed" ? "#64748b" : isAwaitingNextDate(c) ? "var(--danger)" : "var(--accent)"};">
+            <div class="case-b-front" data-c-toggle="${esc(c.id)}">
+              <div class="row-between" style="gap:6px; align-items:center;">
+                <div style="display:flex; align-items:center; gap:5px; min-width:0; flex:1;">
+                  <span class="case-rank-pill">#${idx + 1}</span>
+                  <strong style="font-size:0.88rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(c.borrowerName)}</strong>
+                  <span class="badge ${c.status === "closed" ? "" : "partial"}" style="font-size:0.62rem;">${c.status === "closed" ? "निकाली" : "चालू"}</span>
+                </div>
+                <div style="display:flex; align-items:center; gap:5px;">
+                  ${callNum.length >= 10 ? `<button type="button" class="success xs" data-stop-open="1" data-ic-call="${esc(callNum)}">📞 Call</button>` : ""}
+                  <span class="muted" style="font-size:0.75rem;">${isOpen ? "▴" : "▾"}</span>
+                </div>
               </div>
-              <div style="text-align:right; font-size:0.72rem; white-space:nowrap;">
-                <div>${formatHearingBadge(c.nextHearingDate, c.status)}</div>
-                <strong class="gold-text" style="font-size:0.82rem;">${esc(formatPaiseInr(toPaise(c.claimAmount)))}</strong>
+
+              <div class="row" style="gap:4px; margin-top:4px; flex-wrap:wrap;">
+                ${prioBadge}
+                <span class="case-mini-pill">⚖️ ${esc(CASE_TYPE_LABELS[c.caseType] || c.caseType)}</span>
+                ${c.courtName ? `<span class="case-mini-pill">🏛️ ${esc(c.courtName.slice(0, 22))}</span>` : ""}
+                ${c.borrowerId ? `<span class="case-mini-pill" style="color:var(--ok);">🤝 लिंक</span>` : ""}
+                ${vcUrl ? `<a href="${esc(vcUrl)}" target="_blank" rel="noopener" data-stop-open="1" class="case-mini-pill" style="color:#38bdf8; text-decoration:none; font-weight:800;">🎥 VC</a>` : ""}
+              </div>
+
+              <div class="case-kpi-3">
+                <div><div class="muted">दावा / डिक्री</div><strong class="gold-text">${esc(formatPaiseInr(toPaise(c.decreePrincipal || c.claimAmount || 0)))}</strong></div>
+                <div><div class="muted">कोर्ट व्याज</div><strong>${c.courtInterestPct ? `${esc(c.courtInterestPct)}%` : esc(c.stage.slice(0, 12))}</strong></div>
+                <div><div class="muted">एकूण बाकी</div><strong class="err">${esc(formatPaiseInr(netP))}</strong></div>
+              </div>
+
+              <div class="row-between" style="margin-top:6px; gap:6px; align-items:center;">
+                <div style="font-size:0.7rem;">${formatHearingBadge(c.nextHearingDate, c.status)}</div>
+                <button type="button" class="success xs" data-stop-open="1" data-c-hear="${esc(c.id)}">⚡ तारीख</button>
               </div>
             </div>
-            <div class="row-between" style="margin-top:6px; gap:6px; align-items:center;">
-              <div class="muted" style="font-size:0.67rem;">खर्च: ${esc(formatPaiseInr(toPaise(c.expensesTotal)))} • वसुली: <strong class="ok">${esc(formatPaiseInr(toPaise(c.recoveredTotal)))}</strong> • बाकी: <strong class="err">${esc(formatPaiseInr(netP > 0n ? netP : 0n))}</strong></div>
-              <div class="row" style="gap:4px;">
-                <button type="button" class="primary xs" data-stop-open="1" data-c-hear="${esc(c.id)}">📅</button>
-                <button type="button" class="teal xs" data-stop-open="1" data-c-money="${esc(c.id)}">💰</button>
-                <button type="button" class="success xs" data-stop-open="1" data-c-pdf="${esc(c.id)}">🖨️</button>
+
+            ${isOpen ? `
+              <div class="case-b-drawer">
+                <div class="case-inner-tabs">
+                  <button type="button" class="case-itab ${tab === "summary" ? "is-active" : ""}" data-stop-open="1" data-ic-tab="summary"><span>📋</span><span>सारांश</span></button>
+                  <button type="button" class="case-itab ${tab === "stages" ? "is-active" : ""}" data-stop-open="1" data-ic-tab="stages"><span>⚖️</span><span>प्रगती</span></button>
+                  <button type="button" class="case-itab ${tab === "finance" ? "is-active" : ""}" data-stop-open="1" data-ic-tab="finance"><span>💰</span><span>हिशोब</span></button>
+                  <button type="button" class="case-itab ${tab === "hearings" ? "is-active" : ""}" data-stop-open="1" data-ic-tab="hearings"><span>📅</span><span>तारखा</span></button>
+                  <button type="button" class="case-itab ${tab === "docs" ? "is-active" : ""}" data-stop-open="1" data-ic-tab="docs"><span>📄</span><span>कागदपत्रे</span></button>
+                </div>
+                <div class="case-inner-pane">${renderExpandedCasePaneHtml(c, tab)}</div>
               </div>
-            </div>
+            ` : ""}
           </div>
         `;
       }).join("")
-    : `<div class="muted" style="text-align:center; padding:24px;">या फिल्टरमध्ये कोणतीही केस नाही. वरच्या <strong>➕ नवीन</strong> किंवा <strong>🔄 अपलोड / Sync</strong> टॅबमधून केसेस जोडा.</div>`;
+    : `<div class="muted" style="text-align:center; padding:24px;">या फिल्टरमध्ये कोणतीही केस नाही. वरच्या <strong>➕ नवीन</strong> किंवा <strong>🔄 अपलोड/Sync</strong> टॅबमधून केसेस जोडा.</div>`;
 
   return `
     <div style="display:grid; grid-template-columns:repeat(4,1fr); gap:5px; margin-bottom:8px; text-align:center;">
@@ -1337,6 +1501,58 @@ function renderWorkspaceDom(): void {
   });
   shell.querySelectorAll("[data-c-hear]").forEach((btn) => btn.addEventListener("click", () => { const c = byId(btn.getAttribute("data-c-hear")); if (c) openAddHearingModal(c); }));
   shell.querySelectorAll("[data-c-money]").forEach((btn) => btn.addEventListener("click", () => { const c = byId(btn.getAttribute("data-c-money")); if (c) openCaseMoneyModal(c); }));
+  shell.querySelectorAll("[data-c-toggle]").forEach((hdr) => {
+    hdr.addEventListener("click", (ev) => {
+      if ((ev.target as HTMLElement | null)?.closest("[data-stop-open]")) return;
+      const cid = hdr.getAttribute("data-c-toggle");
+      if (expandedCaseId === cid) {
+        expandedCaseId = null;
+        expandedCaseTab = "summary";
+      } else {
+        expandedCaseId = cid;
+        expandedCaseTab = "summary";
+      }
+      renderWorkspaceDom();
+    });
+  });
+  shell.querySelectorAll("[data-ic-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      expandedCaseTab = (btn.getAttribute("data-ic-tab") || "summary") as CaseCardInnerTab;
+      renderWorkspaceDom();
+    });
+  });
+  shell.querySelectorAll("[data-ic-call]").forEach((btn) => btn.addEventListener("click", () => triggerCall(btn.getAttribute("data-ic-call"))));
+  shell.querySelectorAll("[data-ic-brief]").forEach((btn) => btn.addEventListener("click", () => { const c = byId(btn.getAttribute("data-ic-brief")); if (c) sendCaseWhatsAppBrief(c); }));
+  shell.querySelectorAll("[data-ic-edit]").forEach((btn) => btn.addEventListener("click", () => { const c = byId(btn.getAttribute("data-ic-edit")); if (c) openCaseFormModal(c); }));
+  shell.querySelectorAll("[data-ic-profin]").forEach((btn) => btn.addEventListener("click", () => { const c = byId(btn.getAttribute("data-ic-profin")); if (c) openCaseProFinanceModal(c); }));
+  shell.querySelectorAll("[data-ic-task]").forEach((btn) => btn.addEventListener("click", () => { const c = byId(btn.getAttribute("data-ic-task")); if (c) openAddTaskModal(c); }));
+  shell.querySelectorAll("[data-ic-docs]").forEach((btn) => btn.addEventListener("click", () => { const bid = btn.getAttribute("data-ic-docs"); if (bid) openBorrowerDocsBridge(bid); }));
+  shell.querySelectorAll("[data-ic-full]").forEach((btn) => btn.addEventListener("click", () => { selectedCaseId = btn.getAttribute("data-ic-full"); renderWorkspaceDom(); }));
+  shell.querySelectorAll("[data-ic-del]").forEach((btn) => btn.addEventListener("click", async () => {
+    const c = byId(btn.getAttribute("data-ic-del"));
+    if (!c) return;
+    if (!await openConfirmDialog({ title: "केस डिलीट करा", message: `'${c.borrowerName}' ची केस कायमची डिलीट करायची का?`, confirmText: "डिलीट करा", danger: true })) return;
+    await deleteCourtCase(workspaceUid, c.id);
+    if (expandedCaseId === c.id) expandedCaseId = null;
+    showToast("🗑️ केस डिलीट झाली.", "ok");
+    await refreshWorkspace();
+  }));
+  shell.querySelectorAll("[data-ic-sync]").forEach((btn) => btn.addEventListener("click", async () => {
+    const c = byId(btn.getAttribute("data-ic-sync"));
+    if (!c) return;
+    const cfg = loadEcourtsLiveConfig();
+    if (!cfg.proxyUrl) { activeOsTab = "sync"; renderWorkspaceDom(); showToast("आधी Cloudflare Worker Proxy URL सेट करा.", "info"); return; }
+    const bEl = btn as HTMLButtonElement;
+    bEl.disabled = true; bEl.textContent = "⏳...";
+    try {
+      const res = await syncSingleCaseLiveFromEcourts(c, cfg);
+      if (res.changed) { await saveCourtCase(workspaceUid, res.updated); showToast(`✅ ${res.summary}`, "ok", 3500); await refreshWorkspace(); }
+      else { showToast("ℹ️ केसची तारीख आधीच अद्ययावत आहे.", "info"); bEl.disabled = false; bEl.textContent = "🔄 Sync eCourts"; }
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "Live Sync अयशस्वी", "err", 3500);
+      bEl.disabled = false; bEl.textContent = "🔄 Sync eCourts";
+    }
+  }));
   shell.querySelectorAll("[data-c-pdf]").forEach((btn) => btn.addEventListener("click", () => { const c = byId(btn.getAttribute("data-c-pdf")); if (c) printSingleCasePdf(c); }));
 }
 
