@@ -420,38 +420,177 @@ function extractPdfOperatorsText(streamText: string): string {
   return lines.join("\n");
 }
 
-async function extractPdfPagesWithImages(buf: ArrayBuffer): Promise<{ text: string; isScannedPdf: boolean; pageTexts: string[]; pageJpegs: Uint8Array[] }> {
+interface PdfExtractedPage {
+  pageNumber: number;
+  text: string;
+  jpegBytes?: Uint8Array;
+}
+
+async function extractPdfPagesWithImages(buf: ArrayBuffer): Promise<{ text: string; isScannedPdf: boolean; pages: PdfExtractedPage[] }> {
   const bytes = new Uint8Array(buf);
   const latin1 = new TextDecoder("latin1").decode(bytes);
-  const pageTexts: string[] = [];
-  const pageJpegs: Uint8Array[] = [];
-  let pos = 0; let checked = 0;
-  while (pos < latin1.length && checked < 260) {
-    const sIdx = latin1.indexOf("stream", pos);
-    if (sIdx < 0) break;
-    let start = sIdx + 6;
-    if (latin1[start] === "\r" && latin1[start + 1] === "\n") start += 2;
-    else if (latin1[start] === "\n" || latin1[start] === "\r") start += 1;
-    const eIdx = latin1.indexOf("endstream", start);
-    if (eIdx < 0) break;
-    checked++;
-    const hdr = latin1.slice(Math.max(0, sIdx - 240), sIdx);
-    const slice = bytes.slice(start, eIdx);
-    if (/DCTDecode/i.test(hdr) && slice.length > 2000 && slice[0] === 0xFF && slice[1] === 0xD8) {
-      pageJpegs.push(slice);
-    } else if (!/DCTDecode|JPXDecode|\/Image\b/i.test(hdr)) {
-      let dec = "";
-      if (/FlateDecode/i.test(hdr)) { const d = await decompressBytes(slice); if (d) dec = new TextDecoder("latin1").decode(d); }
-      else dec = new TextDecoder("latin1").decode(slice);
-      if (dec && (dec.includes("Tj") || dec.includes("TJ"))) {
-        const t = extractPdfOperatorsText(dec);
-        if (t.trim()) pageTexts.push(t);
+  const objs = new Map<number, { header: string; streamStart: number; streamEnd: number }>();
+  const objRe = /(?:^|[\r\n])(\d+)\s+0\s+obj\b/g;
+  let om: RegExpExecArray | null;
+  while ((om = objRe.exec(latin1)) !== null) {
+    const id = Number(om[1]);
+    const bodyStart = om.index + om[0].length;
+    const endObj = latin1.indexOf("endobj", bodyStart);
+    if (endObj < 0) continue;
+    const sIdx = latin1.indexOf("stream", bodyStart);
+    let streamStart = -1;
+    let streamEnd = -1;
+    let headerEnd = endObj;
+    if (sIdx >= 0 && sIdx < endObj) {
+      headerEnd = sIdx;
+      streamStart = sIdx + 6;
+      if (latin1[streamStart] === "\r" && latin1[streamStart + 1] === "\n") streamStart += 2;
+      else if (latin1[streamStart] === "\n" || latin1[streamStart] === "\r") streamStart += 1;
+      const eIdx = latin1.indexOf("endstream", streamStart);
+      if (eIdx >= 0 && eIdx < endObj) streamEnd = eIdx;
+    }
+    objs.set(id, { header: latin1.slice(bodyStart, headerEnd), streamStart, streamEnd });
+  }
+
+  const resolveStreamEnd = (o: { header: string; streamStart: number; streamEnd: number }): number => {
+    const indM = /\/Length\s+(\d+)\s+0\s+R/.exec(o.header);
+    if (indM) {
+      const lo = objs.get(Number(indM[1]));
+      if (lo) {
+        const n = parseInt(lo.header.trim(), 10);
+        if (Number.isFinite(n) && n > 0 && o.streamStart + n <= o.streamEnd) return o.streamStart + n;
+      }
+    } else {
+      const dirM = /\/Length\s+(\d+)\b/.exec(o.header);
+      if (dirM) {
+        const n = parseInt(dirM[1], 10);
+        if (Number.isFinite(n) && n > 0 && o.streamStart + n <= o.streamEnd) return o.streamStart + n;
       }
     }
-    pos = eIdx + 9;
+    let end = o.streamEnd;
+    if (end - 2 >= o.streamStart && bytes[end - 2] === 13 && bytes[end - 1] === 10) end -= 2;
+    else if (end - 1 >= o.streamStart && (bytes[end - 1] === 10 || bytes[end - 1] === 13)) end -= 1;
+    return end;
+  };
+
+  const readStreamText = async (objId: number): Promise<string> => {
+    const o = objs.get(objId);
+    if (!o || o.streamStart < 0 || o.streamEnd <= o.streamStart) return "";
+    if (/DCTDecode|JPXDecode|\/Image\b/i.test(o.header)) return "";
+    const slice = bytes.slice(o.streamStart, resolveStreamEnd(o));
+    let dec = "";
+    if (/FlateDecode/i.test(o.header)) {
+      const d = await decompressBytes(slice);
+      if (d) dec = new TextDecoder("latin1").decode(d);
+    } else {
+      dec = new TextDecoder("latin1").decode(slice);
+    }
+    if (!dec || (!dec.includes("Tj") && !dec.includes("TJ"))) return "";
+    return extractPdfOperatorsText(dec);
+  };
+
+  const findLargestJpegInDict = (dictStr: string, depth: number): Uint8Array | undefined => {
+    if (depth > 3 || !dictStr) return undefined;
+    let best: Uint8Array | undefined;
+    const refRe = /(\d+)\s+0\s+R/g;
+    let rm: RegExpExecArray | null;
+    while ((rm = refRe.exec(dictStr)) !== null) {
+      const refObj = objs.get(Number(rm[1]));
+      if (!refObj) continue;
+      if (refObj.streamStart >= 0 && refObj.streamEnd > refObj.streamStart && /DCTDecode/i.test(refObj.header)) {
+        const sl = bytes.slice(refObj.streamStart, resolveStreamEnd(refObj));
+        if (sl.length > 2000 && sl[0] === 0xFF && sl[1] === 0xD8 && (!best || sl.length > best.length)) best = sl;
+      } else if (refObj.streamStart < 0 && /\/XObject\b|\/[A-Za-z0-9]+\s+\d+\s+0\s+R/.test(refObj.header)) {
+        const sub = findLargestJpegInDict(refObj.header, depth + 1);
+        if (sub && (!best || sub.length > best.length)) best = sub;
+      }
+    }
+    return best;
+  };
+
+  const orderedPageIds: number[] = [];
+  const visitedNodes = new Set<number>();
+  const collectKids = (nodeId: number) => {
+    if (visitedNodes.has(nodeId)) return;
+    visitedNodes.add(nodeId);
+    const node = objs.get(nodeId);
+    if (!node) return;
+    if (/\/Type\s*\/Page\b(?!s)/.test(node.header)) {
+      orderedPageIds.push(nodeId);
+      return;
+    }
+    const km = /\/Kids\s*\[([\s\S]*?)\]/.exec(node.header);
+    if (km) {
+      const kr = /(\d+)\s+0\s+R/g;
+      let k: RegExpExecArray | null;
+      while ((k = kr.exec(km[1])) !== null) collectKids(Number(k[1]));
+    }
+  };
+  for (const [, o] of objs.entries()) {
+    if (/\/Type\s*\/Catalog\b/.test(o.header)) {
+      const pm = /\/Pages\s+(\d+)\s+0\s+R/.exec(o.header);
+      if (pm) collectKids(Number(pm[1]));
+    }
   }
-  const combined = pageTexts.join("\n").replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim();
-  return { text: combined.length >= 20 ? combined : "", isScannedPdf: combined.length < 20, pageTexts, pageJpegs };
+  if (!orderedPageIds.length) {
+    for (const [id, o] of objs.entries()) {
+      if (/\/Type\s*\/Page\b(?!s)/.test(o.header)) orderedPageIds.push(id);
+    }
+  }
+
+  const pages: PdfExtractedPage[] = [];
+  if (orderedPageIds.length) {
+    for (let idx = 0; idx < orderedPageIds.length && idx < 220; idx++) {
+      const pObj = objs.get(orderedPageIds[idx]);
+      if (!pObj) continue;
+      const contentIds: number[] = [];
+      const arrM = /\/Contents\s*\[([\s\S]*?)\]/.exec(pObj.header);
+      if (arrM) {
+        const rr = /(\d+)\s+0\s+R/g;
+        let r: RegExpExecArray | null;
+        while ((r = rr.exec(arrM[1])) !== null) contentIds.push(Number(r[1]));
+      } else {
+        const singleM = /\/Contents\s+(\d+)\s+0\s+R/.exec(pObj.header);
+        if (singleM) contentIds.push(Number(singleM[1]));
+      }
+      const chunks: string[] = [];
+      for (const cid of contentIds) {
+        const txt = await readStreamText(cid);
+        if (txt.trim()) chunks.push(txt);
+      }
+      const resIdx = pObj.header.indexOf("/Resources");
+      const resSlice = resIdx >= 0 ? pObj.header.slice(resIdx) : pObj.header;
+      const jpegBytes = findLargestJpegInDict(resSlice, 0);
+      pages.push({ pageNumber: idx + 1, text: chunks.join("\n"), jpegBytes });
+    }
+  } else {
+    let pos = 0; let checked = 0; let pgNo = 0;
+    while (pos < latin1.length && checked < 260) {
+      const sIdx = latin1.indexOf("stream", pos);
+      if (sIdx < 0) break;
+      let start = sIdx + 6;
+      if (latin1[start] === "\r" && latin1[start + 1] === "\n") start += 2;
+      else if (latin1[start] === "\n" || latin1[start] === "\r") start += 1;
+      const eIdx = latin1.indexOf("endstream", start);
+      if (eIdx < 0) break;
+      checked++;
+      const hdr = latin1.slice(Math.max(0, sIdx - 240), sIdx);
+      const slice = bytes.slice(start, eIdx);
+      if (!/DCTDecode|JPXDecode|\/Image\b/i.test(hdr)) {
+        let dec = "";
+        if (/FlateDecode/i.test(hdr)) { const d = await decompressBytes(slice); if (d) dec = new TextDecoder("latin1").decode(d); }
+        else dec = new TextDecoder("latin1").decode(slice);
+        if (dec && (dec.includes("Tj") || dec.includes("TJ"))) {
+          const t = extractPdfOperatorsText(dec);
+          if (t.trim()) pages.push({ pageNumber: ++pgNo, text: t });
+        }
+      }
+      pos = eIdx + 9;
+    }
+  }
+
+  const combined = pages.map((pg) => pg.text).filter((t) => t.trim()).join("\n").replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim();
+  return { text: combined.length >= 20 ? combined : "", isScannedPdf: combined.length < 20, pages };
 }
 
 export async function extractTextFromPdfBuffer(buf: ArrayBuffer): Promise<{ text: string; isScannedPdf: boolean }> {
@@ -800,6 +939,10 @@ export function buildCaseUpsertPlan(existingCases: CourtCase[], draft: ParsedCas
     }
   };
 
+  if (draft.borrowerName && draft.borrowerName.trim().length >= 3 && draft.borrowerName !== "अज्ञात ग्राहक" && /summary\s*suit|\.pdf|civil\s*suit|plaint/i.test(merged.borrowerName || "")) {
+    merged.borrowerName = draft.borrowerName.trim();
+    changes.push(`प्रतिवादी नाव सुधारले: ${merged.borrowerName}`);
+  }
   applyStr("cnr", dCnr, "CNR");
   applyStr("caseNo", draft.caseNo, "केस क्र.");
   applyStr("courtName", draft.courtName, "कोर्ट");
@@ -1194,14 +1337,13 @@ export async function parseAdvancedCourtPdfFile(file: File, borrowers: Borrower[
     const res = await extractPdfPagesWithImages(await file.arrayBuffer());
     rawText = res.text;
     if (res.isScannedPdf) warning = "ही स्कॅन इमेज PDF आहे (मजकूर लेयर नाही). OCR PDF किंवा myCases.txt अपलोड करा.";
-    else if (res.pageTexts.length && res.pageJpegs.length) {
+    else if (res.pages.length) {
       const seen = new Set<string>();
-      for (let i = 0; i < res.pageTexts.length; i++) {
-        const cls = classifyLegalPage(res.pageTexts[i]);
-        const jpg = res.pageJpegs[i];
-        if (cls && jpg && !seen.has(cls.slot)) {
+      for (const pg of res.pages) {
+        const cls = classifyLegalPage(pg.text);
+        if (cls && pg.jpegBytes && !seen.has(cls.slot)) {
           seen.add(cls.slot);
-          extractedDocs.push({ ...cls, pageNumber: i + 1, ocrSnippet: res.pageTexts[i].replace(/\s+/g, " ").trim().slice(0, 220), jpegBytes: jpg });
+          extractedDocs.push({ ...cls, pageNumber: pg.pageNumber, ocrSnippet: pg.text.replace(/\s+/g, " ").trim().slice(0, 220), jpegBytes: pg.jpegBytes });
         }
       }
     }
