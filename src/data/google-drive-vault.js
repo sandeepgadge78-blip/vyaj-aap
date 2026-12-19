@@ -194,6 +194,11 @@ export async function uploadEncryptedBackupToGoogleDrive({ accessToken, payload,
             throw new Error(`Google Drive upload failed (${res.status})`);
         }
         const uploaded = (await res.json());
+        const check = await fetch(`${DRIVE_API_BASE}/files/${encodeURIComponent(uploaded.id)}?alt=media`, {
+            headers: { Authorization: `Bearer ${accessToken}` }, cache: "no-store", signal: AbortSignal.timeout(45000)
+        });
+        if (!check.ok || await check.text() !== envelopeJson)
+            throw new Error("Drive प्रत पडताळता आली नाही.");
         const rec = {
             fileId: uploaded.id,
             name: uploaded.name || cleanName,
@@ -213,14 +218,14 @@ export async function uploadEncryptedBackupToGoogleDrive({ accessToken, payload,
             detail: `Synced ${rec.name} (${rec.sizeBytes} bytes)`
         });
         return rec;
-    }, { maxAttempts: 3, baseDelayMs: 300 }), { failureThreshold: 3, cooldownMs: 60_000, layer: "sync" });
+    }, { maxAttempts: 1, baseDelayMs: 300 }), { failureThreshold: 3, cooldownMs: 60_000, layer: "sync" });
 }
 export function getLastGoogleDriveBackupMeta(uid) {
     try {
         const scoped = localStorage.getItem(driveMetaStorageKey(uid));
         if (scoped)
             return JSON.parse(scoped);
-        return JSON.parse(localStorage.getItem(DRIVE_META_KEY) || "null");
+        return uid ? null : JSON.parse(localStorage.getItem(DRIVE_META_KEY) || "null");
     }
     catch {
         return null;

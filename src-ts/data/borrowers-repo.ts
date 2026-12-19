@@ -3,7 +3,7 @@
 import { protectedOperation } from "./trusted.js";
 import { guardMonths } from "./month-control.js";
 import { db, getUserPaths, FieldValue } from "../core/firebase.js";
-import { getState, setState, updateUi, isDemoSandboxActive } from "../core/store.js";
+import { getState, setState, noteServerSnapshot, updateUi, isDemoSandboxActive } from "../core/store.js";
 import { recordHealAction, recordOperationOutcome } from "../core/resilience.js";
 import {
   toPaise, paiseToRupees, compareYm, nextYm, fmtYmMr, getIstTodayIso, getIstCurrentYm, getIstParts,
@@ -79,16 +79,33 @@ export function startBorrowersSync(uid: string, isRetry = false): void {
   if (!isRetry) borrowersRetryCount = 0;
   const paths = getUserPaths(uid);
 
+  let previous: any[] | undefined;
   unsubBorrowers = paths.borrowers.onSnapshot(
+    { includeMetadataChanges: true },
     (snap: any) => {
+      noteServerSnapshot(uid, "borrowers", snap.metadata);
       if (getState().user?.uid !== uid || isDemoSandboxActive()) return;
       borrowersRetryCount = 0;
       recordOperationOutcome(true);
-      const list = snap.docs.map((d: any) => ({ ...d.data(), id: d.id }));
-      setState({ borrowers: list });
+      const changes = previous && snap.docChanges?.();
+      if (!previous || !changes || changes.length) {
+        let list: any[];
+        if (!previous || !changes || changes.length > snap.size / 4) {
+          list = snap.docs.map((d: any) => ({ ...d.data(), id: d.id }));
+        } else {
+          list = previous.slice();
+          for (const change of changes) {
+            if (change.oldIndex >= 0) list.splice(change.oldIndex, 1);
+            if (change.newIndex >= 0) list.splice(change.newIndex, 0, { ...change.doc.data(), id: change.doc.id });
+          }
+        }
+        previous = list;
+        setState({ borrowers: list });
+      }
       updateUi({ syncStatus: navigator.onLine ? "Synced" : "Offline Mode" });
     },
     (err: unknown) => {
+      noteServerSnapshot(uid, "borrowers");
       console.error("Borrowers Snapshot Error:", err);
       recordOperationOutcome(false);
       updateUi({ syncStatus: "Sync Error" });

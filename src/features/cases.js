@@ -1,7 +1,7 @@
 // व्याज Infinity X - स्वतंत्र न्यायालयीन केसेस प्रणाली (Full-Screen Court Cases OS — Phase 1)
-import { getState } from "../core/store.js";
-import { formatPaiseInr, getIstTodayIso, toPaise } from "../core/ledger-v16.js";
-import { CASE_TYPE_LABELS, CASE_STAGES, listCourtCases, saveCourtCase, deleteCourtCase, diffDaysFromToday, computeNi138Deadlines, parseUploadedCaseFile, parseRawCaseText, buildCaseUpsertPlan, computeCasesPortfolioTotals, loadEcourtsLiveConfig, saveEcourtsLiveConfig, testEcourtsLiveProxy, syncSingleCaseLiveFromEcourts, computeCourtInterestPaise, computeMaharashtraSec43RefundPaise, parseAdvancedCourtPdfFile, COURT_DOC_SLOTS, saveCourtCaseDocBlob, loadCourtCaseDocBlob, deleteCourtCaseDocBlob, computeDarkhastAlert, computeCpcSec60AttachablePaise } from "../data/cases-repo.js";
+import { getState, isDemoSandboxActive } from "../core/store.js";
+import { formatPaiseInr, getIstTodayIso, paiseToRupees, toPaise } from "../core/ledger-v16.js";
+import { CASE_TYPE_LABELS, CASE_STAGES, listCourtCases, saveCourtCase, deleteCourtCase, diffDaysFromToday, computeNi138Deadlines, parseUploadedCaseFile, parseRawCaseText, buildCaseUpsertPlan, computeCasesPortfolioTotals, loadEcourtsLiveConfig, saveEcourtsLiveConfig, testEcourtsLiveProxy, syncSingleCaseLiveFromEcourts, computeCourtInterestPaise, computeMaharashtraSec43RefundPaise, parseAdvancedCourtPdfFile, COURT_DOC_SLOTS, saveCourtCaseDocBlob, loadCourtCaseDocBlob, discardStagedPages, computeDarkhastAlert, computeCpcSec60AttachablePaise } from "../data/cases-repo.js";
 import { esc, fmtDateShort, cleanMobile, showToast, triggerCall, openWhatsApp, openModal, closeModal, openConfirmDialog, printPureWhiteA4 } from "../ui/dom-utils.js";
 let casesCache = [];
 let casesSearch = "";
@@ -359,7 +359,11 @@ function openCaseFormModal(existing) {
                 if (claimEl && (!claimEl.value || Number(claimEl.value) === 0))
                     claimEl.value = String(b.principal || 0);
             });
-            card.querySelector("#cfSaveBtn")?.addEventListener("click", async () => {
+            const formId = existing?.id || "case_" + crypto.randomUUID();
+            const saveButton = card.querySelector("#cfSaveBtn");
+            saveButton?.addEventListener("click", async () => {
+                if (saveButton.disabled)
+                    return;
                 const name = (card.querySelector("#cfName")?.value || "").trim();
                 if (!name) {
                     showToast("ग्राहक / प्रतिवादी नाव आवश्यक आहे.", "err");
@@ -370,7 +374,8 @@ function openCaseFormModal(existing) {
                 const stageVal = val("cfStage") || CASE_STAGES[0];
                 const statusVal = (val("cfStatus") === "closed" || /निकाली/i.test(stageVal)) ? "closed" : "active";
                 const record = {
-                    id: existing?.id || `case_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                    ...existing,
+                    id: formId,
                     borrowerId: val("cfBorrowerSel") || undefined,
                     borrowerName: name,
                     mobile: cleanMobile(val("cfMob")) || undefined,
@@ -396,7 +401,19 @@ function openCaseFormModal(existing) {
                     createdAt: existing?.createdAt || now,
                     updatedAt: now
                 };
-                await saveCourtCase(uid, record);
+                saveButton.disabled = true;
+                try {
+                    await saveCourtCase(uid, record);
+                }
+                catch (error) {
+                    showToast(error instanceof Error ? error.message : "केस सेव्ह झाली नाही.", "err");
+                    return;
+                }
+                finally {
+                    saveButton.disabled = false;
+                }
+                if (!card.isConnected || workspaceUid !== uid)
+                    return;
                 closeModal("caseFormModal");
                 showToast(existing ? "✅ केस तपशील अपडेट झाला." : "✅ नवीन कोर्ट केस सेव्ह झाली.", "ok");
                 await refreshWorkspace();
@@ -485,16 +502,21 @@ function openCaseMoneyModal(c) {
             card.querySelector("#cmCancelBtn")?.addEventListener("click", () => closeModal("caseMoneyModal"));
             card.querySelector("#cmSaveBtn")?.addEventListener("click", async () => {
                 const kind = (card.querySelector("#cmKind")?.value === "recovery" ? "recovery" : "expense");
-                const amount = Number(card.querySelector("#cmAmt")?.value || 0);
+                const raw = card.querySelector("#cmAmt")?.value || "";
+                if (!/^\d{1,12}(?:\.\d{1,2})?$/.test(raw)) {
+                    showToast("रक्कम दोन दशांशांपर्यंत टाका.", "err");
+                    return;
+                }
+                const amount = paiseToRupees(toPaise(raw));
                 if (!Number.isFinite(amount) || amount <= 0) {
                     showToast("योग्य रक्कम टाका.", "err");
                     return;
                 }
                 const date = (card.querySelector("#cmDate")?.value || getIstTodayIso(0)).trim();
                 const note = (card.querySelector("#cmNote")?.value || "").trim();
-                const newLedger = [{ date, kind, amount, note }, ...(c.ledgerEntries || [])];
-                const expensesTotal = newLedger.filter((x) => x.kind === "expense").reduce((a, b) => a + b.amount, 0);
-                const recoveredTotal = newLedger.filter((x) => x.kind === "recovery").reduce((a, b) => a + b.amount, 0);
+                const newLedger = [{ id: crypto.randomUUID(), date, kind, amount, note }, ...(c.ledgerEntries || [])];
+                const expensesTotal = paiseToRupees(newLedger.filter((x) => x.kind === "expense").reduce((a, b) => a + toPaise(b.amount), 0n));
+                const recoveredTotal = paiseToRupees(newLedger.filter((x) => x.kind === "recovery").reduce((a, b) => a + toPaise(b.amount), 0n));
                 await saveCourtCase(uid, { ...c, ledgerEntries: newLedger, expensesTotal, recoveredTotal, updatedAt: new Date().toISOString() });
                 closeModal("caseMoneyModal");
                 showToast(kind === "recovery" ? "✅ वसुली नोंदवली गेली." : "✅ केस खर्च नोंदवला गेला.", "ok");
@@ -520,9 +542,9 @@ function renderLiveEcourtsPanelHtml() {
             <option value="custom" ${cfg.provider === "custom" ? "selected" : ""}>Custom Proxy</option>
           </select>
         </div>
-        <div class="field-group"><label for="ecProxyTok">Proxy Token (ऐच्छिक)</label><input type="password" id="ecProxyTok" value="${esc(cfg.proxyAuthToken || "")}" placeholder="X-Proxy-Token" /></div>
+        <div class="field-group"><label for="ecProxyTok">Proxy Token (या सत्रापुरता)</label><input type="password" id="ecProxyTok" value="${esc(cfg.proxyAuthToken || "")}" placeholder="X-Proxy-Token" /></div>
       </div>
-      <div class="field-group"><label for="ecApiKey">API Key (Worker Secret नसेल तरच)</label><input type="password" id="ecApiKey" value="${esc(cfg.apiKey || "")}" placeholder="ऐच्छिक API Key" /></div>
+      <div class="field-group"><label for="ecApiKey">API Key (या सत्रापुरती)</label><input type="password" id="ecApiKey" value="${esc(cfg.apiKey || "")}" placeholder="ऐच्छिक API Key" /></div>
       <div class="row" style="gap:6px; margin-bottom:7px; flex-wrap:wrap;">
         <button type="button" class="sm" style="flex:1;" id="ecSaveCfgBtn">💾 सेटिंग सेव्ह</button>
         <button type="button" class="teal sm" style="flex:1;" id="ecTestCfgBtn">🔌 कनेक्शन तपासा</button>
@@ -934,7 +956,7 @@ async function resolveAllDocPageUrls(uid, caseId, doc) {
 }
 async function persistHybridDoc(uid, caseId, existingDocs, draftDoc) {
     const withoutSame = existingDocs.filter((x) => x.slot !== draftDoc.slot);
-    const subDocId = draftDoc.subDocId || `${draftDoc.slot}_${Date.now()}`;
+    const subDocId = crypto.randomUUID();
     const subOk = await saveCourtCaseDocBlob(uid, caseId, subDocId, draftDoc.dataUrl, draftDoc.mimeType);
     if (subOk) {
         const metaDoc = { ...draftDoc, subDocId, pageSubDocIds: [subDocId], pageCount: 1, dataUrl: "" };
@@ -990,29 +1012,25 @@ async function persistMultiPageExtractedDoc(uid, caseId, existingDocs, cand, src
     const pages = cand.pages && cand.pages.length
         ? cand.pages
         : [{ pageNumber: cand.pageNumber, jpegBytes: cand.jpegBytes, ocrText: cand.ocrSnippet }];
-    const ts = Date.now();
+    if (!pages.length || (cand.pageCount && cand.pageCount !== pages.length))
+        throw new Error("पानांची संख्या जुळत नाही.");
     const pageSubDocIds = [];
     const pageNumbers = [];
     const pageOcrTexts = [];
-    let firstInlineDataUrl = "";
-    for (let i = 0; i < pages.length; i += 4) {
-        const slice = pages.slice(i, i + 4);
-        const results = await Promise.all(slice.map(async (pg) => {
+    try {
+        for (const pg of pages) {
             const { dataUrl, mimeType } = await jpegBytesToHdDataUrl(pg.jpegBytes);
-            const sid = `${cand.slot}_p${pg.pageNumber}_${ts}`;
-            const ok = await saveCourtCaseDocBlob(uid, caseId, sid, dataUrl, mimeType);
-            return { ok, sid, pg, dataUrl };
-        }));
-        for (const r of results) {
-            if (r.ok) {
-                pageSubDocIds.push(r.sid);
-                pageNumbers.push(r.pg.pageNumber);
-                pageOcrTexts.push(r.pg.ocrText || "");
-            }
-            else if (!firstInlineDataUrl) {
-                firstInlineDataUrl = r.dataUrl;
-            }
+            const sid = crypto.randomUUID();
+            pageSubDocIds.push(sid);
+            if (!await saveCourtCaseDocBlob(uid, caseId, sid, dataUrl, mimeType))
+                throw new Error("पान सेव्ह झाले नाही: " + pg.pageNumber);
+            pageNumbers.push(pg.pageNumber);
+            pageOcrTexts.push(pg.ocrText || "");
         }
+    }
+    catch (error) {
+        await discardStagedPages(uid, caseId, pageSubDocIds);
+        throw error;
     }
     const withoutSame = existingDocs.filter((x) => x.slot !== cand.slot);
     const startP = pageNumbers[0] || cand.pageNumber;
@@ -1029,15 +1047,6 @@ async function persistMultiPageExtractedDoc(uid, caseId, existingDocs, cand, src
             mimeType: "image/jpeg", dataUrl: "", uploadedAt: new Date().toISOString()
         };
         return { docs: [...withoutSame, meta], saved: true };
-    }
-    if (firstInlineDataUrl && calcInlineVaultBytes(withoutSame) + firstInlineDataUrl.length <= MAX_INLINE_VAULT_BYTES) {
-        const fallbackDoc = {
-            slot: cand.slot, label: cand.label, exhibitTag: cand.exhibitTag,
-            pageNumber: startP, pageCount: 1, pageRange: `प.${startP}`, ocrSnippet: cand.ocrSnippet,
-            fileName: `${cand.slot}_p${startP}_${baseSlug}.jpg`,
-            mimeType: "image/jpeg", dataUrl: firstInlineDataUrl, uploadedAt: new Date().toISOString()
-        };
-        return { docs: [...withoutSame, fallbackDoc], saved: true };
     }
     return { docs: existingDocs, saved: false };
 }
@@ -1240,30 +1249,33 @@ function openSmartLegalPdfModal() {
                     const chunk = plans.slice(i, i + 5);
                     saveBtn.textContent = `⏳ केस सेव्ह (${Math.min(i + chunk.length, plans.length)}/${plans.length})...`;
                     for (const pl of chunk) {
-                        const savedCase = await saveCourtCase(uid, pl.mergedCase);
-                        if (pl.action === "create")
-                            created++;
-                        else
-                            updated++;
-                        if (plans.length === 1 && checkedIdxs.length && lastAnalysis?.extractedDocs.length) {
-                            let docs = [...(savedCase.courtDocs || [])];
-                            for (let k = 0; k < checkedIdxs.length; k++) {
-                                const cand = lastAnalysis.extractedDocs[checkedIdxs[k]];
+                        const target = { ...pl.mergedCase, id: pl.mergedCase.id || crypto.randomUUID() };
+                        const staged = [];
+                        try {
+                            for (const index of checkedIdxs) {
+                                const cand = lastAnalysis?.extractedDocs[index];
                                 if (!cand)
-                                    continue;
-                                const pCnt = cand.pageCount || 1;
-                                saveBtn.textContent = `⏳ HD कागदपत्र (${k + 1}/${checkedIdxs.length} • ${pCnt} पाने)...`;
-                                try {
-                                    const res = await persistMultiPageExtractedDoc(uid, savedCase.id, docs, cand, srcName);
-                                    if (res.saved) {
-                                        docs = res.docs;
-                                        docsSaved++;
-                                    }
-                                }
-                                catch { /* skip broken page */ }
+                                    throw new Error("कागदपत्र सापडले नाही.");
+                                const res = await persistMultiPageExtractedDoc(uid, target.id, target.courtDocs || [], cand, srcName);
+                                if (!res.saved)
+                                    throw new Error("अपूर्ण कागदपत्र");
+                                target.courtDocs = res.docs;
+                                staged.push(...(res.docs.at(-1)?.pageSubDocIds || []));
+                                docsSaved++;
                             }
-                            if (docsSaved > 0)
-                                await saveCourtCase(uid, { ...savedCase, courtDocs: docs });
+                            await saveCourtCase(uid, target);
+                            if (pl.action === "create")
+                                created++;
+                            else
+                                updated++;
+                        }
+                        catch (error) {
+                            if (staged.length)
+                                await discardStagedPages(uid, target.id, staged).catch(() => { });
+                            saveBtn.textContent = "आयात थांबली";
+                            showToast(error instanceof Error ? error.message : "आयात अयशस्वी", "err");
+                            await refreshWorkspace();
+                            return;
                         }
                     }
                 }
@@ -1616,13 +1628,11 @@ function bindCourtVaultAndDarkhastEvents(shell) {
                         return;
                     if (!await openConfirmDialog({ title: "पान काढा", message: `हे पान (${curIdx + 1}/${urls.length}) या कागदपत्रातून काढायचे का?`, confirmText: "काढा", danger: true }))
                         return;
-                    const remSid = doc.pageSubDocIds[curIdx];
                     const nextSids = doc.pageSubDocIds.filter((_, i) => i !== curIdx);
                     const nextNums = (doc.pageNumbers || []).filter((_, i) => i !== curIdx);
                     const nextOcrs = (doc.pageOcrTexts || []).filter((_, i) => i !== curIdx);
                     const nextRng = nextNums.length > 1 ? `प.${nextNums[0]}–${nextNums[nextNums.length - 1]}` : (nextNums[0] ? `प.${nextNums[0]}` : doc.pageRange);
                     const updatedDoc = { ...doc, subDocId: nextSids[0], pageSubDocIds: nextSids, pageNumbers: nextNums, pageOcrTexts: nextOcrs, pageCount: nextSids.length, pageRange: nextRng };
-                    await deleteCourtCaseDocBlob(workspaceUid, c.id, remSid);
                     await saveCourtCase(workspaceUid, { ...c, courtDocs: (c.courtDocs || []).map((d) => d.slot === doc.slot ? updatedDoc : d), updatedAt: new Date().toISOString() });
                     closeModal("courtDocPreviewModal");
                     showToast("✅ पान काढले गेले.", "ok");
@@ -1696,8 +1706,6 @@ function bindCourtVaultAndDarkhastEvents(shell) {
             return;
         if (!await openConfirmDialog({ title: "कागदपत्र डिलीट करा", message: "हे कागदपत्र आणि त्यातील सर्व पाने कायमची काढायची का?", confirmText: "डिलीट करा", danger: true }))
             return;
-        const allIds = new Set([...(doc.pageSubDocIds || []), ...(doc.subDocId ? [doc.subDocId] : [])]);
-        await Promise.all([...allIds].map((id) => deleteCourtCaseDocBlob(workspaceUid, c.id, id)));
         await saveCourtCase(workspaceUid, { ...c, courtDocs: (c.courtDocs || []).filter((d) => d.slot !== slotKey), updatedAt: new Date().toISOString() });
         showToast("🗑️ कागदपत्र डिलीट झाले.", "ok");
         await refreshWorkspace();
@@ -2167,12 +2175,19 @@ function closeCourtCasesWorkspace() {
     const el = document.getElementById("courtCasesWorkspace");
     if (el)
         el.remove();
+    workspaceUid = "";
+    casesCache = [];
     selectedCaseId = null;
 }
 async function refreshWorkspace() {
     if (!workspaceUid)
         return;
-    casesCache = await listCourtCases(workspaceUid);
+    const owner = getState().user;
+    const uid = workspaceUid;
+    const cases = await listCourtCases(uid);
+    if (owner !== getState().user || workspaceUid !== uid || isDemoSandboxActive())
+        return;
+    casesCache = cases;
     renderWorkspaceDom();
 }
 function renderWorkspaceDom() {
@@ -2288,7 +2303,7 @@ function renderWorkspaceDom() {
         shell.querySelector("#cdDelBtn")?.addEventListener("click", async () => {
             if (!await openConfirmDialog({ title: "केस डिलीट करा", message: `'${selectedCase.borrowerName}' ची केस कायमची डिलीट करायची का?`, confirmText: "डिलीट करा", danger: true }))
                 return;
-            await deleteCourtCase(workspaceUid, selectedCase.id);
+            await deleteCourtCase(workspaceUid, selectedCase);
             selectedCaseId = null;
             showToast("🗑️ केस डिलीट झाली.", "ok");
             await refreshWorkspace();
@@ -2389,7 +2404,7 @@ function renderWorkspaceDom() {
             return;
         if (!await openConfirmDialog({ title: "केस डिलीट करा", message: `'${c.borrowerName}' ची केस कायमची डिलीट करायची का?`, confirmText: "डिलीट करा", danger: true }))
             return;
-        await deleteCourtCase(workspaceUid, c.id);
+        await deleteCourtCase(workspaceUid, c);
         if (expandedCaseId === c.id)
             expandedCaseId = null;
         showToast("🗑️ केस डिलीट झाली.", "ok");
@@ -2437,9 +2452,12 @@ export async function openCourtCasesModal() {
         showToast("कृपया आधी लॉगिन करा.", "err");
         return;
     }
+    if (isDemoSandboxActive()) {
+        showToast("Demo मध्ये न्यायालयीन नोंदी बंद आहेत.", "info");
+        return;
+    }
     workspaceUid = uid;
     selectedCaseId = null;
     activeOsTab = "cases";
-    casesCache = await listCourtCases(uid);
-    renderWorkspaceDom();
+    await refreshWorkspace();
 }

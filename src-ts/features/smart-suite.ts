@@ -826,13 +826,15 @@ export function openMarathiVoiceModal(actions: { onJumpBorrower?: (id?: string) 
   const stopMic = () => {
     listening = false;
     if (recognition) {
-      try { recognition.onend = null; recognition.stop(); } catch { /* ignore */ }
+      try { recognition.onresult = recognition.onerror = recognition.onend = null; recognition.stop(); } catch { /* ignore */ }
       recognition = null;
     }
   };
 
   const applyParsedText = (txt: string, activeRows: Array<{ b: Borrower; ledger: LedgerResult }>) => {
     spokenText = txt;
+    selectedBorrowerId = "";
+    selectedAmt = "";
     const parsed = parseMarathiVoiceCommand(txt, activeRows);
     selectedMode = parsed.mode;
     if (parsed.matched) {
@@ -1053,6 +1055,7 @@ export function openMarathiVoiceModal(actions: { onJumpBorrower?: (id?: string) 
 
           try {
             recognition = new SpeechRec();
+            const activeMic = recognition;
             recognition.lang = "mr-IN";
             recognition.interimResults = false;
             recognition.maxAlternatives = 1;
@@ -1061,6 +1064,7 @@ export function openMarathiVoiceModal(actions: { onJumpBorrower?: (id?: string) 
             renderInner();
 
             recognition.onresult = (ev: any) => {
+              if (recognition !== activeMic) return;
               const transcript = ev.results?.[0]?.[0]?.transcript || "";
               listening = false;
               recognition = null;
@@ -1069,6 +1073,7 @@ export function openMarathiVoiceModal(actions: { onJumpBorrower?: (id?: string) 
             };
 
             recognition.onerror = (ev: any) => {
+              if (recognition !== activeMic) return;
               listening = false;
               recognition = null;
               matchStatusTxt = ev.error === "not-allowed"
@@ -1078,6 +1083,7 @@ export function openMarathiVoiceModal(actions: { onJumpBorrower?: (id?: string) 
             };
 
             recognition.onend = () => {
+              if (recognition !== activeMic) return;
               if (listening) {
                 listening = false;
                 recognition = null;

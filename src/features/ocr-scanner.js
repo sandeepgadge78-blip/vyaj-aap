@@ -216,6 +216,12 @@ export function openOcrScannerModal(actions = {}) {
     let ocrDataUrl = "";
     let scanning = false;
     let modalClosed = false;
+    const stopScanner = () => {
+        modalClosed = true;
+        previewUrl = "";
+        ocrDataUrl = "";
+        rawOcrText = "";
+    };
     let scanRunId = 0;
     let progressPct = 0;
     let statusMsg = "UPI स्क्रीनशॉट किंवा छापील पावतीचा फोटो निवडा (हस्तलिखित कागदावर अचूकता कमी असू शकते).";
@@ -428,12 +434,7 @@ export function openOcrScannerModal(actions = {}) {
       </button>
     `, {
             maxWidth: "500px",
-            onClose: () => {
-                modalClosed = true;
-                previewUrl = "";
-                ocrDataUrl = "";
-                rawOcrText = "";
-            },
+            onClose: stopScanner,
             onAfterRender: (card) => {
                 if (!card)
                     return;
@@ -458,8 +459,9 @@ export function openOcrScannerModal(actions = {}) {
                     try {
                         statusMsg = "फोटो तयार होत आहे...";
                         renderInner();
+                        const selection = scanRunId;
                         const prep = await preprocessReceiptImage(file);
-                        if (modalClosed)
+                        if (modalClosed || selection !== scanRunId)
                             return;
                         previewUrl = prep.previewUrl;
                         ocrDataUrl = prep.ocrDataUrl;

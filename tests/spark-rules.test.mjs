@@ -416,3 +416,80 @@ test("Spark Rules E2E: full multi-payment restoreFromPayload works end-to-end ag
   assert.equal(restoredU.paidAmount, 1500);
   assert.equal(restoredU.payments.length, 2);
 });
+
+test("Court cases reject demo writes, stale revisions, invalid dates and unaudited changes", async () => {
+  const repo = await import("../src/data/cases-repo.js");
+  const draft = { id: "demoCase", borrowerName: "Synthetic", decreeDate: "2026-01-01" };
+  store.setDemoSandboxActive(true);
+  try {
+    await assert.rejects(repo.saveCourtCase(uid, draft));
+    await assert.rejects(repo.listCourtCases(uid));
+    await assert.rejects(repo.saveCourtCaseDocBlob(uid, draft.id, "p", "demo", "image/jpeg"));
+  } finally { store.setDemoSandboxActive(false); }
+  const one = await repo.saveCourtCase(uid, draft);
+  assert.equal(one.caseRevision, 1);
+  const two = await repo.saveCourtCase(uid, {...one, decreeDate: undefined, ledgerEntries:[{amount:0.1, kind:"expense"}]});
+  await assert.rejects(repo.saveCourtCase(uid, {...one, tasks:[]}));
+  await assert.rejects(repo.deleteCourtCase(uid, one));
+  await assert.rejects(repo.saveCourtCase(uid, {...two, nextHearingDate:"2026-02-30"}));
+  await assert.rejects(setDoc(doc(ownDb, "users/owner/courtCases/demoCase"), {...one,caseRevision:3}));
+  const [live] = await repo.listCourtCases(uid);
+  assert.equal(live.decreeDate, undefined);
+  assert.equal(live.ledgerEntries.length, 1);
+  assert.equal(live.caseRevision, 2);
+});
+
+test("Case attachments survive full backup and restore, and are removed with the case", async () => {
+  const repo = await import("../src/data/cases-repo.js");
+  const {readAccountImage} = await import("../src/data/account-image.js");
+  const id = "testCase";
+  const page = "data:image/jpeg;base64,AA==";
+  assert.ok(await repo.saveCourtCaseDocBlob(uid,id,"p1",page,"image/jpeg"));
+  const item = await repo.saveCourtCase(uid,{id,borrowerName:"Test",courtDocs:[{slot:"test",pageSubDocIds:["p1"]}]});
+  const image = await readAccountImage(uid);
+  assert.equal(image.courtDocuments[0].doc.dataUrl, page);
+  await repo.deleteCourtCase(uid,item);
+  await assert.rejects(repo.loadCourtCaseDocBlob(uid,id,"p1"));
+  await assert.rejects(backupVault.restoreFromPayload(uid,{...image,courtDocuments:[]},"",()=>true));
+  await backupVault.restoreFromPayload(uid,image,"",()=>true);
+  assert.equal(await repo.loadCourtCaseDocBlob(uid,id,"p1"),page);
+  assert.equal((await repo.listCourtCases(uid)).length,1);
+  await backupVault.restoreFromPayload(uid,image,"",()=>assert.fail("repeated restore"));
+});
+
+test("Weekly Drive upload verifies content, skips duplicates and replaces changed data in place", async () => {
+  const drive = await import("../src/data/gdrive-backup.js");
+  const repo = await import("../src/data/cases-repo.js");
+  const original = globalThis.fetch;
+  const setup = {token:"fake", pass:"test-encryption-only-12345"};
+  let media = "", posts = 0, updates = 0;
+  globalThis.fetch = async (url, options = {}) => {
+    if (!String(url).startsWith("https://www.googleapis.com/")) return original(url, options);
+    if (url.includes("files?q=")) return Response.json({files:[{id:"folder"}]});
+    if (url.includes("uploadType=multipart")) {
+      posts++;
+      media = options.body.split("\r\n").at(-2);
+      return Response.json({id:"weekly"});
+    }
+    assert.match(url, /files\/weekly\?/);
+    if (options.method === "PATCH") {
+      updates++;
+      media = options.body;
+      return Response.json({id:"weekly"});
+    }
+    return new Response(media);
+  };
+  try {
+    assert.equal(await drive.weeklyDriveBackup(uid,setup),"uploaded");
+    assert.equal(await drive.weeklyDriveBackup(uid),"idle");
+    assert.equal(await drive.weeklyDriveBackup(uid,setup),"unchanged");
+    await repo.saveCourtCase(uid,{id:"weeklyCase",borrowerName:"Synthetic"});
+    assert.equal(await drive.weeklyDriveBackup(uid,setup),"uploaded");
+    assert.equal(posts,1);
+    assert.equal(updates,1);
+    assert.ok(!media.includes("Synthetic"));
+    assert.ok(!JSON.stringify(drive.weeklyDriveState(uid)).includes(setup.pass));
+    await assert.rejects(drive.weeklyDriveBackup(uid,{...setup,pass:"wrong-passphrase-987654"}));
+    assert.equal(updates,1);
+  } finally { globalThis.fetch = original; }
+});

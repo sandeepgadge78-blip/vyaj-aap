@@ -13,7 +13,7 @@ export function buildAuditPayload(uid, action, details, userEmail = "") {
         ...(userEmail ? { byEmail: userEmail } : {})
     };
 }
-export function writeAtomicAuditLog(tx, uid, action, details, userEmail = "") {
+export function writeAtomicAuditLog(tx, uid, action, details, userEmail = "", auditId) {
     const g = globalThis;
     if (!uid || g.__vyajServer)
         return null;
@@ -21,7 +21,7 @@ export function writeAtomicAuditLog(tx, uid, action, details, userEmail = "") {
     const id = typeof globalThis.crypto?.randomUUID === "function"
         ? `aud_${globalThis.crypto.randomUUID()}`
         : `aud_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
-    const ref = getUserPaths(uid).auditLogs.doc(id);
+    const ref = getUserPaths(uid).auditLogs.doc(auditId || id);
     const payload = buildAuditPayload(uid, action, details, userEmail);
     tx.set(ref, payload);
     return payload;
@@ -116,6 +116,24 @@ export async function readAccountImage(uid) {
         readSafeDoc("capitalLedger"),
         readSafeDoc("cloudIntegrations")
     ]);
+    const courtCases = await readSafeList("courtCases");
+    const courtDocuments = [];
+    for (const row of courtCases) {
+        const collection = safeCol("courtCases").doc(row.id).collection("docs");
+        const pages = await readList(collection);
+        const ids = new Set(pages.map((page) => page.id));
+        for (const meta of row.courtDocs || []) {
+            for (const id of [...(meta.pageSubDocIds || []), ...(meta.subDocId ? [meta.subDocId] : [])]) {
+                if (!ids.has(id))
+                    throw new Error("केसचे कागदपत्र अपूर्ण आहे. पुन्हा प्रयत्न करा.");
+            }
+        }
+        for (const doc of pages)
+            courtDocuments.push({ caseId: row.id, doc });
+    }
+    if (stableJson(courtCases) !== stableJson(await readSafeList("courtCases"))) {
+        throw new Error("केस बदलली आहे. पुन्हा बॅकअप घ्या.");
+    }
     const documents = [];
     for (let i = 0; i < borrowers.length; i += 6) {
         const batch = borrowers.slice(i, i + 6);
@@ -132,7 +150,7 @@ export async function readAccountImage(uid) {
     const d = root.data() || {};
     const cleanBiz = (d.bizProfile ? portable(d.bizProfile) : {});
     return {
-        ownerUid: uid, format: 4, borrowers, udhaari, documents, statements,
+        ownerUid: uid, format: 4, borrowers, udhaari, documents, statements, courtCases, courtDocuments,
         cashbook: portable(cb.data()?.entries || []),
         profile: { ...cleanBiz, selfWaNumber: d.selfWaNumber || "", webhookUrl: d.webhookUrl || "", upiId: cleanBiz?.upiId || d.selfUpiId || "" },
         settings: settings.exists ? portable(settings.data()) : null,

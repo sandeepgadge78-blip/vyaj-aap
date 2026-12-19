@@ -21,7 +21,7 @@ class Ref {
     const children = [...docs.keys()].filter(k => k.startsWith(this.path + "/") && !k.slice(this.path.length + 1).includes("/"));
     return { docs: await Promise.all(children.map(k => new Ref(k).get())) };
   }
-  onSnapshot(f) { listeners.set(this.path, f); this.get().then(f); return () => listeners.delete(this.path); }
+  onSnapshot(options, next) { const f = next || options; listeners.set(this.path, f); this.get().then(f); return () => listeners.delete(this.path); }
 }
 const db = {
   collection: k => new Ref(k),

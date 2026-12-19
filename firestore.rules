@@ -1064,10 +1064,27 @@ service cloud.firestore {
 
       match /courtCases/{caseId} {
         allow read: if isOwner(uid);
-        allow create, update: if isOwner(uid)
-          && request.resource.data.keys().size() <= 60
+        function validCase(d) {
+          let aid = d.get('caseAuditId', '');
+          let audit = /databases/$(database)/documents/users/$(uid)/auditLogs/$(aid);
+          return d.id == caseId && d.caseRevision is int && d.caseRevision > 0
+            && d.get('status', 'active') in ['active', 'closed']
+            && d.get('ledgerEntries', []) is list
+            && d.get('claimAmount', 0) is number && d.get('claimAmount', 0) >= 0
+            && d.get('expensesTotal', 0) is number && d.get('expensesTotal', 0) >= 0
+            && d.get('recoveredTotal', 0) is number && d.get('recoveredTotal', 0) >= 0
+            && (d.get('nextHearingDate', '') == '' || (d.nextHearingDate.matches('[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])') && validCalendarDate(d.nextHearingDate)))
+            && aid is string && aid.matches('[0-9a-f-]{36}')
+            && !exists(audit) && getAfter(audit).data.by == uid
+            && getAfter(audit).data.action in ['CASE_CREATED','CASE_UPDATED','CASE_RESTORED']
+            && d.keys().size() <= 60
           && (!('cnr' in request.resource.data) || (request.resource.data.cnr is string && request.resource.data.cnr.size() <= 32))
           && (!('borrowerName' in request.resource.data) || (request.resource.data.borrowerName is string && request.resource.data.borrowerName.size() <= 160));
+        }
+        allow create: if isOwner(uid) && request.resource.data.caseRevision == 1 && validCase(request.resource.data);
+        allow update: if isOwner(uid)
+          && request.resource.data.caseRevision == resource.data.get('caseRevision', 0) + 1
+          && validCase(request.resource.data);
         allow delete: if isOwner(uid);
         match /docs/{docId} {
           allow read, delete: if isOwner(uid);

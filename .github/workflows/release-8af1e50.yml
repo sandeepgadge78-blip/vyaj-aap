@@ -1,0 +1,54 @@
+name: Release verified ledger and court recovery update
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-8af1e50.yml']
+permissions:
+  contents: read
+jobs:
+  release:
+    if: github.repository == 'sandeepgadge78-blip/vyaj-aap' && github.event.before == '8af1e50c5874292db935bf3468dabea5dc8f0bdd'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Build and verify release
+        run: |
+          npm ci --ignore-scripts
+          npm run verify
+          git diff --exit-code src/
+          npm install --prefix "$RUNNER_TEMP/cli" firebase-tools@15.34.2 --no-audit --no-fund
+      - name: Check current Firestore rules and publish Hosting then rules
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          set -euo pipefail
+          umask 077
+          export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/release.json"
+          trap 'rm -f "$GOOGLE_APPLICATION_CREDENTIALS"' EXIT
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT" > "$GOOGLE_APPLICATION_CREDENTIALS"
+          unset FIREBASE_SERVICE_ACCOUNT
+          node <<'JS'
+          const project = 'hishob-4b548';
+          const {GoogleAuth} = require('google-auth-library');
+          const hash = s => require('node:crypto').createHash('sha256').update(s.replace(/\r\n/g,'\n').trim()).digest('hex');
+          async function check() {
+            if (require(process.env.GOOGLE_APPLICATION_CREDENTIALS).project_id !== project) throw Error('Check release account');
+            const auth = new GoogleAuth({scopes:['https://www.googleapis.com/auth/cloud-platform']});
+            const client = await auth.getClient();
+            const read = async path => (await client.request({url:'https://firebaserules.googleapis.com/v1/'+path})).data;
+            const release = await read('projects/'+project+'/releases/cloud.firestore');
+            const {source} = await read(release.rulesetName);
+            const expected = ['5db93b8f96df2ee6cbb47a575e2647c7772d93ad5792ae11e3e2d723184f07ae',hash(require('node:fs').readFileSync('firestore.rules','utf8'))];
+            if (source.files.length !== 1 || !expected.includes(hash(source.files[0].content))) throw Error('Production rules differ from release base');
+          }
+          check().catch(e=>{ console.error('Rules preflight failed',e.response?.status || e.name); process.exitCode=1; });
+          JS
+          for target in hosting firestore:rules; do
+            "$RUNNER_TEMP/cli/node_modules/.bin/firebase" deploy --project hishob-4b548 --only "$target" --non-interactive
+          done

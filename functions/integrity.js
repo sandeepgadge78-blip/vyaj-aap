@@ -53,6 +53,14 @@ async function verifySource(root, image) {
     };
 
     const checks = { borrowers, udhaari, statements, documents, cashbook, settings, profile };
+    if ("courtCases" in image || "courtDocuments" in image) {
+      checks.courtCases = await readList(root.collection("courtCases"));
+      checks.courtDocuments = [];
+      for (const row of checks.courtCases) {
+        const pages = await readList(root.collection("courtCases").doc(row.id).collection("docs"));
+        for (const doc of pages) checks.courtDocuments.push({caseId: row.id, doc});
+      }
+    }
     if (image.format === 4) {
       for (const name of V4_COLLECTION_NAMES) {
         checks[name] = await readList(root.collection(name));

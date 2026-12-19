@@ -220,7 +220,7 @@ export function openModal(
   { maxWidth = "660px", onAfterRender, onClose }: OpenModalOptions = {}
 ): HTMLElement {
   const prevClose = onCloseCallbacks.get(modalId);
-  if (typeof prevClose === "function") {
+  if (typeof prevClose === "function" && prevClose !== onClose) {
     onCloseCallbacks.delete(modalId);
     try { prevClose(); } catch {}
   }

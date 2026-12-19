@@ -1,11 +1,12 @@
 // व्याज Infinity X - ४-अंकी SHA-256 PIN + Fingerprint (Biometric) लॉक, 5-Attempt Lockout, Keyboard Unlock, Old-PIN Verification, प्रोफाईल, Settings, Cloud/Encrypted Backup Vault, Recycle Bin व Audit Log (src-ts/features/security-pin.ts)
+import { weeklyDriveState, disableWeeklyDrive, weeklyDriveBackup } from "../data/gdrive-backup.js";
 import { auth } from "../core/firebase.js";
 import { getState, updateUi } from "../core/store.js";
 import { getFeatureState, setFeatureOverride } from "../core/feature-flags.js";
 import { saveBusinessProfile, saveAppSettings } from "../data/cashbook-repo.js";
 import { loadRecovery, performLiveBackup, loadLatestCloudBackup, openSnapshot, getLocalSnapshots, exportEncryptedBackupFile, restoreFromEncryptedText, restoreFromPayload, saveEmergencyLocalVault, saveMonthlyArchive, getWeeklyBackupReminderState, encryptBackupPayload, decryptBackupPayload, generateRecoveryPasskey, runZeroWriteRestoreDrill, getBackupHealthMeta, listIdbEncryptedSnapshots, computeBackupDiffPreview, restoreSingleBorrowerFromBackup } from "../data/backup-vault.js";
 import { uploadEncryptedBackupToGoogleDrive, getLastGoogleDriveBackupMeta } from "../data/google-drive-vault.js";
-import { readAccountImage, localAccountImage, wipeAccountCloudData } from "../data/account-image.js";
+import { readAccountImage, wipeAccountCloudData } from "../data/account-image.js";
 import { restoreBorrower, permanentDeleteBorrower } from "../data/borrowers-repo.js";
 import { esc, fmtDateShort, openModal, closeModal, openConfirmDialog, openPromptDialog, showToast } from "../ui/dom-utils.js";
 import { removeFcmTokenOnSignOut } from "./reminders-fcm.js";
@@ -1203,8 +1204,10 @@ export function openBackupVaultModal(onVaultUpdated = null) {
             const gMeta = getLastGoogleDriveBackupMeta(st.user?.uid);
             return gMeta
                 ? `<div class="ok" style="font-size:0.67rem; margin-bottom:6px;">☁️ Google Drive Sync: ${esc(gMeta.name)} (${new Date(gMeta.createdAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })})</div>`
-                : `<div class="muted" style="font-size:0.67rem; margin-bottom:6px;">☁️ Google Drive थेट Encrypted Backup जोडलेला आहे.</div>`;
+                : `<div class="muted" style="font-size:0.67rem; margin-bottom:6px;">☁️ Google Drive बॅकअप अजून पडताळलेला नाही.</div>`;
         })()}
+        <label class="muted"><input type="checkbox" id="bvWeeklyDrive" ${weeklyDriveState(st.user?.uid) ? "checked" : ""} />
+          दर ७ दिवसांनी Drive प्रत अपडेट करा (अ‍ॅप उघडे आणि Drive जोडलेले असताना). पासकी या डिव्हाइसवर एन्क्रिप्ट होईल. सुरू करण्यासाठी Direct Drive दाबा.</label>
         <input type="password" id="bvPass" placeholder="Passkey (किमान ६ अक्षरे)" style="width:100%; margin-bottom:7px;" />
         <div class="row" style="gap:6px; margin-bottom:7px;">
           <button type="button" class="success xs" style="flex:1;" id="bvExpEncBtn">🔐 डाउनलोड</button>
@@ -1315,6 +1318,12 @@ export function openBackupVaultModal(onVaultUpdated = null) {
                     shaOutEl: card.querySelector("#bvShaOut"),
                     onDone: () => { onVaultUpdated?.(); renderInner(); }
                 }));
+                card.querySelector("#bvWeeklyDrive")?.addEventListener("change", ev => {
+                    if (st.user && !ev.target.checked) {
+                        disableWeeklyDrive(st.user.uid);
+                        showToast("साप्ताहिक Drive अपडेट बंद.", "info");
+                    }
+                });
                 card.querySelector("#bvDriveDirectBtn")?.addEventListener("click", async (ev) => {
                     const btn = ev.currentTarget;
                     if (btn?.disabled || !st.user)
@@ -1340,9 +1349,15 @@ export function openBackupVaultModal(onVaultUpdated = null) {
                         const accessToken = cred?.credential?.accessToken;
                         if (!accessToken)
                             throw new Error("Google Drive Access Token मिळाला नाही.");
-                        const payload = navigator.onLine
-                            ? await readAccountImage(uid).catch(() => localAccountImage(uid))
-                            : localAccountImage(uid);
+                        if (!navigator.onLine)
+                            throw new Error("पूर्ण Drive बॅकअपसाठी इंटरनेट आवश्यक आहे.");
+                        if (card.querySelector("#bvWeeklyDrive")?.checked) {
+                            const result = await weeklyDriveBackup(uid, { pass, token: accessToken });
+                            showToast(result === "unchanged" ? "Drive प्रत पडताळली. बदल नाहीत." : "साप्ताहिक Drive प्रत पडताळली.", "ok");
+                            renderInner();
+                            return;
+                        }
+                        const payload = await readAccountImage(uid);
                         const rec = await uploadEncryptedBackupToGoogleDrive({
                             accessToken,
                             payload: payload,

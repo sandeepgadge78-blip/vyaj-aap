@@ -3,7 +3,7 @@
 import { protectedOperation, isServerManagedAccount } from "./trusted.js";
 import { guardMonths } from "./month-control.js";
 import { db, getUserPaths, FieldValue } from "../core/firebase.js";
-import { getState, setState, isDemoSandboxActive } from "../core/store.js";
+import { getState, setState, noteServerSnapshot, isDemoSandboxActive } from "../core/store.js";
 import { applyRemoteKillSwitches } from "../core/feature-flags.js";
 import { withCircuitBreaker } from "../core/resilience.js";
 import { getIstTodayIso, parseStrictDate, toPaise, paiseToRupees } from "../core/ledger-v16.js";
@@ -59,19 +59,24 @@ export async function pullUserMetaAndCashbook(uid: string): Promise<void> {
 
   stopCashbookSync();
   const unsubLegacy = paths.cashbook.onSnapshot(
+    { includeMetadataChanges: true },
     (snap: any) => {
+      noteServerSnapshot(uid, "legacyCashbook", snap.metadata);
       if (getState().user?.uid !== uid || isDemoSandboxActive() || (!snap.exists && snap.metadata?.fromCache)) return;
       legacyCashbookEntries = snap.data()?.entries || [];
       mergeAndPublishCashbook();
     },
     (err: unknown) => {
+      noteServerSnapshot(uid, "legacyCashbook");
       console.warn("Cashbook Sync Warning:", err);
     }
   );
   const chunksCol = paths.root?.collection?.("cashbookChunks");
   const unsubShards = typeof chunksCol?.onSnapshot === "function"
     ? chunksCol.onSnapshot(
+      { includeMetadataChanges: true },
       (snap: any) => {
+        noteServerSnapshot(uid, "cashbookChunks", snap.metadata);
         if (getState().user?.uid !== uid || isDemoSandboxActive()) return;
         const rows: any[] = [];
         for (const d of snap.docs || []) {
@@ -81,7 +86,7 @@ export async function pullUserMetaAndCashbook(uid: string): Promise<void> {
         shardedCashbookEntries = rows;
         mergeAndPublishCashbook();
       },
-      () => {}
+      () => noteServerSnapshot(uid, "cashbookChunks")
     )
     : null;
   unsubscribe = () => {

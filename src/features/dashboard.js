@@ -8,7 +8,6 @@ import { computeCustomerRisk } from "./analytics-pro.js";
 import { getDashboardLayout, computeBusinessHealthScore } from "./smart-suite.js";
 import { esc, fmtDateShort, cleanMobile, triggerCall, openWhatsApp, openModal, closeModal, buildRingSvg, showToast, openPromptDialog, printPureWhiteA4 } from "../ui/dom-utils.js";
 import { svgIcon } from "../ui/icons.js";
-import { openCourtCasesModal } from "./cases.js";
 let promiseExpanded = false;
 let promiseTab = "today";
 let lastDashSig = "";
@@ -1372,7 +1371,17 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
             showToast("⚠️ YYYY-MM स्वरूपात योग्य महिना टाका.", "err");
     });
     containerEl.querySelector("#dashPdfBtn")?.addEventListener("click", () => actions.onOpenPdf?.());
-    containerEl.querySelector("#dashCasesBtn")?.addEventListener("click", () => openCourtCasesModal());
+    containerEl.querySelector("#dashCasesBtn")?.addEventListener("click", async () => {
+        const owner = getState().user;
+        try {
+            const cases = await import("./cases.js");
+            if (getState().user === owner)
+                await cases.openCourtCasesModal();
+        }
+        catch (err) {
+            showToast(err instanceof Error ? err.message : "केस उघडता आली नाही.", "err");
+        }
+    });
     containerEl.querySelector("#dashExcelBtn")?.addEventListener("click", () => actions.onExportExcel?.());
     containerEl.querySelector("#dashMonthActBtn")?.addEventListener("click", () => actions.onOpenMonthActivity?.());
     containerEl.querySelector("#dashPreviewBtn")?.addEventListener("click", () => actions.onOpenInterestPreview?.());
