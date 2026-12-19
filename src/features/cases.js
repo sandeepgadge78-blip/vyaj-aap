@@ -1,7 +1,7 @@
 // व्याज Infinity X - स्वतंत्र न्यायालयीन केसेस प्रणाली (Full-Screen Court Cases OS — Phase 1)
 import { getState } from "../core/store.js";
 import { formatPaiseInr, getIstTodayIso, toPaise } from "../core/ledger-v16.js";
-import { CASE_TYPE_LABELS, CASE_STAGES, listCourtCases, saveCourtCase, deleteCourtCase, diffDaysFromToday, computeNi138Deadlines, parseUploadedCaseFile, parseRawCaseText, buildCaseUpsertPlan, computeCasesPortfolioTotals, loadEcourtsLiveConfig, saveEcourtsLiveConfig, testEcourtsLiveProxy, syncSingleCaseLiveFromEcourts, computeCourtInterestPaise, computeMaharashtraSec43RefundPaise, parseAdvancedCourtPdfFile, COURT_DOC_SLOTS, computeDarkhastAlert, computeCpcSec60AttachablePaise } from "../data/cases-repo.js";
+import { CASE_TYPE_LABELS, CASE_STAGES, listCourtCases, saveCourtCase, deleteCourtCase, diffDaysFromToday, computeNi138Deadlines, parseUploadedCaseFile, parseRawCaseText, buildCaseUpsertPlan, computeCasesPortfolioTotals, loadEcourtsLiveConfig, saveEcourtsLiveConfig, testEcourtsLiveProxy, syncSingleCaseLiveFromEcourts, computeCourtInterestPaise, computeMaharashtraSec43RefundPaise, parseAdvancedCourtPdfFile, COURT_DOC_SLOTS, saveCourtCaseDocBlob, loadCourtCaseDocBlob, deleteCourtCaseDocBlob, computeDarkhastAlert, computeCpcSec60AttachablePaise } from "../data/cases-repo.js";
 import { esc, fmtDateShort, cleanMobile, showToast, triggerCall, openWhatsApp, openModal, closeModal, openConfirmDialog, printPureWhiteA4 } from "../ui/dom-utils.js";
 let casesCache = [];
 let casesSearch = "";
@@ -900,6 +900,76 @@ function bindTasksAndNoticesTab(shell) {
     });
 }
 // VYAJ_SMART_PDF_MODAL_B_V1
+const MAX_INLINE_VAULT_BYTES = 740000;
+function calcInlineVaultBytes(docs) {
+    return docs.reduce((sum, d) => sum + (d.dataUrl ? d.dataUrl.length : 0), 0);
+}
+function getSlotLabel(doc) {
+    if (doc.label && doc.label.trim())
+        return doc.label.trim();
+    return COURT_DOC_SLOTS.find((s) => s.key === doc.slot)?.label || doc.fileName;
+}
+async function resolveDocDataUrl(uid, caseId, doc) {
+    if (doc.dataUrl)
+        return doc.dataUrl;
+    if (doc.subDocId)
+        return loadCourtCaseDocBlob(uid, caseId, doc.subDocId);
+    return "";
+}
+async function persistHybridDoc(uid, caseId, existingDocs, draftDoc) {
+    const withoutSame = existingDocs.filter((x) => x.slot !== draftDoc.slot);
+    const subDocId = draftDoc.subDocId || `${draftDoc.slot}_${Date.now()}`;
+    const subOk = await saveCourtCaseDocBlob(uid, caseId, subDocId, draftDoc.dataUrl, draftDoc.mimeType);
+    if (subOk) {
+        const metaDoc = { ...draftDoc, subDocId, dataUrl: "" };
+        return { docs: [...withoutSame, metaDoc], saved: true };
+    }
+    if (calcInlineVaultBytes(withoutSame) + draftDoc.dataUrl.length <= MAX_INLINE_VAULT_BYTES) {
+        return { docs: [...withoutSame, draftDoc], saved: true };
+    }
+    return { docs: existingDocs, saved: false };
+}
+async function compressJpegBytesToWebp(jpegBytes, maxDim = 920) {
+    const blob = new Blob([jpegBytes], { type: "image/jpeg" });
+    const imgUrl = URL.createObjectURL(blob);
+    try {
+        const img = await new Promise((resolve, reject) => {
+            const i = new Image();
+            i.onload = () => resolve(i);
+            i.onerror = () => reject(new Error("इमेज त्रुटी"));
+            i.src = imgUrl;
+        });
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height, 1));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext("2d");
+        if (!ctx)
+            throw new Error("Canvas त्रुटी");
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.filter = "grayscale(100%) contrast(125%)";
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        let dataUrl = canvas.toDataURL("image/webp", 0.54);
+        let mimeType = "image/webp";
+        if (!dataUrl.startsWith("data:image/webp") || dataUrl.length > 72000) {
+            dataUrl = canvas.toDataURL("image/jpeg", 0.48);
+            mimeType = "image/jpeg";
+        }
+        return { dataUrl, mimeType };
+    }
+    finally {
+        URL.revokeObjectURL(imgUrl);
+    }
+}
+async function compressExtractedDoc(cand, srcName) {
+    const { dataUrl, mimeType } = await compressJpegBytesToWebp(cand.jpegBytes);
+    return {
+        slot: cand.slot, label: cand.label, exhibitTag: cand.exhibitTag, pageNumber: cand.pageNumber, ocrSnippet: cand.ocrSnippet,
+        fileName: `${cand.slot}_p${cand.pageNumber}_${srcName.replace(/\.[^.]+$/, "").slice(0, 20)}.webp`,
+        mimeType, dataUrl, uploadedAt: new Date().toISOString()
+    };
+}
 function openSmartLegalPdfModal() {
     const uid = getState().user?.uid;
     if (!uid)
@@ -907,23 +977,18 @@ function openSmartLegalPdfModal() {
     const borrowers = getState().borrowers || [];
     let plans = [];
     let lastAnalysis = null;
+    let srcName = "";
     openModal("smartLegalPdfModal", `
-    <div class="modal-head">
-      <h3>📥 Smart PDF & eCourts Import</h3>
-      <button type="button" class="sm" id="spCloseBtn">✕</button>
+    <div class="modal-head"><h3>📥 Smart PDF Auto-Splitter & eCourts Import</h3><button type="button" class="sm" id="spCloseBtn">✕</button></div>
+    <div class="meta-box" style="margin-bottom:8px; font-size:0.72rem; line-height:1.45;">
+      कोणतीही कोर्ट <strong>Plaint / Summary Suit / Judgment / Decree / Salary Slip PDF</strong> किंवा <code>myCases.txt</code> अपलोड करा. PDF मधील सर्व कागदपत्रे आपोआप वेगळी होऊन अमर्याद डायनॅमिक स्लॉट्समध्ये सेव्ह होतील!
     </div>
-    <div class="meta-box" style="margin-bottom:8px; font-size:0.73rem; line-height:1.45;">
-      कोर्टाची <strong>Plaint / Judgment / Decree / Salary Slip PDF</strong> किंवा सरकारी <code>myCases.txt</code> अपलोड करा. CNR डीकोडर, शब्दांतील रक्कम, कोर्ट व्याज दर आणि CPC Sec 60 पगार जप्ती आपोआप ओळखली जाईल.
-    </div>
-    <div class="field-group">
-      <label for="spFile">फाईल निवडा (PDF / myCases.txt / CSV / JSON / TXT)</label>
-      <input type="file" id="spFile" accept=".pdf,.txt,.csv,.json,.html,.htm,application/pdf,text/plain,application/json,text/csv" />
-    </div>
+    <div class="field-group"><label for="spFile">फाईल निवडा (PDF / myCases.txt / CSV / JSON / TXT)</label><input type="file" id="spFile" accept=".pdf,.txt,.csv,.json,.html,.htm,application/pdf,text/plain,application/json,text/csv" /></div>
     <div class="row" style="gap:6px; margin-bottom:8px;">
       <button type="button" class="primary sm" style="flex:1;" id="spScanBtn">🔍 स्मार्ट स्कॅन करा</button>
       <button type="button" class="success sm hidden" style="flex:1;" id="spSaveBtn">✅ सेव्ह / अपडेट करा</button>
     </div>
-    <div id="spResult" style="max-height:46vh; overflow-y:auto;"></div>
+    <div id="spResult" style="max-height:50vh; overflow-y:auto;"></div>
   `, {
         onAfterRender: (card) => {
             if (!card)
@@ -938,7 +1003,8 @@ function openSmartLegalPdfModal() {
                     showToast("कृपया आधी फाईल निवडा.", "err");
                     return;
                 }
-                resEl.innerHTML = `<div class="muted" style="text-align:center; padding:12px;">⏳ PDF / फाईल तपासत आहे...</div>`;
+                srcName = f.name;
+                resEl.innerHTML = `<div class="muted" style="text-align:center; padding:12px;">⏳ PDF मधील सर्व पाने व कागदपत्रे स्कॅन होत आहेत...</div>`;
                 lastAnalysis = await parseAdvancedCourtPdfFile(f, borrowers);
                 const working = [...casesCache];
                 plans = lastAnalysis.drafts.map((d) => {
@@ -947,6 +1013,20 @@ function openSmartLegalPdfModal() {
                         pl.mergedCase.courtInterestPct = lastAnalysis.courtInterestPct;
                         pl.changes.push(`कोर्ट व्याज: ${lastAnalysis.courtInterestPct}%`);
                     }
+                    if (lastAnalysis?.courtFeePaid && !pl.mergedCase.courtFeePaid) {
+                        pl.mergedCase.courtFeePaid = lastAnalysis.courtFeePaid;
+                        pl.changes.push(`कोर्ट फी: ₹${lastAnalysis.courtFeePaid.toLocaleString("en-IN")}`);
+                    }
+                    if (lastAnalysis?.challanGrn && !pl.mergedCase.challanGrn) {
+                        pl.mergedCase.challanGrn = lastAnalysis.challanGrn;
+                        pl.changes.push(`GRN: ${lastAnalysis.challanGrn}`);
+                    }
+                    if (lastAnalysis?.loanDate && !pl.mergedCase.loanDate) {
+                        pl.mergedCase.loanDate = lastAnalysis.loanDate;
+                        pl.changes.push(`कर्ज दिनांक: ${lastAnalysis.loanDate}`);
+                    }
+                    if (lastAnalysis?.auditWarnings.length)
+                        pl.mergedCase.auditWarnings = lastAnalysis.auditWarnings;
                     const idx = working.findIndex((x) => x.id === pl.mergedCase.id);
                     if (idx >= 0)
                         working[idx] = pl.mergedCase;
@@ -954,37 +1034,29 @@ function openSmartLegalPdfModal() {
                         working.push(pl.mergedCase);
                     return pl;
                 });
-                const salaryCard = lastAnalysis.netSalaryInr && lastAnalysis.attachableSalaryPaise !== undefined
-                    ? `<div class="meta-box" style="margin-bottom:7px; border-left:3px solid var(--ok); font-size:0.74rem;">
-              💼 <strong>Salary Slip (CPC Sec 60 पगार जप्ती हिशोब):</strong><br />
-              निव्वळ पगार: <strong>${esc(formatPaiseInr(toPaise(lastAnalysis.netSalaryInr)))}</strong> • दरमहा कायदेशीर जप्ती पात्र रक्कम: <strong class="ok">${esc(formatPaiseInr(lastAnalysis.attachableSalaryPaise))}</strong>
-            </div>` : "";
+                const auditHtml = lastAnalysis.auditWarnings.length ? `<div class="meta-box" style="margin-bottom:7px; border-left:3px solid var(--err); background:rgba(239,68,68,0.08); font-size:0.72rem;"><strong class="err">🚨 Legal Audit (${lastAnalysis.auditWarnings.length}):</strong>${lastAnalysis.auditWarnings.map((w) => `<div style="margin-top:3px;">• ${esc(w)}</div>`).join("")}</div>` : "";
+                const docsHtml = lastAnalysis.extractedDocs.length ? `<div class="meta-box" style="margin-bottom:7px; border-left:3px solid var(--ok); font-size:0.72rem;"><div style="font-weight:800; margin-bottom:4px;">📂 PDF मधून आपोआप आढळलेली कागदपत्रे (${lastAnalysis.extractedDocs.length} डायनॅमिक स्लॉट्स):</div>${lastAnalysis.extractedDocs.map((ed, i) => `<label style="display:flex; align-items:center; gap:6px; cursor:pointer; font-size:0.71rem; margin-bottom:3px;"><input type="checkbox" class="sp-doc-chk" data-doc-idx="${i}" checked /><span><strong>${esc(ed.label)}</strong> ${ed.exhibitTag ? `<span class="badge">${esc(ed.exhibitTag)}</span>` : ""} <span class="muted">(पृष्ठ ${ed.pageNumber})</span></span></label>`).join("")}</div>` : "";
+                const salHtml = lastAnalysis.netSalaryInr && lastAnalysis.attachableSalaryPaise !== undefined ? `<div class="meta-box" style="margin-bottom:7px; border-left:3px solid var(--ok); font-size:0.73rem;">💼 <strong>CPC Sec 60 पगार जप्ती:</strong> निव्वळ ${esc(formatPaiseInr(toPaise(lastAnalysis.netSalaryInr)))} → जप्ती पात्र: <strong class="ok">${esc(formatPaiseInr(lastAnalysis.attachableSalaryPaise))}/महिना</strong></div>` : "";
                 resEl.innerHTML = `
           ${lastAnalysis.warning ? `<div class="warn-text" style="font-size:0.73rem; margin-bottom:6px;">⚠️ ${esc(lastAnalysis.warning)}</div>` : ""}
-          <div class="meta-box" style="margin-bottom:7px; font-size:0.74rem;">
-            ओळखलेला प्रकार: <span class="badge paid">${esc(lastAnalysis.docKind)}</span>
-            ${lastAnalysis.decodedCourt ? ` • कोर्ट: <strong>${esc(lastAnalysis.decodedCourt)}</strong>` : ""}
-            ${lastAnalysis.courtInterestPct ? ` • व्याज दर: <strong>${esc(lastAnalysis.courtInterestPct)}%</strong>` : ""}
-          </div>
-          ${salaryCard}
-          ${plans.length ? plans.map((p, idx) => `
-            <div class="meta-box" style="margin-bottom:6px; padding:7px 9px; border-left:3px solid ${p.action === "create" ? "var(--ok)" : "var(--accent)"};">
-              <div class="row-between" style="gap:6px;">
-                <strong style="font-size:0.8rem;">${idx + 1}. ${esc(p.mergedCase.borrowerName)}</strong>
-                <span class="badge ${p.action === "create" ? "paid" : "partial"}">${p.action === "create" ? "✨ नवीन केस" : "🔄 जुनी अपडेट"}</span>
-              </div>
-              <div class="muted" style="font-size:0.7rem; margin-top:2px;">${p.mergedCase.cnr ? `CNR: ${esc(p.mergedCase.cnr)} • ` : ""}दावा: ${esc(formatPaiseInr(toPaise(p.mergedCase.claimAmount)))} • ${esc(p.mergedCase.stage)}</div>
-              <div style="font-size:0.68rem; color:var(--accent); margin-top:2px;">${esc((p.changes || []).join(" • "))}</div>
-            </div>
-          `).join("") : `<div class="muted" style="text-align:center; padding:10px;">केस डेटा आढळला नाही.</div>`}
+          <div class="meta-box" style="margin-bottom:7px; font-size:0.72rem;">प्रकार: <span class="badge paid">${esc(lastAnalysis.docKind)}</span>${lastAnalysis.courtInterestPct ? ` • व्याज: <strong>${esc(lastAnalysis.courtInterestPct)}%</strong>` : ""}${lastAnalysis.courtFeePaid ? ` • कोर्ट फी: <strong>₹${lastAnalysis.courtFeePaid.toLocaleString("en-IN")}</strong>` : ""}${lastAnalysis.challanGrn ? ` • GRN: <code>${esc(lastAnalysis.challanGrn)}</code>` : ""}</div>
+          ${auditHtml}${salHtml}
+          ${plans.length ? plans.map((pl, idx) => `
+            <div class="meta-box" style="margin-bottom:6px; padding:7px 9px; border-left:3px solid ${pl.action === "create" ? "var(--ok)" : "var(--accent)"};">
+              <div class="row-between" style="gap:6px;"><strong style="font-size:0.8rem;">${idx + 1}. ${esc(pl.mergedCase.borrowerName)}</strong><span class="badge ${pl.action === "create" ? "paid" : "partial"}">${pl.action === "create" ? "✨ नवीन केस" : "🔄 जुनी अपडेट"}</span></div>
+              <div class="muted" style="font-size:0.7rem; margin-top:2px;">${pl.mergedCase.cnr ? `CNR: ${esc(pl.mergedCase.cnr)} • ` : ""}प्रकार: <strong>${esc(CASE_TYPE_LABELS[pl.mergedCase.caseType] || pl.mergedCase.caseType)}</strong> • दावा: <strong>${esc(formatPaiseInr(toPaise(pl.mergedCase.claimAmount)))}</strong> • ${esc(pl.mergedCase.stage)}</div>
+              <div class="muted" style="font-size:0.68rem; margin-top:2px;">${pl.mergedCase.courtName ? `🏛️ ${esc(pl.mergedCase.courtName)}` : ""}${pl.mergedCase.advocateName ? ` • ⚖️ ${esc(pl.mergedCase.advocateName)}` : ""}</div>
+              <div style="font-size:0.68rem; color:var(--accent); margin-top:2px;">${esc((pl.changes || []).join(" • "))}</div>
+            </div>`).join("") : `<div class="muted" style="text-align:center; padding:10px;">केस डेटा आढळला नाही.</div>`}
+          ${docsHtml}
         `;
                 if (plans.length) {
-                    saveBtn.textContent = `✅ सर्व ${plans.length} केसेस सेव्ह करा`;
+                    const dc = lastAnalysis.extractedDocs.length;
+                    saveBtn.textContent = dc > 0 && plans.length === 1 ? `✅ केस + ${dc} कागदपत्रे सेव्ह करा` : `✅ सर्व ${plans.length} केसेस सेव्ह करा`;
                     saveBtn.classList.remove("hidden");
                 }
-                else {
+                else
                     saveBtn.classList.add("hidden");
-                }
             };
             fileEl?.addEventListener("change", () => { void runScan(); });
             card.querySelector("#spScanBtn")?.addEventListener("click", () => { void runScan(); });
@@ -994,19 +1066,43 @@ function openSmartLegalPdfModal() {
                 saveBtn.disabled = true;
                 let created = 0;
                 let updated = 0;
+                let docsSaved = 0;
+                const checkedIdxs = plans.length === 1 && lastAnalysis?.extractedDocs.length
+                    ? Array.from(card.querySelectorAll(".sp-doc-chk")).filter((el) => el.checked).map((el) => Number(el.getAttribute("data-doc-idx")))
+                    : [];
                 for (let i = 0; i < plans.length; i += 5) {
                     const chunk = plans.slice(i, i + 5);
-                    saveBtn.textContent = `⏳ सेव्ह (${Math.min(i + chunk.length, plans.length)}/${plans.length})...`;
-                    await Promise.all(chunk.map(async (p) => {
-                        await saveCourtCase(uid, p.mergedCase);
-                        if (p.action === "create")
+                    saveBtn.textContent = `⏳ केस सेव्ह (${Math.min(i + chunk.length, plans.length)}/${plans.length})...`;
+                    for (const pl of chunk) {
+                        const savedCase = await saveCourtCase(uid, pl.mergedCase);
+                        if (pl.action === "create")
                             created++;
                         else
                             updated++;
-                    }));
+                        if (plans.length === 1 && checkedIdxs.length && lastAnalysis?.extractedDocs.length) {
+                            let docs = [...(savedCase.courtDocs || [])];
+                            for (let k = 0; k < checkedIdxs.length; k++) {
+                                const cand = lastAnalysis.extractedDocs[checkedIdxs[k]];
+                                if (!cand)
+                                    continue;
+                                saveBtn.textContent = `⏳ कागदपत्र (${k + 1}/${checkedIdxs.length})...`;
+                                try {
+                                    const cd = await compressExtractedDoc(cand, srcName);
+                                    const res = await persistHybridDoc(uid, savedCase.id, docs, cd);
+                                    if (res.saved) {
+                                        docs = res.docs;
+                                        docsSaved++;
+                                    }
+                                }
+                                catch { /* skip broken page */ }
+                            }
+                            if (docsSaved > 0)
+                                await saveCourtCase(uid, { ...savedCase, courtDocs: docs });
+                        }
+                    }
                 }
                 closeModal("smartLegalPdfModal");
-                showToast(`✅ Smart Import पूर्ण! नवीन: ${created} • अपडेट: ${updated}`, "ok", 4000);
+                showToast(`✅ Smart Import पूर्ण! नवीन: ${created} • अपडेट: ${updated}${docsSaved ? ` • ${docsSaved} कागदपत्रे ऑटो-अपलोड` : ""}`, "ok", 4500);
                 await refreshWorkspace();
             });
         }
@@ -1016,12 +1112,12 @@ function openSmartLegalPdfModal() {
 async function readCourtDocAsDataUrl(file) {
     const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
     if (isPdf) {
-        if (file.size > 220 * 1024)
-            throw new Error("PDF फाईल 220 KB पेक्षा लहान असावी.");
+        if (file.size > 450 * 1024)
+            throw new Error("PDF फाईल 450 KB पेक्षा लहान असावी.");
         const dataUrl = await new Promise((resolve, reject) => {
             const r = new FileReader();
             r.onload = () => resolve(String(r.result || ""));
-            r.onerror = () => reject(new Error("PDF वाचता आली नाही."));
+            r.onerror = () => reject(new Error("PDF त्रुटी"));
             r.readAsDataURL(file);
         });
         return { dataUrl, mimeType: "application/pdf" };
@@ -1029,43 +1125,128 @@ async function readCourtDocAsDataUrl(file) {
     const imgUrl = URL.createObjectURL(file);
     try {
         const img = await new Promise((resolve, reject) => {
-            const el = new Image();
-            el.onload = () => resolve(el);
-            el.onerror = () => reject(new Error("फोटो लोड झाला नाही."));
-            el.src = imgUrl;
+            const i = new Image();
+            i.onload = () => resolve(i);
+            i.onerror = () => reject(new Error("इमेज त्रुटी"));
+            i.src = imgUrl;
         });
-        const maxDim = 1280;
-        const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+        const scale = Math.min(1, 1050 / Math.max(img.width, img.height, 1));
         const canvas = document.createElement("canvas");
         canvas.width = Math.max(1, Math.round(img.width * scale));
         canvas.height = Math.max(1, Math.round(img.height * scale));
         const ctx = canvas.getContext("2d");
         if (!ctx)
-            throw new Error("Canvas त्रुटी");
+            throw new Error("Canvas सपोर्ट नाही.");
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        const dataUrl = canvas.toDataURL("image/webp", 0.76);
-        if (dataUrl.length > 240000)
-            return { dataUrl: canvas.toDataURL("image/jpeg", 0.65), mimeType: "image/jpeg" };
-        return { dataUrl, mimeType: "image/webp" };
+        const dataUrl = canvas.toDataURL("image/webp", 0.68);
+        return dataUrl.length > 160000 ? { dataUrl: canvas.toDataURL("image/jpeg", 0.56), mimeType: "image/jpeg" } : { dataUrl, mimeType: "image/webp" };
     }
     finally {
         URL.revokeObjectURL(imgUrl);
     }
 }
-function printCourtDocA4(customerName, doc) {
-    if (doc.mimeType === "application/pdf") {
-        const w = window.open(doc.dataUrl, "_blank", "noopener");
-        if (!w)
-            showToast("पॉपअप ब्लॉक आहे; कृपया PDF डाऊनलोड करा.", "err");
+function printCourtDocA4(customerName, dataUrl, mimeType, fileName, bwXerox = false) {
+    if (mimeType === "application/pdf") {
+        if (!window.open(dataUrl, "_blank", "noopener"))
+            showToast("पॉपअप ब्लॉक आहे.", "err");
         return;
     }
-    printPureWhiteA4(`
-    <style>@page { size: A4 portrait; margin: 6mm; }</style>
-    <div style="font-family:sans-serif; text-align:center; padding:4px;">
-      <div style="font-size:15px; font-weight:800; color:#0f172a; margin-bottom:6px;">${esc(customerName)}</div>
-      <img src="${esc(doc.dataUrl)}" alt="${esc(doc.fileName)}" style="max-width:100%; max-height:248mm; object-fit:contain;" />
-    </div>
-  `);
+    const f = bwXerox ? "filter:grayscale(100%) contrast(140%);" : "";
+    printPureWhiteA4(`<style>@page { size: A4 portrait; margin: 6mm; }</style><div style="font-family:sans-serif; text-align:center; padding:4px;"><div style="font-size:15px; font-weight:800; color:#0f172a; margin-bottom:6px;">${esc(customerName)}</div><img src="${esc(dataUrl)}" alt="${esc(fileName)}" style="max-width:100%; max-height:248mm; object-fit:contain; ${f}" /></div>`);
+}
+function printExhibitIndexA4(c) {
+    const docs = c.courtDocs || [];
+    const rows = docs.map((d, i) => `<tr><td style="padding:6px; border:1px solid #cbd5e1; text-align:center;">${i + 1}</td><td style="padding:6px; border:1px solid #cbd5e1;"><strong>${esc(getSlotLabel(d))}</strong></td><td style="padding:6px; border:1px solid #cbd5e1; text-align:center;">${esc(d.exhibitTag || "-")}</td><td style="padding:6px; border:1px solid #cbd5e1; text-align:center;">${d.pageNumber ? `पृष्ठ ${d.pageNumber}` : "-"}</td><td style="padding:6px; border:1px solid #cbd5e1;">${esc(fmtDateShort(d.uploadedAt.slice(0, 10)))}</td></tr>`).join("");
+    printPureWhiteA4(`<style>@page { size: A4 portrait; margin: 12mm; }</style><div style="font-family:sans-serif; color:#0f172a;"><h2 style="margin:0 0 4px; font-size:16px;">LIST OF COURT DOCUMENTS / EXHIBIT INDEX</h2><div style="font-size:12px; color:#475569; margin-bottom:10px;"><strong>${esc(c.borrowerName)}</strong> • ${esc(c.courtName || "-")} • ${esc(c.caseNo || c.cnr || "-")}</div><table style="width:100%; border-collapse:collapse; font-size:12px;"><thead><tr style="background:#f1f5f9;"><th style="padding:6px; border:1px solid #cbd5e1; width:40px;">क्र.</th><th style="padding:6px; border:1px solid #cbd5e1; text-align:left;">कागदपत्राचे नाव</th><th style="padding:6px; border:1px solid #cbd5e1;">Exhibit</th><th style="padding:6px; border:1px solid #cbd5e1;">पान</th><th style="padding:6px; border:1px solid #cbd5e1;">दिनांक</th></tr></thead><tbody>${rows}</tbody></table></div>`);
+}
+async function shareCourtDoc(c, doc, dataUrl) {
+    const title = `${c.borrowerName} - ${getSlotLabel(doc)}`;
+    try {
+        if (typeof navigator !== "undefined" && typeof navigator.share === "function" && dataUrl) {
+            const blob = await (await fetch(dataUrl)).blob();
+            const file = new File([blob], doc.fileName || "document.webp", { type: doc.mimeType || "image/webp" });
+            if (typeof navigator.canShare === "function" && navigator.canShare({ files: [file] })) {
+                await navigator.share({ title, text: title, files: [file] });
+                return;
+            }
+            await navigator.share({ title, text: `${title} (${c.caseNo || c.cnr || ""})` });
+            return;
+        }
+    }
+    catch { /* fallback */ }
+    window.open(`https://wa.me/?text=${encodeURIComponent(`📄 ${title}\nकेस: ${c.caseNo || c.cnr || "-"}\nकोर्ट: ${c.courtName || "-"}`)}`, "_blank", "noopener");
+}
+function openAddCustomDocModal(c) {
+    const uid = getState().user?.uid;
+    if (!uid)
+        return;
+    openModal("addCustomCourtDocModal", `
+    <div class="modal-head"><h3>➕ नवीन कागदपत्र जोडा — ${esc(c.borrowerName)}</h3><button type="button" class="sm" id="acdClose">✕</button></div>
+    <div class="field-group"><label for="acdLabel">कागदपत्राचे नाव *</label><input type="text" id="acdLabel" placeholder="उदा. बँक स्टेटमेंट / पोस्ट पावती / जप्ती आदेश" /></div>
+    <div class="field-group"><label for="acdExh">Exhibit टॅग (ऐच्छिक)</label><input type="text" id="acdExh" placeholder="उदा. Exhibit-E" /></div>
+    <div class="field-group"><label for="acdFile">फाईल निवडा (फोटो किंवा PDF) *</label><input type="file" id="acdFile" accept="image/*,.pdf,application/pdf" /></div>
+    <div class="row" style="gap:8px; margin-top:10px;"><button type="button" class="success" style="flex:1;" id="acdSave">📤 अपलोड व सेव्ह</button><button type="button" id="acdCancel">रद्द</button></div>
+  `, {
+        onAfterRender: (card) => {
+            if (!card)
+                return;
+            card.querySelector("#acdClose")?.addEventListener("click", () => closeModal("addCustomCourtDocModal"));
+            card.querySelector("#acdCancel")?.addEventListener("click", () => closeModal("addCustomCourtDocModal"));
+            card.querySelector("#acdSave")?.addEventListener("click", async () => {
+                const label = (card.querySelector("#acdLabel")?.value || "").trim();
+                const exhibitTag = (card.querySelector("#acdExh")?.value || "").trim();
+                const file = card.querySelector("#acdFile")?.files?.[0];
+                if (!label || !file) {
+                    showToast("नाव व फाईल दोन्ही आवश्यक आहेत.", "err");
+                    return;
+                }
+                try {
+                    showToast("⏳ कागदपत्र प्रोसेस होत आहे...", "info");
+                    const { dataUrl, mimeType } = await readCourtDocAsDataUrl(file);
+                    const draft = { slot: `custom_${Date.now()}`, label, exhibitTag: exhibitTag || undefined, fileName: file.name, mimeType, dataUrl, uploadedAt: new Date().toISOString() };
+                    const res = await persistHybridDoc(uid, c.id, c.courtDocs || [], draft);
+                    if (!res.saved)
+                        throw new Error("स्टोरेज मर्यादा पूर्ण झाली आहे.");
+                    await saveCourtCase(uid, { ...c, courtDocs: res.docs, updatedAt: new Date().toISOString() });
+                    closeModal("addCustomCourtDocModal");
+                    showToast(`✅ "${label}" सेव्ह झाले.`, "ok");
+                    await refreshWorkspace();
+                }
+                catch (e) {
+                    showToast(e instanceof Error ? e.message : "अपलोड त्रुटी", "err", 4000);
+                }
+            });
+        }
+    });
+}
+function openRenameDocModal(c, doc) {
+    const uid = getState().user?.uid;
+    if (!uid)
+        return;
+    openModal("renameCourtDocModal", `
+    <div class="modal-head"><h3>✏️ कागदपत्राचे नाव बदला</h3><button type="button" class="sm" id="rcdClose">✕</button></div>
+    <div class="field-group"><label for="rcdLabel">नवीन नाव</label><input type="text" id="rcdLabel" value="${esc(getSlotLabel(doc))}" /></div>
+    <div class="field-group"><label for="rcdExh">Exhibit टॅग</label><input type="text" id="rcdExh" value="${esc(doc.exhibitTag || "")}" /></div>
+    <div class="row" style="gap:8px; margin-top:10px;"><button type="button" class="success" style="flex:1;" id="rcdSave">💾 सेव्ह</button><button type="button" id="rcdCancel">रद्द</button></div>
+  `, {
+        onAfterRender: (card) => {
+            if (!card)
+                return;
+            card.querySelector("#rcdClose")?.addEventListener("click", () => closeModal("renameCourtDocModal"));
+            card.querySelector("#rcdCancel")?.addEventListener("click", () => closeModal("renameCourtDocModal"));
+            card.querySelector("#rcdSave")?.addEventListener("click", async () => {
+                const label = (card.querySelector("#rcdLabel")?.value || "").trim();
+                const exhibitTag = (card.querySelector("#rcdExh")?.value || "").trim();
+                if (!label)
+                    return;
+                const nextDocs = (c.courtDocs || []).map((d) => (d.slot === doc.slot ? { ...d, label, exhibitTag: exhibitTag || undefined } : d));
+                await saveCourtCase(uid, { ...c, courtDocs: nextDocs, updatedAt: new Date().toISOString() });
+                closeModal("renameCourtDocModal");
+                showToast("✅ नाव अपडेट झाले.", "ok");
+                await refreshWorkspace();
+            });
+        }
+    });
 }
 function openDarkhastGarnisheeModal(c) {
     const uid = getState().user?.uid;
@@ -1073,24 +1254,16 @@ function openDarkhastGarnisheeModal(c) {
         return;
     const sOpts = ["Pending", "Served", "Refused", "Not Found"];
     openModal("caseDarkhastModal", `
-    <div class="modal-head">
-      <h3>⚖️ Summons / Decree / Darkhast / Garnishee — ${esc(c.borrowerName)}</h3>
-      <button type="button" class="sm" id="cdgCloseBtn">✕</button>
+    <div class="modal-head"><h3>⚖️ Summons / Decree / Darkhast / Garnishee — ${esc(c.borrowerName)}</h3><button type="button" class="sm" id="cdgCloseBtn">✕</button></div>
+    <div class="grid-2">
+      <div class="field-group"><label for="cdgSummons">Summons स्थिती</label><select id="cdgSummons">${sOpts.map((s) => `<option value="${s}" ${(c.summonsStatus || "Pending") === s ? "selected" : ""}>${s}</option>`).join("")}</select></div>
+      <div class="field-group"><label for="cdgDecreeDate">Decree तारीख</label><input type="date" id="cdgDecreeDate" value="${esc(c.decreeDate || "")}" /></div>
     </div>
     <div class="grid-2">
-      <div class="field-group"><label for="cdgSummons">Summons स्थिती</label>
-        <select id="cdgSummons">${sOpts.map((s) => `<option value="${s}" ${(c.summonsStatus || "Pending") === s ? "selected" : ""}>${s}</option>`).join("")}</select>
-      </div>
-      <div class="field-group"><label for="cdgDecreeDate">Decree (हुकूमनामा) तारीख</label><input type="date" id="cdgDecreeDate" value="${esc(c.decreeDate || "")}" /></div>
-    </div>
-    <div class="grid-2">
-      <div class="field-group"><label for="cdgEmp">Garnishee / नोकरीचे ठिकाण</label><input type="text" id="cdgEmp" value="${esc(c.garnisheeEmployer || "")}" placeholder="उदा. BMC / Railway / कंपनी" /></div>
+      <div class="field-group"><label for="cdgEmp">Garnishee / नोकरीचे ठिकाण</label><input type="text" id="cdgEmp" value="${esc(c.garnisheeEmployer || "")}" placeholder="उदा. BMC / Mantralaya" /></div>
       <div class="field-group"><label for="cdgSal">निव्वळ पगार (₹ — CPC Sec 60)</label><input type="number" id="cdgSal" value="${esc(c.garnisheeNetSalary || "")}" placeholder="45000" /></div>
     </div>
-    <div class="row" style="gap:8px; margin-top:10px;">
-      <button type="button" class="success" style="flex:1;" id="cdgSaveBtn">💾 सेव्ह करा</button>
-      <button type="button" id="cdgCancelBtn">रद्द करा</button>
-    </div>
+    <div class="row" style="gap:8px; margin-top:10px;"><button type="button" class="success" style="flex:1;" id="cdgSaveBtn">💾 सेव्ह करा</button><button type="button" id="cdgCancelBtn">रद्द</button></div>
   `, {
         onAfterRender: (card) => {
             if (!card)
@@ -1100,17 +1273,9 @@ function openDarkhastGarnisheeModal(c) {
             card.querySelector("#cdgSaveBtn")?.addEventListener("click", async () => {
                 const val = (id) => (card.querySelector(`#${id}`)?.value || "").trim();
                 const sal = Number(val("cdgSal"));
-                const updated = {
-                    ...c,
-                    summonsStatus: val("cdgSummons") || "Pending",
-                    decreeDate: val("cdgDecreeDate") || undefined,
-                    garnisheeEmployer: val("cdgEmp") || undefined,
-                    garnisheeNetSalary: Number.isFinite(sal) && sal > 0 ? sal : undefined,
-                    updatedAt: new Date().toISOString()
-                };
-                await saveCourtCase(uid, updated);
+                await saveCourtCase(uid, { ...c, summonsStatus: val("cdgSummons") || "Pending", decreeDate: val("cdgDecreeDate") || undefined, garnisheeEmployer: val("cdgEmp") || undefined, garnisheeNetSalary: Number.isFinite(sal) && sal > 0 ? sal : undefined, updatedAt: new Date().toISOString() });
                 closeModal("caseDarkhastModal");
-                showToast("✅ Summons / Decree / Darkhast तपशील सेव्ह झाला.", "ok");
+                showToast("✅ तपशील सेव्ह झाला.", "ok");
                 await refreshWorkspace();
             });
         }
@@ -1118,108 +1283,137 @@ function openDarkhastGarnisheeModal(c) {
 }
 function renderCourtDocSlotsHtml(c) {
     const docs = c.courtDocs || [];
-    const uploadedCount = docs.length;
+    const uploadedSet = new Set(docs.map((d) => d.slot));
+    const core = [{ k: "promissory_note", s: "वचनचिठ्ठी" }, { k: "form10", s: "नमुना १०" }, { k: "demand_notice", s: "नोटीस" }, { k: "court_fee_challan", s: "चलन" }, { k: "summons", s: "समन्स" }];
+    const emptyStd = COURT_DOC_SLOTS.filter((s) => !uploadedSet.has(s.key));
+    const auditHtml = c.auditWarnings?.length ? `<div class="meta-box" style="margin-bottom:6px; padding:6px 8px; border-left:3px solid var(--err); font-size:0.68rem;"><strong class="err">🚨 ऑडिट अलर्ट:</strong>${c.auditWarnings.map((w) => `<div>• ${esc(w)}</div>`).join("")}</div>` : "";
+    const grnLine = (c.challanGrn || c.loanDate) ? `<div class="muted" style="font-size:0.67rem; margin-bottom:5px;">${c.challanGrn ? `🧾 GRN: <code>${esc(c.challanGrn)}</code>` : ""}${c.loanDate ? ` • 📅 कर्ज दिनांक: <strong>${esc(fmtDateShort(c.loanDate))}</strong>` : ""}</div>` : "";
     return `
-    <div style="font-size:0.72rem; font-weight:800; margin-bottom:5px;">📂 कोर्ट कागदपत्रे स्लॉट्स (${uploadedCount}/${COURT_DOC_SLOTS.length} अपलोड)</div>
-    <div style="display:flex; flex-direction:column; gap:5px;">
-      ${COURT_DOC_SLOTS.map((slot) => {
-        const found = docs.find((d) => d.slot === slot.key);
-        return `
-          <div class="row-between" style="padding:6px 8px; border:1px solid var(--border); border-radius:8px; background:rgba(255,255,255,0.02); gap:6px; font-size:0.71rem;">
-            <div style="min-width:0; flex:1;">
-              <strong>${found ? "✅" : "⬜"} ${esc(slot.label)}</strong>
-              ${found ? `<div class="muted" style="font-size:0.64rem;">${esc(found.fileName)}</div>` : ""}
-            </div>
-            <div class="row" style="gap:4px;">
-              ${found ? `<button type="button" class="primary xs" data-stop-open="1" data-cdoc-view="${esc(c.id)}|${esc(slot.key)}">👁️</button>` : ""}
-              ${found ? `<button type="button" class="success xs" data-stop-open="1" data-cdoc-print="${esc(c.id)}|${esc(slot.key)}">🖨️</button>` : ""}
-              <label class="pill-btn" data-stop-open="1" style="cursor:pointer; font-size:0.66rem; padding:3px 7px; margin:0;">
-                📤 ${found ? "बदला" : "अपलोड"}
-                <input type="file" accept="image/*,.pdf,application/pdf" data-cdoc-up="${esc(c.id)}|${esc(slot.key)}" style="display:none;" />
-              </label>
-              ${found ? `<button type="button" class="danger xs" data-stop-open="1" data-cdoc-del="${esc(c.id)}|${esc(slot.key)}">✕</button>` : ""}
-            </div>
-          </div>
-        `;
-    }).join("")}
+    ${auditHtml}${grnLine}
+    <div class="row-between" style="gap:6px; margin-bottom:5px; flex-wrap:wrap;">
+      <div style="font-size:0.72rem; font-weight:800;">📂 अमर्याद कागदपत्रे (${docs.length} अपलोड)</div>
+      <div class="row" style="gap:4px;">
+        <button type="button" class="success xs" data-stop-open="1" data-cdoc-add="${esc(c.id)}">➕ नवीन कागदपत्र</button>
+        ${docs.length ? `<button type="button" class="primary xs" data-stop-open="1" data-cdoc-index="${esc(c.id)}">🖨️ Index PDF</button>` : ""}
+      </div>
     </div>
+    <div style="display:flex; gap:4px; flex-wrap:wrap; margin-bottom:6px;">${core.map((ck) => `<span class="case-mini-pill" style="font-size:0.63rem;">${uploadedSet.has(ck.k) ? "✅" : "⬜"} ${ck.s}</span>`).join("")}</div>
+    ${docs.length >= 2 ? `<input type="search" data-stop-open="1" data-cdoc-search="${esc(c.id)}" placeholder="🔍 कागदपत्र किंवा आतील मजकूर शोधा (GRN, वचनचिठ्ठी, 10240)..." style="width:100%; margin-bottom:6px; padding:5px 8px; font-size:0.7rem; border-radius:8px;" />` : ""}
+    <div data-cdoc-list="${esc(c.id)}" style="display:flex; flex-direction:column; gap:5px;">
+      ${docs.length ? docs.map((doc) => {
+        const lbl = getSlotLabel(doc);
+        const blob = `${lbl} ${doc.exhibitTag || ""} ${doc.fileName} ${doc.ocrSnippet || ""}`.toLowerCase();
+        return `<div class="row-between" data-cdoc-item="${esc(blob)}" style="padding:6px 8px; border:1px solid var(--border); border-radius:8px; background:rgba(16,185,129,0.05); gap:6px; font-size:0.71rem;"><div style="min-width:0; flex:1;"><strong>✅ ${esc(lbl)}</strong>${doc.exhibitTag ? ` <span class="badge" style="font-size:0.6rem;">${esc(doc.exhibitTag)}</span>` : ""}${doc.pageNumber ? ` <span class="muted" style="font-size:0.63rem;">(पृष्ठ ${doc.pageNumber})</span>` : ""}<div class="muted" style="font-size:0.62rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(doc.fileName)}</div></div><div class="row" style="gap:3px; flex-wrap:nowrap;"><button type="button" class="primary xs" data-stop-open="1" data-cdoc-view="${esc(c.id)}|${esc(doc.slot)}">👁️</button><button type="button" class="success xs" data-stop-open="1" data-cdoc-print="${esc(c.id)}|${esc(doc.slot)}">🖨️</button><button type="button" class="xs" data-stop-open="1" data-cdoc-share="${esc(c.id)}|${esc(doc.slot)}">📲</button><button type="button" class="xs" data-stop-open="1" data-cdoc-rename="${esc(c.id)}|${esc(doc.slot)}">✏️</button><label class="pill-btn" data-stop-open="1" style="cursor:pointer; font-size:0.64rem; padding:3px 5px; margin:0;">📤<input type="file" accept="image/*,.pdf,application/pdf" data-cdoc-up="${esc(c.id)}|${esc(doc.slot)}" style="display:none;" /></label><button type="button" class="danger xs" data-stop-open="1" data-cdoc-del="${esc(c.id)}|${esc(doc.slot)}">✕</button></div></div>`;
+    }).join("") : `<div class="muted" style="font-size:0.7rem; padding:5px 0;">अजून कागदपत्र अपलोड नाही. Smart PDF Import वापरा किंवा ➕ नवीन कागदपत्र जोडा.</div>`}
+    </div>
+    ${emptyStd.length ? `<details data-stop-open="1" style="margin-top:6px;"><summary style="cursor:pointer; font-size:0.69rem; color:var(--muted); font-weight:700;">⬜ इतर रिकामे स्टँडर्ड कोर्ट स्लॉट्स (${emptyStd.length})</summary><div style="display:flex; flex-direction:column; gap:4px; margin-top:5px;">${emptyStd.map((slot) => `<div class="row-between" style="padding:5px 8px; border:1px dashed var(--border); border-radius:8px; font-size:0.7rem;"><span>⬜ ${esc(slot.label)}</span><label class="pill-btn" data-stop-open="1" style="cursor:pointer; font-size:0.65rem; padding:3px 7px; margin:0;">📤 अपलोड<input type="file" accept="image/*,.pdf,application/pdf" data-cdoc-up="${esc(c.id)}|${esc(slot.key)}" style="display:none;" /></label></div>`).join("")}</div></details>` : ""}
   `;
 }
 function bindCourtVaultAndDarkhastEvents(shell) {
     const byId = (id) => casesCache.find((x) => x.id === id);
-    shell.querySelectorAll("[data-ic-darkhast]").forEach((btn) => {
-        btn.addEventListener("click", () => { const c = byId(btn.getAttribute("data-ic-darkhast")); if (c)
-            openDarkhastGarnisheeModal(c); });
-    });
-    shell.querySelectorAll("[data-cdoc-up]").forEach((inp) => {
-        inp.addEventListener("change", async () => {
-            const file = inp.files?.[0];
-            if (!file)
-                return;
-            const [cid, slotKey] = (inp.getAttribute("data-cdoc-up") || "").split("|");
-            const c = byId(cid);
-            if (!c || !slotKey)
-                return;
-            try {
-                showToast("⏳ कागदपत्र प्रोसेस होत आहे...", "info");
-                const { dataUrl, mimeType } = await readCourtDocAsDataUrl(file);
-                const existing = (c.courtDocs || []).filter((d) => d.slot !== slotKey);
-                const newDoc = { slot: slotKey, fileName: file.name, mimeType, dataUrl, uploadedAt: new Date().toISOString() };
-                await saveCourtCase(workspaceUid, { ...c, courtDocs: [...existing, newDoc], updatedAt: new Date().toISOString() });
-                showToast("✅ कोर्ट कागदपत्र सेव्ह झाले.", "ok");
-                await refreshWorkspace();
-            }
-            catch (e) {
-                showToast(e instanceof Error ? e.message : "अपलोड त्रुटी", "err", 4000);
-            }
+    shell.querySelectorAll("[data-ic-darkhast]").forEach((b) => b.addEventListener("click", () => { const c = byId(b.getAttribute("data-ic-darkhast")); if (c)
+        openDarkhastGarnisheeModal(c); }));
+    shell.querySelectorAll("[data-cdoc-add]").forEach((b) => b.addEventListener("click", () => { const c = byId(b.getAttribute("data-cdoc-add")); if (c)
+        openAddCustomDocModal(c); }));
+    shell.querySelectorAll("[data-cdoc-index]").forEach((b) => b.addEventListener("click", () => { const c = byId(b.getAttribute("data-cdoc-index")); if (c)
+        printExhibitIndexA4(c); }));
+    shell.querySelectorAll("[data-cdoc-search]").forEach((inp) => inp.addEventListener("input", () => {
+        const cid = inp.getAttribute("data-cdoc-search");
+        const q = (inp.value || "").trim().toLowerCase();
+        shell.querySelector(`[data-cdoc-list="${cid}"]`)?.querySelectorAll("[data-cdoc-item]").forEach((row) => {
+            row.style.display = (!q || (row.getAttribute("data-cdoc-item") || "").includes(q)) ? "" : "none";
         });
-    });
-    shell.querySelectorAll("[data-cdoc-view]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-            const [cid, slotKey] = (btn.getAttribute("data-cdoc-view") || "").split("|");
-            const c = byId(cid);
-            const doc = c?.courtDocs?.find((d) => d.slot === slotKey);
-            if (!c || !doc)
-                return;
-            if (doc.mimeType === "application/pdf") {
-                window.open(doc.dataUrl, "_blank", "noopener");
-                return;
-            }
-            openModal("courtDocPreviewModal", `
-        <div class="modal-head"><h3>📄 ${esc(c.borrowerName)} — ${esc(doc.fileName)}</h3><button type="button" class="sm" id="cdpClose">✕</button></div>
-        <div style="text-align:center;"><img src="${esc(doc.dataUrl)}" alt="${esc(doc.fileName)}" style="max-width:100%; max-height:65vh; border-radius:8px;" /></div>
-        <div class="row" style="gap:8px; margin-top:10px;"><button type="button" class="success" style="flex:1;" id="cdpPrint">🖨️ फुल-साईझ A4 प्रिंट</button></div>
-      `, {
-                onAfterRender: (card) => {
-                    card?.querySelector("#cdpClose")?.addEventListener("click", () => closeModal("courtDocPreviewModal"));
-                    card?.querySelector("#cdpPrint")?.addEventListener("click", () => printCourtDocA4(c.borrowerName, doc));
-                }
-            });
-        });
-    });
-    shell.querySelectorAll("[data-cdoc-print]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-            const [cid, slotKey] = (btn.getAttribute("data-cdoc-print") || "").split("|");
-            const c = byId(cid);
-            const doc = c?.courtDocs?.find((d) => d.slot === slotKey);
-            if (c && doc)
-                printCourtDocA4(c.borrowerName, doc);
-        });
-    });
-    shell.querySelectorAll("[data-cdoc-del]").forEach((btn) => {
-        btn.addEventListener("click", async () => {
-            const [cid, slotKey] = (btn.getAttribute("data-cdoc-del") || "").split("|");
-            const c = byId(cid);
-            if (!c)
-                return;
-            if (!await openConfirmDialog({ title: "कागदपत्र डिलीट करा", message: "हे कोर्ट कागदपत्र कायमचे काढून टाकायचे का?", confirmText: "डिलीट करा", danger: true }))
-                return;
-            const nextDocs = (c.courtDocs || []).filter((d) => d.slot !== slotKey);
-            await saveCourtCase(workspaceUid, { ...c, courtDocs: nextDocs, updatedAt: new Date().toISOString() });
-            showToast("🗑️ कागदपत्र डिलीट झाले.", "ok");
+    }));
+    shell.querySelectorAll("[data-cdoc-up]").forEach((inp) => inp.addEventListener("change", async () => {
+        const file = inp.files?.[0];
+        const [cid, slotKey] = (inp.getAttribute("data-cdoc-up") || "").split("|");
+        const c = byId(cid);
+        if (!file || !c || !slotKey)
+            return;
+        try {
+            showToast("⏳ कागदपत्र प्रोसेस होत आहे...", "info");
+            const { dataUrl, mimeType } = await readCourtDocAsDataUrl(file);
+            const prev = (c.courtDocs || []).find((d) => d.slot === slotKey);
+            const draft = { slot: slotKey, label: prev?.label, exhibitTag: prev?.exhibitTag, subDocId: prev?.subDocId, fileName: file.name, mimeType, dataUrl, uploadedAt: new Date().toISOString() };
+            const res = await persistHybridDoc(workspaceUid, c.id, c.courtDocs || [], draft);
+            if (!res.saved)
+                throw new Error("स्टोरेज मर्यादा पूर्ण झाली.");
+            await saveCourtCase(workspaceUid, { ...c, courtDocs: res.docs, updatedAt: new Date().toISOString() });
+            showToast("✅ कागदपत्र सेव्ह झाले.", "ok");
             await refreshWorkspace();
+        }
+        catch (e) {
+            showToast(e instanceof Error ? e.message : "अपलोड त्रुटी", "err", 4000);
+        }
+    }));
+    shell.querySelectorAll("[data-cdoc-view]").forEach((btn) => btn.addEventListener("click", async () => {
+        const [cid, slotKey] = (btn.getAttribute("data-cdoc-view") || "").split("|");
+        const c = byId(cid);
+        const doc = c?.courtDocs?.find((d) => d.slot === slotKey);
+        if (!c || !doc)
+            return;
+        const dataUrl = await resolveDocDataUrl(workspaceUid, c.id, doc);
+        if (!dataUrl) {
+            showToast("कागदपत्र लोड झाले नाही.", "err");
+            return;
+        }
+        if (doc.mimeType === "application/pdf") {
+            window.open(dataUrl, "_blank", "noopener");
+            return;
+        }
+        openModal("courtDocPreviewModal", `
+      <div class="modal-head"><h3>📄 ${esc(c.borrowerName)} — ${esc(getSlotLabel(doc))}</h3><button type="button" class="sm" id="cdpClose">✕</button></div>
+      <div style="text-align:center;"><img src="${esc(dataUrl)}" alt="${esc(doc.fileName)}" style="max-width:100%; max-height:62vh; border-radius:8px;" /></div>
+      <div class="row" style="gap:6px; margin-top:10px;"><button type="button" class="success" style="flex:1;" id="cdpPrint">🖨️ A4 प्रिंट</button><button type="button" class="primary" style="flex:1;" id="cdpPrintBw">🖨️ B&W झेरॉक्स</button><button type="button" id="cdpShare">📲 Share</button></div>
+    `, {
+            onAfterRender: (card) => {
+                card?.querySelector("#cdpClose")?.addEventListener("click", () => closeModal("courtDocPreviewModal"));
+                card?.querySelector("#cdpPrint")?.addEventListener("click", () => printCourtDocA4(c.borrowerName, dataUrl, doc.mimeType, doc.fileName, false));
+                card?.querySelector("#cdpPrintBw")?.addEventListener("click", () => printCourtDocA4(c.borrowerName, dataUrl, doc.mimeType, doc.fileName, true));
+                card?.querySelector("#cdpShare")?.addEventListener("click", () => { void shareCourtDoc(c, doc, dataUrl); });
+            }
         });
-    });
+    }));
+    shell.querySelectorAll("[data-cdoc-print]").forEach((btn) => btn.addEventListener("click", async () => {
+        const [cid, slotKey] = (btn.getAttribute("data-cdoc-print") || "").split("|");
+        const c = byId(cid);
+        const doc = c?.courtDocs?.find((d) => d.slot === slotKey);
+        if (!c || !doc)
+            return;
+        const dataUrl = await resolveDocDataUrl(workspaceUid, c.id, doc);
+        if (dataUrl)
+            printCourtDocA4(c.borrowerName, dataUrl, doc.mimeType, doc.fileName, true);
+    }));
+    shell.querySelectorAll("[data-cdoc-share]").forEach((btn) => btn.addEventListener("click", async () => {
+        const [cid, slotKey] = (btn.getAttribute("data-cdoc-share") || "").split("|");
+        const c = byId(cid);
+        const doc = c?.courtDocs?.find((d) => d.slot === slotKey);
+        if (!c || !doc)
+            return;
+        const dataUrl = await resolveDocDataUrl(workspaceUid, c.id, doc);
+        void shareCourtDoc(c, doc, dataUrl);
+    }));
+    shell.querySelectorAll("[data-cdoc-rename]").forEach((btn) => btn.addEventListener("click", () => {
+        const [cid, slotKey] = (btn.getAttribute("data-cdoc-rename") || "").split("|");
+        const c = byId(cid);
+        const doc = c?.courtDocs?.find((d) => d.slot === slotKey);
+        if (c && doc)
+            openRenameDocModal(c, doc);
+    }));
+    shell.querySelectorAll("[data-cdoc-del]").forEach((btn) => btn.addEventListener("click", async () => {
+        const [cid, slotKey] = (btn.getAttribute("data-cdoc-del") || "").split("|");
+        const c = byId(cid);
+        const doc = c?.courtDocs?.find((d) => d.slot === slotKey);
+        if (!c || !doc)
+            return;
+        if (!await openConfirmDialog({ title: "कागदपत्र डिलीट करा", message: "हे कागदपत्र कायमचे काढून टाकायचे का?", confirmText: "डिलीट करा", danger: true }))
+            return;
+        if (doc.subDocId)
+            await deleteCourtCaseDocBlob(workspaceUid, c.id, doc.subDocId);
+        await saveCourtCase(workspaceUid, { ...c, courtDocs: (c.courtDocs || []).filter((d) => d.slot !== slotKey), updatedAt: new Date().toISOString() });
+        showToast("🗑️ कागदपत्र डिलीट झाले.", "ok");
+        await refreshWorkspace();
+    }));
 }
 function renderSmartUploadBoxHtml(prefix) {
     return `
