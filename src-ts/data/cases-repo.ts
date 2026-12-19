@@ -1341,23 +1341,24 @@ function extractLegalClaimAmount(text: string, wordsAmt: number): number {
 
 function classifyLegalPage(text: string): { slot: string; label: string; exhibitTag?: string; singlePage?: boolean } | null {
   const t = text.toLowerCase();
-  if (t.length < 15) return null;
-  if (/scrutiny\s*sheet/i.test(t)) return { slot: "auto_scrutiny", label: "स्क्रुटिनी शीट (Scrutiny Sheet)", exhibitTag: "Scrutiny", singlePage: true };
-  if (/sr\.?\s*no\.?\s*particulars|i\s*n\s*d\s*[ei]\s*x/i.test(t) && !/list\s*[o0]f\s*original\s*documents/i.test(t)) return { slot: "auto_index", label: "अनुक्रमणिका (Index)", exhibitTag: "Index" };
+  if (t.length < 12) return null;
   if (/\bchallan\b[\s\S]{0,120}(?:grn|mtr\s*form|court\s*fees?\s*stamps?)/i.test(t)) return { slot: "court_fee_challan", label: "कोर्ट फी चलन (GRN Challan)", exhibitTag: "Challan", singlePage: true };
-  if (/unique\s*identification|aadhaar|आधार|income\s*tax\s*department|permanent\s*account\s*number/i.test(t)) return { slot: "auto_id_cards", label: "ओळखपत्रे (ID Cards • Default Mask)", exhibitTag: "KYC-Mask" };
-  if (/licence\s*for\s*carrying|money[\s-]*lending\s*licence|form\s*no\.?\s*2|rbi-?\d{3,}/i.test(t) && !/form\s*[i1]?no\.?\s*10/i.test(t)) return { slot: "auto_license", label: "परवाना प्रत (Licence Copy)", exhibitTag: "Licence", singlePage: true };
-  if (/दो\s*लाख|पन्नास\s*हजार|खाते\s*उतारा|हस्तलिखित|cash\s*book/i.test(t)) return { slot: "auto_handwritten_ledger", label: "हस्तलिखित खाते (Handwritten Ledger)", exhibitTag: "Ledger" };
   if (/on\s*demand\s*i\/we\s*jointly|on\s*demand[\s\S]{0,40}\bpromise\s*to\s*pay\b/i.test(t)) return { slot: "promissory_note", label: "वचनचिठ्ठी (Promissory Note)", exhibitTag: "Exhibit-B", singlePage: true };
-  if (/form\s*[i1]?no\.?\s*10|rule\s*18/i.test(t) && /name\s*of\s*the\s*debtor|amount\s*of\s*loan|secured/i.test(t)) return { slot: "form10", label: "नमुना १० (Form No. 10)", exhibitTag: "Exhibit-B" };
+  if (/form\s*[i1]?no\.?\s*10|rule\s*18/i.test(t) && /name\s*of\s*the\s*debtor|amount\s*of\s*loan|secured/i.test(t)) return { slot: "form10", label: "नमुना १० (Form No. 10)", exhibitTag: "Exhibit-B", singlePage: true };
   if (/vakalatnama|vakalatanama/i.test(t) && /welfare\s*fund|appoint/i.test(t)) return { slot: "auto_vakalatnama", label: "वकीलपत्र (Vakalatnama)", exhibitTag: "Vakalatnama" };
-  if (/true\s*and\s*lawful\s*attorney|send\s*greetings|general\s*power\s*of\s*attorney/i.test(t)) return { slot: "auto_poa", label: "कुलमुखत्यारपत्र (Power of Attorney)", exhibitTag: "Exhibit-A" };
+  if (/memo\s*[o0]f\s*registered\s*address/i.test(t)) return { slot: "auto_memo_addr", label: "पत्ता मेमो (Memo of Address)", exhibitTag: "Memo", singlePage: true };
+  if (/list\s*[o0]f\s*original\s*documents/i.test(t)) return { slot: "auto_doc_list", label: "कागदपत्रे यादी (List of Docs)", exhibitTag: "Index", singlePage: true };
+  if (/true\s*and\s*lawful\s*attorney|send\s*greetings|general\s*power\s*of\s*attorney|to\s*all\s*to\s*w[ih1]om/i.test(t)) return { slot: "auto_poa", label: "कुलमुखत्यारपत्र (Power of Attorney)", exhibitTag: "Exhibit-A" };
   if (/under\s*instruction\s*and\s*on\s*behalf\s*of\s*my\s*client|by\s*speed\s*post\s*with/i.test(t)) return { slot: "demand_notice", label: "कायदेशीर नोटीस (Demand Notice)", exhibitTag: "Exhibit-C" };
   if (/amount\s*of\s*dishonored|grand\s*total[\s\S]{0,35}rs/i.test(t)) return { slot: "auto_particulars", label: "दावा तपशील (Particulars of Claim)", exhibitTag: "Exhibit-D", singlePage: true };
   if (/af[fi1r\]]{2,3}davit\s*(?:through|in\s*su)|solemn\s*affirmation\s*as\s*under/i.test(t)) return { slot: "auto_affidavit", label: "प्रतिज्ञापत्र (Affidavit)", exhibitTag: "Affidavit" };
-  if (/list\s*[o0]f\s*original\s*documents/i.test(t)) return { slot: "auto_doc_list", label: "कागदपत्रे यादी (List of Docs)", exhibitTag: "Index", singlePage: true };
-  if (/memo\s*[o0]f\s*registered\s*address/i.test(t)) return { slot: "auto_memo_addr", label: "पत्ता मेमो (Memo of Address)", exhibitTag: "Memo", singlePage: true };
-  if (/gist\s*[o0]f\s*prayer/i.test(t)) return { slot: "plaint", label: "दावा अर्ज (Plaint)", exhibitTag: "Plaint" };
+  if (/scrutiny\s*sheet/i.test(t)) return { slot: "auto_scrutiny", label: "स्क्रुटिनी शीट (Scrutiny Sheet)", exhibitTag: "Scrutiny", singlePage: true };
+  if (/sr\.?\s*no\.?\s*particulars|i\s*n\s*d\s*[ei]\s*x/i.test(t)) return { slot: "auto_index", label: "अनुक्रमणिका (Index)", exhibitTag: "Index" };
+  if (/gist\s*[o0]f\s*prayer/i.test(t)) return { slot: "plaint", label: "दावा अर्ज — सारांश (Gist of Prayer)", exhibitTag: "Plaint", singlePage: true };
+  if (/summary\s*suit\s*no\.[\s\S]{0,180}an\s*adult\s*indian/i.test(t)) return { slot: "auto_plaint_body", label: "मुख्य दावा अर्ज (Plaint & Verification)", exhibitTag: "Plaint" };
+  if (/unique\s*identification|aadhaar|आधार|\b\d{4}\s+\d{4}\s+\d{4}\b/i.test(t)) return { slot: "auto_id_cards", label: "ओळखपत्रे (ID Cards • Default Mask)", exhibitTag: "KYC-Mask" };
+  if (/licence\s*for\s*carrying|money[\s-]*lending\s*licence|form\s*no\.?\s*2|qtai\]trfe/i.test(t)) return { slot: "auto_license", label: "परवाना प्रत (Licence Copy)", exhibitTag: "Licence", singlePage: true };
+  if (/दो\s*लाख|पन्नास\s*हजार|खाते\s*उतारा|हस्तलिखित|cash\s*book|dayat`q4/i.test(t)) return { slot: "auto_handwritten_ledger", label: "हस्तलिखित खाते (Handwritten Ledger)", exhibitTag: "Ledger" };
   if (/salary\s*slip|pay\s*slip|net\s*pay|basic\s*pay/i.test(t)) return { slot: "auto_salary_slip", label: "पगार स्लिप (Salary Slip)", exhibitTag: "Salary" };
   if (/summons\s*to\s*defendant|bailiff\s*report/i.test(t)) return { slot: "summons", label: "समन्स / बेलीफ रिपोर्ट", exhibitTag: "Summons" };
   if (/written\s*statement\s*(?:of\s*the\s*defendant|on\s*behalf)|leave\s*to\s*defend/i.test(t)) return { slot: "ws", label: "जबाब (Written Statement)", exhibitTag: "WS" };
@@ -1422,15 +1423,28 @@ export async function parseAdvancedCourtPdfFile(file: File, borrowers: Borrower[
           cur.pages = cur.pages || [{ pageNumber: cur.pageNumber, jpegBytes: cur.jpegBytes, ocrText: cur.ocrSnippet }];
           cur.pages.push({ pageNumber: pg.pageNumber, jpegBytes: pg.jpegBytes, ocrText: cleanOcr });
           cur.pageCount = cur.pages.length;
-        } else if (activeSingle && !seen.has("auto_docket")) {
-          seen.add("auto_docket");
+        } else if (activeSingle) {
           activeSingle = false;
-          extractedDocs.push({
-            slot: "auto_docket", label: "दावा कव्हर / इतर पाने", exhibitTag: "Docket",
-            pageNumber: pg.pageNumber, endPageNumber: pg.pageNumber, pageCount: 1,
-            ocrSnippet: cleanOcr, jpegBytes: pg.jpegBytes,
-            pages: [{ pageNumber: pg.pageNumber, jpegBytes: pg.jpegBytes, ocrText: cleanOcr }]
-          });
+          const isLast = pg.pageNumber === res.pages.length;
+          const prevSlot = extractedDocs[extractedDocs.length - 1]?.slot || "";
+          const fSlot = isLast ? "auto_docket" : (prevSlot === "auto_scrutiny" ? "auto_review_blank" : (prevSlot === "form10" ? "auto_handwritten_ledger" : (prevSlot === "auto_poa" ? "auto_license" : `auto_extra_${pg.pageNumber}`)));
+          const fLabel = isLast ? "दावा कव्हर / Docket" : (prevSlot === "auto_scrutiny" ? "अस्पष्ट / रिकामी पाने (Review Required)" : (prevSlot === "form10" ? "हस्तलिखित खाते / परवाना (Review)" : "इतर संलग्न पाने"));
+          const fTag = isLast ? "Docket" : (prevSlot === "auto_scrutiny" ? "Review" : "Annex");
+          if (!seen.has(fSlot)) {
+            seen.add(fSlot);
+            extractedDocs.push({
+              slot: fSlot, label: fLabel, exhibitTag: fTag,
+              pageNumber: pg.pageNumber, endPageNumber: pg.pageNumber, pageCount: 1,
+              ocrSnippet: cleanOcr, jpegBytes: pg.jpegBytes,
+              pages: [{ pageNumber: pg.pageNumber, jpegBytes: pg.jpegBytes, ocrText: cleanOcr }]
+            });
+          } else if (extractedDocs.length) {
+            const cur = extractedDocs[extractedDocs.length - 1];
+            cur.endPageNumber = pg.pageNumber;
+            cur.pages = cur.pages || [{ pageNumber: cur.pageNumber, jpegBytes: cur.jpegBytes, ocrText: cur.ocrSnippet }];
+            cur.pages.push({ pageNumber: pg.pageNumber, jpegBytes: pg.jpegBytes, ocrText: cleanOcr });
+            cur.pageCount = cur.pages.length;
+          }
         } else if (extractedDocs.length) {
           const cur = extractedDocs[extractedDocs.length - 1];
           cur.endPageNumber = pg.pageNumber;
@@ -1489,7 +1503,7 @@ export async function parseAdvancedCourtPdfFile(file: File, borrowers: Borrower[
     if (advM && (advM[1] || advM[2])) d.advocateName = (advM[1] || advM[2]).trim();
     const advMobM = /(?:Advocate[\s\S]{0,160}?)(?:Mob(?:ile)?\.?\s*(?:No\.?)?[:\s.-]*)(?:\+91[\s-]?)?([6-9]\d{4}\s*\d{5})/i.exec(rawText);
     if (advMobM && advMobM[1]) d.advocateMobile = advMobM[1].replace(/\s+/g, "");
-    const notM = /(?:notice\s*of\s*demand\s*dated|demand\s*notice\s*dated|speed\s*post[^\n]{0,25}|Date\s*[:.-]?\s*)([0-9]{1,2}[/.-][0-9]{1,2}[/.-]\d{4}|[0-9]{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]{3,9}[,.]?\s*\d{4})/i.exec(rawText);
+    const notM = /(?:notice\s*of\s*demand\s*dated|demand\s*notice\s*dated|speed\s*post[^\n]{0,25}|st\s*with)\s*([0-9]{1,2}[/.-][0-9]{1,2}[/.-]\d{4}|[0-9]{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]{3,9}[,.]?\s*\d{4})/i.exec(rawText);
     if (notM && notM[1]) { const iso = parseFlexibleDateIso(notM[1].replace(/\b[0O]?1st\b/i, "01")); if (iso) { d.noticeDate = iso; if (legalMeta && !legalMeta.noticeDueDate) legalMeta.noticeDueDate = addDaysToIso(iso, 15); } }
     if (legalMeta) {
       if (courtInterestPct && courtInterestPct > 0 && courtInterestPct <= 36) {
@@ -1549,6 +1563,7 @@ export interface CourtCaseLegalMeta {
   timelineEvents?: Array<{ id: string; date: string; type: string; title: string; pageHint?: string; note?: string }>;
   reminderSlots?: { prev10am?: boolean; prev4pm?: boolean; prev6pm?: boolean; days7?: boolean; days3?: boolean; sameDay?: boolean };
   extraParties?: Array<{ role: string; name: string; mobile?: string; email?: string; address?: string }>;
+  sourceFileHash?: string;
 }
 
 export type CaseEvidenceStatus = "Matched" | "Mismatch" | "Missing" | "Review Required";
@@ -1674,6 +1689,17 @@ export function buildCaseEvidenceChecks(c: CourtCase): CaseEvidenceCheck[] {
     summary: missingEx.length === 0 ? `सर्व मुख्य पुरावे अपलोड आहेत (${docs.length} स्लॉट्स).` : `गहाळ कागदपत्रे: ${missingEx.join(", ")}`,
     pages: "प.22"
   });
+
+  if (lm.licenseNo) {
+    checks.push({
+      id: "license_vs_loan",
+      title: "परवाना वैधता (Licence vs Loan Date)",
+      status: lm.licenseValidTo ? "Matched" : "Review Required",
+      summary: `परवाना क्र. ${lm.licenseNo}${lm.licenseValidFrom || lm.licenseValidTo ? ` (${lm.licenseValidFrom || "?"} ते ${lm.licenseValidTo || "?"})` : " — नूतनीकरण (Renewal) प्रत तपासा."}`,
+      pages: "प.31, 34",
+      docSlot: "auto_license"
+    });
+  }
 
   const rev = lm.evidenceReviews || {};
   return checks.map((ck) => {

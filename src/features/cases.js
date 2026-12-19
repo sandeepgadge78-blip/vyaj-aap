@@ -10,6 +10,7 @@ let activeOsTab = "cases";
 let selectedCaseId = null;
 let showMoreCaseTabs = false;
 let maskSensitiveCaseView = false;
+let savedCasesScrollY = 0;
 let expandedCaseId = null;
 let expandedCaseTab = "summary";
 let workspaceUid = "";
@@ -1254,7 +1255,15 @@ function openSmartLegalPdfModal() {
                 const docsHtml = lastAnalysis.extractedDocs.length ? `<div class="meta-box" style="margin-bottom:7px; border-left:3px solid var(--ok); font-size:0.72rem;"><div style="font-weight:800; margin-bottom:4px;">📂 PDF मधून आपोआप आढळलेली HD कागदपत्रे (${lastAnalysis.extractedDocs.length} स्लॉट्स • संपूर्ण पाने):</div>${lastAnalysis.extractedDocs.map((ed, i) => { const pc = ed.pageCount || 1; const rng = ed.endPageNumber && ed.endPageNumber > ed.pageNumber ? `प.${ed.pageNumber}–${ed.endPageNumber} (${pc} पाने)` : `प.${ed.pageNumber}`; return `<label style="display:flex; align-items:center; gap:6px; cursor:pointer; font-size:0.71rem; margin-bottom:3px;"><input type="checkbox" class="sp-doc-chk" data-doc-idx="${i}" checked /><span><strong>${esc(ed.label)}</strong> ${ed.exhibitTag ? `<span class="badge">${esc(ed.exhibitTag)}</span>` : ""} <span class="muted">(${rng})</span></span></label>`; }).join("")}</div>` : "";
                 const salHtml = lastAnalysis.netSalaryInr && lastAnalysis.attachableSalaryPaise !== undefined ? `<div class="meta-box" style="margin-bottom:7px; border-left:3px solid var(--ok); font-size:0.73rem;">💼 <strong>CPC Sec 60 पगार जप्ती:</strong> निव्वळ ${esc(formatPaiseInr(toPaise(lastAnalysis.netSalaryInr)))} → जप्ती पात्र: <strong class="ok">${esc(formatPaiseInr(lastAnalysis.attachableSalaryPaise))}/महिना</strong></div>` : "";
                 const p0 = plans[0];
+                const grnDup = p0 && lastAnalysis?.challanGrn
+                    ? casesCache.find((ec) => ec.challanGrn && ec.challanGrn.toUpperCase() === lastAnalysis.challanGrn.toUpperCase())
+                    : (p0 ? casesCache.find((ec) => ec.status === "active" && ec.borrowerName.toLowerCase() === p0.mergedCase.borrowerName.toLowerCase() && Number(ec.claimAmount || 0) === Number(p0.mergedCase.claimAmount || 0)) : undefined);
+                if (p0 && grnDup && !p0.existingCase) {
+                    p0.existingCase = grnDup;
+                    p0.action = "update";
+                }
                 const reviewHtml = plans.length === 1 && p0 ? `
+          ${grnDup ? `<div class="meta-box" style="margin-bottom:6px; border-left:3px solid var(--err); background:rgba(239,68,68,0.1); font-size:0.71rem;"><strong class="err">🚨 डुप्लिकेट केस अलर्ट:</strong> हीच केस (${esc(grnDup.borrowerName)} • ₹${Number(grnDup.claimAmount || 0).toLocaleString("en-IN")}${grnDup.challanGrn ? ` • GRN: ${esc(grnDup.challanGrn)}` : ""}) अ‍ॅपमध्ये आधीच आहे! डुप्लिकेट टाळण्यासाठी खाली <strong>जुन्या केसला लिंक/अपडेट</strong> निवडले आहे.</div>` : ""}
           <div class="meta-box" style="margin-bottom:7px; padding:8px; border-left:3px solid var(--warn); font-size:0.71rem;">
             <div style="font-weight:800; margin-bottom:5px;">🛡️ पायरी १–३: सुरक्षित रिव्ह्यू व केस निवड (Safe Review)</div>
             <div class="grid-2" style="gap:5px;">
@@ -1301,14 +1310,30 @@ function openSmartLegalPdfModal() {
             const galEl = card.querySelector("#spGalFile");
             card.querySelector("#spCamBtn")?.addEventListener("click", () => camEl?.click());
             card.querySelector("#spGalBtn")?.addEventListener("click", () => galEl?.click());
-            const handleImgCapture = (inp) => {
+            const handleImgCapture = async (inp) => {
                 const f = inp?.files?.[0];
                 if (!f || !resEl)
                     return;
-                showToast(`📷 ${f.name} निवडली — केसच्या कागदपत्रे टॅबमध्ये अपलोड करा किंवा PDF वापरा.`, "ok", 4000);
+                const targetCase = casesCache.find((x) => x.id === expandedCaseId) || casesCache[0];
+                if (!targetCase) {
+                    showToast("आधी किमान १ केस तयार करा.", "err");
+                    return;
+                }
+                try {
+                    const { dataUrl, mimeType } = await readCourtDocAsDataUrl(f);
+                    const subDocId = `cam_${Date.now()}`;
+                    await saveCourtCaseDocBlob(uid, targetCase.id, subDocId, dataUrl, mimeType);
+                    const nextDocs = [...(targetCase.courtDocs || []), { slot: subDocId, label: `📷 ${f.name.slice(0, 28)}`, fileName: f.name, mimeType, dataUrl: "", subDocId, uploadedAt: new Date().toISOString() }];
+                    await saveCourtCase(uid, { ...targetCase, courtDocs: nextDocs, updatedAt: new Date().toISOString() });
+                    showToast(`✅ फोटो "${targetCase.borrowerName}" च्या कागदपत्रांत सेव्ह झाला!`, "ok", 4000);
+                    await refreshWorkspace();
+                }
+                catch (err) {
+                    showToast(err instanceof Error ? err.message : "फोटो सेव्ह त्रुटी", "err");
+                }
             };
-            camEl?.addEventListener("change", () => handleImgCapture(camEl));
-            galEl?.addEventListener("change", () => handleImgCapture(galEl));
+            camEl?.addEventListener("change", () => { void handleImgCapture(camEl); });
+            galEl?.addEventListener("change", () => { void handleImgCapture(galEl); });
             fileEl?.addEventListener("change", () => { void runScan(); });
             card.querySelector("#spScanBtn")?.addEventListener("click", () => { void runScan(); });
             saveBtn?.addEventListener("click", async () => {
@@ -1778,6 +1803,50 @@ function bindCourtVaultAndDarkhastEvents(shell) {
         a.download = `case-ledger-${c.borrowerName.replace(/[^a-zA-Z0-9]+/g, "_")}.csv`;
         a.click();
         showToast("📊 CSV Export डाउनलोड झाले!", "ok");
+    }));
+    shell.querySelectorAll("[data-ev-fix]").forEach((b) => b.addEventListener("click", async () => {
+        const [cid, evId] = (b.getAttribute("data-ev-fix") || "").split("|");
+        const c = byId(cid);
+        if (!c || !evId)
+            return;
+        const note = window.prompt("सुधारित मूल्य / पडताळणी टीप लिहा (History मध्ये सेव्ह होईल):", "");
+        if (!note || !note.trim())
+            return;
+        const prev = c.legalMeta?.evidenceReviews || {};
+        await saveCourtCase(workspaceUid, { ...c, legalMeta: { ...(c.legalMeta || {}), evidenceReviews: { ...prev, [evId]: { status: "Matched", note: `${note.trim()} (${new Date().toLocaleDateString("en-IN")})`, updatedAt: new Date().toISOString() } } }, updatedAt: new Date().toISOString() });
+        showToast("✏️ सुधारणा व इतिहास सेव्ह झाला!", "ok");
+        await refreshWorkspace();
+    }));
+    shell.querySelectorAll("[data-ic-closecase]").forEach((b) => b.addEventListener("click", async () => {
+        const c = byId(b.getAttribute("data-ic-closecase"));
+        if (!c)
+            return;
+        if (!await openConfirmDialog({ title: "केस निकाली (Close Case)", message: `"${c.borrowerName}" ही केस निकाली (Closed) करायची का? (कोणतीही ऑटो-वसुली पोस्ट होणार नाही.)`, confirmText: "हो, Close करा", danger: true }))
+            return;
+        await saveCourtCase(workspaceUid, { ...c, status: "closed", stage: "निकाली (Disposed)", updatedAt: new Date().toISOString() });
+        showToast("✅ केस निकाली (Closed) म्हणून अपडेट झाली!", "ok");
+        await refreshWorkspace();
+    }));
+    shell.querySelectorAll("[data-ic-restore]").forEach((inp) => inp.addEventListener("change", async () => {
+        const f = inp.files?.[0];
+        const c = byId(inp.getAttribute("data-ic-restore"));
+        if (!f || !c)
+            return;
+        try {
+            const parsed = JSON.parse(await f.text());
+            if (!parsed.caseData)
+                throw new Error("अवैध बॅकअप फाईल");
+            const calcSha = await computeCaseSha256(parsed.caseData);
+            const shaOk = !parsed.sha256 || parsed.sha256 === calcSha;
+            if (!await openConfirmDialog({ title: "📂 Restore Preview (SHA-256)", message: `फाईल: ${f.name}\nपक्षकार: ${parsed.caseData.borrowerName}\nदावा: ₹${Number(parsed.caseData.claimAmount || 0).toLocaleString("en-IN")}\nSHA-256 तपासणी: ${shaOk ? "✅ जुळले (Authentic)" : "⚠️ हॅश बदलला आहे"}\n\nही केस रिस्टोअर करायची का?`, confirmText: "हो, Restore करा" }))
+                return;
+            await saveCourtCase(workspaceUid, { ...parsed.caseData, id: c.id, updatedAt: new Date().toISOString() });
+            showToast("✅ केस बॅकअपमधून सुरक्षित रिस्टोअर झाली!", "ok");
+            await refreshWorkspace();
+        }
+        catch (e) {
+            showToast(e instanceof Error ? e.message : "Restore त्रुटी", "err");
+        }
     }));
     shell.querySelectorAll("[data-ev-act]").forEach((b) => b.addEventListener("click", async () => {
         const [cid, evId, st] = (b.getAttribute("data-ev-act") || "").split("|");
@@ -2519,6 +2588,8 @@ function renderExpandedCasePaneHtml(c, tab) {
       <div class="row" style="gap:6px; margin-top:8px; flex-wrap:wrap;">
         <button type="button" class="warn xs" data-stop-open="1" data-ic-profin="${esc(c.id)}">⚙️ Order 37 / डिक्री / तडजोड अपडेट</button>
         <button type="button" class="primary xs" data-stop-open="1" data-ic-darkhast="${esc(c.id)}">⚖️ Summons / Decree / Darkhast / Garnishee</button>
+        <label class="pill-btn" data-stop-open="1" style="cursor:pointer; font-size:0.66rem; padding:3px 7px; margin:0;">📤 Upload Order<input type="file" accept="image/*,.pdf,application/pdf" data-cdoc-up="${esc(c.id)}|judgment" style="display:none;" /></label>
+        ${c.status === "active" ? `<button type="button" class="danger xs" data-stop-open="1" data-ic-closecase="${esc(c.id)}">✅ Close Case</button>` : ""}
         ${c.caseType === "notice" ? `<button type="button" class="success xs" data-stop-open="1" data-conv-notice="${esc(c.id)}">⚖️ कोर्ट केस बनवा</button>` : ""}
       </div>
     `;
@@ -2548,6 +2619,7 @@ function renderExpandedCasePaneHtml(c, tab) {
         <button type="button" class="primary xs" data-stop-open="1" data-c-hear="${esc(c.id)}">➕ तारीख / Reschedule</button>
         <button type="button" class="warn xs" data-stop-open="1" data-ic-remind="${esc(c.id)}">🔔 Set Reminder</button>
         <button type="button" class="success xs" data-stop-open="1" data-ic-task="${esc(c.id)}">➕ काम</button>
+        <label class="pill-btn" data-stop-open="1" style="cursor:pointer; font-size:0.66rem; padding:3px 7px; margin:0;">📤 Roznama<input type="file" accept="image/*,.pdf,application/pdf" data-cdoc-up="${esc(c.id)}|roznama" style="display:none;" /></label>
       </div>
       <div style="font-size:0.72rem; font-weight:800; margin-bottom:3px;">📅 सुनावण्या (${hearings.length})</div>
       ${hearings.length
@@ -2597,6 +2669,7 @@ function renderExpandedCasePaneHtml(c, tab) {
             ${ck.docSlot ? `<button type="button" class="xs" data-stop-open="1" data-cdoc-view="${esc(c.id)}|${esc(ck.docSlot)}">👁️ View Proof</button>` : ""}
             <button type="button" class="success xs" data-stop-open="1" data-ev-act="${esc(c.id)}|${esc(ck.id)}|Matched">✅ Verify</button>
             <button type="button" class="warn xs" data-stop-open="1" data-ev-act="${esc(c.id)}|${esc(ck.id)}|Review Required">🚩 Flag</button>
+            <button type="button" class="primary xs" data-stop-open="1" data-ev-fix="${esc(c.id)}|${esc(ck.id)}">✏️ Correct Value</button>
           </div>
         </div>`).join("") : `<div class="ok" style="font-size:0.74rem; padding:8px 0;">✅ सर्व पुरावे तपासले आहेत — कोणतीही त्रुटी प्रलंबित नाही.</div>`}
     `;
@@ -2665,6 +2738,7 @@ function renderExpandedCasePaneHtml(c, tab) {
           <button type="button" class="warn xs" data-stop-open="1" data-ic-mask="${esc(c.id)}">${maskSensitiveCaseView ? "👁️ Unmask" : "🙈 Mask Sensitive"}</button>
           <button type="button" class="primary xs" data-stop-open="1" data-ic-sha="${esc(c.id)}">🛡️ Verify SHA-256</button>
           <button type="button" class="success xs" data-stop-open="1" data-ic-bkp="${esc(c.id)}">💾 Backup JSON</button>
+          <label class="pill-btn" data-stop-open="1" style="cursor:pointer; font-size:0.66rem; padding:3px 7px; margin:0;">📂 Restore Preview<input type="file" accept=".json,application/json" data-ic-restore="${esc(c.id)}" style="display:none;" /></label>
           ${c.cnr ? `<button type="button" class="teal xs" data-stop-open="1" data-ic-sync="${esc(c.id)}">🔄 eCourts Sync</button>` : ""}
         </div>
       </div>
@@ -2921,7 +2995,7 @@ function renderWorkspaceDom() {
     });
     const byId = (id) => casesCache.find((x) => x.id === id);
     if (selectedCase) {
-        shell.querySelector("#cdBackListBtn")?.addEventListener("click", () => { selectedCaseId = null; renderWorkspaceDom(); });
+        shell.querySelector("#cdBackListBtn")?.addEventListener("click", () => { selectedCaseId = null; renderWorkspaceDom(); setTimeout(() => window.scrollTo(0, savedCasesScrollY), 20); });
         shell.querySelector("#cdLiveSyncBtn")?.addEventListener("click", async () => {
             const cfg = loadEcourtsLiveConfig();
             if (!cfg.proxyUrl) {
@@ -3065,7 +3139,7 @@ function renderWorkspaceDom() {
     bindCourtVaultAndDarkhastEvents(shell);
     shell.querySelectorAll("[data-ic-docs]").forEach((btn) => btn.addEventListener("click", () => { const bid = btn.getAttribute("data-ic-docs"); if (bid)
         openBorrowerDocsBridge(bid); }));
-    shell.querySelectorAll("[data-ic-full]").forEach((btn) => btn.addEventListener("click", () => { selectedCaseId = btn.getAttribute("data-ic-full"); renderWorkspaceDom(); }));
+    shell.querySelectorAll("[data-ic-full]").forEach((btn) => btn.addEventListener("click", () => { savedCasesScrollY = window.scrollY; selectedCaseId = btn.getAttribute("data-ic-full"); renderWorkspaceDom(); }));
     shell.querySelectorAll("[data-ic-del]").forEach((btn) => btn.addEventListener("click", async () => {
         const c = byId(btn.getAttribute("data-ic-del"));
         if (!c)
