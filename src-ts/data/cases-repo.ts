@@ -972,3 +972,146 @@ export function computeMaharashtraSec43RefundPaise(courtFeePaidInr: number, mode
   if (/Consent|OTS|Compromise/i.test(mode)) return { pct: 50, refundPaise: feePaise / 2n };
   return { pct: 0, refundPaise: 0n };
 }
+
+// VYAJ_SMART_PDF_PRO_B_V1: Smart Legal PDF Extractor (Plaint/Judgment/Decree/Salary Slip + CNR Decoder + Words-to-Rupees + CPC Sec 60)
+export type LegalPdfDocKind = "Plaint" | "Judgment" | "Decree" | "SalarySlip" | "eCourts" | "General";
+
+export interface SmartPdfAnalysis {
+  docKind: LegalPdfDocKind;
+  drafts: ParsedCaseDraft[];
+  decodedCourt?: string;
+  courtInterestPct?: number;
+  decreePrincipal?: number;
+  netSalaryInr?: number;
+  attachableSalaryPaise?: bigint;
+  warning?: string;
+}
+
+const CNR_COURT_PREFIX_MAP: Record<string, string> = {
+  MHCC: "City Civil & Sessions Court, Mumbai",
+  MHMM: "Metropolitan Magistrate Court, Mumbai",
+  MHSC: "Small Causes Court, Mumbai",
+  MHHC: "Bombay High Court",
+  MHTH: "District & Sessions Court, Thane",
+  MHPL: "District & Sessions Court, Palghar",
+  MHPU: "District & Sessions Court, Pune",
+  MHNG: "District & Sessions Court, Nagpur",
+  MHNS: "District & Sessions Court, Nashik",
+  MHAU: "District & Sessions Court, Aurangabad",
+  MHRG: "District & Sessions Court, Raigad",
+  MHKO: "District & Sessions Court, Kolhapur"
+};
+
+export function decodeIndianCnr(rawCnr: string): string | undefined {
+  const clean = String(rawCnr || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (!/^[A-Z]{4}\d{12}$/.test(clean)) return undefined;
+  return CNR_COURT_PREFIX_MAP[clean.slice(0, 4)] || `District Court (${clean.slice(0, 4)})`;
+}
+
+export function computeCpcSec60AttachablePaise(netSalaryInr: number): bigint {
+  const netP = toPaise(netSalaryInr > 0 ? netSalaryInr : 0);
+  const exemptP = 100000n; // Rs 1,000 statutory exemption under CPC Sec 60(1)(i)
+  if (netP <= exemptP) return 0n;
+  return (netP - exemptP) / 3n;
+}
+
+function parseIndianWordsToRupees(text: string): number {
+  const m = text.match(/(?:rupees|rs\.?)\s+([a-z\s-]+?)(?:\s+only|\.|,|\n|$)/i);
+  if (!m || !m[1]) return 0;
+  const words = m[1].toLowerCase().replace(/[^a-z\s]/g, " ").split(/\s+/).filter(Boolean);
+  const small: Record<string, number> = {
+    zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9,
+    ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19,
+    twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90
+  };
+  let total = 0;
+  let current = 0;
+  for (const w of words) {
+    if (w === "and") continue;
+    if (w in small) current += small[w];
+    else if (w === "hundred") current = (current || 1) * 100;
+    else if (w === "thousand") { total += (current || 1) * 1000; current = 0; }
+    else if (w === "lakh" || w === "lakhs" || w === "lac" || w === "lacs") { total += (current || 1) * 100000; current = 0; }
+    else if (w === "crore" || w === "crores") { total += (current || 1) * 10000000; current = 0; }
+  }
+  return total + current;
+}
+
+function identifyLegalPdfKind(text: string, fileName: string): LegalPdfDocKind {
+  const low = `${fileName} ${text.slice(0, 6000)}`.toLowerCase();
+  if (/mycases|cino|resparty_name/.test(low)) return "eCourts";
+  if (/salary\s*slip|pay\s*slip|net\s*pay|basic\s*pay|gross\s*salary|deductions/.test(low)) return "SalarySlip";
+  if (/decree\s*in\s*original|decreed\s*with\s*costs|order\s*and\s*decree|drawn\s*up\s*decree/.test(low)) return "Decree";
+  if (/judgment|judgement|pronounced\s*in\s*open\s*court|suit\s*is\s*(?:partly\s*)?decreed/.test(low)) return "Judgment";
+  if (/plaint|summary\s*suit|order\s*xxxvii|order\s*37|plaintiff\s*prays|versus/.test(low)) return "Plaint";
+  return "General";
+}
+
+export async function parseAdvancedCourtPdfFile(file: File, borrowers: Borrower[]): Promise<SmartPdfAnalysis> {
+  const lower = file.name.toLowerCase();
+  let rawText = "";
+  let warning: string | undefined;
+
+  if (lower.endsWith(".pdf") || file.type === "application/pdf") {
+    const buf = await file.arrayBuffer();
+    const res = await extractTextFromPdfBuffer(buf);
+    rawText = res.text;
+    if (res.isScannedPdf) {
+      warning = "ही स्कॅन केलेली इमेज PDF आहे. अचूक निकालासाठी eCourts मजकूर किंवा myCases.txt अपलोड करा.";
+    }
+  } else {
+    rawText = await file.text();
+  }
+
+  const docKind = identifyLegalPdfKind(rawText, file.name);
+  const baseDrafts = parseRawCaseText(rawText, file.name, borrowers);
+
+  // Extract additional legal intelligence (words amount, court interest rate, CNR court decode, salary slip)
+  const cnrMatch = rawText.toUpperCase().match(/\b([A-Z]{4}\d{12})\b/);
+  const decodedCourt = cnrMatch ? decodeIndianCnr(cnrMatch[1]) : undefined;
+  const wordsAmt = parseIndianWordsToRupees(rawText);
+  const rateMatch = rawText.match(/(?:interest\s*(?:@|at\s*(?:the\s*rate\s*of)?)?\s*)(\d{1,2}(?:\.\d{1,2})?)\s*%/i);
+  const courtInterestPct = rateMatch ? Number(rateMatch[1]) : undefined;
+
+  let netSalaryInr: number | undefined;
+  let attachableSalaryPaise: bigint | undefined;
+  if (docKind === "SalarySlip") {
+    const netMatch = rawText.match(/(?:net\s*(?:pay|salary|payable)|take\s*home)[^\d]{0,20}(?:rs\.?|₹)?\s*([\d,]+(?:\.\d{1,2})?)/i);
+    if (netMatch && netMatch[1]) {
+      const n = Number(netMatch[1].replace(/,/g, ""));
+      if (Number.isFinite(n) && n > 0) {
+        netSalaryInr = n;
+        attachableSalaryPaise = computeCpcSec60AttachablePaise(n);
+      }
+    }
+  }
+
+  // Enrich single-PDF drafts with decoded court, words-amount, Summary 37 / Decreed stage
+  if (baseDrafts.length === 1 && docKind !== "eCourts") {
+    const d = baseDrafts[0];
+    if (!d.courtName && decodedCourt) d.courtName = decodedCourt;
+    if ((!d.claimAmount || d.claimAmount <= 0) && wordsAmt > 0) d.claimAmount = wordsAmt;
+    if (docKind === "Plaint" && /summary\s*suit|order\s*37|order\s*xxxvii/i.test(rawText)) {
+      d.caseType = "summary37";
+    }
+    if (docKind === "Judgment" || docKind === "Decree") {
+      d.stage = `निकाली (${docKind.toUpperCase()})`;
+      d.status = "closed";
+    }
+    const vsMatch = rawText.match(/(?:versus|v\/s\.?|vs\.?)\s*\n+\s*(?:mr\.?|mrs\.?|ms\.?|shri\.?)?\s*([A-Z][A-Za-z.\s]{3,45})/i);
+    if (vsMatch && vsMatch[1] && (!d.borrowerName || d.borrowerName === file.name.replace(/\.[^.]+$/, ""))) {
+      d.borrowerName = vsMatch[1].trim().replace(/\s+/g, " ");
+    }
+  }
+
+  return {
+    docKind,
+    drafts: baseDrafts,
+    decodedCourt,
+    courtInterestPct: courtInterestPct && courtInterestPct > 0 && courtInterestPct <= 36 ? courtInterestPct : undefined,
+    decreePrincipal: wordsAmt > 0 ? wordsAmt : baseDrafts[0]?.claimAmount,
+    netSalaryInr,
+    attachableSalaryPaise,
+    warning
+  };
+}
