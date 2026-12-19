@@ -47,7 +47,8 @@ function writeCachedCases(uid, list) {
 function normalizeCaseRecord(raw, id) {
     const stage = String(raw.stage || "केस दाखल");
     const status = raw.status === "closed" || stage.startsWith("निकाली") ? "closed" : "active";
-    return {
+    const out = {
+        ...raw,
         id: String(raw.id || id),
         borrowerId: raw.borrowerId ? String(raw.borrowerId) : "",
         borrowerName: String(raw.borrowerName || "ग्राहक").trim(),
@@ -76,6 +77,9 @@ function normalizeCaseRecord(raw, id) {
         createdAt: String(raw.createdAt || new Date().toISOString()),
         updatedAt: String(raw.updatedAt || new Date().toISOString())
     };
+    Object.keys(out).forEach((k) => { if (out[k] === undefined)
+        delete out[k]; });
+    return out;
 }
 export async function listCourtCases(uid) {
     if (!uid)
@@ -115,6 +119,40 @@ export async function deleteCourtCase(uid, caseId) {
         return;
     await db.collection("users").doc(uid).collection("courtCases").doc(caseId).delete();
     writeCachedCases(uid, readCachedCases(uid).filter((x) => x.id !== caseId));
+}
+export async function saveCourtCaseDocBlob(uid, caseId, docId, dataUrl, mimeType) {
+    if (!uid || !caseId || !docId)
+        return false;
+    try {
+        await db.collection("users").doc(uid).collection("courtCases").doc(caseId).collection("docs").doc(docId).set({
+            dataUrl, mimeType, updatedAt: new Date().toISOString()
+        });
+        return true;
+    }
+    catch {
+        return false;
+    }
+}
+export async function loadCourtCaseDocBlob(uid, caseId, docId) {
+    if (!uid || !caseId || !docId)
+        return "";
+    try {
+        const snap = await db.collection("users").doc(uid).collection("courtCases").doc(caseId).collection("docs").doc(docId).get();
+        return snap.exists ? String(snap.data()?.dataUrl || "") : "";
+    }
+    catch {
+        return "";
+    }
+}
+export async function deleteCourtCaseDocBlob(uid, caseId, docId) {
+    if (!uid || !caseId || !docId)
+        return;
+    try {
+        await db.collection("users").doc(uid).collection("courtCases").doc(caseId).collection("docs").doc(docId).delete();
+    }
+    catch {
+        // ignore cleanup error
+    }
 }
 function addDaysIso(iso, days) {
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || "").trim());
@@ -183,13 +221,13 @@ function parseAmountNum(raw) {
 }
 function detectCaseType(text) {
     const t = text.toLowerCase();
-    if (/138|negotiable|cheque\s*bounce|चेक\s*बाऊन्स|n\.?i\.?\s*act/i.test(t))
-        return "ni138";
-    if (/order\s*37|summary\s*suit|सारांश\s*दावा/i.test(t))
+    if (/summary\s*suit|order\s*xxxvii|u\/[o0]\.?\s*xxxvii|order\s*37|सारांश\s*दावा/i.test(t))
         return "summary37";
-    if (/execution|darkhast|दरखास्त|exe\.?\s*no/i.test(t))
+    if (/\b(?:sec(?:tion)?\.?\s*138|u\/s\.?\s*138|n\.?i\.?\s*act|negotiable\s*instruments|cheque\s*bounce|चेक\s*बाऊन्स)\b/i.test(t))
+        return "ni138";
+    if (/\b(?:execution\s*application|darkhast|दरखास्त|exe\.?\s*no)\b/i.test(t))
         return "execution";
-    if (/legal\s*notice|lok\s*adalat|कायदेशीर\s*नोटीस|लोक\s*अदालत/i.test(t))
+    if (/\b(?:legal\s*notice|lok\s*adalat|कायदेशीर\s*नोटीस|लोक\s*अदालत)\b/i.test(t))
         return "notice";
     return "civil";
 }
@@ -237,30 +275,75 @@ async function decompressBytes(bytes) {
     }
     return null;
 }
-function extractPdfOperatorsText(streamText) {
-    const chunks = [];
-    const tjMatches = streamText.match(/\((?:\\.|[^\\()])*\)\s*Tj/g) || [];
-    for (const m of tjMatches) {
-        const inner = m.slice(1, m.lastIndexOf(")")).replace(/\\([()\\])/g, "$1").replace(/\\n/g, " ");
-        if (inner.trim())
-            chunks.push(inner);
+function decodePdfHexString(hex) {
+    const clean = hex.replace(/[^0-9A-Fa-f]/g, "");
+    if (!clean)
+        return "";
+    const padded = clean.length % 2 === 1 ? `${clean}0` : clean;
+    const bytes = [];
+    for (let i = 0; i < padded.length; i += 2)
+        bytes.push(parseInt(padded.slice(i, i + 2), 16));
+    if (bytes.length >= 2 && bytes[0] === 0xFE && bytes[1] === 0xFF) {
+        let out = "";
+        for (let i = 2; i + 1 < bytes.length; i += 2)
+            out += String.fromCharCode((bytes[i] << 8) | bytes[i + 1]);
+        return out;
     }
-    const arrMatches = streamText.match(/\[(?:[^\]]*)\]\s*TJ/g) || [];
-    for (const m of arrMatches) {
-        const parts = m.match(/\((?:\\.|[^\\()])*\)/g) || [];
-        const line = parts.map((p) => p.slice(1, -1).replace(/\\([()\\])/g, "$1")).join("");
-        if (line.trim())
-            chunks.push(line);
+    if (bytes.length >= 4 && bytes.length % 2 === 0) {
+        let z = 0;
+        for (let i = 0; i < bytes.length; i += 2)
+            if (bytes[i] === 0)
+                z++;
+        if (z >= bytes.length / 4) {
+            let out = "";
+            for (let i = 0; i + 1 < bytes.length; i += 2)
+                out += String.fromCharCode((bytes[i] << 8) | bytes[i + 1]);
+            return out;
+        }
     }
-    return chunks.join(" ");
+    return bytes.map((b) => ((b >= 32 && b <= 126) || b === 9 || b === 10 || b === 13 ? String.fromCharCode(b) : " ")).join("");
 }
-export async function extractTextFromPdfBuffer(buf) {
+function extractPdfOperatorsText(streamText) {
+    const lines = [];
+    const blocks = streamText.match(/BT[\s\S]*?ET/g) || [streamText];
+    for (const blk of blocks) {
+        const tokens = [];
+        const re = /\(((?:\\.|[^\\()])*)\)\s*(?:Tj|'|")|<([0-9A-Fa-f\s]+)>\s*(?:Tj|'|")|\[((?:\\.|[^\]])*)\]\s*TJ/g;
+        let m;
+        while ((m = re.exec(blk)) !== null) {
+            if (m[1] !== undefined) {
+                const x = m[1].replace(/\\([()\\])/g, "$1").replace(/\\[nr]/g, " ");
+                if (x.trim())
+                    tokens.push(x);
+            }
+            else if (m[2] !== undefined) {
+                const x = decodePdfHexString(m[2]);
+                if (x.trim())
+                    tokens.push(x);
+            }
+            else if (m[3] !== undefined) {
+                const subRe = /\(((?:\\.|[^\\()])*)\)|<([0-9A-Fa-f\s]+)>/g;
+                let sm;
+                let j = "";
+                while ((sm = subRe.exec(m[3])) !== null)
+                    j += sm[1] !== undefined ? sm[1].replace(/\\([()\\])/g, "$1") : decodePdfHexString(sm[2]);
+                if (j.trim())
+                    tokens.push(j);
+            }
+        }
+        if (tokens.length)
+            lines.push(tokens.join(" ").replace(/\s+/g, " ").trim());
+    }
+    return lines.join("\n");
+}
+async function extractPdfPagesWithImages(buf) {
     const bytes = new Uint8Array(buf);
     const latin1 = new TextDecoder("latin1").decode(bytes);
-    const parts = [];
+    const pageTexts = [];
+    const pageJpegs = [];
     let pos = 0;
-    let streamsChecked = 0;
-    while (pos < latin1.length && streamsChecked < 80) {
+    let checked = 0;
+    while (pos < latin1.length && checked < 260) {
         const sIdx = latin1.indexOf("stream", pos);
         if (sIdx < 0)
             break;
@@ -272,34 +355,35 @@ export async function extractTextFromPdfBuffer(buf) {
         const eIdx = latin1.indexOf("endstream", start);
         if (eIdx < 0)
             break;
-        streamsChecked++;
-        const headerSlice = latin1.slice(Math.max(0, sIdx - 220), sIdx);
-        const rawSlice = bytes.slice(start, eIdx);
-        let decodedText = "";
-        if (/FlateDecode/i.test(headerSlice)) {
-            const dec = await decompressBytes(rawSlice);
-            if (dec)
-                decodedText = new TextDecoder("utf-8", { fatal: false }).decode(dec);
+        checked++;
+        const hdr = latin1.slice(Math.max(0, sIdx - 240), sIdx);
+        const slice = bytes.slice(start, eIdx);
+        if (/DCTDecode/i.test(hdr) && slice.length > 2000 && slice[0] === 0xFF && slice[1] === 0xD8) {
+            pageJpegs.push(slice);
         }
-        else if (!/DCTDecode|JPXDecode|Image/i.test(headerSlice)) {
-            decodedText = new TextDecoder("utf-8", { fatal: false }).decode(rawSlice);
-        }
-        if (decodedText) {
-            const opText = extractPdfOperatorsText(decodedText);
-            if (opText.trim())
-                parts.push(opText);
+        else if (!/DCTDecode|JPXDecode|\/Image\b/i.test(hdr)) {
+            let dec = "";
+            if (/FlateDecode/i.test(hdr)) {
+                const d = await decompressBytes(slice);
+                if (d)
+                    dec = new TextDecoder("latin1").decode(d);
+            }
+            else
+                dec = new TextDecoder("latin1").decode(slice);
+            if (dec && (dec.includes("Tj") || dec.includes("TJ"))) {
+                const t = extractPdfOperatorsText(dec);
+                if (t.trim())
+                    pageTexts.push(t);
+            }
         }
         pos = eIdx + 9;
     }
-    const combined = parts.join("\n").replace(/\s+/g, " ").trim();
-    if (combined.length >= 20)
-        return { text: combined, isScannedPdf: false };
-    const fallback = (latin1.match(/[A-Za-z0-9₹.,:/@#\-\s]{12,}/g) || [])
-        .filter((x) => !/^(?:endobj|endstream|xref|trailer|FlateDecode|FontDescriptor)/i.test(x.trim()))
-        .join(" ")
-        .replace(/\s+/g, " ")
-        .trim();
-    return { text: fallback.length >= 40 ? fallback : "", isScannedPdf: fallback.length < 40 };
+    const combined = pageTexts.join("\n").replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim();
+    return { text: combined.length >= 20 ? combined : "", isScannedPdf: combined.length < 20, pageTexts, pageJpegs };
+}
+export async function extractTextFromPdfBuffer(buf) {
+    const r = await extractPdfPagesWithImages(buf);
+    return { text: r.text, isScannedPdf: r.isScannedPdf };
 }
 function parseCsvRows(text) {
     const rows = [];
@@ -879,18 +963,12 @@ export function computeMaharashtraSec43RefundPaise(courtFeePaidInr, mode) {
     return { pct: 0, refundPaise: 0n };
 }
 const CNR_COURT_PREFIX_MAP = {
-    MHCC: "City Civil & Sessions Court, Mumbai",
-    MHMM: "Metropolitan Magistrate Court, Mumbai",
-    MHSC: "Small Causes Court, Mumbai",
-    MHHC: "Bombay High Court",
-    MHTH: "District & Sessions Court, Thane",
-    MHPL: "District & Sessions Court, Palghar",
-    MHPU: "District & Sessions Court, Pune",
-    MHNG: "District & Sessions Court, Nagpur",
-    MHNS: "District & Sessions Court, Nashik",
-    MHAU: "District & Sessions Court, Aurangabad",
-    MHRG: "District & Sessions Court, Raigad",
-    MHKO: "District & Sessions Court, Kolhapur"
+    MHCC: "City Civil & Sessions Court, Mumbai", MHMM: "Metropolitan Magistrate Court, Mumbai",
+    MHSC: "Small Causes Court, Mumbai", MHHC: "Bombay High Court",
+    MHTH: "District & Sessions Court, Thane", MHPL: "District & Sessions Court, Palghar",
+    MHPU: "District & Sessions Court, Pune", MHNG: "District & Sessions Court, Nagpur",
+    MHNS: "District & Sessions Court, Nashik", MHAU: "District & Sessions Court, Aurangabad",
+    MHRG: "District & Sessions Court, Raigad", MHKO: "District & Sessions Court, Kolhapur"
 };
 export function decodeIndianCnr(rawCnr) {
     const clean = String(rawCnr || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
@@ -900,69 +978,161 @@ export function decodeIndianCnr(rawCnr) {
 }
 export function computeCpcSec60AttachablePaise(netSalaryInr) {
     const netP = toPaise(netSalaryInr > 0 ? netSalaryInr : 0);
-    const exemptP = 100000n; // Rs 1,000 statutory exemption under CPC Sec 60(1)(i)
-    if (netP <= exemptP)
-        return 0n;
-    return (netP - exemptP) / 3n;
+    return netP <= 100000n ? 0n : (netP - 100000n) / 3n;
 }
 function parseIndianWordsToRupees(text) {
     const m = text.match(/(?:rupees|rs\.?)\s+([a-z\s-]+?)(?:\s+only|\.|,|\n|$)/i);
     if (!m || !m[1])
         return 0;
-    const words = m[1].toLowerCase().replace(/[^a-z\s]/g, " ").split(/\s+/).filter(Boolean);
     const small = {
         zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9,
         ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19,
         twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90
     };
     let total = 0;
-    let current = 0;
-    for (const w of words) {
+    let cur = 0;
+    for (const w of m[1].toLowerCase().replace(/[^a-z\s]/g, " ").split(/\s+/).filter(Boolean)) {
         if (w === "and")
             continue;
         if (w in small)
-            current += small[w];
+            cur += small[w];
         else if (w === "hundred")
-            current = (current || 1) * 100;
+            cur = (cur || 1) * 100;
         else if (w === "thousand") {
-            total += (current || 1) * 1000;
-            current = 0;
+            total += (cur || 1) * 1000;
+            cur = 0;
         }
         else if (w === "lakh" || w === "lakhs" || w === "lac" || w === "lacs") {
-            total += (current || 1) * 100000;
-            current = 0;
+            total += (cur || 1) * 100000;
+            cur = 0;
         }
         else if (w === "crore" || w === "crores") {
-            total += (current || 1) * 10000000;
-            current = 0;
+            total += (cur || 1) * 10000000;
+            cur = 0;
         }
     }
-    return total + current;
+    return total + cur;
 }
 function identifyLegalPdfKind(text, fileName) {
-    const low = `${fileName} ${text.slice(0, 6000)}`.toLowerCase();
+    const low = `${fileName} ${text.slice(0, 8000)}`.toLowerCase();
     if (/mycases|cino|resparty_name/.test(low))
         return "eCourts";
-    if (/salary\s*slip|pay\s*slip|net\s*pay|basic\s*pay|gross\s*salary|deductions/.test(low))
+    if (/salary\s*slip|pay\s*slip|net\s*pay|basic\s*pay|gross\s*salary/.test(low))
         return "SalarySlip";
-    if (/decree\s*in\s*original|decreed\s*with\s*costs|order\s*and\s*decree|drawn\s*up\s*decree/.test(low))
-        return "Decree";
-    if (/judgment|judgement|pronounced\s*in\s*open\s*court|suit\s*is\s*(?:partly\s*)?decreed/.test(low))
+    if (/pronounced\s*in\s*open\s*court|suit\s*is\s*(?:hereby\s*)?(?:partly\s*)?decreed|suit\s*is\s*dismissed/.test(low))
         return "Judgment";
-    if (/plaint|summary\s*suit|order\s*xxxvii|order\s*37|plaintiff\s*prays|versus/.test(low))
+    if (/decree\s*in\s*original|decreed\s*with\s*costs|drawn\s*up\s*decree/.test(low))
+        return "Decree";
+    if (/plaint|gist\s*of\s*prayer|plaintiff\s*therefore\s*pray|summary\s*suit|order\s*xxxvii|u\/[o0]\.?\s*xxxvii|order\s*37|versus/.test(low))
         return "Plaint";
     return "General";
+}
+function extractLegalClaimAmount(text, wordsAmt) {
+    const pats = [
+        /Grand\s*total[^\d\n]{0,25}(?:Rs\.?|₹)?\s*([0-9,]+(?:\.\d{1,2})?)/i,
+        /(?:principal\s*sum\s*of|sum\s*of\s*(?:to\s*)?|claim\s*(?:in\s*the\s*suit|amount)[^\d\n]{0,45}|promissory\s*note\s*(?:of|for)\s*)(?:Rs\.?|₹)\s*([0-9,]+(?:\.\d{1,2})?)/i,
+        /(?:Rs\.?|₹)\s*([0-9,]{4,14}(?:\.\d{1,2})?)\s*\/-/i
+    ];
+    for (const re of pats) {
+        const m = re.exec(text);
+        if (m && m[1]) {
+            const n = Number(m[1].replace(/,/g, ""));
+            if (Number.isFinite(n) && n >= 1000)
+                return n;
+        }
+    }
+    return wordsAmt >= 1000 ? wordsAmt : 0;
+}
+function classifyLegalPage(text) {
+    const t = text.toLowerCase();
+    if (t.length < 25 || /sr\.?\s*no\.?\s*particulars|i\s*n\s*d\s*[ei]\s*x|scrutiny\s*sheet|14\.\s*aff.*15\.\s*court\s*fee/i.test(t))
+        return null;
+    if (/\bchallan\b[\s\S]{0,120}(?:grn|mtr\s*form|court\s*fees?\s*stamps?)/i.test(t))
+        return { slot: "court_fee_challan", label: "कोर्ट फी चलन (GRN Challan)", exhibitTag: "Challan" };
+    if (/on\s*demand\s*i\/we\s*jointly|on\s*demand[\s\S]{0,40}\bpromise\s*to\s*pay\b/i.test(t))
+        return { slot: "promissory_note", label: "वचनचिठ्ठी (Promissory Note)", exhibitTag: "Exhibit-B" };
+    if (/form\s*[i1]?no\.?\s*10|rule\s*18/i.test(t) && /name\s*of\s*the\s*debtor|amount\s*of\s*loan|secured/i.test(t))
+        return { slot: "form10", label: "नमुना १० (Form No. 10)", exhibitTag: "Exhibit-B" };
+    if (/vakalatnama|vakalatanama/i.test(t) && /welfare\s*fund|appoint/i.test(t))
+        return { slot: "auto_vakalatnama", label: "वकीलपत्र (Vakalatnama)", exhibitTag: "Vakalatnama" };
+    if (/true\s*and\s*lawful\s*attorney|send\s*greetings|general\s*power\s*of\s*attorney/i.test(t))
+        return { slot: "auto_poa", label: "कुलमुखत्यारपत्र (Power of Attorney)", exhibitTag: "Exhibit-A" };
+    if (/under\s*instruction\s*and\s*on\s*behalf\s*of\s*my\s*client|by\s*speed\s*post\s*with/i.test(t))
+        return { slot: "demand_notice", label: "कायदेशीर नोटीस (Demand Notice)", exhibitTag: "Exhibit-C" };
+    if (/amount\s*of\s*dishonored|grand\s*total[\s\S]{0,35}rs/i.test(t))
+        return { slot: "auto_particulars", label: "दावा तपशील (Particulars of Claim)", exhibitTag: "Exhibit-D" };
+    if (/affidavit\s*(?:through|in\s*support)|solemn\s*affirmation\s*as\s*under/i.test(t))
+        return { slot: "auto_affidavit", label: "प्रतिज्ञापत्र (Affidavit)", exhibitTag: "Affidavit" };
+    if (/list\s*of\s*original\s*documents/i.test(t))
+        return { slot: "auto_doc_list", label: "कागदपत्रे यादी (List of Docs)", exhibitTag: "Index" };
+    if (/memo\s*of\s*registered\s*address/i.test(t))
+        return { slot: "auto_memo_addr", label: "पत्ता मेमो (Memo of Address)", exhibitTag: "Memo" };
+    if (/gist\s*of\s*prayer/i.test(t))
+        return { slot: "plaint", label: "दावा अर्ज (Plaint / Gist)", exhibitTag: "Plaint" };
+    if (/salary\s*slip|pay\s*slip|net\s*pay|basic\s*pay/i.test(t))
+        return { slot: "auto_salary_slip", label: "पगार स्लिप (Salary Slip)", exhibitTag: "Salary" };
+    if (/summons\s*to\s*defendant|bailiff\s*report/i.test(t))
+        return { slot: "summons", label: "समन्स / बेलीफ रिपोर्ट", exhibitTag: "Summons" };
+    if (/written\s*statement\s*(?:of\s*the\s*defendant|on\s*behalf)|leave\s*to\s*defend/i.test(t))
+        return { slot: "ws", label: "जबाब (Written Statement)", exhibitTag: "WS" };
+    if (/pronounced\s*in\s*open\s*court|suit\s*is\s*(?:hereby\s*)?(?:partly\s*)?decreed/i.test(t))
+        return { slot: "judgment", label: "न्यायनिर्णय (Judgment)", exhibitTag: "Judgment" };
+    if (/drawn\s*up\s*decree|decree\s*in\s*original/i.test(t))
+        return { slot: "decree", label: "हुकूमनामा (Decree)", exhibitTag: "Decree" };
+    if (/execution\s*application|darkhast/i.test(t))
+        return { slot: "darkhast", label: "दरखास्त (Darkhast)", exhibitTag: "Darkhast" };
+    return null;
+}
+function runLegalPdfAudit(rawText, challanFee) {
+    const warnings = [];
+    const pnYears = new Set();
+    const pnDates = [];
+    const rePn = /promissory\s*note[\s\S]{0,65}?dated\s*([0-9]{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]{3,9}[,.]?\s*\d{4}|\d{1,2}[/-]\d{1,2}[/-]\d{4})/gi;
+    let m;
+    while ((m = rePn.exec(rawText)) !== null) {
+        const iso = parseFlexibleDateIso(m[1].replace(/,/g, " "));
+        if (iso) {
+            pnDates.push(iso);
+            pnYears.add(iso.slice(0, 4));
+        }
+    }
+    const loanDate = pnDates.length ? pnDates.slice().sort()[0] : undefined;
+    if (pnYears.size > 1)
+        warnings.push(`तारीख विसंगती (Mismatch): वचनचिठ्ठीची तारीख वेगवेगळ्या वर्षांत दिसते (${[...pnYears].sort().join(", ")}) — कृपया तपासा.`);
+    const pfM = /paid\s*(?:Rs\.?|₹)\s*([0-9,]+)(?:\s*\/-)?[\s\S]{0,18}ourt\s*fee/i.exec(rawText);
+    if (pfM && pfM[1] && challanFee) {
+        const pf = Number(pfM[1].replace(/,/g, ""));
+        if (Number.isFinite(pf) && pf > 0 && Math.abs(pf - challanFee) >= 1)
+            warnings.push(`कोर्ट फी विसंगती: दाव्यात ₹${pf.toLocaleString("en-IN")}, पण चलनवर ₹${challanFee.toLocaleString("en-IN")} भरले आहे.`);
+    }
+    if (loanDate) {
+        const limEnd = `${Number(loanDate.slice(0, 4)) + 3}${loanDate.slice(4)}`;
+        const dl = diffDaysFromToday(limEnd);
+        if (dl !== null && dl < 0)
+            warnings.push(`Limitation अलर्ट: कर्ज दिनांक ${loanDate} पासून ३ वर्षांची मुदत (${limEnd}) पूर्ण झाली.`);
+    }
+    return { warnings, loanDate };
 }
 export async function parseAdvancedCourtPdfFile(file, borrowers) {
     const lower = file.name.toLowerCase();
     let rawText = "";
     let warning;
+    const extractedDocs = [];
     if (lower.endsWith(".pdf") || file.type === "application/pdf") {
-        const buf = await file.arrayBuffer();
-        const res = await extractTextFromPdfBuffer(buf);
+        const res = await extractPdfPagesWithImages(await file.arrayBuffer());
         rawText = res.text;
-        if (res.isScannedPdf) {
-            warning = "ही स्कॅन केलेली इमेज PDF आहे. अचूक निकालासाठी eCourts मजकूर किंवा myCases.txt अपलोड करा.";
+        if (res.isScannedPdf)
+            warning = "ही स्कॅन इमेज PDF आहे (मजकूर लेयर नाही). OCR PDF किंवा myCases.txt अपलोड करा.";
+        else if (res.pageTexts.length && res.pageJpegs.length) {
+            const seen = new Set();
+            for (let i = 0; i < res.pageTexts.length; i++) {
+                const cls = classifyLegalPage(res.pageTexts[i]);
+                const jpg = res.pageJpegs[i];
+                if (cls && jpg && !seen.has(cls.slot)) {
+                    seen.add(cls.slot);
+                    extractedDocs.push({ ...cls, pageNumber: i + 1, ocrSnippet: res.pageTexts[i].replace(/\s+/g, " ").trim().slice(0, 220), jpegBytes: jpg });
+                }
+            }
         }
     }
     else {
@@ -970,64 +1140,104 @@ export async function parseAdvancedCourtPdfFile(file, borrowers) {
     }
     const docKind = identifyLegalPdfKind(rawText, file.name);
     const baseDrafts = parseRawCaseText(rawText, file.name, borrowers);
-    // Extract additional legal intelligence (words amount, court interest rate, CNR court decode, salary slip)
     const cnrMatch = rawText.toUpperCase().match(/\b([A-Z]{4}\d{12})\b/);
     const decodedCourt = cnrMatch ? decodeIndianCnr(cnrMatch[1]) : undefined;
     const wordsAmt = parseIndianWordsToRupees(rawText);
-    const rateMatch = rawText.match(/(?:interest\s*(?:@|at\s*(?:the\s*rate\s*of)?)?\s*)(\d{1,2}(?:\.\d{1,2})?)\s*%/i);
+    const legalClaimAmt = extractLegalClaimAmount(rawText, wordsAmt);
+    const rateMatch = rawText.match(/(?:interest[\s\S]{0,60}?(?:@|at\s*(?:the\s*)?rate\s*(?:of\s*)?)|@\s*)(\d{1,2}(?:\.\d{1,2})?)\s*%\s*(?:p\.?a\.?|per\s*annum)?/i);
     const courtInterestPct = rateMatch ? Number(rateMatch[1]) : undefined;
+    let courtFeePaid;
+    const feeM = /Court\s*Fees?\s*Stamps?\s*(?:Rs\.?|₹)?\s*([0-9,]+(?:\.\d{1,2})?)/i.exec(rawText) || /paid\s*(?:Rs\.?|₹)\s*([0-9,]+)(?:\s*\/-)?[\s\S]{0,18}ourt\s*fee/i.exec(rawText);
+    if (feeM && feeM[1]) {
+        const fn = Number(feeM[1].replace(/,/g, ""));
+        if (Number.isFinite(fn) && fn >= 50 && fn <= 500000)
+            courtFeePaid = Math.round(fn);
+    }
+    const grnM = /\bGRN\s*[:#-]?\s*([A-Z0-9]{10,24})\b/i.exec(rawText);
+    const challanGrn = grnM ? grnM[1].toUpperCase() : undefined;
+    const audit = runLegalPdfAudit(rawText, courtFeePaid);
     let netSalaryInr;
     let attachableSalaryPaise;
     if (docKind === "SalarySlip") {
-        const netMatch = rawText.match(/(?:net\s*(?:pay|salary|payable)|take\s*home)[^\d]{0,20}(?:rs\.?|₹)?\s*([\d,]+(?:\.\d{1,2})?)/i);
-        if (netMatch && netMatch[1]) {
-            const n = Number(netMatch[1].replace(/,/g, ""));
+        const nm = rawText.match(/(?:net\s*(?:pay|salary|payable)|take\s*home)[^\d]{0,20}(?:rs\.?|₹)?\s*([\d,]+(?:\.\d{1,2})?)/i);
+        if (nm && nm[1]) {
+            const n = Number(nm[1].replace(/,/g, ""));
             if (Number.isFinite(n) && n > 0) {
                 netSalaryInr = n;
                 attachableSalaryPaise = computeCpcSec60AttachablePaise(n);
             }
         }
     }
-    // Enrich single-PDF drafts with decoded court, words-amount, Summary 37 / Decreed stage
     if (baseDrafts.length === 1 && docKind !== "eCourts") {
         const d = baseDrafts[0];
-        if (!d.courtName && decodedCourt)
+        const vsM = /(?:Versus|V\/s\.?|Vs\.?)\s*\n+\s*(?:1\)?\s*)?(?:Mr\.?|Mrs\.?|Ms\.?|Smt\.?|Shri\.?|M\/s\.?)?\s*([A-Z][A-Za-z. ]{3,55})/i.exec(rawText);
+        if (vsM && vsM[1]) {
+            const c = vsM[1].replace(/\b(?:Defendant|Respondent|Accused|Plaintiff|Opposite\s*Party)\b.*$/i, "").replace(/\s+/g, " ").trim();
+            if (c.length >= 3)
+                d.borrowerName = c;
+        }
+        const ctM = /IN\s+THE\s+([A-Z][A-Z ,&.-]{5,70}COURT[^\n]{0,40})(?:\n\s*(FOR\s+[^\n]{4,60}|AT\s+[^\n]{4,60}))?/i.exec(rawText);
+        if (ctM)
+            d.courtName = `${ctM[1]} ${ctM[2] || ""}`.replace(/\bMUMBAY\b/gi, "MUMBAI").replace(/\s+/g, " ").trim().slice(0, 95);
+        else if (!d.courtName && decodedCourt)
             d.courtName = decodedCourt;
-        if ((!d.claimAmount || d.claimAmount <= 0) && wordsAmt > 0)
+        if (legalClaimAmt > 0)
+            d.claimAmount = legalClaimAmt;
+        else if ((!d.claimAmount || d.claimAmount <= 0) && wordsAmt > 0)
             d.claimAmount = wordsAmt;
-        if (docKind === "Plaint" && /summary\s*suit|order\s*37|order\s*xxxvii/i.test(rawText)) {
+        if (/summary\s*suit|order\s*xxxvii|u\/[o0]\.?\s*xxxvii|order\s*37/i.test(rawText))
             d.caseType = "summary37";
+        const cnoM = /(SUMMARY\s+SUIT\s+NO\.?\s*[0-9]*\s*OF\s*\d{4})/i.exec(rawText);
+        if (cnoM)
+            d.caseNo = cnoM[1].replace(/\s+/g, " ").trim();
+        const advM = /(?:Advocates?\s*registered\s*address\s*\n+\s*(?:Mr\.?|Adv\.?)\s*([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2})|(?:Mr\.?|Adv\.?)\s*([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2})\s*\n+\s*Advocate)/i.exec(rawText);
+        if (advM && (advM[1] || advM[2]))
+            d.advocateName = (advM[1] || advM[2]).trim();
+        const advMobM = /(?:Advocate[\s\S]{0,160}?)(?:Mob(?:ile)?\.?\s*(?:No\.?)?[:\s.-]*)(?:\+91[\s-]?)?([6-9]\d{4}\s*\d{5})/i.exec(rawText);
+        if (advMobM && advMobM[1])
+            d.advocateMobile = advMobM[1].replace(/\s+/g, "");
+        const notM = /notice\s*of\s*demand\s*dated\s*([^\n,;]{6,25})/i.exec(rawText);
+        if (notM && notM[1]) {
+            const iso = parseFlexibleDateIso(notM[1].replace(/\b[0O]?1st\b/i, "01"));
+            if (iso)
+                d.noticeDate = iso;
         }
         if (docKind === "Judgment" || docKind === "Decree") {
             d.stage = `निकाली (${docKind.toUpperCase()})`;
             d.status = "closed";
         }
-        const vsMatch = rawText.match(/(?:versus|v\/s\.?|vs\.?)\s*\n+\s*(?:mr\.?|mrs\.?|ms\.?|shri\.?)?\s*([A-Z][A-Za-z.\s]{3,45})/i);
-        if (vsMatch && vsMatch[1] && (!d.borrowerName || d.borrowerName === file.name.replace(/\.[^.]+$/, ""))) {
-            d.borrowerName = vsMatch[1].trim().replace(/\s+/g, " ");
+        else if (docKind === "Plaint") {
+            d.stage = "केस दाखल";
+            d.status = "active";
         }
+        const savedClaim = d.claimAmount;
+        d.borrowerId = "";
+        linkBorrowerIfFound(d, borrowers);
+        if (savedClaim && savedClaim > 0)
+            d.claimAmount = savedClaim;
     }
     return {
-        docKind,
-        drafts: baseDrafts,
-        decodedCourt,
+        docKind, drafts: baseDrafts, decodedCourt,
         courtInterestPct: courtInterestPct && courtInterestPct > 0 && courtInterestPct <= 36 ? courtInterestPct : undefined,
-        decreePrincipal: wordsAmt > 0 ? wordsAmt : baseDrafts[0]?.claimAmount,
-        netSalaryInr,
-        attachableSalaryPaise,
-        warning
+        decreePrincipal: legalClaimAmt > 0 ? legalClaimAmt : (wordsAmt > 0 ? wordsAmt : baseDrafts[0]?.claimAmount),
+        courtFeePaid, challanGrn, loanDate: audit.loanDate, netSalaryInr, attachableSalaryPaise,
+        auditWarnings: audit.warnings, extractedDocs, warning
     };
 }
 export const COURT_DOC_SLOTS = [
-    { key: "plaint", label: "Plaint (दावा अर्ज)" },
-    { key: "summons", label: "Summons / Bailiff Report" },
-    { key: "ws", label: "Written Statement / Leave to Defend" },
-    { key: "judgment", label: "Judgment (न्यायनिर्णय)" },
-    { key: "decree", label: "Decree (हुकूमनामा)" },
-    { key: "darkhast", label: "Darkhast (अंमलबजावणी अर्ज)" },
+    { key: "promissory_note", label: "वचनचिठ्ठी (Promissory Note)" },
+    { key: "form10", label: "नमुना १० (Form No. 10)" },
+    { key: "demand_notice", label: "कायदेशीर नोटीस (Demand Notice)" },
+    { key: "court_fee_challan", label: "कोर्ट फी चलन (GRN Challan)" },
+    { key: "plaint", label: "दावा अर्ज (Plaint / Gist)" },
+    { key: "summons", label: "समन्स / बेलीफ रिपोर्ट" },
+    { key: "ws", label: "जबाब / Leave to Defend" },
+    { key: "judgment", label: "न्यायनिर्णय (Judgment)" },
+    { key: "decree", label: "हुकूमनामा (Decree)" },
+    { key: "darkhast", label: "दरखास्त (Execution)" },
     { key: "show_cause", label: "Show Cause Notice (O21 R22)" },
-    { key: "garnishee", label: "Garnishee / Salary Attachment" },
-    { key: "settlement", label: "Settlement / Consent Terms / Order" }
+    { key: "garnishee", label: "Garnishee / पगार जप्ती" },
+    { key: "settlement", label: "तडजोड / Consent Terms" }
 ];
 export function computeDarkhastAlert(decreeDateIso) {
     if (!decreeDateIso)
