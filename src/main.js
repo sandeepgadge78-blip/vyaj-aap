@@ -1,12 +1,13 @@
 // व्याज Infinity X - मुख्य Application Shell व Controller (Enterprise 360 + Strict Security Gate + Feature-Flagged Drawer + Quick Collect Safe Sync) (src-ts/main.ts)
 import { auth, initOfflinePersistence } from "./core/firebase.js";
-import { getState, setState, updateUi, subscribeStore, resetStoreForUser, getUnifiedMonthReport, isDemoSandboxActive } from "./core/store.js";
+import { getState, setState, updateUi, subscribeStore, resetStoreForUser, getUnifiedMonthReport, financialFeedsConfirmed, isDemoSandboxActive } from "./core/store.js";
 import { subscribeFeatureFlags, isFeatureEnabled, reloadFeatureFlagsForUser } from "./core/feature-flags.js";
 import { fmtYmMr, formatRupeesInr, prevYm, getIstCurrentYm, getIstTodayIso } from "./core/ledger-v16.js";
 import { startBorrowersSync, stopBorrowersSync, collectMonthlyPayment } from "./data/borrowers-repo.js";
 import { startUdhaariSync, stopUdhaariSync } from "./data/udhaari-repo.js";
 import { stopCashbookSync, accountDefaults, pullUserMetaAndCashbook, maybeAutoPostCashbook } from "./data/cashbook-repo.js";
 import { initOfflineQueueWatcher, refreshPendingCount, syncPendingQueue } from "./data/offline-queue.js";
+import { weeklyDriveBackup, clearCachedDriveToken } from "./data/gdrive-backup.js";
 import { performLiveBackup, maybeRunDailyAutoBackup } from "./data/backup-vault.js";
 import { registerActiveSession, watchDeviceSessionRevocation, stopLeaseHeartbeat } from "./data/owner-lease.js";
 import { runAutoMigrationIfNeeded, resetMigrationSession } from "./data/migration-engine.js";
@@ -97,6 +98,7 @@ function applySavedTheme() {
     applyEnterpriseTheme(theme === "light" ? "pro-light" : "midnight");
 }
 function hideSplashScreen() {
+    document.getElementById("safeBootRecoveryBanner")?.remove();
     const sp = document.getElementById("splashScreen");
     if (sp)
         sp.classList.add("splash-hide");
@@ -128,6 +130,10 @@ function scheduleBackgroundMaintenance() {
             }
             if (getState().user?.uid !== owner || isDemoSandboxActive())
                 return;
+            void weeklyDriveBackup(owner).then(status => {
+                if (status === "connect" && getState().user?.uid === owner)
+                    showToast("साप्ताहिक बॅकअपसाठी Direct Drive पुन्हा जोडा.", "info");
+            }).catch(() => showToast("Drive प्रत तपासा. Backup Vault उघडा.", "err"));
             const bk = await maybeRunDailyAutoBackup(cur.user.uid);
             if (bk.ran && bk.ok) {
                 showToast(bk.message || "ऑटो बॅकअप पूर्ण!", "ok", 2600);
@@ -208,7 +214,7 @@ function updateHeaderStatus() {
         netEl.className = `badge ${st.ui.isOnline ? "paid" : "pending"}`;
     }
     if (syncEl)
-        syncEl.textContent = st.ui.syncError || st.ui.syncStatus || "Synced";
+        syncEl.textContent = st.ui.syncError || (st.ui.pendingOfflineCount ? "Sync pending (" + st.ui.pendingOfflineCount + ")" : st.ui.syncStatus === "Synced" && !financialFeedsConfirmed() ? "Syncing..." : st.ui.syncStatus || "Syncing...");
     // १-क्लिक Privacy Mode SVG आयकॉन अपडेट करा
     if (privEl) {
         const hide = Boolean(st.ui.hideAmounts);
@@ -761,7 +767,7 @@ function openQuickCollectModal() {
             ? pending.map(({ b, ledger }) => {
                 const bId = b.id || "";
                 const sug = ledger.remainingThisMonth > 0 ? ledger.remainingThisMonth : ledger.totalPayable;
-                const val = draftAmounts.has(bId) ? draftAmounts.get(bId) : String(sug);
+                const val = draftAmounts.has(bId) ? draftAmounts.get(bId) : st.ui.hideAmounts ? "" : String(sug);
                 return `
             <div class="meta-box row-between" style="margin-bottom:6px; gap:6px;">
               <div style="min-width:0; flex:1;">
@@ -826,7 +832,12 @@ function openQuickCollectModal() {
                         if (!found || !curSt.user)
                             return;
                         const safeSelector = `[data-qc-inp="${typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(bId) : bId.replace(/["\\]/g, "\\$&")}"]`;
-                        const amt = Number(card.querySelector(safeSelector)?.value || 0);
+                        const raw = card.querySelector(safeSelector)?.value || "";
+                        if (!/^\d{1,12}(?:\.\d{1,2})?$/.test(raw)) {
+                            showToast("योग्य रक्कम टाका (कमाल २ दशांश).", "err");
+                            return;
+                        }
+                        const amt = Number(raw);
                         if (!(amt > 0))
                             return;
                         btn.disabled = true;
@@ -860,7 +871,7 @@ function openQuickCollectModal() {
                                 }).catch(() => { });
                             }
                             draftAmounts.delete(bId);
-                            showToast(res.status === "queued_offline" ? "ऑफलाइन रांगेत सेव्ह!" : `${found.b.name}: ₹${amt} जमा!`, "ok");
+                            showToast(res.status === "queued_offline" ? "ऑफलाइन रांगेत सेव्ह!" : curSt.ui.hideAmounts ? "पेमेंट जमा!" : `${found.b.name}: ₹${amt} जमा!`, "ok");
                             setTimeout(() => {
                                 const modalEl = document.getElementById("quickCollectModal");
                                 if (modalEl && !modalEl.classList.contains("hidden"))
@@ -972,7 +983,7 @@ function bindAuthAndShellEvents() {
         if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k") {
             if (!getState().user)
                 return;
-            const pinEl = document.getElementById("pinOverlay");
+            const pinEl = document.getElementById("vyajPinOverlay");
             if (pinEl && !pinEl.classList.contains("hidden"))
                 return;
             ev.preventDefault();
@@ -1112,7 +1123,7 @@ function bootstrap() {
         }
         if (auth.currentUser?.uid !== authUser.uid)
             return;
-        updateUi({ syncStatus: navigator.onLine ? "Synced" : "Offline Mode" });
+        updateUi({ syncStatus: navigator.onLine ? "Syncing..." : "Offline Mode" });
         authScreen?.classList.add("hidden");
         appShell?.classList.remove("hidden");
         hideSplashScreen();
@@ -1131,6 +1142,8 @@ function bootstrap() {
             m.exitDemoSandbox({ silent: true });
         }
         if (!user || getState().user?.uid !== user.uid) {
+            document.getElementById("cosExitBtn")?.click();
+            clearCachedDriveToken();
             clearDashboardView();
             clearBorrowerView();
         }
@@ -1207,7 +1220,7 @@ function bootstrap() {
         const shellEl = document.getElementById("appShell");
         const authHidden = !authEl || authEl.classList.contains("hidden");
         const shellHidden = !shellEl || shellEl.classList.contains("hidden");
-        if (authHidden && shellHidden && !document.getElementById("safeBootRecoveryBanner")) {
+        if (authHidden && shellHidden && !document.getElementById("vyajPinOverlay") && !document.getElementById("safeBootRecoveryBanner")) {
             const banner = document.createElement("div");
             banner.id = "safeBootRecoveryBanner";
             const card = document.createElement("div");
@@ -1238,6 +1251,7 @@ function bootstrap() {
 bootstrap();
 /* VYAJ_DOUBLE_BACK_GUARD */
 let vyajLastBackTs = 0;
+document.addEventListener("pointerdown", () => { vyajLastBackTs = 0; }, true);
 if (!history.state?.vyajHomeGuard) {
     try {
         history.pushState({ vyajHomeGuard: true }, "");
@@ -1248,6 +1262,20 @@ window.addEventListener("popstate", (event) => {
     const anyModalOpen = event.defaultPrevented || Boolean(document.querySelector(".modal-backdrop:not(.hidden)"));
     if (anyModalOpen)
         return;
+    const drawer = document.getElementById("sideDrawer");
+    const workspace = document.getElementById("courtCasesWorkspace");
+    if (workspace || (drawer && !drawer.classList.contains("hidden"))) {
+        vyajLastBackTs = 0;
+        try {
+            history.pushState({ vyajHomeGuard: true }, "");
+        }
+        catch { }
+        if (workspace)
+            (workspace.querySelector("#cdBackListBtn") || workspace.querySelector("#cosExitBtn"))?.click();
+        else
+            closeSideDrawer();
+        return;
+    }
     const now = Date.now();
     if (now - vyajLastBackTs < 2000) {
         vyajLastBackTs = 0;

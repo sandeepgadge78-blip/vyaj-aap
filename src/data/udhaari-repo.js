@@ -2,7 +2,7 @@
 import { protectedOperation } from "./trusted.js";
 import { guardMonths } from "./month-control.js";
 import { db, getUserPaths } from "../core/firebase.js";
-import { getState, setState, isDemoSandboxActive } from "../core/store.js";
+import { getState, setState, noteServerSnapshot, isDemoSandboxActive } from "../core/store.js";
 import { recordHealAction, recordOperationOutcome } from "../core/resilience.js";
 import { toPaise, paiseToRupees, getIstTodayIso, getIstParts, getIstCurrentYm, parseStrictDate, extractYm } from "../core/ledger-v16.js";
 import { validateBorrowerCreateInput, assertSafeFirestorePayload, assertNoVersionConflict } from "../core/financial-validator.js";
@@ -32,14 +32,33 @@ export function startUdhaariSync(uid, isRetry = false) {
     if (!isRetry)
         udhaariRetryCount = 0;
     const paths = getUserPaths(uid);
-    unsubUdhaari = paths.udhaari.onSnapshot((snap) => {
+    let previous;
+    unsubUdhaari = paths.udhaari.onSnapshot({ includeMetadataChanges: true }, (snap) => {
+        noteServerSnapshot(uid, "udhaari", snap.metadata);
         if (getState().user?.uid !== uid || isDemoSandboxActive())
             return;
         udhaariRetryCount = 0;
         recordOperationOutcome(true);
-        const list = snap.docs.map((d) => ({ ...d.data(), id: d.id }));
-        setState({ udhaari: list });
+        const changes = previous && snap.docChanges?.();
+        if (!previous || !changes || changes.length) {
+            let list;
+            if (!previous || !changes || changes.length > snap.size / 4) {
+                list = snap.docs.map((d) => ({ ...d.data(), id: d.id }));
+            }
+            else {
+                list = previous.slice();
+                for (const change of changes) {
+                    if (change.oldIndex >= 0)
+                        list.splice(change.oldIndex, 1);
+                    if (change.newIndex >= 0)
+                        list.splice(change.newIndex, 0, { ...change.doc.data(), id: change.doc.id });
+                }
+            }
+            previous = list;
+            setState({ udhaari: list });
+        }
     }, (err) => {
+        noteServerSnapshot(uid, "udhaari");
         console.warn("Udhaari Sync Warning:", err);
         recordOperationOutcome(false);
         if (typeof navigator !== "undefined" && navigator.onLine && getState().user?.uid === uid && udhaariRetryCount < 3) {

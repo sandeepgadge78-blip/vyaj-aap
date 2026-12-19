@@ -41,6 +41,7 @@ export function isDemoSandboxActive(): boolean {
 
 export function setDemoSandboxActive(active: boolean): void {
   if (demoSandboxActive !== Boolean(active)) clearFinancialCache();
+  confirmedFeeds.clear();
   demoSandboxActive = Boolean(active);
 }
 
@@ -166,7 +167,19 @@ export function subscribeStore(fn: (s: AppState, filtersOnly: boolean) => void):
   return () => listeners.delete(fn);
 }
 
+const confirmedFeeds = new Set<string>();
+export function noteServerSnapshot(uid: string, feed: string, meta?: { fromCache?: boolean; hasPendingWrites?: boolean }) {
+  if (state.user?.uid !== uid || isDemoSandboxActive()) return;
+  if (meta && !meta.fromCache && !meta.hasPendingWrites) confirmedFeeds.add(feed);
+  else confirmedFeeds.delete(feed);
+}
+
+export function financialFeedsConfirmed(): boolean {
+  return confirmedFeeds.size === 4;
+}
+
 export function resetStoreForUser(user: AppUser | null = null): void {
+  confirmedFeeds.clear();
   clearFinancialCache();
   setState({
     user,

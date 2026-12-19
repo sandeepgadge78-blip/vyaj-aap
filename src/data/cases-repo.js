@@ -1,4 +1,6 @@
 // व्याज Infinity X - न्यायालयीन केसेस (Court Cases) Repository & Multi-Format Smart Parser (src-ts/data/cases-repo.ts)
+import { getState, assertNotDemoSandbox } from "../core/store.js";
+import { requireAccount, stableJson, writeAtomicAuditLog } from "./account-image.js";
 import { db } from "../core/firebase.js";
 import { getIstTodayIso, toPaise } from "../core/ledger-v16.js";
 export const CASE_TYPE_LABELS = {
@@ -21,28 +23,34 @@ export const CASE_STAGES = [
     "दरखास्त (Execution)",
     "निकाली / तडजोड"
 ];
-function cacheKey(uid) {
-    return `vyaj_court_cases_v1_${uid}`;
+function caseCollection(uid) {
+    requireAccount(uid);
+    if (getState().user?.uid !== uid)
+        throw new Error("खाते बदलले आहे.");
+    return db.collection("users").doc(uid).collection("courtCases");
 }
-function readCachedCases(uid) {
-    try {
-        const raw = localStorage.getItem(cacheKey(uid));
-        if (!raw)
-            return [];
-        const arr = JSON.parse(raw);
-        return Array.isArray(arr) ? arr : [];
-    }
-    catch {
-        return [];
-    }
+function segment(id) {
+    if (!id || id.includes("/") || id === "." || id === "..")
+        throw new Error("अवैध केस ID");
+    return id;
 }
-function writeCachedCases(uid, list) {
-    try {
-        localStorage.setItem(cacheKey(uid), JSON.stringify(list));
+export function attachmentIds(docs = []) {
+    const ids = new Set();
+    for (const doc of docs) {
+        for (const id of doc.pageSubDocIds || [])
+            ids.add(segment(id));
+        if (doc.subDocId)
+            ids.add(segment(doc.subDocId));
     }
-    catch {
-        // ignore storage quota
-    }
+    return ids;
+}
+function checkRevision(snapshot, item) {
+    const live = snapshot.data();
+    const matches = snapshot.exists
+        ? (item.caseRevision ? live.caseRevision === item.caseRevision && live.caseAuditId === item.caseAuditId : item.legacyBase === stableJson(live))
+        : !item.caseRevision && !item.legacyBase;
+    if (!matches)
+        throw new Error("केस बदलली आहे. पुन्हा उघडून तपासा.");
 }
 function normalizeCaseRecord(raw, id) {
     const stage = String(raw.stage || "केस दाखल");
@@ -82,77 +90,97 @@ function normalizeCaseRecord(raw, id) {
     return out;
 }
 export async function listCourtCases(uid) {
-    if (!uid)
-        return [];
+    const snap = await caseCollection(uid).get();
+    caseCollection(uid);
+    if (snap.metadata?.fromCache)
+        throw new Error("ऑफलाइन आहे. अद्ययावत केससाठी इंटरनेट जोडा.");
+    // Retire the old plaintext mirror only after a successful server read.
     try {
-        const snap = await db.collection("users").doc(uid).collection("courtCases").get();
-        const list = snap.docs.map((d) => normalizeCaseRecord(d.data() || {}, d.id));
-        list.sort((a, b) => {
-            if (a.status !== b.status)
-                return a.status === "active" ? -1 : 1;
-            const ad = a.nextHearingDate || "9999-12-31";
-            const bd = b.nextHearingDate || "9999-12-31";
-            return ad.localeCompare(bd);
-        });
-        writeCachedCases(uid, list);
-        return list;
+        localStorage.removeItem("vyaj_court_cases_v1_" + uid);
     }
-    catch {
-        return readCachedCases(uid);
-    }
+    catch { /* storage unavailable */ }
+    const list = snap.docs.map((d) => {
+        const raw = d.data();
+        const item = normalizeCaseRecord({ ...raw, id: d.id }, d.id);
+        if (!raw.caseRevision)
+            item.legacyBase = stableJson(raw);
+        return item;
+    });
+    return list.sort((a, b) => a.status !== b.status
+        ? (a.status === "active" ? -1 : 1)
+        : (a.nextHearingDate || "9999-12-31").localeCompare(b.nextHearingDate || "9999-12-31"));
 }
 export async function saveCourtCase(uid, item) {
-    if (!uid)
-        throw new Error("लॉगिन आवश्यक आहे.");
-    const col = db.collection("users").doc(uid).collection("courtCases");
-    const nowIso = new Date().toISOString();
-    const id = item.id || col.doc().id;
-    const clean = normalizeCaseRecord({ ...item, id, createdAt: item.createdAt || nowIso, updatedAt: nowIso }, id);
-    await col.doc(id).set(clean, { merge: true });
-    const cached = readCachedCases(uid).filter((x) => x.id !== id);
-    cached.unshift(clean);
-    writeCachedCases(uid, cached);
+    const col = caseCollection(uid);
+    const ref = item.id ? col.doc(segment(item.id)) : col.doc();
+    const now = new Date().toISOString();
+    const clean = normalizeCaseRecord({
+        ...item, id: ref.id, caseAuditId: crypto.randomUUID(), caseRevision: (item.caseRevision || 0) + 1,
+        createdAt: item.createdAt || now, updatedAt: now
+    }, ref.id);
+    delete clean.legacyBase;
+    const keep = attachmentIds(clean.courtDocs);
+    await db.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        caseCollection(uid);
+        checkRevision(snap, item);
+        const old = attachmentIds(snap.data()?.courtDocs);
+        for (const id of old)
+            if (!keep.has(id))
+                tx.delete(ref.collection("docs").doc(id));
+        // Full replacement also clears optional fields explicitly removed by the editor.
+        tx.set(ref, JSON.parse(JSON.stringify(clean)));
+        writeAtomicAuditLog(tx, uid, snap.exists ? "CASE_UPDATED" : "CASE_CREATED", ref.id + " v" + clean.caseRevision, "", clean.caseAuditId);
+    });
+    caseCollection(uid);
     return clean;
 }
-export async function deleteCourtCase(uid, caseId) {
-    if (!uid || !caseId)
-        return;
-    await db.collection("users").doc(uid).collection("courtCases").doc(caseId).delete();
-    writeCachedCases(uid, readCachedCases(uid).filter((x) => x.id !== caseId));
+export async function deleteCourtCase(uid, item) {
+    const ref = caseCollection(uid).doc(segment(item.id));
+    const pages = await ref.collection("docs").get({ source: "server" });
+    if (pages.size > 490)
+        throw new Error("एकाच वेळी इतकी कागदपत्रे हटवता येत नाहीत.");
+    await db.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        caseCollection(uid);
+        if (!snap.exists)
+            return;
+        checkRevision(snap, item);
+        for (const page of pages.docs)
+            tx.delete(page.ref);
+        tx.delete(ref);
+        writeAtomicAuditLog(tx, uid, "CASE_DELETED", ref.id);
+    });
 }
 export async function saveCourtCaseDocBlob(uid, caseId, docId, dataUrl, mimeType) {
-    if (!uid || !caseId || !docId)
-        return false;
+    const ref = caseCollection(uid).doc(segment(caseId)).collection("docs").doc(segment(docId));
     try {
-        await db.collection("users").doc(uid).collection("courtCases").doc(caseId).collection("docs").doc(docId).set({
-            dataUrl, mimeType, updatedAt: new Date().toISOString()
-        });
-        return true;
+        await ref.set({ dataUrl, mimeType, updatedAt: new Date().toISOString() });
+        const page = await ref.get({ source: "server" });
+        caseCollection(uid);
+        return page.data()?.dataUrl === dataUrl;
     }
     catch {
         return false;
     }
 }
 export async function loadCourtCaseDocBlob(uid, caseId, docId) {
-    if (!uid || !caseId || !docId)
-        return "";
-    try {
-        const snap = await db.collection("users").doc(uid).collection("courtCases").doc(caseId).collection("docs").doc(docId).get();
-        return snap.exists ? String(snap.data()?.dataUrl || "") : "";
-    }
-    catch {
-        return "";
-    }
+    const snap = await caseCollection(uid).doc(segment(caseId)).collection("docs").doc(segment(docId)).get();
+    caseCollection(uid);
+    if (!snap.exists || !snap.data()?.dataUrl)
+        throw new Error("पान उपलब्ध नाही. पुन्हा प्रयत्न करा.");
+    return String(snap.data().dataUrl);
 }
-export async function deleteCourtCaseDocBlob(uid, caseId, docId) {
-    if (!uid || !caseId || !docId)
-        return;
-    try {
-        await db.collection("users").doc(uid).collection("courtCases").doc(caseId).collection("docs").doc(docId).delete();
-    }
-    catch {
-        // ignore cleanup error
-    }
+export async function discardStagedPages(uid, caseId, ids) {
+    const ref = caseCollection(uid).doc(segment(caseId));
+    await db.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        caseCollection(uid);
+        const keep = attachmentIds(snap.data()?.courtDocs);
+        for (const id of ids)
+            if (!keep.has(id))
+                tx.delete(ref.collection("docs").doc(segment(id)));
+    });
 }
 function addDaysIso(iso, days) {
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || "").trim());
@@ -977,30 +1005,31 @@ export function computeCasesPortfolioTotals(cases) {
     return { totalCount: cases.length, activeCount, upcoming7Count, claimPaise, expensesPaise, recoveredPaise, netPendingPaise };
 }
 const ECOURTS_LIVE_CFG_KEY = "vyaj_aap_ecourts_live_cfg_v1";
+let proxySession;
 export function loadEcourtsLiveConfig() {
+    const owner = getState().user;
+    if (owner && proxySession?.owner === owner)
+        return { ...proxySession.config };
+    proxySession = undefined;
+    const empty = { provider: "ecourtsindia", proxyUrl: "" };
     try {
-        const raw = localStorage.getItem(ECOURTS_LIVE_CFG_KEY);
-        if (raw) {
-            const p = JSON.parse(raw);
-            const provider = p.provider === "kleopatra" || p.provider === "custom" ? p.provider : "ecourtsindia";
-            return {
-                provider,
-                proxyUrl: typeof p.proxyUrl === "string" ? p.proxyUrl.trim().replace(/\/+$/, "") : "",
-                proxyAuthToken: typeof p.proxyAuthToken === "string" ? p.proxyAuthToken.trim() : "",
-                apiKey: typeof p.apiKey === "string" ? p.apiKey.trim() : ""
-            };
-        }
+        // Never carry a previous user's unscoped secrets to another login.
+        localStorage.removeItem(ECOURTS_LIVE_CFG_KEY);
+        const saved = JSON.parse(localStorage.getItem(ECOURTS_LIVE_CFG_KEY + ":" + owner?.uid) || "{}");
+        return { provider: saved.provider || empty.provider, proxyUrl: String(saved.proxyUrl || "") };
     }
-    catch { /* ignore */ }
-    return { provider: "ecourtsindia", proxyUrl: "", proxyAuthToken: "", apiKey: "" };
+    catch {
+        return empty;
+    }
 }
 export function saveEcourtsLiveConfig(cfg) {
-    localStorage.setItem(ECOURTS_LIVE_CFG_KEY, JSON.stringify({
-        provider: cfg.provider,
-        proxyUrl: cfg.proxyUrl.trim().replace(/\/+$/, ""),
-        proxyAuthToken: (cfg.proxyAuthToken || "").trim(),
-        apiKey: (cfg.apiKey || "").trim()
-    }));
+    const owner = getState().user;
+    requireAccount(owner?.uid || "");
+    const proxyUrl = cfg.proxyUrl.trim().replace(/\/+$/, "");
+    if (proxyUrl && !/^https:\/\//i.test(proxyUrl))
+        throw new Error("HTTPS Proxy URL आवश्यक आहे.");
+    proxySession = { owner, config: { ...cfg, proxyUrl } };
+    localStorage.setItem(ECOURTS_LIVE_CFG_KEY + ":" + owner?.uid, JSON.stringify({ provider: cfg.provider, proxyUrl }));
 }
 function buildEcourtsHeaders(cfg) {
     const h = { "Content-Type": "application/json", Accept: "application/json" };
@@ -1012,10 +1041,11 @@ function buildEcourtsHeaders(cfg) {
 }
 export async function testEcourtsLiveProxy(cfg) {
     const base = cfg.proxyUrl.trim().replace(/\/+$/, "");
-    if (!/^https?:\/\/.+/i.test(base))
+    assertNotDemoSandbox("Live Sync");
+    if (!/^https:\/\/.+/i.test(base))
         return { ok: false, message: "कृपया https:// ने सुरू होणारी वैध Proxy URL टाका." };
     try {
-        const res = await fetch(`${base}/health`, { method: "GET", headers: buildEcourtsHeaders(cfg) });
+        const res = await fetch(`${base}/health`, { method: "GET", signal: AbortSignal.timeout(15000), redirect: "error", headers: buildEcourtsHeaders(cfg) });
         if (!res.ok)
             return { ok: false, message: `Proxy HTTP ${res.status}` };
         const body = await res.json().catch(() => ({}));
@@ -1040,10 +1070,11 @@ export async function syncSingleCaseLiveFromEcourts(existing, cfg) {
     if (!/^[A-Z]{4}\d{12}$/.test(cnr))
         throw new Error("या केससाठी वैध १६-अक्षरी CNR नंबर नाही.");
     const base = cfg.proxyUrl.trim().replace(/\/+$/, "");
-    if (!/^https?:\/\/.+/i.test(base))
+    assertNotDemoSandbox("Live Sync");
+    if (!/^https:\/\/.+/i.test(base))
         throw new Error("आधी अपलोड/Sync टॅबमध्ये Proxy URL सेव्ह करा.");
     const res = await fetch(`${base}/api/ecourts/case`, {
-        method: "POST",
+        method: "POST", signal: AbortSignal.timeout(20000), redirect: "error",
         headers: buildEcourtsHeaders(cfg),
         body: JSON.stringify({ cnr, provider: cfg.provider, refresh: true })
     });

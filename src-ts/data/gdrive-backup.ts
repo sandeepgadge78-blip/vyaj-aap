@@ -2,7 +2,9 @@
 // Layer: data (reuses readAccountImage + encryptBackupPayload + SHA-256 verification; zero boot load)
 
 import { auth } from "../core/firebase.js";
-import { readAccountImage } from "./account-image.js";
+import { getOrCreateNonExtractableQueueKey } from "./offline-queue.js";
+import { unsealZeroKnowledgeBackup, sealZeroKnowledgeBackup, uploadEncryptedBackupToGoogleDrive } from "./google-drive-vault.js";
+import { readAccountImage, requireAccount, stableJson } from "./account-image.js";
 import { encryptBackupPayload, decryptBackupPayload, computeSha256Hex } from "./backup-vault.js";
 import { getIstTodayIso } from "../core/ledger-v16.js";
 
@@ -13,11 +15,12 @@ const FOLDER_NAME = "Vyaj-Hishob-Encrypted-Backups";
 const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file";
 
 let gisLoadPromise: Promise<any> | null = null;
+let tokenOwner = "";
 let cachedToken = "";
 let cachedTokenExp = 0;
 
 export function getCachedDriveToken(): string {
-  return cachedToken && Date.now() < cachedTokenExp ? cachedToken : "";
+  return tokenOwner === auth.currentUser?.uid && cachedToken && Date.now() < cachedTokenExp ? cachedToken : "";
 }
 
 export function clearCachedDriveToken(): void {
@@ -84,6 +87,8 @@ async function tryFirebaseGoogleDriveFallback(): Promise<string> {
   const res = await user.reauthenticateWithPopup(provider);
   const token = res?.credential?.accessToken || "";
   if (token) {
+    if (auth.currentUser?.uid !== user.uid) throw new Error("खाते बदलले.");
+    tokenOwner = user.uid;
     cachedToken = token;
     cachedTokenExp = Date.now() + 50 * 60 * 1000;
   }
@@ -91,6 +96,7 @@ async function tryFirebaseGoogleDriveFallback(): Promise<string> {
 }
 
 export async function requestGoogleDriveAccessToken(clientId: string, { prompt = "consent" }: { prompt?: string } = {}): Promise<string> {
+  const owner = auth.currentUser?.uid;
   const cleanId = String(clientId || "").trim();
   if (!cleanId) {
     throw new Error("Google Cloud OAuth 2.0 Client ID सेटिंगमध्ये सेव्ह करा.");
@@ -136,6 +142,8 @@ export async function requestGoogleDriveAccessToken(clientId: string, { prompt =
           }
           settled = true;
           clearTimeout(timeoutId);
+          if (!owner || auth.currentUser?.uid !== owner) { reject(new Error("खाते बदलले.")); return; }
+          tokenOwner = owner;
           cachedToken = resp.access_token;
           cachedTokenExp = Date.now() + Math.max(60, Number(resp.expires_in || 3500) - 60) * 1000;
           resolve(cachedToken);
@@ -159,6 +167,7 @@ export async function requestGoogleDriveAccessToken(clientId: string, { prompt =
 async function driveFetch(url: string, accessToken: string, options: RequestInit = {}) {
   if (!accessToken) throw new Error("Google Drive Access Token आवश्यक आहे.");
   const res = await fetch(url, {
+    signal: AbortSignal.timeout(45000), redirect: "error",
     ...options,
     headers: {
       Authorization: `Bearer ${accessToken}`,
@@ -308,4 +317,77 @@ export async function downloadAndDecryptDriveBackup({
   const res = await driveFetch(`${DRIVE_API}/files/${encodeURIComponent(fileId)}?alt=media`, accessToken);
   const rawJson = await res.text();
   return decryptBackupPayload(rawJson, passphrase);
+}
+
+interface WeeklyDrive {
+  fileId: string;
+  checked: number;
+  iv: number[];
+  wrapped: number[];
+}
+const weeklyKey = (uid: string) => "vyaj_weekly_drive_v1:" + uid;
+let weeklyBusy = false;
+let notified = "";
+export function weeklyDriveState(uid?: string): WeeklyDrive | null {
+  try { return uid ? JSON.parse(localStorage.getItem(weeklyKey(uid)) || "null") : null; }
+  catch { return null; }
+}
+export function disableWeeklyDrive(uid: string) {
+  localStorage.removeItem(weeklyKey(uid));
+}
+
+export async function weeklyDriveBackup(uid: string, setup?: { pass: string; token: string }) {
+  const saved = weeklyDriveState(uid);
+  if (!setup && (!saved || Date.now() - saved.checked < 7 * 86400000)) return "idle";
+  requireAccount(uid);
+  if (weeklyBusy) throw new Error("Drive बॅकअप सुरू आहे.");
+  const token = setup?.token || getCachedDriveToken();
+  if (!token) {
+    if (notified === uid) return "idle";
+    notified = uid;
+    return "connect";
+  }
+  weeklyBusy = true;
+  try {
+    const key = await getOrCreateNonExtractableQueueKey("weekly-drive:" + uid);
+    if (!key) throw new Error("सुरक्षित डिव्हाइस स्टोरेज उपलब्ध नाही.");
+    const encoder = new TextEncoder();
+    const pass = setup?.pass || (saved && new TextDecoder().decode(await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: new Uint8Array(saved.iv), additionalData: encoder.encode(uid) },
+      key, new Uint8Array(saved.wrapped))));
+    if (!pass) throw new Error("पासकी आवश्यक आहे.");
+    const image = await readAccountImage(uid);
+    let fileId = saved?.fileId;
+    let unchanged = false;
+    if (fileId) {
+      const path = "/files/" + encodeURIComponent(fileId);
+      const download = () => driveFetch(DRIVE_API + path + "?alt=media", token, {cache:"no-store"});
+      const previous = await download();
+      const prior = await unsealZeroKnowledgeBackup<{ownerUid: string}>(await previous.text(), pass);
+      if (prior.ownerUid !== uid) throw new Error("Drive खात्याची पडताळणी अयशस्वी.");
+      unchanged = stableJson(prior) === stableJson(image);
+      if (!unchanged) {
+        const { envelopeJson } = await sealZeroKnowledgeBackup(image, pass);
+        requireAccount(uid);
+        if (weeklyDriveState(uid)?.fileId !== fileId) throw new Error("Drive सेटिंग बदलले.");
+        const etag = previous.headers.get("etag");
+        await driveFetch(DRIVE_UPLOAD + path + "?uploadType=media", token, {
+          method:"PATCH", body:envelopeJson, headers:{"Content-Type":"application/json", ...(etag ? {"If-Match":etag} : {})}
+        });
+        if (await (await download()).text() !== envelopeJson) throw new Error("Drive प्रत तपासता आली नाही.");
+      }
+    } else {
+      if (!setup) throw new Error("Drive पुन्हा जोडा.");
+      fileId = (await uploadEncryptedBackupToGoogleDrive({
+        uid, passkey:pass, accessToken:token, payload:image, fileName:"vyaj-weekly.vyajenc"
+      })).fileId;
+    }
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const wrapped = await crypto.subtle.encrypt({name:"AES-GCM",iv,additionalData:encoder.encode(uid)},key,encoder.encode(pass));
+    requireAccount(uid);
+    if (saved && weeklyDriveState(uid)?.fileId !== saved.fileId) return "idle";
+    localStorage.setItem(weeklyKey(uid),JSON.stringify({fileId,checked:Date.now(),iv:Array.from(iv),wrapped:Array.from(new Uint8Array(wrapped))}));
+    notified = "";
+    return unchanged ? "unchanged" : "uploaded";
+  } finally { weeklyBusy = false; }
 }

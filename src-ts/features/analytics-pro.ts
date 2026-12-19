@@ -6,7 +6,7 @@ import {
   toPaise, formatRupeesInr, formatPaiseInr, compareYm, extractYm,
   fmtYmMr, prevYm, nextYm, getIstTodayIso, getIstCurrentYm, getIstParts
 } from "../core/ledger-v16.js";
-import { computeBorrowerLedgersBatchSyncIfReady } from "../core/wasm-engine.js";
+import { computeBorrowerLedgersBatchInWorker, computeBorrowerLedgersBatchSyncIfReady, type WasmBatchLedgerRow } from "../core/wasm-engine.js";
 import { openFinancialAuditModal } from "../guardian/financial-audit.js";
 import { esc, fmtDateShort, openModal, closeModal } from "../ui/dom-utils.js";
 import { svgIcon } from "../ui/icons.js";
@@ -230,7 +230,7 @@ export function computeCustomerRisk(b: Borrower, ledger: Partial<LedgerResult> &
 // =========================================================================
 // २. १२ महिन्यांचा वार्षिक नफा, Cash Flow व पुढील वसुली अंदाज गणना
 // =========================================================================
-function buildYearlyAnalyticsSnapshot() {
+function buildYearlyAnalyticsSnapshot(history: Map<string, WasmBatchLedgerRow[]>, yearly: boolean) {
   const st = getState();
   const endYm = st.activeYm || getIstCurrentYm();
   const months: string[] = [];
@@ -248,7 +248,7 @@ function buildYearlyAnalyticsSnapshot() {
   let yearlyCbOutP = 0n;
   const activeBorrowersAll = Array.isArray(st.borrowers) ? st.borrowers : [];
 
-  const monthlySeries = months.map((ym) => {
+  const monthlySeries = (yearly ? months : []).map((ym) => {
     let expP = 0n;
     let colP = 0n;
 
@@ -263,7 +263,8 @@ function buildYearlyAnalyticsSnapshot() {
         const sYm = extractYm(b.startYm || b.loanDate);
         return !sYm || sYm <= ym;
       });
-      const wasmBatch = validBorrowers.length >= 25 ? computeBorrowerLedgersBatchSyncIfReady(validBorrowers, ym) : null;
+      const prepared = history.get(ym);
+      const wasmBatch = prepared && prepared.length === validBorrowers.length ? { rows: prepared } : validBorrowers.length >= 25 ? computeBorrowerLedgersBatchSyncIfReady(validBorrowers, ym) : null;
       if (wasmBatch) {
         wasmBatch.rows.forEach((row) => {
           if (row.status !== "closed") expP += row.monthlyInterestPaise;
@@ -531,11 +532,44 @@ export interface AnalyticsCallbacks {
 
 export function openAnalyticsProModal(callbacks: AnalyticsCallbacks = {}, initialTab: "yearly" | "risk" | "search" = "yearly"): void {
   analyticsTab = initialTab;
-
-  const renderInner = () => {
+  const history = new Map<string, WasmBatchLedgerRow[]>();
+  let source: ReturnType<typeof getState> | undefined;
+  let asOf = "";
+  let generation = 0;
+  const cancel = () => { generation++; };
+  const renderInner = (fallback = false) => {
     const st = getState();
     const hide = Boolean(st.ui?.hideAmounts);
-    const snap = buildYearlyAnalyticsSnapshot();
+    const today = getIstTodayIso();
+    if (source?.borrowers !== st.borrowers || source?.activeYm !== st.activeYm || asOf !== today) {
+      history.clear();
+      source = st;
+      asOf = today;
+    }
+    if (analyticsTab === "yearly" && st.borrowers.length >= 100 && !history.size && !fallback && typeof Worker !== "undefined") {
+      const ticket = ++generation;
+      openModal("analyticsProModal", '<p>वार्षिक अहवाल तयार होत आहे…</p>', { onClose: cancel });
+      void (async () => {
+        let ym = st.activeYm || getIstCurrentYm();
+        for (let n = 0; n < 11; n++) {
+          ym = prevYm(ym);
+          const rows = st.borrowers.filter(b => !b.isDeleted && (extractYm(b.startYm || b.loanDate) || ym) <= ym);
+          const batch = await computeBorrowerLedgersBatchInWorker(rows, ym, { asOfIso: today });
+          if (ticket !== generation || st.user !== getState().user) return;
+          if (st.borrowers !== getState().borrowers || st.activeYm !== getState().activeYm || today !== getIstTodayIso()) {
+            history.clear();
+            renderInner(true);
+            return;
+          }
+          history.set(ym, batch.rows);
+        }
+        renderInner(true);
+      })().catch(() => {
+        if (ticket === generation && st.user === getState().user) { history.clear(); renderInner(true); }
+      });
+      return;
+    }
+    const snap = buildYearlyAnalyticsSnapshot(history, analyticsTab === "yearly");
     let bodyHtml = "";
 
     if (analyticsTab === "yearly") {

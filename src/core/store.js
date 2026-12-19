@@ -35,6 +35,7 @@ export function isDemoSandboxActive() {
 export function setDemoSandboxActive(active) {
     if (demoSandboxActive !== Boolean(active))
         clearFinancialCache();
+    confirmedFeeds.clear();
     demoSandboxActive = Boolean(active);
 }
 export function assertNotDemoSandbox(actionLabel = "डेटा सेव्ह") {
@@ -111,7 +112,20 @@ export function subscribeStore(fn) {
         listeners.add(fn);
     return () => listeners.delete(fn);
 }
+const confirmedFeeds = new Set();
+export function noteServerSnapshot(uid, feed, meta) {
+    if (state.user?.uid !== uid || isDemoSandboxActive())
+        return;
+    if (meta && !meta.fromCache && !meta.hasPendingWrites)
+        confirmedFeeds.add(feed);
+    else
+        confirmedFeeds.delete(feed);
+}
+export function financialFeedsConfirmed() {
+    return confirmedFeeds.size === 4;
+}
 export function resetStoreForUser(user = null) {
+    confirmedFeeds.clear();
     clearFinancialCache();
     setState({
         user,

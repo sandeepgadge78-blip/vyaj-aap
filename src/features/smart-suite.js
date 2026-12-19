@@ -785,7 +785,7 @@ export function openMarathiVoiceModal(actions = {}) {
         listening = false;
         if (recognition) {
             try {
-                recognition.onend = null;
+                recognition.onresult = recognition.onerror = recognition.onend = null;
                 recognition.stop();
             }
             catch { /* ignore */ }
@@ -794,6 +794,8 @@ export function openMarathiVoiceModal(actions = {}) {
     };
     const applyParsedText = (txt, activeRows) => {
         spokenText = txt;
+        selectedBorrowerId = "";
+        selectedAmt = "";
         const parsed = parseMarathiVoiceCommand(txt, activeRows);
         selectedMode = parsed.mode;
         if (parsed.matched) {
@@ -1013,6 +1015,7 @@ export function openMarathiVoiceModal(actions = {}) {
                     }
                     try {
                         recognition = new SpeechRec();
+                        const activeMic = recognition;
                         recognition.lang = "mr-IN";
                         recognition.interimResults = false;
                         recognition.maxAlternatives = 1;
@@ -1020,6 +1023,8 @@ export function openMarathiVoiceModal(actions = {}) {
                         matchStatusTxt = "ऐकत आहे... स्पष्ट बोला (उदा. 'प्रशांत १००० रुपये UPI जमा')";
                         renderInner();
                         recognition.onresult = (ev) => {
+                            if (recognition !== activeMic)
+                                return;
                             const transcript = ev.results?.[0]?.[0]?.transcript || "";
                             listening = false;
                             recognition = null;
@@ -1027,6 +1032,8 @@ export function openMarathiVoiceModal(actions = {}) {
                             renderInner();
                         };
                         recognition.onerror = (ev) => {
+                            if (recognition !== activeMic)
+                                return;
                             listening = false;
                             recognition = null;
                             matchStatusTxt = ev.error === "not-allowed"
@@ -1035,6 +1042,8 @@ export function openMarathiVoiceModal(actions = {}) {
                             renderInner();
                         };
                         recognition.onend = () => {
+                            if (recognition !== activeMic)
+                                return;
                             if (listening) {
                                 listening = false;
                                 recognition = null;

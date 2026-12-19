@@ -204,7 +204,7 @@ export function compressImageFileToDataUrl(file, { maxDim = 600, quality = 0.7, 
 }
 export function openModal(modalId, htmlContent, { maxWidth = "660px", onAfterRender, onClose } = {}) {
     const prevClose = onCloseCallbacks.get(modalId);
-    if (typeof prevClose === "function") {
+    if (typeof prevClose === "function" && prevClose !== onClose) {
         onCloseCallbacks.delete(modalId);
         try {
             prevClose();

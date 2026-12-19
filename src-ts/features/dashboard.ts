@@ -16,7 +16,7 @@ import {
   esc, fmtDateShort, cleanMobile, triggerCall, openWhatsApp, openModal, closeModal, buildRingSvg, showToast, openPromptDialog, printPureWhiteA4
 } from "../ui/dom-utils.js";
 import { svgIcon } from "../ui/icons.js";
-import { openCourtCasesModal } from "./cases.js";
+
 
 let promiseExpanded = false;
 let promiseTab: "today" | "tomorrow" | "overdue" = "today";
@@ -1407,7 +1407,13 @@ export function renderDashboard(containerEl: HTMLElement | null, actions: Dashbo
   });
 
   containerEl.querySelector("#dashPdfBtn")?.addEventListener("click", () => actions.onOpenPdf?.());
-  containerEl.querySelector("#dashCasesBtn")?.addEventListener("click", () => openCourtCasesModal());
+  containerEl.querySelector("#dashCasesBtn")?.addEventListener("click", async () => {
+    const owner = getState().user;
+    try {
+      const cases = await import("./cases.js");
+      if (getState().user === owner) await cases.openCourtCasesModal();
+    } catch (err) { showToast(err instanceof Error ? err.message : "केस उघडता आली नाही.", "err"); }
+  });
   containerEl.querySelector("#dashExcelBtn")?.addEventListener("click", () => actions.onExportExcel?.());
   containerEl.querySelector("#dashMonthActBtn")?.addEventListener("click", () => actions.onOpenMonthActivity?.());
   containerEl.querySelector("#dashPreviewBtn")?.addEventListener("click", () => actions.onOpenInterestPreview?.());
