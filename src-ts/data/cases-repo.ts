@@ -355,17 +355,21 @@ function detectStage(text: string): string {
 
 async function decompressBytes(bytes: Uint8Array): Promise<Uint8Array | null> {
   if (typeof DecompressionStream === "undefined") return null;
-  for (const algo of ["deflate", "deflate-raw"] as const) {
-    try {
-      const ds = new DecompressionStream(algo);
-      const writer = ds.writable.getWriter();
-      const input = algo === "deflate-raw" && bytes.length > 2 ? bytes.slice(2) : bytes;
-      writer.write(input as any);
-      writer.close();
-      const out = await new Response(ds.readable).arrayBuffer();
-      if (out.byteLength > 0) return new Uint8Array(out);
-    } catch {
-      // try next algorithm
+  let trimmed = bytes;
+  while (trimmed.length > 2 && (trimmed[trimmed.length - 1] === 0x0A || trimmed[trimmed.length - 1] === 0x0D)) {
+    trimmed = trimmed.subarray(0, trimmed.length - 1);
+  }
+  const candidates = trimmed.length !== bytes.length ? [trimmed, bytes] : [bytes];
+  for (const cand of candidates) {
+    for (const algo of ["deflate", "deflate-raw"] as const) {
+      try {
+        const input = algo === "deflate-raw" && cand.length > 2 ? cand.subarray(2) : cand;
+        const stream = new Blob([input as any]).stream().pipeThrough(new DecompressionStream(algo));
+        const out = await new Response(stream).arrayBuffer();
+        if (out.byteLength > 0) return new Uint8Array(out);
+      } catch {
+        // silent fallback, zero unhandled promise rejections
+      }
     }
   }
   return null;
