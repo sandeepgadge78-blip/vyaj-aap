@@ -82,6 +82,11 @@ export interface CourtCase {
   settlementMode?: string;
   courtFeePaid?: number;
   courtFeeRefundStatus?: string;
+  decreeDate?: string;
+  summonsStatus?: string;
+  garnisheeEmployer?: string;
+  garnisheeNetSalary?: number;
+  courtDocs?: CourtCaseDoc[];
   sourceFileName?: string;
   createdAt: string;
   updatedAt: string;
@@ -1113,5 +1118,44 @@ export async function parseAdvancedCourtPdfFile(file: File, borrowers: Borrower[
     netSalaryInr,
     attachableSalaryPaise,
     warning
+  };
+}
+
+// VYAJ_CASES_VAULT_C_V1: Court Document Vault Slots & Darkhast / Order 21 Rule 22 Engine
+export interface CourtCaseDoc {
+  slot: string;
+  fileName: string;
+  mimeType: string;
+  dataUrl: string;
+  uploadedAt: string;
+}
+
+export const COURT_DOC_SLOTS: Array<{ key: string; label: string }> = [
+  { key: "plaint", label: "Plaint (दावा अर्ज)" },
+  { key: "summons", label: "Summons / Bailiff Report" },
+  { key: "ws", label: "Written Statement / Leave to Defend" },
+  { key: "judgment", label: "Judgment (न्यायनिर्णय)" },
+  { key: "decree", label: "Decree (हुकूमनामा)" },
+  { key: "darkhast", label: "Darkhast (अंमलबजावणी अर्ज)" },
+  { key: "show_cause", label: "Show Cause Notice (O21 R22)" },
+  { key: "garnishee", label: "Garnishee / Salary Attachment" },
+  { key: "settlement", label: "Settlement / Consent Terms / Order" }
+];
+
+export function computeDarkhastAlert(decreeDateIso?: string): {
+  daysSinceDecree: number;
+  daysRemaining12Yr: number;
+  requiresOrder21Rule22: boolean;
+} | null {
+  if (!decreeDateIso) return null;
+  const dMs = Date.parse(`${decreeDateIso}T00:00:00Z`);
+  const tMs = Date.parse(`${getIstTodayIso(0)}T00:00:00Z`);
+  if (!Number.isFinite(dMs) || !Number.isFinite(tMs) || tMs < dMs) return null;
+  const daysSinceDecree = Math.floor((tMs - dMs) / 86400000);
+  const total12YrDays = 4383;
+  return {
+    daysSinceDecree,
+    daysRemaining12Yr: Math.max(0, total12YrDays - daysSinceDecree),
+    requiresOrder21Rule22: daysSinceDecree > 730
   };
 }

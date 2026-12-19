@@ -1018,3 +1018,29 @@ export async function parseAdvancedCourtPdfFile(file, borrowers) {
         warning
     };
 }
+export const COURT_DOC_SLOTS = [
+    { key: "plaint", label: "Plaint (दावा अर्ज)" },
+    { key: "summons", label: "Summons / Bailiff Report" },
+    { key: "ws", label: "Written Statement / Leave to Defend" },
+    { key: "judgment", label: "Judgment (न्यायनिर्णय)" },
+    { key: "decree", label: "Decree (हुकूमनामा)" },
+    { key: "darkhast", label: "Darkhast (अंमलबजावणी अर्ज)" },
+    { key: "show_cause", label: "Show Cause Notice (O21 R22)" },
+    { key: "garnishee", label: "Garnishee / Salary Attachment" },
+    { key: "settlement", label: "Settlement / Consent Terms / Order" }
+];
+export function computeDarkhastAlert(decreeDateIso) {
+    if (!decreeDateIso)
+        return null;
+    const dMs = Date.parse(`${decreeDateIso}T00:00:00Z`);
+    const tMs = Date.parse(`${getIstTodayIso(0)}T00:00:00Z`);
+    if (!Number.isFinite(dMs) || !Number.isFinite(tMs) || tMs < dMs)
+        return null;
+    const daysSinceDecree = Math.floor((tMs - dMs) / 86400000);
+    const total12YrDays = 4383;
+    return {
+        daysSinceDecree,
+        daysRemaining12Yr: Math.max(0, total12YrDays - daysSinceDecree),
+        requiresOrder21Rule22: daysSinceDecree > 730
+    };
+}
