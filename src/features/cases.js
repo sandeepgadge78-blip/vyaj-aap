@@ -1,7 +1,7 @@
 // व्याज Infinity X - स्वतंत्र न्यायालयीन केसेस प्रणाली (Full-Screen Court Cases OS — Phase 1)
 import { getState, isDemoSandboxActive } from "../core/store.js";
 import { formatPaiseInr, getIstTodayIso, paiseToRupees, toPaise } from "../core/ledger-v16.js";
-import { CASE_TYPE_LABELS, CASE_STAGES, listCourtCases, saveCourtCase, deleteCourtCase, diffDaysFromToday, computeNi138Deadlines, parseUploadedCaseFile, parseRawCaseText, buildCaseUpsertPlan, computeCasesPortfolioTotals, loadEcourtsLiveConfig, saveEcourtsLiveConfig, testEcourtsLiveProxy, syncSingleCaseLiveFromEcourts, computeCourtInterestPaise, computeMaharashtraSec43RefundPaise, parseAdvancedCourtPdfFile, COURT_DOC_SLOTS, saveCourtCaseDocBlob, loadCourtCaseDocBlob, discardStagedPages, computeDarkhastAlert, computeCpcSec60AttachablePaise } from "../data/cases-repo.js";
+import { CASE_TYPE_LABELS, CASE_STAGES, listCourtCases, saveCourtCase, deleteCourtCase, diffDaysFromToday, computeNi138Deadlines, parseUploadedCaseFile, parseRawCaseText, buildCaseUpsertPlan, computeCasesPortfolioTotals, loadEcourtsLiveConfig, saveEcourtsLiveConfig, testEcourtsLiveProxy, syncSingleCaseLiveFromEcourts, computeCourtInterestPaise, computeMaharashtraSec43RefundPaise, parseAdvancedCourtPdfFile, COURT_DOC_SLOTS, saveCourtCaseDocBlob, loadCourtCaseDocBlob, discardStagedPages, computeDarkhastAlert, computeCpcSec60AttachablePaise, isCompleteCaseNo, sanitizeJudgeName, computeCaseSha256 } from "../data/cases-repo.js";
 import { esc, fmtDateShort, cleanMobile, showToast, triggerCall, openWhatsApp, openModal, closeModal, openConfirmDialog, printPureWhiteA4 } from "../ui/dom-utils.js";
 let casesCache = [];
 let casesSearch = "";
@@ -1158,10 +1158,17 @@ function openSmartLegalPdfModal() {
     <div class="meta-box" style="margin-bottom:8px; font-size:0.72rem; line-height:1.45;">
       कोणतीही कोर्ट <strong>Plaint / Summary Suit / Judgment / Decree / Salary Slip PDF</strong> किंवा <code>myCases.txt</code> अपलोड करा. PDF मधील सर्व कागदपत्रे आपोआप वेगळी होऊन अमर्याद डायनॅमिक स्लॉट्समध्ये सेव्ह होतील!
     </div>
-    <div class="field-group"><label for="spFile">फाईल निवडा (PDF / myCases.txt / CSV / JSON / TXT)</label><input type="file" id="spFile" accept=".pdf,.txt,.csv,.json,.html,.htm,application/pdf,text/plain,application/json,text/csv" /></div>
-    <div class="row" style="gap:6px; margin-bottom:8px;">
-      <button type="button" class="primary sm" style="flex:1;" id="spScanBtn">🔍 स्मार्ट स्कॅन करा</button>
-      <button type="button" class="success sm hidden" style="flex:1;" id="spSaveBtn">✅ सेव्ह / अपडेट करा</button>
+    <div class="field-group">
+      <label for="spFile">१. फाईल निवडा (PDF / Camera / Gallery / myCases.txt)</label>
+      <input type="file" id="spFile" accept=".pdf,.txt,.csv,.json,.html,.htm,application/pdf,text/plain,application/json,text/csv" />
+      <input type="file" id="spCamFile" accept="image/*" capture="environment" class="hidden" />
+      <input type="file" id="spGalFile" accept="image/*" class="hidden" />
+    </div>
+    <div class="row" style="gap:5px; margin-bottom:8px; flex-wrap:wrap;">
+      <button type="button" class="primary xs" id="spScanBtn">🔍 Deep Scan</button>
+      <button type="button" class="teal xs" id="spCamBtn">📷 Camera</button>
+      <button type="button" class="xs" id="spGalBtn">🖼️ Gallery</button>
+      <button type="button" class="success xs hidden" style="flex:1;" id="spSaveBtn">✅ रिव्ह्यू नंतर सेव्ह करा</button>
     </div>
     <div id="spResult" style="max-height:50vh; overflow-y:auto;"></div>
   `, {
@@ -1244,17 +1251,40 @@ function openSmartLegalPdfModal() {
                 const auditHtml = lastAnalysis.auditWarnings.length ? `<div class="meta-box" style="margin-bottom:7px; border-left:3px solid var(--err); background:rgba(239,68,68,0.08); font-size:0.72rem;"><strong class="err">🚨 Legal Audit (${lastAnalysis.auditWarnings.length}):</strong>${lastAnalysis.auditWarnings.map((w) => `<div style="margin-top:3px;">• ${esc(w)}</div>`).join("")}</div>` : "";
                 const docsHtml = lastAnalysis.extractedDocs.length ? `<div class="meta-box" style="margin-bottom:7px; border-left:3px solid var(--ok); font-size:0.72rem;"><div style="font-weight:800; margin-bottom:4px;">📂 PDF मधून आपोआप आढळलेली HD कागदपत्रे (${lastAnalysis.extractedDocs.length} स्लॉट्स • संपूर्ण पाने):</div>${lastAnalysis.extractedDocs.map((ed, i) => { const pc = ed.pageCount || 1; const rng = ed.endPageNumber && ed.endPageNumber > ed.pageNumber ? `प.${ed.pageNumber}–${ed.endPageNumber} (${pc} पाने)` : `प.${ed.pageNumber}`; return `<label style="display:flex; align-items:center; gap:6px; cursor:pointer; font-size:0.71rem; margin-bottom:3px;"><input type="checkbox" class="sp-doc-chk" data-doc-idx="${i}" checked /><span><strong>${esc(ed.label)}</strong> ${ed.exhibitTag ? `<span class="badge">${esc(ed.exhibitTag)}</span>` : ""} <span class="muted">(${rng})</span></span></label>`; }).join("")}</div>` : "";
                 const salHtml = lastAnalysis.netSalaryInr && lastAnalysis.attachableSalaryPaise !== undefined ? `<div class="meta-box" style="margin-bottom:7px; border-left:3px solid var(--ok); font-size:0.73rem;">💼 <strong>CPC Sec 60 पगार जप्ती:</strong> निव्वळ ${esc(formatPaiseInr(toPaise(lastAnalysis.netSalaryInr)))} → जप्ती पात्र: <strong class="ok">${esc(formatPaiseInr(lastAnalysis.attachableSalaryPaise))}/महिना</strong></div>` : "";
+                const p0 = plans[0];
+                const reviewHtml = plans.length === 1 && p0 ? `
+          <div class="meta-box" style="margin-bottom:7px; padding:8px; border-left:3px solid var(--warn); font-size:0.71rem;">
+            <div style="font-weight:800; margin-bottom:5px;">🛡️ पायरी १–३: सुरक्षित रिव्ह्यू व केस निवड (Safe Review)</div>
+            <div class="grid-2" style="gap:5px;">
+              <div><label style="font-size:0.65rem;">प्रतिवादी नाव</label><input type="text" id="spRevName" value="${esc(p0.mergedCase.borrowerName)}" /></div>
+              <div><label style="font-size:0.65rem;">दावा रक्कम (₹)</label><input type="number" id="spRevClaim" value="${esc(p0.mergedCase.claimAmount || 0)}" /></div>
+              <div><label style="font-size:0.65rem;">केस क्र. ${isCompleteCaseNo(p0.mergedCase.caseNo) ? "✅" : "<span class=\"warn-text\">(Pending)</span>"}</label><input type="text" id="spRevCaseNo" value="${esc(p0.mergedCase.caseNo || "")}" placeholder="रिकामे = Pending" /></div>
+              <div><label style="font-size:0.65rem;">CNR क्र.</label><input type="text" id="spRevCnr" value="${esc(p0.mergedCase.cnr || "")}" placeholder="16 अक्षरी CNR" /></div>
+              <div><label style="font-size:0.65rem;">दाखल दिनांक ${p0.mergedCase.filingDate ? "✅" : "<span class=\"warn-text\">(Review)</span>"}</label><input type="date" id="spRevFiling" value="${esc(p0.mergedCase.filingDate || "")}" /></div>
+              <div><label style="font-size:0.65rem;">नोटीस दिनांक (प.37)</label><input type="date" id="spRevNotice" value="${esc(p0.mergedCase.noticeDate || "")}" /></div>
+              <div><label style="font-size:0.65rem;">न्यायाधीश (पुरावा नसल्यास रिक्त)</label><input type="text" id="spRevJudge" value="${esc(sanitizeJudgeName(p0.mergedCase.judgeName))}" placeholder="रिक्त ठेवा" /></div>
+              <div><label style="font-size:0.65rem;">कोर्ट फी चलन (₹)</label><input type="number" id="spRevFee" value="${esc(p0.mergedCase.courtFeePaid || 0)}" /></div>
+            </div>
+            <div style="margin-top:6px;">
+              <label style="font-size:0.66rem; font-weight:700;">पायरी २: सेव्ह मोड निवडा (ऑटो-मर्ज बंद)</label>
+              <select id="spSaveMode">
+                <option value="new" ${p0.action === "create" ? "selected" : ""}>✨ नवीन केस तयार करा (New Case)</option>
+                <option value="draft">📝 ड्राफ्ट म्हणून सेव्ह करा (Save Draft)</option>
+                ${casesCache.map((ec) => `<option value="link:${esc(ec.id)}" ${p0.existingCase?.id === ec.id ? "selected" : ""}>🔗 जुन्या केसला लिंक करा: ${esc(ec.borrowerName)} (${esc(ec.caseNo || ec.cnr || "Pending")})</option>`).join("")}
+              </select>
+            </div>
+            ${p0.needsManualLink ? `<div class="warn-text" style="margin-top:4px; font-size:0.68rem;">⚠️ जुळणारे नाव आढळले — पण ऑटो-अपडेट बंद ठेवले आहे. वरून योग्य केस निवडा.</div>` : ""}
+            <div id="spDiffBox" class="muted" style="margin-top:5px; font-size:0.68rem; line-height:1.45;">✅ पायरी ३: रिकामे फील्ड जुनी माहिती कधीही पुसणार नाही.</div>
+          </div>` : "";
                 resEl.innerHTML = `
           ${lastAnalysis.warning ? `<div class="warn-text" style="font-size:0.73rem; margin-bottom:6px;">⚠️ ${esc(lastAnalysis.warning)}</div>` : ""}
-          <div class="meta-box" style="margin-bottom:7px; font-size:0.72rem;">प्रकार: <span class="badge paid">${esc(lastAnalysis.docKind)}</span>${lastAnalysis.courtInterestPct ? ` • व्याज: <strong>${esc(lastAnalysis.courtInterestPct)}%</strong>` : ""}${lastAnalysis.courtFeePaid ? ` • कोर्ट फी: <strong>₹${lastAnalysis.courtFeePaid.toLocaleString("en-IN")}</strong>` : ""}${lastAnalysis.challanGrn ? ` • GRN: <code>${esc(lastAnalysis.challanGrn)}</code>` : ""}</div>
-          ${auditHtml}${salHtml}
-          ${plans.length ? plans.map((pl, idx) => `
+          <div class="meta-box" style="margin-bottom:7px; font-size:0.72rem;">प्रकार: <span class="badge paid">${esc(lastAnalysis.docKind)}</span>${lastAnalysis.legalMeta?.claimedInterestPct ? ` • मागणी व्याज: <strong>${esc(lastAnalysis.legalMeta.claimedInterestPct)}%</strong> (कोर्ट दर: Pending)` : ""}${lastAnalysis.courtFeePaid ? ` • कोर्ट फी: <strong>₹${lastAnalysis.courtFeePaid.toLocaleString("en-IN")}</strong>` : ""}${lastAnalysis.challanGrn ? ` • GRN: <code>${esc(lastAnalysis.challanGrn)}</code>` : ""}</div>
+          ${auditHtml}${salHtml}${reviewHtml}
+          ${plans.length > 1 ? plans.map((pl, idx) => `
             <div class="meta-box" style="margin-bottom:6px; padding:7px 9px; border-left:3px solid ${pl.action === "create" ? "var(--ok)" : "var(--accent)"};">
               <div class="row-between" style="gap:6px;"><strong style="font-size:0.8rem;">${idx + 1}. ${esc(pl.mergedCase.borrowerName)}</strong><span class="badge ${pl.action === "create" ? "paid" : "partial"}">${pl.action === "create" ? "✨ नवीन केस" : "🔄 जुनी अपडेट"}</span></div>
-              <div class="muted" style="font-size:0.7rem; margin-top:2px;">${pl.mergedCase.cnr ? `CNR: ${esc(pl.mergedCase.cnr)} • ` : ""}प्रकार: <strong>${esc(CASE_TYPE_LABELS[pl.mergedCase.caseType] || pl.mergedCase.caseType)}</strong> • दावा: <strong>${esc(formatPaiseInr(toPaise(pl.mergedCase.claimAmount)))}</strong> • ${esc(pl.mergedCase.stage)}</div>
-              <div class="muted" style="font-size:0.68rem; margin-top:2px;">${pl.mergedCase.courtName ? `🏛️ ${esc(pl.mergedCase.courtName)}` : ""}${pl.mergedCase.advocateName ? ` • ⚖️ ${esc(pl.mergedCase.advocateName)}` : ""}</div>
-              <div style="font-size:0.68rem; color:var(--accent); margin-top:2px;">${esc((pl.changes || []).join(" • "))}</div>
-            </div>`).join("") : `<div class="muted" style="text-align:center; padding:10px;">केस डेटा आढळला नाही.</div>`}
+              <div class="muted" style="font-size:0.7rem; margin-top:2px;">दावा: <strong>${esc(formatPaiseInr(toPaise(pl.mergedCase.claimAmount)))}</strong> • ${esc(pl.mergedCase.stage)}</div>
+            </div>`).join("") : (!plans.length ? `<div class="muted" style="text-align:center; padding:10px;">केस डेटा आढळला नाही.</div>` : "")}
           ${docsHtml}
         `;
                 if (plans.length) {
@@ -1265,6 +1295,18 @@ function openSmartLegalPdfModal() {
                 else
                     saveBtn.classList.add("hidden");
             };
+            const camEl = card.querySelector("#spCamFile");
+            const galEl = card.querySelector("#spGalFile");
+            card.querySelector("#spCamBtn")?.addEventListener("click", () => camEl?.click());
+            card.querySelector("#spGalBtn")?.addEventListener("click", () => galEl?.click());
+            const handleImgCapture = (inp) => {
+                const f = inp?.files?.[0];
+                if (!f || !resEl)
+                    return;
+                showToast(`📷 ${f.name} निवडली — केसच्या कागदपत्रे टॅबमध्ये अपलोड करा किंवा PDF वापरा.`, "ok", 4000);
+            };
+            camEl?.addEventListener("change", () => handleImgCapture(camEl));
+            galEl?.addEventListener("change", () => handleImgCapture(galEl));
             fileEl?.addEventListener("change", () => { void runScan(); });
             card.querySelector("#spScanBtn")?.addEventListener("click", () => { void runScan(); });
             saveBtn?.addEventListener("click", async () => {
@@ -1281,7 +1323,56 @@ function openSmartLegalPdfModal() {
                     const chunk = plans.slice(i, i + 5);
                     saveBtn.textContent = `⏳ केस सेव्ह (${Math.min(i + chunk.length, plans.length)}/${plans.length})...`;
                     for (const pl of chunk) {
-                        const target = { ...pl.mergedCase, id: pl.mergedCase.id || crypto.randomUUID() };
+                        let target = { ...pl.mergedCase, id: pl.mergedCase.id || crypto.randomUUID() };
+                        if (plans.length === 1) {
+                            const mode = String(card.querySelector("#spSaveMode")?.value || "new");
+                            const rvName = String(card.querySelector("#spRevName")?.value || "").trim();
+                            const rvClaim = Number(card.querySelector("#spRevClaim")?.value || 0);
+                            const rvCaseNo = String(card.querySelector("#spRevCaseNo")?.value || "").trim();
+                            const rvCnr = String(card.querySelector("#spRevCnr")?.value || "").trim().toUpperCase();
+                            const rvFiling = String(card.querySelector("#spRevFiling")?.value || "").trim();
+                            const rvNotice = String(card.querySelector("#spRevNotice")?.value || "").trim();
+                            const rvJudge = sanitizeJudgeName(card.querySelector("#spRevJudge")?.value || "");
+                            const rvFee = Number(card.querySelector("#spRevFee")?.value || 0);
+                            if (mode.startsWith("link:")) {
+                                const linkId = mode.slice(5);
+                                const ex = casesCache.find((x) => x.id === linkId);
+                                if (ex) {
+                                    target = {
+                                        ...ex,
+                                        borrowerName: rvName || ex.borrowerName,
+                                        claimAmount: rvClaim > 0 ? rvClaim : ex.claimAmount,
+                                        caseNo: rvCaseNo || ex.caseNo,
+                                        cnr: rvCnr || ex.cnr,
+                                        filingDate: rvFiling || ex.filingDate,
+                                        noticeDate: rvNotice || ex.noticeDate,
+                                        judgeName: rvJudge || ex.judgeName,
+                                        courtFeePaid: rvFee > 0 ? rvFee : ex.courtFeePaid,
+                                        legalMeta: { ...(ex.legalMeta || {}), ...(target.legalMeta || {}), isDraft: false },
+                                        updatedAt: new Date().toISOString()
+                                    };
+                                    pl.action = "update";
+                                }
+                            }
+                            else {
+                                target.id = crypto.randomUUID();
+                                if (rvName)
+                                    target.borrowerName = rvName;
+                                if (rvClaim > 0)
+                                    target.claimAmount = rvClaim;
+                                target.caseNo = rvCaseNo;
+                                target.cnr = rvCnr;
+                                target.filingDate = rvFiling;
+                                target.noticeDate = rvNotice;
+                                target.judgeName = rvJudge;
+                                if (rvFee > 0)
+                                    target.courtFeePaid = rvFee;
+                                target.legalMeta = { ...(target.legalMeta || {}), isDraft: mode === "draft" };
+                                pl.action = "create";
+                            }
+                        }
+                        const sha = await computeCaseSha256(target);
+                        target.legalMeta = { ...(target.legalMeta || {}), sha256Hash: sha, lastVerifiedAt: new Date().toISOString() };
                         const staged = [];
                         try {
                             for (const index of checkedIdxs) {
