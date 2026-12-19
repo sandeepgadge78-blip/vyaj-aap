@@ -1,7 +1,7 @@
 // व्याज Infinity X - स्वतंत्र न्यायालयीन केसेस प्रणाली (Full-Screen Court Cases OS — Phase 1)
 import { getState } from "../core/store.js";
 import { formatPaiseInr, getIstTodayIso, toPaise } from "../core/ledger-v16.js";
-import { CASE_TYPE_LABELS, CASE_STAGES, listCourtCases, saveCourtCase, deleteCourtCase, diffDaysFromToday, computeNi138Deadlines, parseUploadedCaseFile, parseRawCaseText, buildCaseUpsertPlan, computeCasesPortfolioTotals, loadEcourtsLiveConfig, saveEcourtsLiveConfig, testEcourtsLiveProxy, syncSingleCaseLiveFromEcourts, computeCourtInterestPaise, computeMaharashtraSec43RefundPaise } from "../data/cases-repo.js";
+import { CASE_TYPE_LABELS, CASE_STAGES, listCourtCases, saveCourtCase, deleteCourtCase, diffDaysFromToday, computeNi138Deadlines, parseUploadedCaseFile, parseRawCaseText, buildCaseUpsertPlan, computeCasesPortfolioTotals, loadEcourtsLiveConfig, saveEcourtsLiveConfig, testEcourtsLiveProxy, syncSingleCaseLiveFromEcourts, computeCourtInterestPaise, computeMaharashtraSec43RefundPaise, parseAdvancedCourtPdfFile } from "../data/cases-repo.js";
 import { esc, fmtDateShort, cleanMobile, showToast, triggerCall, openWhatsApp, openModal, closeModal, openConfirmDialog, printPureWhiteA4 } from "../ui/dom-utils.js";
 let casesCache = [];
 let casesSearch = "";
@@ -899,6 +899,119 @@ function bindTasksAndNoticesTab(shell) {
         });
     });
 }
+// VYAJ_SMART_PDF_MODAL_B_V1
+function openSmartLegalPdfModal() {
+    const uid = getState().user?.uid;
+    if (!uid)
+        return;
+    const borrowers = getState().borrowers || [];
+    let plans = [];
+    let lastAnalysis = null;
+    openModal("smartLegalPdfModal", `
+    <div class="modal-head">
+      <h3>📥 Smart PDF & eCourts Import</h3>
+      <button type="button" class="sm" id="spCloseBtn">✕</button>
+    </div>
+    <div class="meta-box" style="margin-bottom:8px; font-size:0.73rem; line-height:1.45;">
+      कोर्टाची <strong>Plaint / Judgment / Decree / Salary Slip PDF</strong> किंवा सरकारी <code>myCases.txt</code> अपलोड करा. CNR डीकोडर, शब्दांतील रक्कम, कोर्ट व्याज दर आणि CPC Sec 60 पगार जप्ती आपोआप ओळखली जाईल.
+    </div>
+    <div class="field-group">
+      <label for="spFile">फाईल निवडा (PDF / myCases.txt / CSV / JSON / TXT)</label>
+      <input type="file" id="spFile" accept=".pdf,.txt,.csv,.json,.html,.htm,application/pdf,text/plain,application/json,text/csv" />
+    </div>
+    <div class="row" style="gap:6px; margin-bottom:8px;">
+      <button type="button" class="primary sm" style="flex:1;" id="spScanBtn">🔍 स्मार्ट स्कॅन करा</button>
+      <button type="button" class="success sm hidden" style="flex:1;" id="spSaveBtn">✅ सेव्ह / अपडेट करा</button>
+    </div>
+    <div id="spResult" style="max-height:46vh; overflow-y:auto;"></div>
+  `, {
+        onAfterRender: (card) => {
+            if (!card)
+                return;
+            card.querySelector("#spCloseBtn")?.addEventListener("click", () => closeModal("smartLegalPdfModal"));
+            const fileEl = card.querySelector("#spFile");
+            const resEl = card.querySelector("#spResult");
+            const saveBtn = card.querySelector("#spSaveBtn");
+            const runScan = async () => {
+                const f = fileEl?.files?.[0];
+                if (!f || !resEl || !saveBtn) {
+                    showToast("कृपया आधी फाईल निवडा.", "err");
+                    return;
+                }
+                resEl.innerHTML = `<div class="muted" style="text-align:center; padding:12px;">⏳ PDF / फाईल तपासत आहे...</div>`;
+                lastAnalysis = await parseAdvancedCourtPdfFile(f, borrowers);
+                const working = [...casesCache];
+                plans = lastAnalysis.drafts.map((d) => {
+                    const pl = buildCaseUpsertPlan(working, d);
+                    if (lastAnalysis?.courtInterestPct && !pl.mergedCase.courtInterestPct) {
+                        pl.mergedCase.courtInterestPct = lastAnalysis.courtInterestPct;
+                        pl.changes.push(`कोर्ट व्याज: ${lastAnalysis.courtInterestPct}%`);
+                    }
+                    const idx = working.findIndex((x) => x.id === pl.mergedCase.id);
+                    if (idx >= 0)
+                        working[idx] = pl.mergedCase;
+                    else
+                        working.push(pl.mergedCase);
+                    return pl;
+                });
+                const salaryCard = lastAnalysis.netSalaryInr && lastAnalysis.attachableSalaryPaise !== undefined
+                    ? `<div class="meta-box" style="margin-bottom:7px; border-left:3px solid var(--ok); font-size:0.74rem;">
+              💼 <strong>Salary Slip (CPC Sec 60 पगार जप्ती हिशोब):</strong><br />
+              निव्वळ पगार: <strong>${esc(formatPaiseInr(toPaise(lastAnalysis.netSalaryInr)))}</strong> • दरमहा कायदेशीर जप्ती पात्र रक्कम: <strong class="ok">${esc(formatPaiseInr(lastAnalysis.attachableSalaryPaise))}</strong>
+            </div>` : "";
+                resEl.innerHTML = `
+          ${lastAnalysis.warning ? `<div class="warn-text" style="font-size:0.73rem; margin-bottom:6px;">⚠️ ${esc(lastAnalysis.warning)}</div>` : ""}
+          <div class="meta-box" style="margin-bottom:7px; font-size:0.74rem;">
+            ओळखलेला प्रकार: <span class="badge paid">${esc(lastAnalysis.docKind)}</span>
+            ${lastAnalysis.decodedCourt ? ` • कोर्ट: <strong>${esc(lastAnalysis.decodedCourt)}</strong>` : ""}
+            ${lastAnalysis.courtInterestPct ? ` • व्याज दर: <strong>${esc(lastAnalysis.courtInterestPct)}%</strong>` : ""}
+          </div>
+          ${salaryCard}
+          ${plans.length ? plans.map((p, idx) => `
+            <div class="meta-box" style="margin-bottom:6px; padding:7px 9px; border-left:3px solid ${p.action === "create" ? "var(--ok)" : "var(--accent)"};">
+              <div class="row-between" style="gap:6px;">
+                <strong style="font-size:0.8rem;">${idx + 1}. ${esc(p.mergedCase.borrowerName)}</strong>
+                <span class="badge ${p.action === "create" ? "paid" : "partial"}">${p.action === "create" ? "✨ नवीन केस" : "🔄 जुनी अपडेट"}</span>
+              </div>
+              <div class="muted" style="font-size:0.7rem; margin-top:2px;">${p.mergedCase.cnr ? `CNR: ${esc(p.mergedCase.cnr)} • ` : ""}दावा: ${esc(formatPaiseInr(toPaise(p.mergedCase.claimAmount)))} • ${esc(p.mergedCase.stage)}</div>
+              <div style="font-size:0.68rem; color:var(--accent); margin-top:2px;">${esc((p.changes || []).join(" • "))}</div>
+            </div>
+          `).join("") : `<div class="muted" style="text-align:center; padding:10px;">केस डेटा आढळला नाही.</div>`}
+        `;
+                if (plans.length) {
+                    saveBtn.textContent = `✅ सर्व ${plans.length} केसेस सेव्ह करा`;
+                    saveBtn.classList.remove("hidden");
+                }
+                else {
+                    saveBtn.classList.add("hidden");
+                }
+            };
+            fileEl?.addEventListener("change", () => { void runScan(); });
+            card.querySelector("#spScanBtn")?.addEventListener("click", () => { void runScan(); });
+            saveBtn?.addEventListener("click", async () => {
+                if (!plans.length)
+                    return;
+                saveBtn.disabled = true;
+                let created = 0;
+                let updated = 0;
+                for (let i = 0; i < plans.length; i += 5) {
+                    const chunk = plans.slice(i, i + 5);
+                    saveBtn.textContent = `⏳ सेव्ह (${Math.min(i + chunk.length, plans.length)}/${plans.length})...`;
+                    await Promise.all(chunk.map(async (p) => {
+                        await saveCourtCase(uid, p.mergedCase);
+                        if (p.action === "create")
+                            created++;
+                        else
+                            updated++;
+                    }));
+                }
+                closeModal("smartLegalPdfModal");
+                showToast(`✅ Smart Import पूर्ण! नवीन: ${created} • अपडेट: ${updated}`, "ok", 4000);
+                await refreshWorkspace();
+            });
+        }
+    });
+}
 function renderSmartUploadBoxHtml(prefix) {
     return `
     <div class="meta-box" style="margin-bottom:8px; font-size:0.75rem; line-height:1.45;">
@@ -1287,6 +1400,10 @@ function renderCasesTabHtml() {
       <div class="meta-box" style="padding:6px 4px;"><div class="muted" style="font-size:0.62rem;">एकूण दावा</div><strong class="gold-text" style="font-size:0.78rem;">${esc(formatPaiseInr(totals.claimPaise))}</strong></div>
       <div class="meta-box" style="padding:6px 4px;"><div class="muted" style="font-size:0.62rem;">एकूण वसुली</div><strong class="ok" style="font-size:0.78rem;">${esc(formatPaiseInr(totals.recoveredPaise))}</strong></div>
     </div>
+    <div class="grid-2" style="gap:6px; margin-bottom:8px;">
+      <button type="button" class="primary sm" id="ccTopNewBtn">➕ नवीन केस</button>
+      <button type="button" class="success sm" id="ccTopSmartPdfBtn">📥 Smart PDF Import</button>
+    </div>
     <input type="text" id="ccSearchInp" class="search-input" value="${esc(casesSearch)}" placeholder="नाव, CNR, केस क्र., कोर्ट, जज किंवा वकील शोधा..." />
     <div class="pill-strip" style="margin-bottom:8px;">
       <button type="button" class="pill-btn ${casesFilter === "all" ? "active" : ""}" data-cf="all">सर्व (${casesCache.length})</button>
@@ -1484,6 +1601,8 @@ function renderWorkspaceDom() {
         return;
     }
     if (activeOsTab === "cases") {
+        shell.querySelector("#ccTopNewBtn")?.addEventListener("click", () => openCaseFormModal());
+        shell.querySelector("#ccTopSmartPdfBtn")?.addEventListener("click", () => openSmartLegalPdfModal());
         const sInp = shell.querySelector("#ccSearchInp");
         sInp?.addEventListener("input", () => {
             casesSearch = sInp.value;
