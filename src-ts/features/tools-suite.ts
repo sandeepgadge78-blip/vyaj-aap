@@ -783,6 +783,7 @@ export function openSystemGuardianModal(onJumpBorrower?: (id?: string) => void, 
         });
         card.querySelector("#gdSafeRecBtn")?.addEventListener("click", async () => {
           if (!await openConfirmDialog({ title: "Safe Recovery", message: "Safe Recovery (तात्पुरता Cache Clean + Reload) चालवायचे का? तुमचा सर्व Firebase डेटा सुरक्षित राहील.", confirmText: "हो, चालवा" })) return;
+          try { if (typeof indexedDB !== "undefined") { indexedDB.deleteDatabase("firestore/[DEFAULT]/hishob-4b548/main"); } } catch { /* ignore */ }
           await triggerSafeRecovery({ clearCache: true });
         });
       }

@@ -906,8 +906,23 @@ function getSlotLabel(doc: CourtCaseDoc): string {
 
 async function resolveDocDataUrl(uid: string, caseId: string, doc: CourtCaseDoc): Promise<string> {
   if (doc.dataUrl) return doc.dataUrl;
-  if (doc.subDocId) return loadCourtCaseDocBlob(uid, caseId, doc.subDocId);
+  const firstId = doc.pageSubDocIds?.[0] || doc.subDocId;
+  if (firstId) return loadCourtCaseDocBlob(uid, caseId, firstId);
   return "";
+}
+
+async function resolveAllDocPageUrls(uid: string, caseId: string, doc: CourtCaseDoc): Promise<string[]> {
+  if (doc.pageSubDocIds && doc.pageSubDocIds.length > 0) {
+    const out: string[] = [];
+    for (let i = 0; i < doc.pageSubDocIds.length; i += 4) {
+      const batch = doc.pageSubDocIds.slice(i, i + 4);
+      const loaded = await Promise.all(batch.map((id) => loadCourtCaseDocBlob(uid, caseId, id)));
+      for (const u of loaded) if (u) out.push(u);
+    }
+    return out;
+  }
+  const single = await resolveDocDataUrl(uid, caseId, doc);
+  return single ? [single] : [];
 }
 
 async function persistHybridDoc(uid: string, caseId: string, existingDocs: CourtCaseDoc[], draftDoc: CourtCaseDoc): Promise<{ docs: CourtCaseDoc[]; saved: boolean }> {
@@ -915,7 +930,7 @@ async function persistHybridDoc(uid: string, caseId: string, existingDocs: Court
   const subDocId = draftDoc.subDocId || `${draftDoc.slot}_${Date.now()}`;
   const subOk = await saveCourtCaseDocBlob(uid, caseId, subDocId, draftDoc.dataUrl, draftDoc.mimeType);
   if (subOk) {
-    const metaDoc: CourtCaseDoc = { ...draftDoc, subDocId, dataUrl: "" };
+    const metaDoc: CourtCaseDoc = { ...draftDoc, subDocId, pageSubDocIds: [subDocId], pageCount: 1, dataUrl: "" };
     return { docs: [...withoutSame, metaDoc], saved: true };
   }
   if (calcInlineVaultBytes(withoutSame) + draftDoc.dataUrl.length <= MAX_INLINE_VAULT_BYTES) {
@@ -924,38 +939,180 @@ async function persistHybridDoc(uid: string, caseId: string, existingDocs: Court
   return { docs: existingDocs, saved: false };
 }
 
-async function compressJpegBytesToWebp(jpegBytes: Uint8Array, maxDim = 920): Promise<{ dataUrl: string; mimeType: string }> {
+function uint8ToBase64(bytes: Uint8Array): string {
+  let bin = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, Math.min(i + chunk, bytes.length)));
+  }
+  return btoa(bin);
+}
+
+async function jpegBytesToHdDataUrl(jpegBytes: Uint8Array): Promise<{ dataUrl: string; mimeType: string }> {
+  // 100% Original Lossless HD: keep untouched PDF JPEG bytes when <= 680 KB
+  if (jpegBytes.byteLength <= 680 * 1024 && jpegBytes[0] === 0xFF && jpegBytes[1] === 0xD8) {
+    return { dataUrl: `data:image/jpeg;base64,${uint8ToBase64(jpegBytes)}`, mimeType: "image/jpeg" };
+  }
   const blob = new Blob([jpegBytes as any], { type: "image/jpeg" });
   const imgUrl = URL.createObjectURL(blob);
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const i = new Image(); i.onload = () => resolve(i); i.onerror = () => reject(new Error("इमेज त्रुटी")); i.src = imgUrl;
     });
-    const scale = Math.min(1, maxDim / Math.max(img.width, img.height, 1));
+    const scale = Math.min(1, 2000 / Math.max(img.width, img.height, 1));
     const canvas = document.createElement("canvas");
     canvas.width = Math.max(1, Math.round(img.width * scale));
     canvas.height = Math.max(1, Math.round(img.height * scale));
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new Error("Canvas त्रुटी");
     ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.filter = "grayscale(100%) contrast(125%)";
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-    let dataUrl = canvas.toDataURL("image/webp", 0.54);
-    let mimeType = "image/webp";
-    if (!dataUrl.startsWith("data:image/webp") || dataUrl.length > 72000) {
-      dataUrl = canvas.toDataURL("image/jpeg", 0.48); mimeType = "image/jpeg";
-    }
-    return { dataUrl, mimeType };
+    let dataUrl = canvas.toDataURL("image/jpeg", 0.90);
+    if (dataUrl.length > 900000) dataUrl = canvas.toDataURL("image/jpeg", 0.78);
+    return { dataUrl, mimeType: "image/jpeg" };
   } finally { URL.revokeObjectURL(imgUrl); }
 }
 
-async function compressExtractedDoc(cand: ExtractedPdfDocCandidate, srcName: string): Promise<CourtCaseDoc> {
-  const { dataUrl, mimeType } = await compressJpegBytesToWebp(cand.jpegBytes);
-  return {
-    slot: cand.slot, label: cand.label, exhibitTag: cand.exhibitTag, pageNumber: cand.pageNumber, ocrSnippet: cand.ocrSnippet,
-    fileName: `${cand.slot}_p${cand.pageNumber}_${srcName.replace(/\.[^.]+$/, "").slice(0, 20)}.webp`,
-    mimeType, dataUrl, uploadedAt: new Date().toISOString()
-  };
+async function persistMultiPageExtractedDoc(
+  uid: string, caseId: string, existingDocs: CourtCaseDoc[], cand: ExtractedPdfDocCandidate, srcName: string
+): Promise<{ docs: CourtCaseDoc[]; saved: boolean }> {
+  const pages = cand.pages && cand.pages.length
+    ? cand.pages
+    : [{ pageNumber: cand.pageNumber, jpegBytes: cand.jpegBytes, ocrText: cand.ocrSnippet }];
+  const ts = Date.now();
+  const pageSubDocIds: string[] = [];
+  const pageNumbers: number[] = [];
+  const pageOcrTexts: string[] = [];
+  let firstInlineDataUrl = "";
+  for (let i = 0; i < pages.length; i += 4) {
+    const slice = pages.slice(i, i + 4);
+    const results = await Promise.all(slice.map(async (pg) => {
+      const { dataUrl, mimeType } = await jpegBytesToHdDataUrl(pg.jpegBytes);
+      const sid = `${cand.slot}_p${pg.pageNumber}_${ts}`;
+      const ok = await saveCourtCaseDocBlob(uid, caseId, sid, dataUrl, mimeType);
+      return { ok, sid, pg, dataUrl };
+    }));
+    for (const r of results) {
+      if (r.ok) {
+        pageSubDocIds.push(r.sid);
+        pageNumbers.push(r.pg.pageNumber);
+        pageOcrTexts.push(r.pg.ocrText || "");
+      } else if (!firstInlineDataUrl) {
+        firstInlineDataUrl = r.dataUrl;
+      }
+    }
+  }
+  const withoutSame = existingDocs.filter((x) => x.slot !== cand.slot);
+  const startP = pageNumbers[0] || cand.pageNumber;
+  const endP = pageNumbers[pageNumbers.length - 1] || cand.endPageNumber || startP;
+  const pageRange = endP > startP ? `प.${startP}–${endP}` : `प.${startP}`;
+  const baseSlug = srcName.replace(/\.[^.]+$/, "").slice(0, 22);
+  if (pageSubDocIds.length > 0) {
+    const meta: CourtCaseDoc = {
+      slot: cand.slot, label: cand.label, exhibitTag: cand.exhibitTag,
+      pageNumber: startP, pageCount: pageSubDocIds.length, pageRange, pageNumbers, pageSubDocIds, pageOcrTexts,
+      ocrSnippet: pageOcrTexts.filter(Boolean).join(" | ").slice(0, 400),
+      subDocId: pageSubDocIds[0],
+      fileName: `${cand.slot}_${baseSlug}.pdf`,
+      mimeType: "image/jpeg", dataUrl: "", uploadedAt: new Date().toISOString()
+    };
+    return { docs: [...withoutSame, meta], saved: true };
+  }
+  if (firstInlineDataUrl && calcInlineVaultBytes(withoutSame) + firstInlineDataUrl.length <= MAX_INLINE_VAULT_BYTES) {
+    const fallbackDoc: CourtCaseDoc = {
+      slot: cand.slot, label: cand.label, exhibitTag: cand.exhibitTag,
+      pageNumber: startP, pageCount: 1, pageRange: `प.${startP}`, ocrSnippet: cand.ocrSnippet,
+      fileName: `${cand.slot}_p${startP}_${baseSlug}.jpg`,
+      mimeType: "image/jpeg", dataUrl: firstInlineDataUrl, uploadedAt: new Date().toISOString()
+    };
+    return { docs: [...withoutSame, fallbackDoc], saved: true };
+  }
+  return { docs: existingDocs, saved: false };
+}
+
+function getJpegDimensions(bytes: Uint8Array): { w: number; h: number } {
+  let i = 2;
+  while (i + 9 < bytes.length) {
+    if (bytes[i] !== 0xFF) break;
+    const marker = bytes[i + 1];
+    const len = (bytes[i + 2] << 8) | bytes[i + 3];
+    if (marker === 0xC0 || marker === 0xC1 || marker === 0xC2) {
+      return { h: (bytes[i + 5] << 8) | bytes[i + 6], w: (bytes[i + 7] << 8) | bytes[i + 8] };
+    }
+    if (len < 2) break;
+    i += 2 + len;
+  }
+  return { w: 1240, h: 1754 };
+}
+
+async function dataUrlToJpegBytes(dataUrl: string): Promise<Uint8Array> {
+  if (dataUrl.startsWith("data:image/jpeg;base64,")) {
+    const raw = atob(dataUrl.slice(dataUrl.indexOf(",") + 1));
+    const arr = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
+    return arr;
+  }
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const im = new Image(); im.onload = () => resolve(im); im.onerror = () => reject(new Error("इमेज त्रुटी")); im.src = dataUrl;
+  });
+  const canvas = document.createElement("canvas");
+  canvas.width = img.naturalWidth || 1240; canvas.height = img.naturalHeight || 1754;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Canvas त्रुटी");
+  ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(img, 0, 0);
+  const jpgUrl = canvas.toDataURL("image/jpeg", 0.92);
+  const raw = atob(jpgUrl.slice(jpgUrl.indexOf(",") + 1));
+  const arr = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
+  return arr;
+}
+
+async function buildMultiPagePdfBlob(dataUrls: string[]): Promise<Blob> {
+  const enc = new TextEncoder();
+  const parts: Uint8Array[] = [];
+  const offsets: number[] = [0];
+  let cursor = 0;
+  const pushStr = (str: string) => { const b = enc.encode(str); parts.push(b); cursor += b.length; };
+  const pushBytes = (b: Uint8Array) => { parts.push(b); cursor += b.length; };
+  const startObj = (id: number) => { offsets[id] = cursor; pushStr(`${id} 0 obj\n`); };
+
+  const imgs = await Promise.all(dataUrls.map((u) => dataUrlToJpegBytes(u)));
+  const n = imgs.length;
+  pushStr("%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
+  startObj(1); pushStr("<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+  const pageIds = Array.from({ length: n }, (_, i) => 3 + i * 3);
+  startObj(2); pushStr(`<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(" ")}] /Count ${n} >>\nendobj\n`);
+
+  for (let i = 0; i < n; i++) {
+    const pId = 3 + i * 3;
+    const cId = pId + 1;
+    const imId = pId + 2;
+    const jpg = imgs[i];
+    const { w, h } = getJpegDimensions(jpg);
+    const pw = 595.28; const ph = 841.89;
+    const margin = 16;
+    const scale = Math.min((pw - margin * 2) / w, (ph - margin * 2) / h);
+    const dw = (w * scale).toFixed(2); const dh = (h * scale).toFixed(2);
+    const dx = ((pw - w * scale) / 2).toFixed(2); const dy = ((ph - h * scale) / 2).toFixed(2);
+    startObj(pId);
+    pushStr(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pw} ${ph}] /Resources << /XObject << /Im0 ${imId} 0 R >> >> /Contents ${cId} 0 R >>\nendobj\n`);
+    const content = `q\n${dw} 0 0 ${dh} ${dx} ${dy} cm\n/Im0 Do\nQ\n`;
+    startObj(cId);
+    pushStr(`<< /Length ${content.length} >>\nstream\n${content}endstream\nendobj\n`);
+    startObj(imId);
+    pushStr(`<< /Type /XObject /Subtype /Image /Width ${w} /Height ${h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpg.length} >>\nstream\n`);
+    pushBytes(jpg);
+    pushStr("\nendstream\nendobj\n");
+  }
+  const xrefPos = cursor;
+  const totalObjs = 2 + n * 3;
+  pushStr(`xref\n0 ${totalObjs + 1}\n0000000000 65535 f \n`);
+  for (let i = 1; i <= totalObjs; i++) {
+    pushStr(`${String(offsets[i]).padStart(10, "0")} 00000 n \n`);
+  }
+  pushStr(`trailer\n<< /Size ${totalObjs + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF`);
+  return new Blob(parts as any, { type: "application/pdf" });
 }
 
 function openSmartLegalPdfModal(): void {
@@ -1005,7 +1162,7 @@ function openSmartLegalPdfModal(): void {
         });
 
         const auditHtml = lastAnalysis.auditWarnings.length ? `<div class="meta-box" style="margin-bottom:7px; border-left:3px solid var(--err); background:rgba(239,68,68,0.08); font-size:0.72rem;"><strong class="err">🚨 Legal Audit (${lastAnalysis.auditWarnings.length}):</strong>${lastAnalysis.auditWarnings.map((w) => `<div style="margin-top:3px;">• ${esc(w)}</div>`).join("")}</div>` : "";
-        const docsHtml = lastAnalysis.extractedDocs.length ? `<div class="meta-box" style="margin-bottom:7px; border-left:3px solid var(--ok); font-size:0.72rem;"><div style="font-weight:800; margin-bottom:4px;">📂 PDF मधून आपोआप आढळलेली कागदपत्रे (${lastAnalysis.extractedDocs.length} डायनॅमिक स्लॉट्स):</div>${lastAnalysis.extractedDocs.map((ed, i) => `<label style="display:flex; align-items:center; gap:6px; cursor:pointer; font-size:0.71rem; margin-bottom:3px;"><input type="checkbox" class="sp-doc-chk" data-doc-idx="${i}" checked /><span><strong>${esc(ed.label)}</strong> ${ed.exhibitTag ? `<span class="badge">${esc(ed.exhibitTag)}</span>` : ""} <span class="muted">(पृष्ठ ${ed.pageNumber})</span></span></label>`).join("")}</div>` : "";
+        const docsHtml = lastAnalysis.extractedDocs.length ? `<div class="meta-box" style="margin-bottom:7px; border-left:3px solid var(--ok); font-size:0.72rem;"><div style="font-weight:800; margin-bottom:4px;">📂 PDF मधून आपोआप आढळलेली HD कागदपत्रे (${lastAnalysis.extractedDocs.length} स्लॉट्स • संपूर्ण पाने):</div>${lastAnalysis.extractedDocs.map((ed, i) => { const pc = ed.pageCount || 1; const rng = ed.endPageNumber && ed.endPageNumber > ed.pageNumber ? `प.${ed.pageNumber}–${ed.endPageNumber} (${pc} पाने)` : `प.${ed.pageNumber}`; return `<label style="display:flex; align-items:center; gap:6px; cursor:pointer; font-size:0.71rem; margin-bottom:3px;"><input type="checkbox" class="sp-doc-chk" data-doc-idx="${i}" checked /><span><strong>${esc(ed.label)}</strong> ${ed.exhibitTag ? `<span class="badge">${esc(ed.exhibitTag)}</span>` : ""} <span class="muted">(${rng})</span></span></label>`; }).join("")}</div>` : "";
         const salHtml = lastAnalysis.netSalaryInr && lastAnalysis.attachableSalaryPaise !== undefined ? `<div class="meta-box" style="margin-bottom:7px; border-left:3px solid var(--ok); font-size:0.73rem;">💼 <strong>CPC Sec 60 पगार जप्ती:</strong> निव्वळ ${esc(formatPaiseInr(toPaise(lastAnalysis.netSalaryInr)))} → जप्ती पात्र: <strong class="ok">${esc(formatPaiseInr(lastAnalysis.attachableSalaryPaise))}/महिना</strong></div>` : "";
 
         resEl.innerHTML = `
@@ -1048,10 +1205,10 @@ function openSmartLegalPdfModal(): void {
               for (let k = 0; k < checkedIdxs.length; k++) {
                 const cand = lastAnalysis.extractedDocs[checkedIdxs[k]];
                 if (!cand) continue;
-                saveBtn.textContent = `⏳ कागदपत्र (${k + 1}/${checkedIdxs.length})...`;
+                const pCnt = cand.pageCount || 1;
+                saveBtn.textContent = `⏳ HD कागदपत्र (${k + 1}/${checkedIdxs.length} • ${pCnt} पाने)...`;
                 try {
-                  const cd = await compressExtractedDoc(cand, srcName);
-                  const res = await persistHybridDoc(uid, savedCase.id, docs, cd);
+                  const res = await persistMultiPageExtractedDoc(uid, savedCase.id, docs, cand, srcName);
                   if (res.saved) { docs = res.docs; docsSaved++; }
                 } catch { /* skip broken page */ }
               }
@@ -1093,32 +1250,51 @@ async function readCourtDocAsDataUrl(file: File): Promise<{ dataUrl: string; mim
   } finally { URL.revokeObjectURL(imgUrl); }
 }
 
-function printCourtDocA4(customerName: string, dataUrl: string, mimeType: string, fileName: string, bwXerox = false): void {
-  if (mimeType === "application/pdf") {
-    if (!window.open(dataUrl, "_blank", "noopener")) showToast("पॉपअप ब्लॉक आहे.", "err");
+function printCourtDocPagesA4(customerName: string, dataUrls: string[], mimeType: string, fileName: string, inkBoost = false): void {
+  if (!dataUrls.length) return;
+  if (mimeType === "application/pdf" && dataUrls.length === 1 && dataUrls[0].startsWith("data:application/pdf")) {
+    if (!window.open(dataUrls[0], "_blank", "noopener")) showToast("पॉपअप ब्लॉक आहे.", "err");
     return;
   }
-  const f = bwXerox ? "filter:grayscale(100%) contrast(140%);" : "";
-  printPureWhiteA4(`<style>@page { size: A4 portrait; margin: 6mm; }</style><div style="font-family:sans-serif; text-align:center; padding:4px;"><div style="font-size:15px; font-weight:800; color:#0f172a; margin-bottom:6px;">${esc(customerName)}</div><img src="${esc(dataUrl)}" alt="${esc(fileName)}" style="max-width:100%; max-height:248mm; object-fit:contain; ${f}" /></div>`);
+  const f = inkBoost ? "filter:grayscale(100%) contrast(122%) brightness(92%);" : "";
+  const pagesHtml = dataUrls.map((u, idx) => `
+    <div style="font-family:sans-serif; text-align:center; padding:3px; ${idx < dataUrls.length - 1 ? "page-break-after:always; break-after:page;" : ""}">
+      <div style="font-size:15px; font-weight:800; color:#0f172a; margin-bottom:5px;">${esc(customerName)}</div>
+      <img src="${esc(u)}" alt="${esc(fileName)}" style="max-width:100%; max-height:262mm; width:auto; height:auto; object-fit:contain; ${f}" />
+    </div>
+  `).join("");
+  printPureWhiteA4(`<style>@page { size: A4 portrait; margin: 5mm; } body { margin: 0; background: #fff; }</style>${pagesHtml}`);
 }
 
 function printExhibitIndexA4(c: CourtCase): void {
   const docs = c.courtDocs || [];
-  const rows = docs.map((d, i) => `<tr><td style="padding:6px; border:1px solid #cbd5e1; text-align:center;">${i + 1}</td><td style="padding:6px; border:1px solid #cbd5e1;"><strong>${esc(getSlotLabel(d))}</strong></td><td style="padding:6px; border:1px solid #cbd5e1; text-align:center;">${esc(d.exhibitTag || "-")}</td><td style="padding:6px; border:1px solid #cbd5e1; text-align:center;">${d.pageNumber ? `पृष्ठ ${d.pageNumber}` : "-"}</td><td style="padding:6px; border:1px solid #cbd5e1;">${esc(fmtDateShort(d.uploadedAt.slice(0, 10)))}</td></tr>`).join("");
-  printPureWhiteA4(`<style>@page { size: A4 portrait; margin: 12mm; }</style><div style="font-family:sans-serif; color:#0f172a;"><h2 style="margin:0 0 4px; font-size:16px;">LIST OF COURT DOCUMENTS / EXHIBIT INDEX</h2><div style="font-size:12px; color:#475569; margin-bottom:10px;"><strong>${esc(c.borrowerName)}</strong> • ${esc(c.courtName || "-")} • ${esc(c.caseNo || c.cnr || "-")}</div><table style="width:100%; border-collapse:collapse; font-size:12px;"><thead><tr style="background:#f1f5f9;"><th style="padding:6px; border:1px solid #cbd5e1; width:40px;">क्र.</th><th style="padding:6px; border:1px solid #cbd5e1; text-align:left;">कागदपत्राचे नाव</th><th style="padding:6px; border:1px solid #cbd5e1;">Exhibit</th><th style="padding:6px; border:1px solid #cbd5e1;">पान</th><th style="padding:6px; border:1px solid #cbd5e1;">दिनांक</th></tr></thead><tbody>${rows}</tbody></table></div>`);
+  const rows = docs.map((d, i) => `<tr><td style="padding:6px; border:1px solid #cbd5e1; text-align:center;">${i + 1}</td><td style="padding:6px; border:1px solid #cbd5e1;"><strong>${esc(getSlotLabel(d))}</strong></td><td style="padding:6px; border:1px solid #cbd5e1; text-align:center;">${esc(d.exhibitTag || "-")}</td><td style="padding:6px; border:1px solid #cbd5e1; text-align:center;">${esc(d.pageRange || (d.pageNumber ? `प.${d.pageNumber}` : "-"))}</td><td style="padding:6px; border:1px solid #cbd5e1;">${esc(fmtDateShort(d.uploadedAt.slice(0, 10)))}</td></tr>`).join("");
+  printPureWhiteA4(`<style>@page { size: A4 portrait; margin: 12mm; }</style><div style="font-family:sans-serif; color:#0f172a;"><h2 style="margin:0 0 4px; font-size:16px;">LIST OF COURT DOCUMENTS / EXHIBIT INDEX</h2><div style="font-size:12px; color:#475569; margin-bottom:10px;"><strong>${esc(c.borrowerName)}</strong> • ${esc(c.courtName || "-")} • ${esc(c.caseNo || c.cnr || "-")}</div><table style="width:100%; border-collapse:collapse; font-size:12px;"><thead><tr style="background:#f1f5f9;"><th style="padding:6px; border:1px solid #cbd5e1; width:40px;">क्र.</th><th style="padding:6px; border:1px solid #cbd5e1; text-align:left;">कागदपत्राचे नाव</th><th style="padding:6px; border:1px solid #cbd5e1;">Exhibit</th><th style="padding:6px; border:1px solid #cbd5e1;">पाने</th><th style="padding:6px; border:1px solid #cbd5e1;">दिनांक</th></tr></thead><tbody>${rows}</tbody></table></div>`);
 }
 
-async function shareCourtDoc(c: CourtCase, doc: CourtCaseDoc, dataUrl: string): Promise<void> {
-  const title = `${c.borrowerName} - ${getSlotLabel(doc)}`;
-  try {
-    if (typeof navigator !== "undefined" && typeof navigator.share === "function" && dataUrl) {
-      const blob = await (await fetch(dataUrl)).blob();
-      const file = new File([blob], doc.fileName || "document.webp", { type: doc.mimeType || "image/webp" });
-      if (typeof navigator.canShare === "function" && navigator.canShare({ files: [file] })) { await navigator.share({ title, text: title, files: [file] }); return; }
-      await navigator.share({ title, text: `${title} (${c.caseNo || c.cnr || ""})` }); return;
-    }
-  } catch { /* fallback */ }
-  window.open(`https://wa.me/?text=${encodeURIComponent(`📄 ${title}\nकेस: ${c.caseNo || c.cnr || "-"}\nकोर्ट: ${c.courtName || "-"}`)}`, "_blank", "noopener");
+async function downloadOrShareMultiPagePdf(c: CourtCase, doc: CourtCaseDoc, dataUrls: string[], mode: "download" | "share"): Promise<void> {
+  if (!dataUrls.length) return;
+  const safeName = `${c.borrowerName}_${getSlotLabel(doc)}`.replace(/[^A-Za-z0-9\u0900-\u097F_-]+/g, "_").slice(0, 55) + ".pdf";
+  showToast("⏳ HD Multi-Page PDF तयार होत आहे...", "info", 2200);
+  const pdfBlob = await buildMultiPagePdfBlob(dataUrls);
+  if (mode === "share") {
+    const title = `${c.borrowerName} - ${getSlotLabel(doc)}`;
+    try {
+      if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+        const file = new File([pdfBlob], safeName, { type: "application/pdf" });
+        if (typeof navigator.canShare === "function" && navigator.canShare({ files: [file] })) {
+          await navigator.share({ title, text: title, files: [file] });
+          return;
+        }
+      }
+    } catch { /* fallback to download */ }
+  }
+  const url = URL.createObjectURL(pdfBlob);
+  const a = document.createElement("a");
+  a.href = url; a.download = safeName;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  showToast(`✅ HD PDF तयार झाले (${dataUrls.length} पाने)!`, "ok");
 }
 
 function openAddCustomDocModal(c: CourtCase): void {
@@ -1230,8 +1406,10 @@ function renderCourtDocSlotsHtml(c: CourtCase): string {
     <div data-cdoc-list="${esc(c.id)}" style="display:flex; flex-direction:column; gap:5px;">
       ${docs.length ? docs.map((doc) => {
         const lbl = getSlotLabel(doc);
-        const blob = `${lbl} ${doc.exhibitTag || ""} ${doc.fileName} ${doc.ocrSnippet || ""}`.toLowerCase();
-        return `<div class="row-between" data-cdoc-item="${esc(blob)}" style="padding:6px 8px; border:1px solid var(--border); border-radius:8px; background:rgba(16,185,129,0.05); gap:6px; font-size:0.71rem;"><div style="min-width:0; flex:1;"><strong>✅ ${esc(lbl)}</strong>${doc.exhibitTag ? ` <span class="badge" style="font-size:0.6rem;">${esc(doc.exhibitTag)}</span>` : ""}${doc.pageNumber ? ` <span class="muted" style="font-size:0.63rem;">(पृष्ठ ${doc.pageNumber})</span>` : ""}<div class="muted" style="font-size:0.62rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(doc.fileName)}</div></div><div class="row" style="gap:3px; flex-wrap:nowrap;"><button type="button" class="primary xs" data-stop-open="1" data-cdoc-view="${esc(c.id)}|${esc(doc.slot)}">👁️</button><button type="button" class="success xs" data-stop-open="1" data-cdoc-print="${esc(c.id)}|${esc(doc.slot)}">🖨️</button><button type="button" class="xs" data-stop-open="1" data-cdoc-share="${esc(c.id)}|${esc(doc.slot)}">📲</button><button type="button" class="xs" data-stop-open="1" data-cdoc-rename="${esc(c.id)}|${esc(doc.slot)}">✏️</button><label class="pill-btn" data-stop-open="1" style="cursor:pointer; font-size:0.64rem; padding:3px 5px; margin:0;">📤<input type="file" accept="image/*,.pdf,application/pdf" data-cdoc-up="${esc(c.id)}|${esc(doc.slot)}" style="display:none;" /></label><button type="button" class="danger xs" data-stop-open="1" data-cdoc-del="${esc(c.id)}|${esc(doc.slot)}">✕</button></div></div>`;
+        const pCnt = doc.pageCount || doc.pageSubDocIds?.length || 1;
+        const pBadge = doc.pageRange ? `${doc.pageRange}${pCnt > 1 ? ` • ${pCnt} पाने` : ""}` : (doc.pageNumber ? `प.${doc.pageNumber}` : "");
+        const blob = `${lbl} ${doc.exhibitTag || ""} ${doc.fileName} ${doc.ocrSnippet || ""} ${(doc.pageOcrTexts || []).join(" ")}`.toLowerCase();
+        return `<div class="row-between" data-cdoc-item="${esc(blob)}" data-cdoc-slot="${esc(doc.slot)}" style="padding:6px 8px; border:1px solid var(--border); border-radius:8px; background:rgba(16,185,129,0.05); gap:6px; font-size:0.71rem;"><div style="min-width:0; flex:1;"><strong>✅ ${esc(lbl)}</strong>${doc.exhibitTag ? ` <span class="badge" style="font-size:0.6rem;">${esc(doc.exhibitTag)}</span>` : ""}${pBadge ? ` <span class="badge paid" style="font-size:0.59rem;">${esc(pBadge)}</span>` : ""}<div class="muted" style="font-size:0.62rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(doc.fileName)} <span data-cdoc-hit="${esc(doc.slot)}" style="color:var(--accent); font-weight:700;"></span></div></div><div class="row" style="gap:3px; flex-wrap:nowrap;"><button type="button" class="primary xs" data-stop-open="1" data-cdoc-view="${esc(c.id)}|${esc(doc.slot)}">👁️</button><button type="button" class="success xs" data-stop-open="1" data-cdoc-print="${esc(c.id)}|${esc(doc.slot)}">🖨️</button><button type="button" class="xs" data-stop-open="1" data-cdoc-share="${esc(c.id)}|${esc(doc.slot)}">📲</button><button type="button" class="xs" data-stop-open="1" data-cdoc-rename="${esc(c.id)}|${esc(doc.slot)}">✏️</button><label class="pill-btn" data-stop-open="1" style="cursor:pointer; font-size:0.64rem; padding:3px 5px; margin:0;">📤<input type="file" accept="image/*,.pdf,application/pdf" data-cdoc-up="${esc(c.id)}|${esc(doc.slot)}" style="display:none;" /></label><button type="button" class="danger xs" data-stop-open="1" data-cdoc-del="${esc(c.id)}|${esc(doc.slot)}">✕</button></div></div>`;
       }).join("") : `<div class="muted" style="font-size:0.7rem; padding:5px 0;">अजून कागदपत्र अपलोड नाही. Smart PDF Import वापरा किंवा ➕ नवीन कागदपत्र जोडा.</div>`}
     </div>
     ${emptyStd.length ? `<details data-stop-open="1" style="margin-top:6px;"><summary style="cursor:pointer; font-size:0.69rem; color:var(--muted); font-weight:700;">⬜ इतर रिकामे स्टँडर्ड कोर्ट स्लॉट्स (${emptyStd.length})</summary><div style="display:flex; flex-direction:column; gap:4px; margin-top:5px;">${emptyStd.map((slot) => `<div class="row-between" style="padding:5px 8px; border:1px dashed var(--border); border-radius:8px; font-size:0.7rem;"><span>⬜ ${esc(slot.label)}</span><label class="pill-btn" data-stop-open="1" style="cursor:pointer; font-size:0.65rem; padding:3px 7px; margin:0;">📤 अपलोड<input type="file" accept="image/*,.pdf,application/pdf" data-cdoc-up="${esc(c.id)}|${esc(slot.key)}" style="display:none;" /></label></div>`).join("")}</div></details>` : ""}
@@ -1246,8 +1424,21 @@ function bindCourtVaultAndDarkhastEvents(shell: HTMLElement): void {
   shell.querySelectorAll("[data-cdoc-search]").forEach((inp) => inp.addEventListener("input", () => {
     const cid = inp.getAttribute("data-cdoc-search");
     const q = ((inp as HTMLInputElement).value || "").trim().toLowerCase();
+    const c = byId(cid);
     shell.querySelector(`[data-cdoc-list="${cid}"]`)?.querySelectorAll("[data-cdoc-item]").forEach((row) => {
-      (row as HTMLElement).style.display = (!q || (row.getAttribute("data-cdoc-item") || "").includes(q)) ? "" : "none";
+      const hay = row.getAttribute("data-cdoc-item") || "";
+      (row as HTMLElement).style.display = (!q || hay.includes(q)) ? "" : "none";
+      const slotKey = row.getAttribute("data-cdoc-slot") || "";
+      const hitEl = row.querySelector(`[data-cdoc-hit="${slotKey}"]`);
+      if (hitEl) {
+        const doc = c?.courtDocs?.find((d) => d.slot === slotKey);
+        if (q && doc?.pageOcrTexts?.length) {
+          const hitIdx = doc.pageOcrTexts.findIndex((t) => (t || "").toLowerCase().includes(q));
+          hitEl.textContent = hitIdx >= 0 ? `• 🔍 प.${doc.pageNumbers?.[hitIdx] || (hitIdx + 1)}` : "";
+        } else {
+          hitEl.textContent = "";
+        }
+      }
     });
   }));
   shell.querySelectorAll("[data-cdoc-up]").forEach((inp) => inp.addEventListener("change", async () => {
@@ -1270,19 +1461,87 @@ function bindCourtVaultAndDarkhastEvents(shell: HTMLElement): void {
     const [cid, slotKey] = (btn.getAttribute("data-cdoc-view") || "").split("|");
     const c = byId(cid); const doc = c?.courtDocs?.find((d) => d.slot === slotKey);
     if (!c || !doc) return;
-    const dataUrl = await resolveDocDataUrl(workspaceUid, c.id, doc);
-    if (!dataUrl) { showToast("कागदपत्र लोड झाले नाही.", "err"); return; }
-    if (doc.mimeType === "application/pdf") { window.open(dataUrl, "_blank", "noopener"); return; }
+    showToast("⏳ HD पाने लोड होत आहेत...", "info", 1600);
+    const urls = await resolveAllDocPageUrls(workspaceUid, c.id, doc);
+    if (!urls.length) { showToast("कागदपत्र लोड झाले नाही.", "err"); return; }
+    if (doc.mimeType === "application/pdf" && urls.length === 1 && urls[0].startsWith("data:application/pdf")) { window.open(urls[0], "_blank", "noopener"); return; }
+    let curIdx = 0;
+    const otherDocs = (c.courtDocs || []).filter((d) => d.slot !== doc.slot);
     openModal("courtDocPreviewModal", `
       <div class="modal-head"><h3>📄 ${esc(c.borrowerName)} — ${esc(getSlotLabel(doc))}</h3><button type="button" class="sm" id="cdpClose">✕</button></div>
-      <div style="text-align:center;"><img src="${esc(dataUrl)}" alt="${esc(doc.fileName)}" style="max-width:100%; max-height:62vh; border-radius:8px;" /></div>
-      <div class="row" style="gap:6px; margin-top:10px;"><button type="button" class="success" style="flex:1;" id="cdpPrint">🖨️ A4 प्रिंट</button><button type="button" class="primary" style="flex:1;" id="cdpPrintBw">🖨️ B&W झेरॉक्स</button><button type="button" id="cdpShare">📲 Share</button></div>
+      ${urls.length > 1 ? `<div class="row-between" style="gap:6px; margin-bottom:6px;"><button type="button" class="xs" id="cdpPrev">◀ मागील</button><strong id="cdpCounter" style="font-size:0.75rem;">पान 1 / ${urls.length}</strong><button type="button" class="xs" id="cdpNext">पुढील ▶</button></div><div id="cdpStrip" style="display:flex; gap:4px; overflow-x:auto; padding-bottom:5px; margin-bottom:5px;">${urls.map((_, i) => `<button type="button" class="xs" data-cdp-pg="${i}">प.${doc.pageNumbers?.[i] || (i + 1)}</button>`).join("")}</div>` : ""}
+      <div style="text-align:center; background:#fff; border-radius:8px; padding:4px;"><img id="cdpImg" src="${esc(urls[0])}" alt="${esc(doc.fileName)}" style="max-width:100%; max-height:56vh; border-radius:6px; object-fit:contain;" /></div>
+      <div class="row" style="gap:5px; margin-top:8px; flex-wrap:wrap;">
+        <button type="button" class="success xs" style="flex:1;" id="cdpPrint">🖨️ A4 HD (${urls.length})</button>
+        <button type="button" class="primary xs" style="flex:1;" id="cdpPrintBw">🖨️ गडद झेरॉक्स</button>
+        <button type="button" class="xs" style="flex:1;" id="cdpPdfDl">📄 PDF डाउनलोड</button>
+        <button type="button" class="xs" id="cdpShare">📲 Share</button>
+      </div>
+      ${urls.length > 1 && doc.pageSubDocIds?.length === urls.length ? `<div class="row" style="gap:5px; margin-top:6px; padding-top:6px; border-top:1px dashed var(--border);">
+        ${otherDocs.length ? `<select id="cdpMoveTarget" style="flex:1; font-size:0.68rem; padding:4px;">${otherDocs.map((od) => `<option value="${esc(od.slot)}">↪️ ${esc(getSlotLabel(od))}</option>`).join("")}</select><button type="button" class="xs" id="cdpMoveBtn">पान हलवा</button>` : ""}
+        <button type="button" class="danger xs" id="cdpRemPgBtn">🗑️ हे पान काढा</button>
+      </div>` : ""}
     `, {
       onAfterRender: (card) => {
-        card?.querySelector("#cdpClose")?.addEventListener("click", () => closeModal("courtDocPreviewModal"));
-        card?.querySelector("#cdpPrint")?.addEventListener("click", () => printCourtDocA4(c.borrowerName, dataUrl, doc.mimeType, doc.fileName, false));
-        card?.querySelector("#cdpPrintBw")?.addEventListener("click", () => printCourtDocA4(c.borrowerName, dataUrl, doc.mimeType, doc.fileName, true));
-        card?.querySelector("#cdpShare")?.addEventListener("click", () => { void shareCourtDoc(c, doc, dataUrl); });
+        if (!card) return;
+        const imgEl = card.querySelector("#cdpImg") as HTMLImageElement | null;
+        const cntEl = card.querySelector("#cdpCounter");
+        const syncPage = () => {
+          if (imgEl) imgEl.src = urls[curIdx] || urls[0];
+          const origP = doc.pageNumbers?.[curIdx];
+          if (cntEl) cntEl.textContent = `पान ${curIdx + 1} / ${urls.length}${origP ? ` (मूळ प.${origP})` : ""}`;
+          card.querySelectorAll("[data-cdp-pg]").forEach((b) => {
+            b.classList.toggle("primary", Number(b.getAttribute("data-cdp-pg")) === curIdx);
+          });
+        };
+        syncPage();
+        card.querySelector("#cdpClose")?.addEventListener("click", () => closeModal("courtDocPreviewModal"));
+        card.querySelector("#cdpPrev")?.addEventListener("click", () => { if (curIdx > 0) { curIdx--; syncPage(); } });
+        card.querySelector("#cdpNext")?.addEventListener("click", () => { if (curIdx < urls.length - 1) { curIdx++; syncPage(); } });
+        card.querySelectorAll("[data-cdp-pg]").forEach((b) => b.addEventListener("click", () => { curIdx = Number(b.getAttribute("data-cdp-pg")) || 0; syncPage(); }));
+        card.querySelector("#cdpPrint")?.addEventListener("click", () => printCourtDocPagesA4(c.borrowerName, urls, doc.mimeType, doc.fileName, false));
+        card.querySelector("#cdpPrintBw")?.addEventListener("click", () => printCourtDocPagesA4(c.borrowerName, urls, doc.mimeType, doc.fileName, true));
+        card.querySelector("#cdpPdfDl")?.addEventListener("click", () => { void downloadOrShareMultiPagePdf(c, doc, urls, "download"); });
+        card.querySelector("#cdpShare")?.addEventListener("click", () => { void downloadOrShareMultiPagePdf(c, doc, urls, "share"); });
+        card.querySelector("#cdpRemPgBtn")?.addEventListener("click", async () => {
+          if (!doc.pageSubDocIds || doc.pageSubDocIds.length <= 1) return;
+          if (!await openConfirmDialog({ title: "पान काढा", message: `हे पान (${curIdx + 1}/${urls.length}) या कागदपत्रातून काढायचे का?`, confirmText: "काढा", danger: true })) return;
+          const remSid = doc.pageSubDocIds[curIdx];
+          const nextSids = doc.pageSubDocIds.filter((_, i) => i !== curIdx);
+          const nextNums = (doc.pageNumbers || []).filter((_, i) => i !== curIdx);
+          const nextOcrs = (doc.pageOcrTexts || []).filter((_, i) => i !== curIdx);
+          const nextRng = nextNums.length > 1 ? `प.${nextNums[0]}–${nextNums[nextNums.length - 1]}` : (nextNums[0] ? `प.${nextNums[0]}` : doc.pageRange);
+          const updatedDoc: CourtCaseDoc = { ...doc, subDocId: nextSids[0], pageSubDocIds: nextSids, pageNumbers: nextNums, pageOcrTexts: nextOcrs, pageCount: nextSids.length, pageRange: nextRng };
+          await deleteCourtCaseDocBlob(workspaceUid, c.id, remSid);
+          await saveCourtCase(workspaceUid, { ...c, courtDocs: (c.courtDocs || []).map((d) => d.slot === doc.slot ? updatedDoc : d), updatedAt: new Date().toISOString() });
+          closeModal("courtDocPreviewModal"); showToast("✅ पान काढले गेले.", "ok"); await refreshWorkspace();
+        });
+        card.querySelector("#cdpMoveBtn")?.addEventListener("click", async () => {
+          const targetSlot = (card.querySelector("#cdpMoveTarget") as HTMLSelectElement | null)?.value;
+          if (!targetSlot || !doc.pageSubDocIds || doc.pageSubDocIds.length <= 1) return;
+          const moveSid = doc.pageSubDocIds[curIdx];
+          const moveNum = doc.pageNumbers?.[curIdx] || (curIdx + 1);
+          const moveOcr = doc.pageOcrTexts?.[curIdx] || "";
+          const nextSrcSids = doc.pageSubDocIds.filter((_, i) => i !== curIdx);
+          const nextSrcNums = (doc.pageNumbers || []).filter((_, i) => i !== curIdx);
+          const nextSrcOcrs = (doc.pageOcrTexts || []).filter((_, i) => i !== curIdx);
+          const nextDocs = (c.courtDocs || []).map((d) => {
+            if (d.slot === doc.slot) {
+              const r = nextSrcNums.length > 1 ? `प.${nextSrcNums[0]}–${nextSrcNums[nextSrcNums.length - 1]}` : (nextSrcNums[0] ? `प.${nextSrcNums[0]}` : d.pageRange);
+              return { ...d, subDocId: nextSrcSids[0], pageSubDocIds: nextSrcSids, pageNumbers: nextSrcNums, pageOcrTexts: nextSrcOcrs, pageCount: nextSrcSids.length, pageRange: r };
+            }
+            if (d.slot === targetSlot) {
+              const tSids = [...(d.pageSubDocIds || (d.subDocId ? [d.subDocId] : [])), moveSid];
+              const tNums = [...(d.pageNumbers || (d.pageNumber ? [d.pageNumber] : [])), moveNum];
+              const tOcrs = [...(d.pageOcrTexts || (d.ocrSnippet ? [d.ocrSnippet] : [])), moveOcr];
+              const r = tNums.length > 1 ? `प.${Math.min(...tNums)}–${Math.max(...tNums)}` : `प.${tNums[0]}`;
+              return { ...d, subDocId: tSids[0], pageSubDocIds: tSids, pageNumbers: tNums, pageOcrTexts: tOcrs, pageCount: tSids.length, pageRange: r };
+            }
+            return d;
+          });
+          await saveCourtCase(workspaceUid, { ...c, courtDocs: nextDocs, updatedAt: new Date().toISOString() });
+          closeModal("courtDocPreviewModal"); showToast("✅ पान निवडलेल्या कागदपत्रात हलवले!", "ok"); await refreshWorkspace();
+        });
       }
     });
   }));
@@ -1290,15 +1549,16 @@ function bindCourtVaultAndDarkhastEvents(shell: HTMLElement): void {
     const [cid, slotKey] = (btn.getAttribute("data-cdoc-print") || "").split("|");
     const c = byId(cid); const doc = c?.courtDocs?.find((d) => d.slot === slotKey);
     if (!c || !doc) return;
-    const dataUrl = await resolveDocDataUrl(workspaceUid, c.id, doc);
-    if (dataUrl) printCourtDocA4(c.borrowerName, dataUrl, doc.mimeType, doc.fileName, true);
+    showToast("⏳ सर्व HD पाने प्रिंटसाठी तयार होत आहेत...", "info", 1800);
+    const urls = await resolveAllDocPageUrls(workspaceUid, c.id, doc);
+    if (urls.length) printCourtDocPagesA4(c.borrowerName, urls, doc.mimeType, doc.fileName, false);
   }));
   shell.querySelectorAll("[data-cdoc-share]").forEach((btn) => btn.addEventListener("click", async () => {
     const [cid, slotKey] = (btn.getAttribute("data-cdoc-share") || "").split("|");
     const c = byId(cid); const doc = c?.courtDocs?.find((d) => d.slot === slotKey);
     if (!c || !doc) return;
-    const dataUrl = await resolveDocDataUrl(workspaceUid, c.id, doc);
-    void shareCourtDoc(c, doc, dataUrl);
+    const urls = await resolveAllDocPageUrls(workspaceUid, c.id, doc);
+    if (urls.length) void downloadOrShareMultiPagePdf(c, doc, urls, "share");
   }));
   shell.querySelectorAll("[data-cdoc-rename]").forEach((btn) => btn.addEventListener("click", () => {
     const [cid, slotKey] = (btn.getAttribute("data-cdoc-rename") || "").split("|");
@@ -1309,8 +1569,9 @@ function bindCourtVaultAndDarkhastEvents(shell: HTMLElement): void {
     const [cid, slotKey] = (btn.getAttribute("data-cdoc-del") || "").split("|");
     const c = byId(cid); const doc = c?.courtDocs?.find((d) => d.slot === slotKey);
     if (!c || !doc) return;
-    if (!await openConfirmDialog({ title: "कागदपत्र डिलीट करा", message: "हे कागदपत्र कायमचे काढून टाकायचे का?", confirmText: "डिलीट करा", danger: true })) return;
-    if (doc.subDocId) await deleteCourtCaseDocBlob(workspaceUid, c.id, doc.subDocId);
+    if (!await openConfirmDialog({ title: "कागदपत्र डिलीट करा", message: "हे कागदपत्र आणि त्यातील सर्व पाने कायमची काढायची का?", confirmText: "डिलीट करा", danger: true })) return;
+    const allIds = new Set<string>([...(doc.pageSubDocIds || []), ...(doc.subDocId ? [doc.subDocId] : [])]);
+    await Promise.all([...allIds].map((id) => deleteCourtCaseDocBlob(workspaceUid, c.id, id)));
     await saveCourtCase(workspaceUid, { ...c, courtDocs: (c.courtDocs || []).filter((d) => d.slot !== slotKey), updatedAt: new Date().toISOString() });
     showToast("🗑️ कागदपत्र डिलीट झाले.", "ok"); await refreshWorkspace();
   }));

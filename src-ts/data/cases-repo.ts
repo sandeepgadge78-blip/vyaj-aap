@@ -1193,13 +1193,22 @@ export function computeMaharashtraSec43RefundPaise(courtFeePaidInr: number, mode
 // VYAJ_SMART_PDF_PRO_B_V1: Smart Legal PDF Extractor (Plaint/Judgment/Decree/Salary Slip + CNR Decoder + Words-to-Rupees + CPC Sec 60)
 export type LegalPdfDocKind = "Plaint" | "Judgment" | "Decree" | "SalarySlip" | "eCourts" | "General";
 
+export interface ExtractedPdfDocPage {
+  pageNumber: number;
+  jpegBytes: Uint8Array;
+  ocrText: string;
+}
+
 export interface ExtractedPdfDocCandidate {
   slot: string;
   label: string;
   exhibitTag?: string;
   pageNumber: number;
+  endPageNumber?: number;
+  pageCount?: number;
   ocrSnippet: string;
   jpegBytes: Uint8Array;
+  pages?: ExtractedPdfDocPage[];
 }
 
 export interface SmartPdfAnalysis {
@@ -1281,20 +1290,20 @@ function extractLegalClaimAmount(text: string, wordsAmt: number): number {
   return wordsAmt >= 1000 ? wordsAmt : 0;
 }
 
-function classifyLegalPage(text: string): { slot: string; label: string; exhibitTag?: string } | null {
+function classifyLegalPage(text: string): { slot: string; label: string; exhibitTag?: string; singlePage?: boolean } | null {
   const t = text.toLowerCase();
   if (t.length < 25 || /sr\.?\s*no\.?\s*particulars|i\s*n\s*d\s*[ei]\s*x|scrutiny\s*sheet|14\.\s*aff.*15\.\s*court\s*fee/i.test(t)) return null;
-  if (/\bchallan\b[\s\S]{0,120}(?:grn|mtr\s*form|court\s*fees?\s*stamps?)/i.test(t)) return { slot: "court_fee_challan", label: "कोर्ट फी चलन (GRN Challan)", exhibitTag: "Challan" };
-  if (/on\s*demand\s*i\/we\s*jointly|on\s*demand[\s\S]{0,40}\bpromise\s*to\s*pay\b/i.test(t)) return { slot: "promissory_note", label: "वचनचिठ्ठी (Promissory Note)", exhibitTag: "Exhibit-B" };
+  if (/\bchallan\b[\s\S]{0,120}(?:grn|mtr\s*form|court\s*fees?\s*stamps?)/i.test(t)) return { slot: "court_fee_challan", label: "कोर्ट फी चलन (GRN Challan)", exhibitTag: "Challan", singlePage: true };
+  if (/on\s*demand\s*i\/we\s*jointly|on\s*demand[\s\S]{0,40}\bpromise\s*to\s*pay\b/i.test(t)) return { slot: "promissory_note", label: "वचनचिठ्ठी (Promissory Note)", exhibitTag: "Exhibit-B", singlePage: true };
   if (/form\s*[i1]?no\.?\s*10|rule\s*18/i.test(t) && /name\s*of\s*the\s*debtor|amount\s*of\s*loan|secured/i.test(t)) return { slot: "form10", label: "नमुना १० (Form No. 10)", exhibitTag: "Exhibit-B" };
   if (/vakalatnama|vakalatanama/i.test(t) && /welfare\s*fund|appoint/i.test(t)) return { slot: "auto_vakalatnama", label: "वकीलपत्र (Vakalatnama)", exhibitTag: "Vakalatnama" };
   if (/true\s*and\s*lawful\s*attorney|send\s*greetings|general\s*power\s*of\s*attorney/i.test(t)) return { slot: "auto_poa", label: "कुलमुखत्यारपत्र (Power of Attorney)", exhibitTag: "Exhibit-A" };
   if (/under\s*instruction\s*and\s*on\s*behalf\s*of\s*my\s*client|by\s*speed\s*post\s*with/i.test(t)) return { slot: "demand_notice", label: "कायदेशीर नोटीस (Demand Notice)", exhibitTag: "Exhibit-C" };
-  if (/amount\s*of\s*dishonored|grand\s*total[\s\S]{0,35}rs/i.test(t)) return { slot: "auto_particulars", label: "दावा तपशील (Particulars of Claim)", exhibitTag: "Exhibit-D" };
-  if (/affidavit\s*(?:through|in\s*support)|solemn\s*affirmation\s*as\s*under/i.test(t)) return { slot: "auto_affidavit", label: "प्रतिज्ञापत्र (Affidavit)", exhibitTag: "Affidavit" };
-  if (/list\s*of\s*original\s*documents/i.test(t)) return { slot: "auto_doc_list", label: "कागदपत्रे यादी (List of Docs)", exhibitTag: "Index" };
-  if (/memo\s*of\s*registered\s*address/i.test(t)) return { slot: "auto_memo_addr", label: "पत्ता मेमो (Memo of Address)", exhibitTag: "Memo" };
-  if (/gist\s*of\s*prayer/i.test(t)) return { slot: "plaint", label: "दावा अर्ज (Plaint / Gist)", exhibitTag: "Plaint" };
+  if (/amount\s*of\s*dishonored|grand\s*total[\s\S]{0,35}rs/i.test(t)) return { slot: "auto_particulars", label: "दावा तपशील (Particulars of Claim)", exhibitTag: "Exhibit-D", singlePage: true };
+  if (/af[fi1r\]]{2,3}davit\s*(?:through|in\s*su)|solemn\s*affirmation\s*as\s*under/i.test(t)) return { slot: "auto_affidavit", label: "प्रतिज्ञापत्र (Affidavit)", exhibitTag: "Affidavit" };
+  if (/list\s*[o0]f\s*original\s*documents/i.test(t)) return { slot: "auto_doc_list", label: "कागदपत्रे यादी (List of Docs)", exhibitTag: "Index", singlePage: true };
+  if (/memo\s*[o0]f\s*registered\s*address/i.test(t)) return { slot: "auto_memo_addr", label: "पत्ता मेमो (Memo of Address)", exhibitTag: "Memo", singlePage: true };
+  if (/gist\s*[o0]f\s*prayer/i.test(t)) return { slot: "plaint", label: "दावा अर्ज (Plaint)", exhibitTag: "Plaint" };
   if (/salary\s*slip|pay\s*slip|net\s*pay|basic\s*pay/i.test(t)) return { slot: "auto_salary_slip", label: "पगार स्लिप (Salary Slip)", exhibitTag: "Salary" };
   if (/summons\s*to\s*defendant|bailiff\s*report/i.test(t)) return { slot: "summons", label: "समन्स / बेलीफ रिपोर्ट", exhibitTag: "Summons" };
   if (/written\s*statement\s*(?:of\s*the\s*defendant|on\s*behalf)|leave\s*to\s*defend/i.test(t)) return { slot: "ws", label: "जबाब (Written Statement)", exhibitTag: "WS" };
@@ -1339,11 +1348,41 @@ export async function parseAdvancedCourtPdfFile(file: File, borrowers: Borrower[
     if (res.isScannedPdf) warning = "ही स्कॅन इमेज PDF आहे (मजकूर लेयर नाही). OCR PDF किंवा myCases.txt अपलोड करा.";
     else if (res.pages.length) {
       const seen = new Set<string>();
+      let activeSingle = false;
       for (const pg of res.pages) {
+        if (!pg.jpegBytes) continue;
+        const cleanOcr = pg.text.replace(/\s+/g, " ").trim().slice(0, 220);
         const cls = classifyLegalPage(pg.text);
-        if (cls && pg.jpegBytes && !seen.has(cls.slot)) {
+        if (cls && !seen.has(cls.slot)) {
           seen.add(cls.slot);
-          extractedDocs.push({ ...cls, pageNumber: pg.pageNumber, ocrSnippet: pg.text.replace(/\s+/g, " ").trim().slice(0, 220), jpegBytes: pg.jpegBytes });
+          activeSingle = Boolean(cls.singlePage);
+          extractedDocs.push({
+            slot: cls.slot, label: cls.label, exhibitTag: cls.exhibitTag,
+            pageNumber: pg.pageNumber, endPageNumber: pg.pageNumber, pageCount: 1,
+            ocrSnippet: cleanOcr, jpegBytes: pg.jpegBytes,
+            pages: [{ pageNumber: pg.pageNumber, jpegBytes: pg.jpegBytes, ocrText: cleanOcr }]
+          });
+        } else if (extractedDocs.length && !activeSingle) {
+          const cur = extractedDocs[extractedDocs.length - 1];
+          cur.endPageNumber = pg.pageNumber;
+          cur.pages = cur.pages || [{ pageNumber: cur.pageNumber, jpegBytes: cur.jpegBytes, ocrText: cur.ocrSnippet }];
+          cur.pages.push({ pageNumber: pg.pageNumber, jpegBytes: pg.jpegBytes, ocrText: cleanOcr });
+          cur.pageCount = cur.pages.length;
+        } else if (activeSingle && !seen.has("auto_docket")) {
+          seen.add("auto_docket");
+          activeSingle = false;
+          extractedDocs.push({
+            slot: "auto_docket", label: "दावा कव्हर / इतर पाने", exhibitTag: "Docket",
+            pageNumber: pg.pageNumber, endPageNumber: pg.pageNumber, pageCount: 1,
+            ocrSnippet: cleanOcr, jpegBytes: pg.jpegBytes,
+            pages: [{ pageNumber: pg.pageNumber, jpegBytes: pg.jpegBytes, ocrText: cleanOcr }]
+          });
+        } else if (extractedDocs.length) {
+          const cur = extractedDocs[extractedDocs.length - 1];
+          cur.endPageNumber = pg.pageNumber;
+          cur.pages = cur.pages || [{ pageNumber: cur.pageNumber, jpegBytes: cur.jpegBytes, ocrText: cur.ocrSnippet }];
+          cur.pages.push({ pageNumber: pg.pageNumber, jpegBytes: pg.jpegBytes, ocrText: cleanOcr });
+          cur.pageCount = cur.pages.length;
         }
       }
     }
@@ -1406,6 +1445,11 @@ export interface CourtCaseDoc {
   label?: string;
   exhibitTag?: string;
   pageNumber?: number;
+  pageCount?: number;
+  pageRange?: string;
+  pageNumbers?: number[];
+  pageSubDocIds?: string[];
+  pageOcrTexts?: string[];
   ocrSnippet?: string;
   subDocId?: string;
   fileName: string;
