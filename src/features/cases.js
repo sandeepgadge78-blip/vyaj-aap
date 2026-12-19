@@ -1,13 +1,15 @@
 // व्याज Infinity X - स्वतंत्र न्यायालयीन केसेस प्रणाली (Full-Screen Court Cases OS — Phase 1)
 import { getState, isDemoSandboxActive } from "../core/store.js";
 import { formatPaiseInr, getIstTodayIso, paiseToRupees, toPaise } from "../core/ledger-v16.js";
-import { CASE_TYPE_LABELS, CASE_STAGES, listCourtCases, saveCourtCase, deleteCourtCase, diffDaysFromToday, computeNi138Deadlines, parseUploadedCaseFile, parseRawCaseText, buildCaseUpsertPlan, computeCasesPortfolioTotals, loadEcourtsLiveConfig, saveEcourtsLiveConfig, testEcourtsLiveProxy, syncSingleCaseLiveFromEcourts, computeCourtInterestPaise, computeMaharashtraSec43RefundPaise, parseAdvancedCourtPdfFile, COURT_DOC_SLOTS, saveCourtCaseDocBlob, loadCourtCaseDocBlob, discardStagedPages, computeDarkhastAlert, computeCpcSec60AttachablePaise, isCompleteCaseNo, sanitizeJudgeName, computeCaseSha256 } from "../data/cases-repo.js";
+import { CASE_TYPE_LABELS, CASE_STAGES, listCourtCases, saveCourtCase, deleteCourtCase, diffDaysFromToday, computeNi138Deadlines, parseUploadedCaseFile, parseRawCaseText, buildCaseUpsertPlan, computeCasesPortfolioTotals, loadEcourtsLiveConfig, saveEcourtsLiveConfig, testEcourtsLiveProxy, syncSingleCaseLiveFromEcourts, computeCourtInterestPaise, computeMaharashtraSec43RefundPaise, parseAdvancedCourtPdfFile, COURT_DOC_SLOTS, saveCourtCaseDocBlob, loadCourtCaseDocBlob, discardStagedPages, computeDarkhastAlert, computeCpcSec60AttachablePaise, isCompleteCaseNo, sanitizeJudgeName, computeCaseSha256, buildCaseEvidenceChecks, answerCasePdfQuestion, computeCaseInterestTillDatePaise } from "../data/cases-repo.js";
 import { esc, fmtDateShort, cleanMobile, showToast, triggerCall, openWhatsApp, openModal, closeModal, openConfirmDialog, printPureWhiteA4 } from "../ui/dom-utils.js";
 let casesCache = [];
 let casesSearch = "";
 let casesFilter = "all";
 let activeOsTab = "cases";
 let selectedCaseId = null;
+let showMoreCaseTabs = false;
+let maskSensitiveCaseView = false;
 let expandedCaseId = null;
 let expandedCaseTab = "summary";
 let workspaceUid = "";
@@ -1734,6 +1736,101 @@ function bindCourtVaultAndDarkhastEvents(shell) {
         openDarkhastGarnisheeModal(c); }));
     shell.querySelectorAll("[data-ic-dossier]").forEach((b) => b.addEventListener("click", () => { const c = byId(b.getAttribute("data-ic-dossier")); if (c)
         openLegalDossierModal(c); }));
+    shell.querySelectorAll("[data-ic-more]").forEach((b) => b.addEventListener("click", () => { showMoreCaseTabs = !showMoreCaseTabs; renderWorkspaceDom(); }));
+    shell.querySelectorAll("[data-ic-cmp]").forEach((b) => b.addEventListener("click", () => { const c = byId(b.getAttribute("data-ic-cmp")); if (c)
+        void openCompareProofModal(c); }));
+    shell.querySelectorAll("[data-ic-calc]").forEach((b) => b.addEventListener("click", () => { const c = byId(b.getAttribute("data-ic-calc")); if (c)
+        openInterestTillDateModal(c); }));
+    shell.querySelectorAll("[data-ic-remind]").forEach((b) => b.addEventListener("click", () => { const c = byId(b.getAttribute("data-ic-remind")); if (c)
+        openHearingReminderModal(c); }));
+    shell.querySelectorAll("[data-ic-draftgen]").forEach((b) => b.addEventListener("click", () => { const c = byId(b.getAttribute("data-ic-draftgen")); if (c)
+        openLegalDraftGeneratorModal(c); }));
+    shell.querySelectorAll("[data-ic-mask]").forEach((b) => b.addEventListener("click", () => { maskSensitiveCaseView = !maskSensitiveCaseView; showToast(maskSensitiveCaseView ? "🙈 संवेदनशील माहिती लपवली (Masked)" : "👁️ माहिती उघड केली", "ok"); renderWorkspaceDom(); }));
+    shell.querySelectorAll("[data-ic-sha]").forEach((b) => b.addEventListener("click", async () => {
+        const c = byId(b.getAttribute("data-ic-sha"));
+        if (!c)
+            return;
+        const sha = await computeCaseSha256(c);
+        await saveCourtCase(workspaceUid, { ...c, legalMeta: { ...(c.legalMeta || {}), sha256Hash: sha, lastVerifiedAt: new Date().toISOString() }, updatedAt: new Date().toISOString() });
+        showToast(`🛡️ Rust WASM SHA-256 Verified: ${sha.slice(0, 14)}...`, "ok", 4000);
+        await refreshWorkspace();
+    }));
+    shell.querySelectorAll("[data-ic-bkp]").forEach((b) => b.addEventListener("click", async () => {
+        const c = byId(b.getAttribute("data-ic-bkp"));
+        if (!c)
+            return;
+        const sha = await computeCaseSha256(c);
+        const blob = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), sha256: sha, caseData: c }, null, 2)], { type: "application/json" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = `case-backup-${c.borrowerName.replace(/[^a-zA-Z0-9]+/g, "_")}.json`;
+        a.click();
+        showToast("💾 केस JSON बॅकअप डाउनलोड झाला!", "ok");
+    }));
+    shell.querySelectorAll("[data-ic-csv]").forEach((b) => b.addEventListener("click", () => {
+        const c = byId(b.getAttribute("data-ic-csv"));
+        if (!c)
+            return;
+        const rows = [["Date", "Type", "Amount", "Note"], ...(c.ledgerEntries || []).map((l) => [l.date, l.kind, String(l.amount), (l.note || "").replace(/,/g, " ")])];
+        const blob = new Blob([rows.map((r) => r.join(",")).join("\n")], { type: "text/csv;charset=utf-8" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = `case-ledger-${c.borrowerName.replace(/[^a-zA-Z0-9]+/g, "_")}.csv`;
+        a.click();
+        showToast("📊 CSV Export डाउनलोड झाले!", "ok");
+    }));
+    shell.querySelectorAll("[data-ev-act]").forEach((b) => b.addEventListener("click", async () => {
+        const [cid, evId, st] = (b.getAttribute("data-ev-act") || "").split("|");
+        const c = byId(cid);
+        if (!c || !evId || !st)
+            return;
+        const prev = c.legalMeta?.evidenceReviews || {};
+        await saveCourtCase(workspaceUid, { ...c, legalMeta: { ...(c.legalMeta || {}), evidenceReviews: { ...prev, [evId]: { status: st, updatedAt: new Date().toISOString() } } }, updatedAt: new Date().toISOString() });
+        showToast(`✅ पुरावा स्थिती अपडेट: ${st}`, "ok");
+        await refreshWorkspace();
+    }));
+    shell.querySelectorAll("[data-tl-add]").forEach((b) => b.addEventListener("click", async () => {
+        const c = byId(b.getAttribute("data-tl-add"));
+        if (!c)
+            return;
+        const title = window.prompt("इव्हेंटचे नाव (उदा. Notice Delivered / Filing Verified):", "");
+        if (!title || !title.trim())
+            return;
+        const dt = window.prompt("दिनांक (YYYY-MM-DD):", getIstTodayIso(0)) || getIstTodayIso(0);
+        const list = [...(c.legalMeta?.timelineEvents || []), { id: crypto.randomUUID(), date: dt.trim(), type: "Event", title: title.trim() }];
+        await saveCourtCase(workspaceUid, { ...c, legalMeta: { ...(c.legalMeta || {}), timelineEvents: list }, updatedAt: new Date().toISOString() });
+        showToast("⏱️ Timeline इव्हेंट जोडला!", "ok");
+        await refreshWorkspace();
+    }));
+    const runQa = (cid, q) => {
+        const c = byId(cid);
+        const ansEl = shell.querySelector(`#qaAns-${cid}`);
+        if (!c || !ansEl)
+            return;
+        const res = answerCasePdfQuestion(c, q);
+        ansEl.innerHTML = `<div class="meta-box" style="border-left:3px solid var(--accent); padding:6px;"><div><strong>उत्तर:</strong> ${esc(res.answer)}</div>${res.pageHint ? `<div class="muted" style="font-size:0.66rem;">संदर्भ: ${esc(res.pageHint)}</div>` : ""}${res.extract ? `<div class="muted" style="font-size:0.65rem; margin-top:3px;">"${esc(res.extract)}"</div>` : ""}<div class="row" style="gap:4px; margin-top:4px;">${res.docSlot ? `<button type="button" class="xs" data-stop-open="1" data-cdoc-view="${esc(c.id)}|${esc(res.docSlot)}">👁️ View Proof</button>` : ""}<button type="button" class="xs" data-stop-open="1" data-qa-copy="1">📋 Copy</button></div></div>`;
+        ansEl.querySelector("[data-qa-copy]")?.addEventListener("click", async () => { await navigator.clipboard?.writeText(`${res.answer}\n${res.extract || ""}`).catch(() => { }); showToast("📋 उत्तर कॉपी झाले!", "ok"); });
+        ansEl.querySelectorAll("[data-cdoc-view]").forEach((vb) => vb.addEventListener("click", () => { const target = shell.querySelector(`[data-cdoc-list] [data-cdoc-view="${vb.getAttribute("data-cdoc-view")}"]`); if (target)
+            target.click();
+        else {
+            expandedCaseTab = "docs";
+            renderWorkspaceDom();
+        } }));
+    };
+    shell.querySelectorAll("[data-qa-q]").forEach((b) => b.addEventListener("click", () => {
+        const [cid, q] = (b.getAttribute("data-qa-q") || "").split("|");
+        const inp = shell.querySelector(`#qaInp-${cid}`);
+        if (inp)
+            inp.value = q || "";
+        if (cid && q)
+            runQa(cid, q);
+    }));
+    shell.querySelectorAll("[data-qa-ask]").forEach((b) => b.addEventListener("click", () => {
+        const cid = b.getAttribute("data-qa-ask") || "";
+        const inp = shell.querySelector(`#qaInp-${cid}`);
+        if (cid)
+            runQa(cid, inp?.value || "");
+    }));
     shell.querySelectorAll("[data-cdoc-add]").forEach((b) => b.addEventListener("click", () => { const c = byId(b.getAttribute("data-cdoc-add")); if (c)
         openAddCustomDocModal(c); }));
     shell.querySelectorAll("[data-cdoc-index]").forEach((b) => b.addEventListener("click", () => { const c = byId(b.getAttribute("data-cdoc-index")); if (c)
@@ -1802,8 +1899,9 @@ function bindCourtVaultAndDarkhastEvents(shell) {
         openModal("courtDocPreviewModal", `
       <div class="modal-head"><h3>📄 ${esc(c.borrowerName)} — ${esc(getSlotLabel(doc))}</h3><button type="button" class="sm" id="cdpClose">✕</button></div>
       ${urls.length > 1 ? `<div class="row-between" style="gap:6px; margin-bottom:6px;"><button type="button" class="xs" id="cdpPrev">◀ मागील</button><strong id="cdpCounter" style="font-size:0.75rem;">पान 1 / ${urls.length}</strong><button type="button" class="xs" id="cdpNext">पुढील ▶</button></div><div id="cdpStrip" style="display:flex; gap:4px; overflow-x:auto; padding-bottom:5px; margin-bottom:5px;">${urls.map((_, i) => `<button type="button" class="xs" data-cdp-pg="${i}">प.${doc.pageNumbers?.[i] || (i + 1)}</button>`).join("")}</div>` : ""}
-      <div style="text-align:center; background:#fff; border-radius:8px; padding:4px;"><img id="cdpImg" src="${esc(urls[0])}" alt="${esc(doc.fileName)}" style="max-width:100%; max-height:56vh; border-radius:6px; object-fit:contain;" /></div>
+      <div id="cdpWrap" style="text-align:center; background:#fff; border-radius:8px; padding:4px; overflow:auto; max-height:58vh;"><img id="cdpImg" src="${esc(urls[0])}" alt="${esc(doc.fileName)}" style="max-width:100%; max-height:56vh; border-radius:6px; object-fit:contain; transition:width 0.15s;" /></div>
       <div class="row" style="gap:5px; margin-top:8px; flex-wrap:wrap;">
+        <button type="button" class="xs" id="cdpZoom">🔍 Zoom</button>
         <button type="button" class="success xs" style="flex:1;" id="cdpPrint">🖨️ A4 HD (${urls.length})</button>
         <button type="button" class="primary xs" style="flex:1;" id="cdpPrintBw">🖨️ गडद झेरॉक्स</button>
         <button type="button" class="xs" style="flex:1;" id="cdpPdfDl">📄 PDF डाउनलोड</button>
@@ -1830,6 +1928,15 @@ function bindCourtVaultAndDarkhastEvents(shell) {
                     });
                 };
                 syncPage();
+                let zoomed = false;
+                card.querySelector("#cdpZoom")?.addEventListener("click", () => {
+                    zoomed = !zoomed;
+                    if (imgEl) {
+                        imgEl.style.maxWidth = zoomed ? "none" : "100%";
+                        imgEl.style.width = zoomed ? "190%" : "auto";
+                        imgEl.style.maxHeight = zoomed ? "none" : "56vh";
+                    }
+                });
                 card.querySelector("#cdpClose")?.addEventListener("click", () => closeModal("courtDocPreviewModal"));
                 card.querySelector("#cdpPrev")?.addEventListener("click", () => { if (curIdx > 0) {
                     curIdx--;
@@ -2145,6 +2252,193 @@ function sendCaseWhatsAppBrief(c) {
     ].filter(Boolean).join("\n");
     openWhatsApp(c.advocateMobile || "", msg);
 }
+function maskVal(v) {
+    const s = String(v || "").trim();
+    if (!s)
+        return "-";
+    if (!maskSensitiveCaseView)
+        return s;
+    return s.length <= 4 ? "****" : `${s.slice(0, 2)}••••${s.slice(-2)}`;
+}
+async function openCompareProofModal(c, defaultLeft, defaultRight) {
+    const docs = c.courtDocs || [];
+    if (!docs.length) {
+        showToast("तुलना करण्यासाठी किमान १ कागदपत्र अपलोड करा.", "err");
+        return;
+    }
+    const leftSlot = defaultLeft || docs[0].slot;
+    const rightSlot = defaultRight || (docs[1]?.slot || docs[0].slot);
+    openModal("caseCompareModal", `
+    <div class="modal-head"><h3>⚖️ Side-by-Side पुरावा तुलना (Compare Pages)</h3><button type="button" class="sm" id="cmpClose">✕</button></div>
+    <div class="grid-2" style="gap:6px; margin-bottom:6px;">
+      <select id="cmpLeft">${docs.map((d) => `<option value="${esc(d.slot)}" ${d.slot === leftSlot ? "selected" : ""}>डावी बाजू: ${esc(d.label || d.slot)} (${esc(d.pageRange || `प.${d.pageNumber || 1}`)})</option>`).join("")}</select>
+      <select id="cmpRight">${docs.map((d) => `<option value="${esc(d.slot)}" ${d.slot === rightSlot ? "selected" : ""}>उजवी बाजू: ${esc(d.label || d.slot)} (${esc(d.pageRange || `प.${d.pageNumber || 1}`)})</option>`).join("")}</select>
+    </div>
+    <div class="grid-2" style="gap:6px;">
+      <div id="cmpImgL" class="meta-box" style="text-align:center; padding:4px; min-height:220px;">⏳ लोड होत आहे...</div>
+      <div id="cmpImgR" class="meta-box" style="text-align:center; padding:4px; min-height:220px;">⏳ लोड होत आहे...</div>
+    </div>
+  `, {
+        onAfterRender: (card) => {
+            if (!card)
+                return;
+            card.querySelector("#cmpClose")?.addEventListener("click", () => closeModal("caseCompareModal"));
+            const loadSide = async (slotKey, boxId) => {
+                const box = card.querySelector(boxId);
+                if (!box)
+                    return;
+                const d = docs.find((x) => x.slot === slotKey);
+                if (!d) {
+                    box.innerHTML = "<div class=\"muted\">कागदपत्र नाही</div>";
+                    return;
+                }
+                box.innerHTML = "⏳ लोड होत आहे...";
+                const subId = d.pageSubDocIds?.[0] || d.subDocId;
+                const url = d.dataUrl || (subId ? await loadCourtCaseDocBlob(workspaceUid, c.id, subId) : "");
+                box.innerHTML = url
+                    ? `<div style="font-size:0.66rem; font-weight:700; margin-bottom:3px;">${esc(d.label || d.slot)} (${esc(d.pageRange || `प.${d.pageNumber || 1}`)})</div><img src="${esc(url)}" style="max-width:100%; max-height:46vh; object-fit:contain; border-radius:4px;" /><div class="muted" style="font-size:0.62rem; margin-top:4px; text-align:left;">${esc((d.ocrSnippet || "").slice(0, 140))}</div>`
+                    : "<div class=\"muted\">इमेज उपलब्ध नाही</div>";
+            };
+            const selL = card.querySelector("#cmpLeft");
+            const selR = card.querySelector("#cmpRight");
+            void loadSide(leftSlot, "#cmpImgL");
+            void loadSide(rightSlot, "#cmpImgR");
+            selL?.addEventListener("change", () => { void loadSide(selL.value, "#cmpImgL"); });
+            selR?.addEventListener("change", () => { void loadSide(selR.value, "#cmpImgR"); });
+        }
+    });
+}
+function openInterestTillDateModal(c) {
+    const lm = c.legalMeta || {};
+    const initRate = c.courtInterestPct || lm.claimedInterestPct || 18;
+    const initStart = c.courtInterestStartDate || c.filingDate || c.loanDate || getIstTodayIso(0);
+    openModal("caseCalcTillDateModal", `
+    <div class="modal-head"><h3>🧮 BigInt व्याज कॅल्क्युलेटर (Calculate Till Date)</h3><button type="button" class="sm" id="ctdClose">✕</button></div>
+    <div class="meta-box" style="font-size:0.7rem; margin-bottom:7px;">
+      मुद्दल: <strong>${esc(formatPaiseInr(toPaise(c.decreePrincipal || c.claimAmount || 0)))}</strong> • मागणी दर: <strong>${esc(lm.claimedInterestPct || 18)}%</strong> • कोर्ट मंजूर दर: <strong>${c.courtInterestPct ? `${esc(c.courtInterestPct)}%` : "Pending"}</strong>
+    </div>
+    <div class="grid-2" style="gap:6px;">
+      <div class="field-group"><label>मुद्दल (₹)</label><input type="number" id="ctdPrin" value="${esc(c.decreePrincipal || c.claimAmount || 0)}" /></div>
+      <div class="field-group"><label>वार्षिक दर (% p.a.)</label><input type="number" step="0.25" id="ctdRate" value="${esc(initRate)}" /></div>
+      <div class="field-group"><label>सुरू दिनांक</label><input type="date" id="ctdStart" value="${esc(initStart)}" /></div>
+      <div class="field-group"><label>अंतिम दिनांक (Till Date)</label><input type="date" id="ctdTill" value="${esc(getIstTodayIso(0))}" /></div>
+    </div>
+    <label style="display:flex; align-items:center; gap:6px; font-size:0.72rem; margin:6px 0;"><input type="checkbox" id="ctdWaive" ${lm.preSuitInterestWaived ? "checked" : ""} /> व्याज माफ / Stop Interest (₹0)</label>
+    <div id="ctdOut" class="meta-box" style="margin:8px 0; border-left:3px solid var(--ok); font-size:0.76rem;"></div>
+    <div class="row" style="gap:6px;">
+      <button type="button" class="primary sm" style="flex:1;" id="ctdCalcBtn">🧮 हिशोब करा</button>
+      <button type="button" class="success sm" style="flex:1;" id="ctdPrintBtn">🖨️ Statement PDF</button>
+    </div>
+  `, {
+        onAfterRender: (card) => {
+            if (!card)
+                return;
+            card.querySelector("#ctdClose")?.addEventListener("click", () => closeModal("caseCalcTillDateModal"));
+            const out = card.querySelector("#ctdOut");
+            const run = () => {
+                const p = Number(card.querySelector("#ctdPrin")?.value || 0);
+                const r = Number(card.querySelector("#ctdRate")?.value || 0);
+                const s = String(card.querySelector("#ctdStart")?.value || "");
+                const e = String(card.querySelector("#ctdTill")?.value || "");
+                const w = Boolean(card.querySelector("#ctdWaive")?.checked);
+                const res = computeCaseInterestTillDatePaise(p, r, s, e, w);
+                const expP = toPaise(c.expensesTotal || 0);
+                const recP = toPaise(c.recoveredTotal || 0);
+                const netP = res.totalPaise + expP > recP ? res.totalPaise + expP - recP : 0n;
+                if (out)
+                    out.innerHTML = `<div>कालावधी: <strong>${res.days} दिवस</strong> • व्याज (BigInt): <strong class="warn-text">${esc(formatPaiseInr(res.interestPaise))}</strong></div><div>एकूण (मुद्दल + व्याज + खर्च - वसुली): <strong class="err">${esc(formatPaiseInr(netP))}</strong></div>`;
+                return { p, r, s, e, w, res, netP };
+            };
+            run();
+            card.querySelector("#ctdCalcBtn")?.addEventListener("click", run);
+            card.querySelector("#ctdPrintBtn")?.addEventListener("click", () => {
+                const d = run();
+                printPureWhiteA4(`<h2>${esc(c.borrowerName)}</h2><p>Case: ${esc(c.caseNo || "Pending")} | Court: ${esc(c.courtName || "-")}</p><table border="1" cellspacing="0" cellpadding="6" style="width:100%;border-collapse:collapse;"><tr><td>Principal</td><td>${esc(formatPaiseInr(toPaise(d.p)))}</td></tr><tr><td>Period (${d.s} to ${d.e})</td><td>${d.res.days} days @ ${d.w ? "0% (Waived)" : `${d.r}% p.a.`}</td></tr><tr><td>Interest (BigInt Paise)</td><td>${esc(formatPaiseInr(d.res.interestPaise))}</td></tr><tr><td>Court/Advocate Expenses</td><td>${esc(formatPaiseInr(toPaise(c.expensesTotal || 0)))}</td></tr><tr><td>Total Recovery</td><td>${esc(formatPaiseInr(toPaise(c.recoveredTotal || 0)))}</td></tr><tr><td><strong>Net Receivable</strong></td><td><strong>${esc(formatPaiseInr(d.netP))}</strong></td></tr></table>`);
+            });
+        }
+    });
+}
+function openHearingReminderModal(c) {
+    const rs = c.legalMeta?.reminderSlots || { prev10am: true, prev4pm: true, prev6pm: true, days7: false, days3: false, sameDay: true };
+    openModal("caseReminderModal", `
+    <div class="modal-head"><h3>🔔 सुनावणी रिमाइंडर सेटिंग्ज</h3><button type="button" class="sm" id="crClose">✕</button></div>
+    <div class="meta-box" style="font-size:0.71rem; margin-bottom:8px;">पुढील तारीख: <strong>${c.nextHearingDate ? esc(fmtDateShort(c.nextHearingDate)) : "Pending"}</strong><div class="muted" style="margin-top:3px;">तारीख बदलल्यास जुन्या तारखेचे अलर्ट आपोआप रद्द होतील आणि लॉक स्क्रीनवर संवेदनशील माहिती दिसणार नाही.</div></div>
+    <div style="display:flex; flex-direction:column; gap:6px; font-size:0.74rem; margin-bottom:10px;">
+      <label><input type="checkbox" id="cr10" ${rs.prev10am !== false ? "checked" : ""} /> आदल्या दिवशी सकाळी 10:00 AM IST</label>
+      <label><input type="checkbox" id="cr16" ${rs.prev4pm !== false ? "checked" : ""} /> आदल्या दिवशी दुपारी 4:00 PM IST</label>
+      <label><input type="checkbox" id="cr18" ${rs.prev6pm !== false ? "checked" : ""} /> आदल्या दिवशी संध्याकाळी 6:00 PM IST</label>
+      <label><input type="checkbox" id="cr7d" ${rs.days7 ? "checked" : ""} /> ७ दिवस आधी (Optional)</label>
+      <label><input type="checkbox" id="cr3d" ${rs.days3 ? "checked" : ""} /> ३ दिवस आधी (Optional)</label>
+      <label><input type="checkbox" id="cr0d" ${rs.sameDay !== false ? "checked" : ""} /> सुनावणीच्या दिवशी सकाळी</label>
+    </div>
+    <button type="button" class="success sm" style="width:100%;" id="crSave">💾 रिमाइंडर सेव्ह करा</button>
+  `, {
+        onAfterRender: (card) => {
+            if (!card)
+                return;
+            card.querySelector("#crClose")?.addEventListener("click", () => closeModal("caseReminderModal"));
+            card.querySelector("#crSave")?.addEventListener("click", async () => {
+                const nextSlots = {
+                    prev10am: Boolean(card.querySelector("#cr10")?.checked),
+                    prev4pm: Boolean(card.querySelector("#cr16")?.checked),
+                    prev6pm: Boolean(card.querySelector("#cr18")?.checked),
+                    days7: Boolean(card.querySelector("#cr7d")?.checked),
+                    days3: Boolean(card.querySelector("#cr3d")?.checked),
+                    sameDay: Boolean(card.querySelector("#cr0d")?.checked)
+                };
+                await saveCourtCase(workspaceUid, { ...c, legalMeta: { ...(c.legalMeta || {}), reminderSlots: nextSlots }, updatedAt: new Date().toISOString() });
+                closeModal("caseReminderModal");
+                showToast("✅ सुनावणी रिमाइंडर स्लॉट्स सेव्ह झाले!", "ok");
+                await refreshWorkspace();
+            });
+        }
+    });
+}
+function openLegalDraftGeneratorModal(c) {
+    const lm = c.legalMeta || {};
+    const pend = (v) => (v ? String(v) : "[PENDING — भरा]");
+    const templates = [
+        { id: "demand_notice", label: "१. कायदेशीर नोटीस (Demand Notice)", build: () => `LEGAL DEMAND NOTICE\nDate: ${pend(c.noticeDate)}\nTo: ${c.borrowerName}\nResidence: ${pend(lm.defendantResidenceAddr)}\nOffice: ${pend(lm.defendantOfficeAddr)}\n\nUnder instructions of ${pend(lm.plaintiffName)} (CA: ${pend(lm.constitutedAttorney)}), you are called upon to pay Rs.${(c.claimAmount || 0).toLocaleString("en-IN")}/- within 15 days from receipt of this notice.` },
+        { id: "promissory_note", label: "२. वचनचिठ्ठी ड्राफ्ट (Promissory Note)", build: () => `ON DEMAND PROMISSORY NOTE\nDate: ${pend(c.loanDate)} | Amount: Rs.${(c.claimAmount || 0).toLocaleString("en-IN")}/-\nDebtor: ${c.borrowerName} (${pend(lm.defendantResidenceAddr)})\nCreditor: ${pend(lm.plaintiffName)}\nInterest: ${pend(lm.claimedInterestPct || 18)}% p.a.` },
+        { id: "form10", label: "३. नमुना १० (Form No. 10)", build: () => `FORM NO. 10 — LOAN PARTICULARS\nDebtor: ${c.borrowerName}\nLoan Date: ${pend(c.loanDate)}\nPrincipal: Rs.${(c.claimAmount || 0).toLocaleString("en-IN")}/-\nLicence No.: ${pend(lm.licenseNo)}` },
+        { id: "particulars", label: "४. दावा तपशील (Particulars of Claim)", build: () => `PARTICULARS OF CLAIM\nPrincipal Claim: Rs.${(c.claimAmount || 0).toLocaleString("en-IN")}/-\nPre-Suit Interest: ${lm.preSuitInterestWaived ? "Rs.0/- (Waived)" : "[PENDING]"}\nClaimed Future Interest: ${pend(lm.claimedInterestPct || 18)}% p.a. from filing\nCourt Awarded Rate: ${c.courtInterestPct ? `${c.courtInterestPct}%` : "[PENDING ORDER]"}\nCourt Fee Paid: Rs.${(c.courtFeePaid || 0).toLocaleString("en-IN")}/- (GRN: ${pend(c.challanGrn)})` },
+        { id: "interest_stmt", label: "५. खाते व व्याज विवरणपत्र (Interest Statement)", build: () => `ACCOUNT & INTEREST STATEMENT\nCase: ${pend(c.caseNo)} | Party: ${c.borrowerName}\nPrincipal: Rs.${(c.claimAmount || 0).toLocaleString("en-IN")}/-\nExpenses: Rs.${(c.expensesTotal || 0).toLocaleString("en-IN")}/-\nRecovered: Rs.${(c.recoveredTotal || 0).toLocaleString("en-IN")}/-` },
+        { id: "settlement", label: "६. तडजोड पत्र (Settlement Letter)", build: () => `CONSENT / SETTLEMENT TERMS\nBetween ${pend(lm.plaintiffName)} AND ${c.borrowerName}\nCase No.: ${pend(c.caseNo)} (${pend(c.courtName)})\nAgreed Settlement Amount: Rs.${(c.settlementAmount || c.claimAmount || 0).toLocaleString("en-IN")}/-` },
+        { id: "receipt", label: "७. वसुली पावती (Recovery Receipt)", build: () => `RECOVERY RECEIPT\nReceived from: ${c.borrowerName}\nTotal Recovered Till Date: Rs.${(c.recoveredTotal || 0).toLocaleString("en-IN")}/-\nCase No.: ${pend(c.caseNo)}` },
+        { id: "advocate_summary", label: "८. वकील संक्षिप्त अहवाल (Advocate Summary)", build: () => `ADVOCATE BRIEF — ${c.borrowerName}\nCourt: ${pend(c.courtName)} | Case No.: ${pend(c.caseNo)} | CNR: ${pend(c.cnr)}\nAdvocate: ${pend(c.advocateName)} (${pend(c.advocateMobile)})\nClaim: Rs.${(c.claimAmount || 0).toLocaleString("en-IN")}/- | Fee Paid: Rs.${(c.courtFeePaid || 0).toLocaleString("en-IN")}/-\nNext Hearing: ${pend(c.nextHearingDate)}` },
+        { id: "exhibit_index", label: "९. कागदपत्रे अनुक्रमणिका (Exhibit Index)", build: () => `LIST OF EXHIBITS — ${c.borrowerName}\n${(c.courtDocs || []).map((d, i) => `${i + 1}. ${d.label || d.slot} [${d.exhibitTag || "-"}] — ${d.pageRange || `प.${d.pageNumber || 1}`}`).join("\n") || "[PENDING — कागदपत्रे जोडा]"}` },
+        { id: "recovery_report", label: "१०. वसुली अहवाल (Recovery Report)", build: () => `RECOVERY & EXECUTION REPORT\nDefendant: ${c.borrowerName} | Emp ID: ${pend(lm.defendantEmpId)}\nEmployer/Garnishee: ${pend(c.garnisheeEmployer || lm.defendantOfficeAddr)}\nDecree Date: ${pend(c.decreeDate)} | Recovered: Rs.${(c.recoveredTotal || 0).toLocaleString("en-IN")}/-` },
+        { id: "case_history", label: "११. संपूर्ण केस इतिहास (Case History PDF)", build: () => `COMPLETE CASE HISTORY\n${c.borrowerName} | ${pend(c.courtName)} | ${pend(c.caseNo)}\nHearings:\n${(c.hearings || []).map((h) => `- ${h.date || "Pending"}: ${h.stage} (${h.orderNote || "-"})`).join("\n") || "अजून सुनावणी नोंद नाही"}` }
+    ];
+    openModal("caseDraftGenModal", `
+    <div class="modal-head"><h3>📝 लीगल डॉक्युमेंट जनरेटर (११ ड्राफ्ट्स)</h3><button type="button" class="sm" id="dgClose">✕</button></div>
+    <div class="field-group"><label>ड्राफ्ट निवडा</label><select id="dgSel">${templates.map((t) => `<option value="${esc(t.id)}">${esc(t.label)}</option>`).join("")}</select></div>
+    <div class="field-group"><label>प्रिव्ह्यू व एडिट ([PENDING] फील्ड्स तपासा)</label><textarea id="dgTxt" rows="9" style="font-family:monospace; font-size:0.72rem;"></textarea></div>
+    <div class="row" style="gap:6px; flex-wrap:wrap;">
+      <button type="button" class="success sm" style="flex:1;" id="dgPdf">🖨️ Export A4 PDF</button>
+      <button type="button" class="teal sm" style="flex:1;" id="dgWa">📲 वकील Review (WA)</button>
+      <button type="button" class="xs" id="dgCopy">📋 Copy</button>
+    </div>
+  `, {
+        onAfterRender: (card) => {
+            if (!card)
+                return;
+            const sel = card.querySelector("#dgSel");
+            const txt = card.querySelector("#dgTxt");
+            const sync = () => { const t = templates.find((x) => x.id === sel?.value) || templates[0]; if (txt)
+                txt.value = t.build(); };
+            sync();
+            sel?.addEventListener("change", sync);
+            card.querySelector("#dgClose")?.addEventListener("click", () => closeModal("caseDraftGenModal"));
+            card.querySelector("#dgPdf")?.addEventListener("click", () => {
+                const body = esc(txt?.value || "").replace(/\[PENDING[^\]]*\]/g, '<mark style="background:#fef08a;padding:1px 3px;">$&</mark>').replace(/\n/g, "<br/>");
+                printPureWhiteA4(`<div style="font-size:12pt;line-height:1.6;">${body}</div>`);
+            });
+            card.querySelector("#dgWa")?.addEventListener("click", () => openWhatsApp(c.advocateMobile || "", txt?.value || ""));
+            card.querySelector("#dgCopy")?.addEventListener("click", async () => { await navigator.clipboard?.writeText(txt?.value || "").catch(() => { }); showToast("📋 ड्राफ्ट कॉपी झाला!", "ok"); });
+        }
+    });
+}
 function renderExpandedCasePaneHtml(c, tab) {
     const ci = computeCourtInterestPaise(c.decreePrincipal || c.claimAmount || 0, c.courtInterestPct || 0, c.courtInterestStartDate);
     const depP = toPaise(c.courtDepositedTotal || 0);
@@ -2231,10 +2525,15 @@ function renderExpandedCasePaneHtml(c, tab) {
     }
     if (tab === "finance") {
         const entries = c.ledgerEntries || [];
+        const lm = c.legalMeta || {};
         return `
-      <div class="row" style="gap:6px; margin-bottom:7px; flex-wrap:wrap;">
-        <button type="button" class="teal xs" style="flex:1;" data-stop-open="1" data-c-money="${esc(c.id)}">➕ खर्च / वसुली जोडा</button>
-        <button type="button" class="warn xs" style="flex:1;" data-stop-open="1" data-ic-profin="${esc(c.id)}">⚙️ व्याज / डिपॉझिट / वकील फी</button>
+      <div class="meta-box" style="margin-bottom:6px; padding:6px 8px; font-size:0.7rem;">
+        मुद्दल: <strong>${esc(formatPaiseInr(toPaise(c.claimAmount || 0)))}</strong> • दाखलपूर्वी व्याज: <strong>${lm.preSuitInterestWaived ? "₹0 (माफ)" : "-"}</strong> • मागणी दर: <strong>${esc(lm.claimedInterestPct || 18)}%</strong> • कोर्ट मंजूर दर: <strong class="warn-text">${c.courtInterestPct ? `${esc(c.courtInterestPct)}%` : "Pending"}</strong>
+      </div>
+      <div class="row" style="gap:5px; margin-bottom:7px; flex-wrap:wrap;">
+        <button type="button" class="primary xs" data-stop-open="1" data-ic-calc="${esc(c.id)}">🧮 Calculate Till Date</button>
+        <button type="button" class="teal xs" data-stop-open="1" data-c-money="${esc(c.id)}">➕ खर्च / वसुली</button>
+        <button type="button" class="warn xs" data-stop-open="1" data-ic-profin="${esc(c.id)}">⚙️ दर / Waiver / फी</button>
       </div>
       ${entries.length
             ? entries.slice(0, 6).map((l) => `<div class="row-between" style="padding:4px 0; border-top:1px solid var(--border); font-size:0.72rem;"><span>${esc(fmtDateShort(l.date))} • ${l.kind === "recovery" ? "🟢 वसुली" : "🟠 खर्च"} ${l.note ? `(${esc(l.note)})` : ""}</span><strong class="${l.kind === "recovery" ? "ok" : "warn-text"}">${esc(formatPaiseInr(toPaise(l.amount)))}</strong></div>`).join("")
@@ -2245,15 +2544,130 @@ function renderExpandedCasePaneHtml(c, tab) {
         const hearings = c.hearings || [];
         const tasks = c.tasks || [];
         return `
-      <div class="row" style="gap:6px; margin-bottom:7px;">
-        <button type="button" class="primary xs" style="flex:1;" data-stop-open="1" data-c-hear="${esc(c.id)}">➕ नवीन तारीख</button>
-        <button type="button" class="success xs" style="flex:1;" data-stop-open="1" data-ic-task="${esc(c.id)}">➕ काम जोडा</button>
+      <div class="row" style="gap:5px; margin-bottom:7px; flex-wrap:wrap;">
+        <button type="button" class="primary xs" data-stop-open="1" data-c-hear="${esc(c.id)}">➕ तारीख / Reschedule</button>
+        <button type="button" class="warn xs" data-stop-open="1" data-ic-remind="${esc(c.id)}">🔔 Set Reminder</button>
+        <button type="button" class="success xs" data-stop-open="1" data-ic-task="${esc(c.id)}">➕ काम</button>
       </div>
       <div style="font-size:0.72rem; font-weight:800; margin-bottom:3px;">📅 सुनावण्या (${hearings.length})</div>
       ${hearings.length
             ? hearings.slice(0, 5).map((h) => `<div style="padding:4px 0; border-top:1px solid var(--border); font-size:0.71rem;"><strong>${esc(fmtDateShort(h.date))}</strong> • ${esc(h.stage)}${h.nextDate ? ` → <strong>${esc(fmtDateShort(h.nextDate))}</strong>` : ""}${h.orderNote ? `<div class="muted">${esc(h.orderNote)}</div>` : ""}</div>`).join("")
             : `<div class="muted" style="font-size:0.71rem; margin-bottom:6px;">सुनावणी इतिहास रिकामा आहे.</div>`}
       ${tasks.length ? `<div style="font-size:0.72rem; font-weight:800; margin:6px 0 3px;">✅ कामे (${tasks.filter((t) => !t.done).length} प्रलंबित)</div>` + tasks.slice(0, 5).map((t) => `<div class="row-between" style="padding:3px 0; border-top:1px solid var(--border); font-size:0.71rem;"><span style="${t.done ? "text-decoration:line-through; opacity:0.6;" : ""}">${t.priority === "urgent" ? "🔴" : t.priority === "high" ? "🟠" : "🟢"} ${esc(t.title)}</span>${!t.done ? `<button type="button" class="success xs" data-stop-open="1" data-gtk-done="${esc(c.id)}|${esc(t.id)}">✓</button>` : `<span class="ok">✓</span>`}</div>`).join("") : ""}
+    `;
+    }
+    if (tab === "parties") {
+        const lm = c.legalMeta || {};
+        const mob = cleanMobile(c.mobile);
+        const advMob = cleanMobile(c.advocateMobile);
+        const mapAddr = encodeURIComponent(lm.defendantResidenceAddr || lm.defendantOfficeAddr || "");
+        return `
+      <div class="meta-box" style="font-size:0.71rem; line-height:1.55; margin-bottom:6px;">
+        <div>👤 <strong>वादी (Plaintiff):</strong> ${esc(lm.plaintiffName || "-")} ${lm.constitutedAttorney ? `• <strong>CA/POA:</strong> ${esc(lm.constitutedAttorney)}` : ""}</div>
+        <div>⚖️ <strong>प्रतिवादी (Defendant):</strong> ${esc(c.borrowerName)} ${mob ? `• 📞 ${esc(maskVal(mob))}` : ""} ${lm.defendantEmpId ? `• ID: <code>${esc(maskVal(lm.defendantEmpId))}</code>` : ""}</div>
+        <div>🏠 <strong>घर:</strong> ${esc(maskVal(lm.defendantResidenceAddr))}</div>
+        <div>🏢 <strong>ऑफिस / Employer:</strong> ${esc(maskVal(lm.defendantOfficeAddr || c.garnisheeEmployer))}</div>
+        <div>👨‍⚖️ <strong>वकील:</strong> ${esc(c.advocateName || "-")} ${advMob ? `(${esc(advMob)})` : ""} ${lm.advocateBarReg ? `• ${esc(lm.advocateBarReg)}` : ""} ${lm.advocateEmail ? `• ${esc(lm.advocateEmail)}` : ""}</div>
+        ${c.oppositeAdvocate ? `<div>🧑‍⚖️ <strong>विरुद्ध वकील:</strong> ${esc(c.oppositeAdvocate)}</div>` : ""}
+        ${lm.licenseNo ? `<div>📜 <strong>परवाना क्र.:</strong> ${esc(lm.licenseNo)}</div>` : ""}
+      </div>
+      <div class="row" style="gap:5px; flex-wrap:wrap;">
+        ${mob.length >= 10 ? `<button type="button" class="success xs" data-stop-open="1" data-ic-call="${esc(mob)}">📞 Call</button>` : ""}
+        ${advMob.length >= 10 ? `<button type="button" class="teal xs" data-stop-open="1" data-ic-brief="${esc(c.id)}">📲 WA वकील</button>` : ""}
+        ${mapAddr ? `<a href="https://www.google.com/maps/search/?api=1&query=${mapAddr}" target="_blank" rel="noopener" data-stop-open="1" class="pill-btn" style="text-decoration:none; font-size:0.68rem;">📍 Map</a>` : ""}
+        <button type="button" class="primary xs" data-stop-open="1" data-ic-dossier="${esc(c.id)}">✏️ Edit Parties</button>
+        <button type="button" class="warn xs" data-stop-open="1" data-ic-edit="${esc(c.id)}">🔗 Link Borrower</button>
+      </div>
+    `;
+    }
+    if (tab === "evidence" || tab === "risk") {
+        const checks = buildCaseEvidenceChecks(c);
+        const list = tab === "risk" ? checks.filter((x) => x.status !== "Matched") : checks;
+        const badgeCls = (s) => s === "Matched" ? "paid" : (s === "Mismatch" ? "err" : "partial");
+        return `
+      <div class="row-between" style="margin-bottom:6px; gap:5px;">
+        <strong style="font-size:0.74rem;">${tab === "risk" ? `🚨 Risk & Error Scanner (${list.length} प्रलंबित)` : `🔍 Evidence Verification (${checks.length})`}</strong>
+        <button type="button" class="primary xs" data-stop-open="1" data-ic-cmp="${esc(c.id)}">⚖️ Compare Pages</button>
+      </div>
+      ${list.length ? list.map((ck) => `
+        <div class="meta-box" style="margin-bottom:5px; padding:6px 8px; font-size:0.7rem; border-left:3px solid ${ck.status === "Matched" ? "var(--ok)" : ck.status === "Mismatch" ? "var(--err)" : "var(--warn)"};">
+          <div class="row-between" style="gap:5px;"><strong>${esc(ck.title)}</strong><span class="badge ${badgeCls(ck.status)}">${esc(ck.status)}</span></div>
+          <div class="muted" style="margin-top:2px;">${esc(ck.summary)} <span style="color:var(--accent);">(${esc(ck.pages)})</span></div>
+          <div class="row" style="gap:4px; margin-top:5px; flex-wrap:wrap;">
+            ${ck.docSlot ? `<button type="button" class="xs" data-stop-open="1" data-cdoc-view="${esc(c.id)}|${esc(ck.docSlot)}">👁️ View Proof</button>` : ""}
+            <button type="button" class="success xs" data-stop-open="1" data-ev-act="${esc(c.id)}|${esc(ck.id)}|Matched">✅ Verify</button>
+            <button type="button" class="warn xs" data-stop-open="1" data-ev-act="${esc(c.id)}|${esc(ck.id)}|Review Required">🚩 Flag</button>
+          </div>
+        </div>`).join("") : `<div class="ok" style="font-size:0.74rem; padding:8px 0;">✅ सर्व पुरावे तपासले आहेत — कोणतीही त्रुटी प्रलंबित नाही.</div>`}
+    `;
+    }
+    if (tab === "timeline") {
+        const lm = c.legalMeta || {};
+        const items = [];
+        if (c.loanDate)
+            items.push({ date: c.loanDate, title: "कर्ज / वचनचिठ्ठी दिनांक", page: "प.32–33", slot: "promissory_note" });
+        if (c.noticeDate)
+            items.push({ date: c.noticeDate, title: "कायदेशीर नोटीस दिनांक", page: "प.37", slot: "demand_notice" });
+        if (lm.challanDate)
+            items.push({ date: lm.challanDate, title: `कोर्ट फी चलन (₹${(c.courtFeePaid || 0).toLocaleString("en-IN")})`, page: "प.44", slot: "court_fee_challan" });
+        if (c.filingDate)
+            items.push({ date: c.filingDate, title: "केस दाखल दिनांक", page: "प.5, 45", slot: "plaint" });
+        if (c.nextHearingDate)
+            items.push({ date: c.nextHearingDate, title: `पुढील सुनावणी (${c.stage})`, page: "सुनावणी" });
+        for (const te of lm.timelineEvents || [])
+            items.push({ date: te.date, title: `${te.type}: ${te.title}`, page: te.pageHint });
+        items.sort((a, b) => a.date.localeCompare(b.date));
+        return `
+      <div class="row-between" style="margin-bottom:6px;"><strong style="font-size:0.74rem;">⏱️ Date Timeline (${items.length})</strong><button type="button" class="primary xs" data-stop-open="1" data-tl-add="${esc(c.id)}">➕ Add Event</button></div>
+      ${!c.filingDate ? `<div class="warn-text" style="font-size:0.69rem; margin-bottom:4px;">⚠️ दाखल दिनांक: Pending (पुरावा आल्यावरच नोंदवा)</div>` : ""}
+      ${items.length ? items.map((it) => `<div class="row-between" style="padding:5px 0; border-top:1px solid var(--border); font-size:0.71rem;"><div><strong>${esc(fmtDateShort(it.date))}</strong> • ${esc(it.title)} ${it.page ? `<span class="muted">(${esc(it.page)})</span>` : ""}</div>${it.slot ? `<button type="button" class="xs" data-stop-open="1" data-cdoc-view="${esc(c.id)}|${esc(it.slot)}">👁️ Proof</button>` : ""}</div>`).join("") : `<div class="muted" style="font-size:0.71rem;">अजून तारखा नोंदवलेल्या नाहीत.</div>`}
+    `;
+    }
+    if (tab === "assistant") {
+        return `
+      <div class="meta-box" style="padding:7px 8px; font-size:0.7rem; margin-bottom:6px;">
+        <div style="font-weight:800; margin-bottom:4px;">🤖 PDF Search Assistant (फक्त वाचन • Read-Only)</div>
+        <div class="row" style="gap:4px; margin-bottom:5px; flex-wrap:wrap;">
+          <button type="button" class="xs" data-stop-open="1" data-qa-q="${esc(c.id)}|Form 10 kuthe aahe?">Form 10?</button>
+          <button type="button" class="xs" data-stop-open="1" data-qa-q="${esc(c.id)}|Vyaj kadhipasun magitle?">व्याज?</button>
+          <button type="button" class="xs" data-stop-open="1" data-qa-q="${esc(c.id)}|Pudhil hearing?">पुढील तारीख?</button>
+          <button type="button" class="xs" data-stop-open="1" data-qa-q="${esc(c.id)}|Challan kiti aahe?">चलन?</button>
+        </div>
+        <div class="row" style="gap:5px;">
+          <input type="text" data-stop-open="1" id="qaInp-${esc(c.id)}" placeholder="Roman Marathi / मराठी प्रश्न विचारा..." style="flex:1; font-size:0.72rem;" />
+          <button type="button" class="primary xs" data-stop-open="1" data-qa-ask="${esc(c.id)}">🔍 Ask</button>
+        </div>
+        <div id="qaAns-${esc(c.id)}" style="margin-top:6px; font-size:0.71rem;"></div>
+      </div>
+    `;
+    }
+    if (tab === "reports") {
+        return `
+      <div class="meta-box" style="padding:8px; font-size:0.71rem;">
+        <div style="font-weight:800; margin-bottom:6px;">🖨️ Reports & 11 Legal Document Generator</div>
+        <div class="row" style="gap:5px; flex-wrap:wrap;">
+          <button type="button" class="primary xs" data-stop-open="1" data-ic-draftgen="${esc(c.id)}">📝 11 Legal Drafts (Preview/PDF)</button>
+          <button type="button" class="success xs" data-stop-open="1" data-c-pdf="${esc(c.id)}">🖨️ Case History PDF</button>
+          <button type="button" class="teal xs" data-stop-open="1" data-ic-csv="${esc(c.id)}">📊 Export CSV</button>
+          <button type="button" class="warn xs" data-stop-open="1" data-cdoc-index="${esc(c.id)}">📑 Exhibit Index A4</button>
+        </div>
+      </div>
+    `;
+    }
+    if (tab === "backup") {
+        const lm = c.legalMeta || {};
+        return `
+      <div class="meta-box" style="padding:8px; font-size:0.7rem; line-height:1.5;">
+        <div style="font-weight:800; margin-bottom:4px;">🔐 Security, Masking & Rust WASM SHA-256 Backup</div>
+        <div>🛡️ <strong>SHA-256:</strong> <code style="word-break:break-all;">${esc((lm.sha256Hash || "अजून तपासले नाही").slice(0, 32))}${lm.sha256Hash ? "..." : ""}</code></div>
+        <div>🕒 <strong>Last Verified:</strong> ${esc(lm.lastVerifiedAt ? lm.lastVerifiedAt.slice(0, 19).replace("T", " ") : "Pending")}</div>
+        <div class="row" style="gap:5px; margin-top:6px; flex-wrap:wrap;">
+          <button type="button" class="warn xs" data-stop-open="1" data-ic-mask="${esc(c.id)}">${maskSensitiveCaseView ? "👁️ Unmask" : "🙈 Mask Sensitive"}</button>
+          <button type="button" class="primary xs" data-stop-open="1" data-ic-sha="${esc(c.id)}">🛡️ Verify SHA-256</button>
+          <button type="button" class="success xs" data-stop-open="1" data-ic-bkp="${esc(c.id)}">💾 Backup JSON</button>
+          ${c.cnr ? `<button type="button" class="teal xs" data-stop-open="1" data-ic-sync="${esc(c.id)}">🔄 eCourts Sync</button>` : ""}
+        </div>
+      </div>
     `;
     }
     return `
@@ -2326,11 +2740,23 @@ function renderCasesTabHtml() {
               <div class="case-b-drawer">
                 <div class="case-inner-tabs">
                   <button type="button" class="case-itab ${tab === "summary" ? "is-active" : ""}" data-stop-open="1" data-ic-tab="summary"><span>📋</span><span>सारांश</span></button>
-                  <button type="button" class="case-itab ${tab === "stages" ? "is-active" : ""}" data-stop-open="1" data-ic-tab="stages"><span>⚖️</span><span>प्रगती</span></button>
+                  <button type="button" class="case-itab ${tab === "docs" ? "is-active" : ""}" data-stop-open="1" data-ic-tab="docs"><span>📄</span><span>कागदपत्रे</span></button>
                   <button type="button" class="case-itab ${tab === "finance" ? "is-active" : ""}" data-stop-open="1" data-ic-tab="finance"><span>💰</span><span>हिशोब</span></button>
                   <button type="button" class="case-itab ${tab === "hearings" ? "is-active" : ""}" data-stop-open="1" data-ic-tab="hearings"><span>📅</span><span>तारखा</span></button>
-                  <button type="button" class="case-itab ${tab === "docs" ? "is-active" : ""}" data-stop-open="1" data-ic-tab="docs"><span>📄</span><span>कागदपत्रे</span></button>
+                  <button type="button" class="case-itab ${showMoreCaseTabs || !["summary", "docs", "finance", "hearings"].includes(tab) ? "is-active" : ""}" data-stop-open="1" data-ic-more="1"><span>⋯</span><span>More ▾</span></button>
                 </div>
+                ${showMoreCaseTabs || !["summary", "docs", "finance", "hearings"].includes(tab) ? `
+                  <div class="pill-strip" data-stop-open="1" style="margin:4px 0 6px; padding:4px; background:rgba(148,163,184,0.08); border-radius:8px;">
+                    <button type="button" class="pill-btn ${tab === "parties" ? "active" : ""}" data-stop-open="1" data-ic-tab="parties">👥 02 Parties</button>
+                    <button type="button" class="pill-btn ${tab === "evidence" ? "active" : ""}" data-stop-open="1" data-ic-tab="evidence">🔍 04 Evidence</button>
+                    <button type="button" class="pill-btn ${tab === "timeline" ? "active" : ""}" data-stop-open="1" data-ic-tab="timeline">⏱️ 06 Timeline</button>
+                    <button type="button" class="pill-btn ${tab === "stages" ? "active" : ""}" data-stop-open="1" data-ic-tab="stages">⚖️ 08-09 Orders/Recovery</button>
+                    <button type="button" class="pill-btn ${tab === "risk" ? "active" : ""}" data-stop-open="1" data-ic-tab="risk">🚨 10 Risk Audit</button>
+                    <button type="button" class="pill-btn ${tab === "assistant" ? "active" : ""}" data-stop-open="1" data-ic-tab="assistant">🤖 11 Assistant</button>
+                    <button type="button" class="pill-btn ${tab === "reports" ? "active" : ""}" data-stop-open="1" data-ic-tab="reports">🖨️ 12 Reports</button>
+                    <button type="button" class="pill-btn ${tab === "backup" ? "active" : ""}" data-stop-open="1" data-ic-tab="backup">🔐 13 Backup</button>
+                  </div>
+                ` : ""}
                 <div class="case-inner-pane">${renderExpandedCasePaneHtml(c, tab)}</div>
               </div>
             ` : ""}
