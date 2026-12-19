@@ -3,6 +3,7 @@ import { getState, assertNotDemoSandbox } from "../core/store.js";
 import { requireAccount, stableJson, writeAtomicAuditLog } from "./account-image.js";
 import { db } from "../core/firebase.js";
 import { getIstTodayIso, toPaise } from "../core/ledger-v16.js";
+import { sha256HexFast } from "../core/wasm-engine.js";
 export const CASE_TYPE_LABELS = {
     ni138: "चेक बाऊन्स (NI Act 138)",
     summary37: "Summary Suit (Order 37)",
@@ -23,6 +24,24 @@ export const CASE_STAGES = [
     "दरखास्त (Execution)",
     "निकाली / तडजोड"
 ];
+export function isCompleteCaseNo(raw) {
+    const s = String(raw || "").replace(/\s+/g, " ").trim();
+    if (!s || s.length < 3)
+        return false;
+    if (/\bNO\.?\s*OF\s*\d{4}\b/i.test(s))
+        return false;
+    const withoutOfYear = s.replace(/\bOF\s*\d{4}\b/gi, "");
+    return /\d/.test(withoutOfYear);
+}
+export function sanitizeJudgeName(raw) {
+    const s = String(raw || "").replace(/\s+/g, " ").trim();
+    if (!s || s.length < 3)
+        return "";
+    if (/city\s*civil|mazgaon|greater\s*mumbai|summary\s*suit|order\s*xxxvii|in\s+the\s+(?:hon|court)|bombay\s*high|small\s*causes|sessions\s*court|plaintiff|defendant/i.test(s)) {
+        return "";
+    }
+    return s.slice(0, 80);
+}
 function caseCollection(uid) {
     requireAccount(uid);
     if (getState().user?.uid !== uid)
@@ -860,36 +879,36 @@ export function buildCaseUpsertPlan(existingCases, draft) {
     const dName = normStr(draft.borrowerName || "");
     let match;
     let matchReason = "";
+    const validCaseNo = isCompleteCaseNo(draft.caseNo) ? String(draft.caseNo || "").trim() : "";
+    const safeJudge = sanitizeJudgeName(draft.judgeName);
+    const candidateMatches = [];
     if (dCnr) {
         match = existingCases.find((c) => c.cnr && c.cnr.toUpperCase() === dCnr);
         if (match)
             matchReason = `CNR जुळला (${dCnr})`;
     }
-    if (!match && dNo) {
-        match = existingCases.find((c) => c.caseNo && normStr(c.caseNo) === dNo);
+    if (!match && validCaseNo && dNo) {
+        match = existingCases.find((c) => isCompleteCaseNo(c.caseNo) && normStr(c.caseNo || "") === dNo);
         if (match)
-            matchReason = `केस क्र. जुळला (${draft.caseNo})`;
+            matchReason = `केस क्र. जुळला (${validCaseNo})`;
     }
-    if (!match && draft.borrowerId) {
-        match = existingCases.find((c) => c.borrowerId && c.borrowerId === draft.borrowerId);
-        if (match)
-            matchReason = `ग्राहक खाते जुळले (${match.borrowerName})`;
-    }
-    if (!match && dName && dName !== normStr("अज्ञात ग्राहक")) {
-        match = existingCases.find((c) => normStr(c.borrowerName) === dName);
-        if (match)
-            matchReason = `नाव जुळले (${match.borrowerName})`;
+    if (!match) {
+        for (const c of existingCases) {
+            const sameBorrower = Boolean(draft.borrowerId && c.borrowerId && c.borrowerId === draft.borrowerId);
+            const sameName = Boolean(dName && dName !== normStr("अज्ञात ग्राहक") && normStr(c.borrowerName) === dName);
+            if (sameBorrower || sameName)
+                candidateMatches.push(c);
+        }
     }
     const nowIso = new Date().toISOString();
-    const todayIso = getIstTodayIso(0);
     if (!match) {
         const hearings = [];
-        if (draft.nextHearingDate || draft.orderNote) {
+        if (draft.nextHearingDate) {
             hearings.push({
-                date: draft.lastHearingDate || todayIso,
+                date: draft.lastHearingDate || draft.filingDate || "",
                 stage: draft.stage || "केस दाखल",
-                orderNote: draft.orderNote || `स्मार्ट अपलोड (${draft.sourceFileName || "मजकूर"})`,
-                nextDate: draft.nextHearingDate || ""
+                orderNote: draft.orderNote || "",
+                nextDate: draft.nextHearingDate
             });
         }
         const created = normalizeCaseRecord({
@@ -899,10 +918,10 @@ export function buildCaseUpsertPlan(existingCases, draft) {
             mobile: draft.mobile || "",
             caseType: draft.caseType || "ni138",
             cnr: dCnr,
-            caseNo: draft.caseNo || "",
+            caseNo: validCaseNo,
             courtName: draft.courtName || "",
-            judgeName: draft.judgeName || "",
-            filingDate: draft.filingDate || todayIso,
+            judgeName: safeJudge,
+            filingDate: draft.filingDate || "",
             stage: draft.stage || "केस दाखल",
             status: (draft.status === "closed" || String(draft.stage || "").startsWith("निकाली")) ? "closed" : "active",
             nextHearingDate: draft.nextHearingDate || "",
@@ -921,7 +940,7 @@ export function buildCaseUpsertPlan(existingCases, draft) {
             createdAt: nowIso,
             updatedAt: nowIso
         }, "");
-        return { action: "create", matchReason: "नवीन केस तयार होईल", mergedCase: created, changes: ["नवीन केस फाईल तयार"] };
+        return { action: "create", matchReason: candidateMatches.length ? "जुळणारे नाव आढळले — रिव्ह्यू करून निवडा" : "नवीन केस तयार होईल", mergedCase: created, changes: ["नवीन केस फाईल तयार"], needsManualLink: candidateMatches.length > 0, candidateMatches: candidateMatches.length ? candidateMatches : undefined };
     }
     const changes = [];
     const merged = {
@@ -942,9 +961,9 @@ export function buildCaseUpsertPlan(existingCases, draft) {
         changes.push(`प्रतिवादी नाव सुधारले: ${merged.borrowerName}`);
     }
     applyStr("cnr", dCnr, "CNR");
-    applyStr("caseNo", draft.caseNo, "केस क्र.");
+    applyStr("caseNo", validCaseNo, "केस क्र.");
     applyStr("courtName", draft.courtName, "कोर्ट");
-    applyStr("judgeName", draft.judgeName, "न्यायाधीश");
+    applyStr("judgeName", safeJudge, "न्यायाधीश");
     applyStr("filingDate", draft.filingDate, "दाखल दिनांक");
     applyStr("advocateName", draft.advocateName, "वकील");
     applyStr("advocateMobile", draft.advocateMobile, "वकील मोबाईल");
@@ -1241,10 +1260,20 @@ function extractLegalClaimAmount(text, wordsAmt) {
 }
 function classifyLegalPage(text) {
     const t = text.toLowerCase();
-    if (t.length < 25 || /sr\.?\s*no\.?\s*particulars|i\s*n\s*d\s*[ei]\s*x|scrutiny\s*sheet|14\.\s*aff.*15\.\s*court\s*fee/i.test(t))
+    if (t.length < 15)
         return null;
+    if (/scrutiny\s*sheet/i.test(t))
+        return { slot: "auto_scrutiny", label: "स्क्रुटिनी शीट (Scrutiny Sheet)", exhibitTag: "Scrutiny", singlePage: true };
+    if (/sr\.?\s*no\.?\s*particulars|i\s*n\s*d\s*[ei]\s*x/i.test(t) && !/list\s*[o0]f\s*original\s*documents/i.test(t))
+        return { slot: "auto_index", label: "अनुक्रमणिका (Index)", exhibitTag: "Index" };
     if (/\bchallan\b[\s\S]{0,120}(?:grn|mtr\s*form|court\s*fees?\s*stamps?)/i.test(t))
         return { slot: "court_fee_challan", label: "कोर्ट फी चलन (GRN Challan)", exhibitTag: "Challan", singlePage: true };
+    if (/unique\s*identification|aadhaar|आधार|income\s*tax\s*department|permanent\s*account\s*number/i.test(t))
+        return { slot: "auto_id_cards", label: "ओळखपत्रे (ID Cards • Default Mask)", exhibitTag: "KYC-Mask" };
+    if (/licence\s*for\s*carrying|money[\s-]*lending\s*licence|form\s*no\.?\s*2|rbi-?\d{3,}/i.test(t) && !/form\s*[i1]?no\.?\s*10/i.test(t))
+        return { slot: "auto_license", label: "परवाना प्रत (Licence Copy)", exhibitTag: "Licence", singlePage: true };
+    if (/दो\s*लाख|पन्नास\s*हजार|खाते\s*उतारा|हस्तलिखित|cash\s*book/i.test(t))
+        return { slot: "auto_handwritten_ledger", label: "हस्तलिखित खाते (Handwritten Ledger)", exhibitTag: "Ledger" };
     if (/on\s*demand\s*i\/we\s*jointly|on\s*demand[\s\S]{0,40}\bpromise\s*to\s*pay\b/i.test(t))
         return { slot: "promissory_note", label: "वचनचिठ्ठी (Promissory Note)", exhibitTag: "Exhibit-B", singlePage: true };
     if (/form\s*[i1]?no\.?\s*10|rule\s*18/i.test(t) && /name\s*of\s*the\s*debtor|amount\s*of\s*loan|secured/i.test(t))
@@ -1425,22 +1454,37 @@ export async function parseAdvancedCourtPdfFile(file, borrowers) {
             d.claimAmount = wordsAmt;
         if (/summary\s*suit|order\s*xxxvii|u\/[o0]\.?\s*xxxvii|order\s*37/i.test(rawText))
             d.caseType = "summary37";
-        const cnoM = /(SUMMARY\s+SUIT\s+NO\.?\s*[0-9]*\s*OF\s*\d{4})/i.exec(rawText);
-        if (cnoM)
-            d.caseNo = cnoM[1].replace(/\s+/g, " ").trim();
+        const cnoM = /(SUMMARY\s+SUIT\s+NO\.?\s*[0-9]+\s*OF\s*\d{4})/i.exec(rawText);
+        d.caseNo = cnoM && isCompleteCaseNo(cnoM[1]) ? cnoM[1].replace(/\s+/g, " ").trim() : "";
+        d.judgeName = sanitizeJudgeName(d.judgeName);
         const advM = /(?:Advocates?\s*registered\s*address\s*\n+\s*(?:Mr\.?|Adv\.?)\s*([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2})|(?:Mr\.?|Adv\.?)\s*([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2})\s*\n+\s*Advocate)/i.exec(rawText);
         if (advM && (advM[1] || advM[2]))
             d.advocateName = (advM[1] || advM[2]).trim();
         const advMobM = /(?:Advocate[\s\S]{0,160}?)(?:Mob(?:ile)?\.?\s*(?:No\.?)?[:\s.-]*)(?:\+91[\s-]?)?([6-9]\d{4}\s*\d{5})/i.exec(rawText);
         if (advMobM && advMobM[1])
             d.advocateMobile = advMobM[1].replace(/\s+/g, "");
-        const notM = /(?:notice\s*of\s*demand\s*dated|speed\s*post[^\n]{0,25}|st\s*with)\s*([0-9]{1,2}[/-][0-9]{1,2}[/-]\d{4}|[0-9]{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]{3,9}[,.]?\s*\d{4})/i.exec(rawText);
+        const notM = /(?:notice\s*of\s*demand\s*dated|demand\s*notice\s*dated|speed\s*post[^\n]{0,25}|Date\s*[:.-]?\s*)([0-9]{1,2}[/.-][0-9]{1,2}[/.-]\d{4}|[0-9]{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]{3,9}[,.]?\s*\d{4})/i.exec(rawText);
         if (notM && notM[1]) {
             const iso = parseFlexibleDateIso(notM[1].replace(/\b[0O]?1st\b/i, "01"));
             if (iso) {
                 d.noticeDate = iso;
                 if (legalMeta && !legalMeta.noticeDueDate)
                     legalMeta.noticeDueDate = addDaysToIso(iso, 15);
+            }
+        }
+        if (legalMeta) {
+            if (courtInterestPct && courtInterestPct > 0 && courtInterestPct <= 36) {
+                legalMeta.claimedInterestPct = courtInterestPct;
+                if (docKind !== "Judgment" && docKind !== "Decree")
+                    legalMeta.courtAwardedStatus = "pending";
+                else
+                    legalMeta.courtAwardedStatus = "awarded";
+            }
+            const pfM = /paid\s*(?:Rs\.?|₹)\s*([0-9,]+)(?:\s*\/-)?[\s\S]{0,18}ourt\s*fee/i.exec(rawText);
+            if (pfM && pfM[1]) {
+                const pf = Number(pfM[1].replace(/,/g, ""));
+                if (Number.isFinite(pf) && pf >= 50)
+                    legalMeta.plaintStatedFee = pf;
             }
         }
         if (docKind === "Judgment" || docKind === "Decree") {
@@ -1459,11 +1503,191 @@ export async function parseAdvancedCourtPdfFile(file, borrowers) {
     }
     return {
         docKind, drafts: baseDrafts, decodedCourt,
-        courtInterestPct: courtInterestPct && courtInterestPct > 0 && courtInterestPct <= 36 ? courtInterestPct : undefined,
+        courtInterestPct: (docKind === "Judgment" || docKind === "Decree") && courtInterestPct && courtInterestPct > 0 && courtInterestPct <= 36 ? courtInterestPct : undefined,
         decreePrincipal: legalClaimAmt > 0 ? legalClaimAmt : (wordsAmt > 0 ? wordsAmt : baseDrafts[0]?.claimAmount),
         courtFeePaid, challanGrn, loanDate: audit.loanDate, netSalaryInr, attachableSalaryPaise,
         auditWarnings: audit.warnings, legalMeta, extractedDocs, warning
     };
+}
+export function computeCaseInterestTillDatePaise(principalInr, annualRatePct, startIso, tillIso, waived = false) {
+    const pPaise = toPaise(principalInr || 0);
+    if (waived || pPaise <= 0n || !annualRatePct || annualRatePct <= 0 || !startIso || !tillIso) {
+        return { days: 0, interestPaise: 0n, totalPaise: pPaise };
+    }
+    const sMs = Date.parse(`${startIso}T00:00:00Z`);
+    const eMs = Date.parse(`${tillIso}T00:00:00Z`);
+    if (!Number.isFinite(sMs) || !Number.isFinite(eMs) || eMs <= sMs) {
+        return { days: 0, interestPaise: 0n, totalPaise: pPaise };
+    }
+    const days = Math.floor((eMs - sMs) / 86400000);
+    const rateScaled = BigInt(Math.round(annualRatePct * 100));
+    const interestPaise = (pPaise * rateScaled * BigInt(days) + 1825000n) / 3650000n;
+    return { days, interestPaise, totalPaise: pPaise + interestPaise };
+}
+export function buildCaseEvidenceChecks(c) {
+    const checks = [];
+    const lm = c.legalMeta || {};
+    const docs = c.courtDocs || [];
+    const hasSlot = (s) => docs.some((d) => d.slot === s);
+    if (lm.plaintStatedFee && c.courtFeePaid) {
+        const diff = Math.abs(lm.plaintStatedFee - c.courtFeePaid);
+        checks.push({
+            id: "fee_vs_challan",
+            title: "कोर्ट फी (Plaint vs Challan)",
+            status: diff >= 1 ? "Mismatch" : "Matched",
+            summary: diff >= 1
+                ? `दाव्यात ₹${lm.plaintStatedFee.toLocaleString("en-IN")} पण चलनवर ₹${c.courtFeePaid.toLocaleString("en-IN")} (फरक ₹${diff}). GRN: ${c.challanGrn || "-"}`
+                : `दावा आणि चलन दोन्ही ₹${c.courtFeePaid.toLocaleString("en-IN")} जुळतात.`,
+            pages: "प.15, 44",
+            docSlot: "court_fee_challan",
+            leftValue: `₹${lm.plaintStatedFee.toLocaleString("en-IN")}`,
+            rightValue: `₹${c.courtFeePaid.toLocaleString("en-IN")}`
+        });
+    }
+    else {
+        checks.push({
+            id: "fee_vs_challan",
+            title: "कोर्ट फी चलन पडताळणी",
+            status: c.courtFeePaid ? "Matched" : "Missing",
+            summary: c.courtFeePaid ? `चलन ₹${c.courtFeePaid.toLocaleString("en-IN")} (${c.challanGrn || "GRN तपासा"})` : "कोर्ट फी चलन रक्कम किंवा GRN अपलोड केलेले नाही.",
+            pages: "प.44",
+            docSlot: "court_fee_challan"
+        });
+    }
+    const dateWarn = (c.auditWarnings || []).find((w) => /तारीख विसंगती|वचनचिठ्ठी/i.test(w));
+    checks.push({
+        id: "loan_date_consistency",
+        title: "कर्ज दिनांक व वचनचिठ्ठी पडताळणी",
+        status: dateWarn ? "Mismatch" : (c.loanDate ? "Matched" : "Missing"),
+        summary: dateWarn || (c.loanDate ? `कर्ज दिनांक ${c.loanDate} नोंदवलेला आहे.` : "वचनचिठ्ठीची तारीख नोंदवलेली नाही."),
+        pages: "प.12, 32–33, 42",
+        docSlot: "promissory_note",
+        leftValue: c.loanDate || "रिक्त",
+        rightValue: dateWarn ? "वेगवेगळी वर्षे" : (c.loanDate || "रिक्त")
+    });
+    checks.push({
+        id: "filing_and_case_no",
+        title: "केस क्रमांक व दाखल दिनांक",
+        status: isCompleteCaseNo(c.caseNo) && Boolean(c.filingDate) ? "Matched" : "Review Required",
+        summary: isCompleteCaseNo(c.caseNo) && c.filingDate
+            ? `क्र. ${c.caseNo} • दाखल ${c.filingDate}`
+            : "अधिकृत केस क्र. किंवा दाखल दिनांक प्रलंबित (Pending) — कोर्ट स्टॅम्प पाहूनच भरा.",
+        pages: "प.5, 45",
+        docSlot: "plaint"
+    });
+    checks.push({
+        id: "interest_claimed_vs_awarded",
+        title: "व्याज मागणी vs कोर्ट मंजूर दर",
+        status: c.courtInterestPct && c.courtInterestPct > 0 ? "Matched" : "Review Required",
+        summary: c.courtInterestPct
+            ? `कोर्ट मंजूर दर: ${c.courtInterestPct}% p.a.`
+            : `मागणी दर: ${lm.claimedInterestPct || 18}% p.a. • कोर्ट मंजूर दर: Pending (हुकूमनामा येईपर्यंत रिक्त ठेवा).${lm.preSuitInterestWaived ? " दाखलपूर्वीचे व्याज माफ (₹0)." : ""}`,
+        pages: "प.1, 16, 40",
+        docSlot: "auto_particulars"
+    });
+    checks.push({
+        id: "notice_and_postal",
+        title: "नोटीस दिनांक व पोस्टल पुरावा",
+        status: c.noticeDate ? (lm.noticeRpadOffice ? "Matched" : "Review Required") : "Missing",
+        summary: c.noticeDate
+            ? `नोटीस ${c.noticeDate}${lm.noticeDueDate ? ` (15 दिवस: ${lm.noticeDueDate})` : ""} — स्पीड पोस्ट रसीद / ट्रॅकिंग तपासा.`
+            : "कायदेशीर नोटीस दिनांक आढळली नाही.",
+        pages: "प.37–39",
+        docSlot: "demand_notice"
+    });
+    const missingEx = [];
+    if (!hasSlot("promissory_note"))
+        missingEx.push("वचनचिठ्ठी");
+    if (!hasSlot("form10"))
+        missingEx.push("Form 10");
+    if (!hasSlot("demand_notice"))
+        missingEx.push("नोटीस");
+    if (!hasSlot("court_fee_challan"))
+        missingEx.push("चलन");
+    checks.push({
+        id: "exhibits_completeness",
+        title: "मुख्य पुरावे व कागदपत्रे (Exhibits)",
+        status: missingEx.length === 0 ? "Matched" : "Missing",
+        summary: missingEx.length === 0 ? `सर्व मुख्य पुरावे अपलोड आहेत (${docs.length} स्लॉट्स).` : `गहाळ कागदपत्रे: ${missingEx.join(", ")}`,
+        pages: "प.22"
+    });
+    const rev = lm.evidenceReviews || {};
+    return checks.map((ck) => {
+        const r = rev[ck.id];
+        if (!r)
+            return ck;
+        return { ...ck, status: r.status || ck.status, summary: r.note ? `${ck.summary} [नोट: ${r.note}]` : ck.summary };
+    });
+}
+export function answerCasePdfQuestion(c, rawQuery) {
+    const q = String(rawQuery || "").trim().toLowerCase();
+    if (!q)
+        return { answer: "कृपया प्रश्न लिहा (उदा. Form 10 kuthe aahe?, Vyaj kadhipasun magitle?, Pudhil hearing?)." };
+    const docs = c.courtDocs || [];
+    const lm = c.legalMeta || {};
+    if (/hearing|tarikh|तारीख|पुढील|pudhil|next\s*date/.test(q)) {
+        if (c.nextHearingDate) {
+            return { answer: `पुढील सुनावणी दिनांक: ${c.nextHearingDate} (${c.stage || "चालू"}).`, pageHint: "सुनावणी नोंद" };
+        }
+        return { answer: "माहिती उपलब्ध नाही — या केससाठी अधिकृत पुढील सुनावणी तारीख नोंदवलेली नाही." };
+    }
+    if (/form\s*10|नमुना\s*10|नमूना\s*10/.test(q)) {
+        const f10 = docs.find((d) => d.slot === "form10");
+        if (f10)
+            return { answer: `Form No. 10 सापडला (${f10.pageRange || `प.${f10.pageNumber || 33}`}).`, pageHint: f10.pageRange || `प.${f10.pageNumber || 33}`, docSlot: f10.slot, extract: f10.ocrSnippet };
+        return { answer: "माहिती उपलब्ध नाही — Form 10 कागदपत्र अपलोड केलेले नाही." };
+    }
+    if (/vyaj|व्याज|interest|rate|दर/.test(q)) {
+        const part = docs.find((d) => d.slot === "auto_particulars");
+        const claimed = lm.claimedInterestPct ? `${lm.claimedInterestPct}% वार्षिक` : "नोंद नाही";
+        const awarded = c.courtInterestPct ? `${c.courtInterestPct}% वार्षिक` : "Pending (अजून मंजूर नाही)";
+        return {
+            answer: `${lm.preSuitInterestWaived ? "दावा दाखल करण्यापूर्वीचे व्याज माफ (₹0). " : ""}दाखल्यापासून मागणी दर: ${claimed}. कोर्ट मंजूर दर: ${awarded}.`,
+            pageHint: part?.pageRange || "प.40",
+            docSlot: part?.slot,
+            extract: part?.ocrSnippet
+        };
+    }
+    if (/challan|चलन|court\s*fee|फी|grn/.test(q)) {
+        const ch = docs.find((d) => d.slot === "court_fee_challan");
+        if (c.courtFeePaid || ch) {
+            return {
+                answer: `कोर्ट फी चलन: ₹${(c.courtFeePaid || 0).toLocaleString("en-IN")}${c.challanGrn ? ` • GRN: ${c.challanGrn}` : ""}${lm.challanDate ? ` • दिनांक: ${lm.challanDate}` : ""}.`,
+                pageHint: ch?.pageRange || "प.44",
+                docSlot: ch?.slot,
+                extract: ch?.ocrSnippet
+            };
+        }
+        return { answer: "माहिती उपलब्ध नाही — कोर्ट फी चलन आढळले नाही." };
+    }
+    if (/notice|नोटीस/.test(q)) {
+        const nd = docs.find((d) => d.slot === "demand_notice");
+        if (c.noticeDate || nd) {
+            return { answer: `कायदेशीर नोटीस दिनांक: ${c.noticeDate || "दस्तऐवजात तपासा"}${lm.noticeDueDate ? ` (15 दिवस मुदत: ${lm.noticeDueDate})` : ""}.`, pageHint: nd?.pageRange || "प.37", docSlot: nd?.slot, extract: nd?.ocrSnippet };
+        }
+        return { answer: "माहिती उपलब्ध नाही — नोटीस पुरावा आढळला नाही." };
+    }
+    const words = q.split(/\s+/).filter((w) => w.length >= 2);
+    for (const d of docs) {
+        const texts = d.pageOcrTexts && d.pageOcrTexts.length ? d.pageOcrTexts : [d.ocrSnippet || ""];
+        for (let i = 0; i < texts.length; i++) {
+            const low = `${d.label || ""} ${texts[i]}`.toLowerCase();
+            if (words.some((w) => low.includes(w))) {
+                const pg = d.pageNumbers?.[i] || d.pageNumber || i + 1;
+                return { answer: `"${d.label || d.slot}" मध्ये संदर्भ सापडला (प.${pg}).`, pageHint: `प.${pg}`, docSlot: d.slot, extract: texts[i].slice(0, 220) };
+            }
+        }
+    }
+    return { answer: "माहिती उपलब्ध नाही — अपलोड केलेल्या पानांमध्ये याचा पुरावा सापडला नाही." };
+}
+export async function computeCaseSha256(c) {
+    const payload = stableJson({
+        id: c.id, borrowerName: c.borrowerName, cnr: c.cnr, caseNo: c.caseNo,
+        claimAmount: c.claimAmount, courtFeePaid: c.courtFeePaid, challanGrn: c.challanGrn,
+        loanDate: c.loanDate, noticeDate: c.noticeDate, filingDate: c.filingDate,
+        docs: (c.courtDocs || []).map((d) => ({ slot: d.slot, pages: d.pageCount || 1, fileName: d.fileName }))
+    });
+    return sha256HexFast(payload);
 }
 function addDaysToIso(iso, days) {
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);

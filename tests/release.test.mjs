@@ -42,7 +42,7 @@ test("worker fails incomplete installs, waits for old tabs, preserves unrelated 
   const cache = { put: async (key, res) => assets.set(key, res), match: async (key) => assets.get(key) };
   const caches = {
     open: async () => cache,
-    keys: async () => ['vyaj-infinity-cache-v3-5-2', 'vyaj-infinity-cache-v3-5-3-r5', 'vyaj-infinity-cache-v3-5-3-r6', 'vyaj-infinity-cache-v3-5-3-r7', 'vyaj-infinity-cache-v3-5-3-r8', 'vyaj-infinity-cache-v3-5-3-r9', 'vyaj-infinity-cache-v3-5-3-r10', 'vyaj-infinity-cache-v3-5-3-r11', 'vyaj-infinity-cache-v3-5-3-r12', 'vyaj-infinity-cache-v3-5-3-r13', 'vyaj-infinity-cache-v3-5-3-r14', 'vyaj-infinity-cache-v3-5-3-r15', 'vyaj-infinity-cache-v3-5-3-r16', 'vyaj-infinity-cache-v3-5-3-r17', 'vyaj-infinity-cache-v3-5-3-r18', 'vyaj-infinity-cache-v3-5-3-r19', 'vyaj-infinity-cache-v3-5-3-r20', 'vyaj-infinity-cache-v3-5-3-r21', 'vyaj-infinity-cache-v3-5-3-r22', 'vyaj-infinity-cache-v3-5-3-r23', 'vyaj-infinity-cache-v3-5-3-r24', 'vyaj-infinity-cache-v3-5-3-r25', 'vyaj-infinity-cache-v3-5-3-r26', 'vyaj-infinity-cache-v3-5-3-r27', 'vyaj-infinity-cache-v3-5-3-r28', 'vyaj-infinity-cache-v3-5-3-r29', 'vyaj-infinity-cache-v3-5-3-r30', 'other-app'],
+    keys: async () => ['vyaj-infinity-cache-v3-5-2', 'vyaj-infinity-cache-v3-5-3-r5', 'vyaj-infinity-cache-v3-5-3-r6', 'vyaj-infinity-cache-v3-5-3-r7', 'vyaj-infinity-cache-v3-5-3-r8', 'vyaj-infinity-cache-v3-5-3-r9', 'vyaj-infinity-cache-v3-5-3-r10', 'vyaj-infinity-cache-v3-5-3-r11', 'vyaj-infinity-cache-v3-5-3-r12', 'vyaj-infinity-cache-v3-5-3-r13', 'vyaj-infinity-cache-v3-5-3-r14', 'vyaj-infinity-cache-v3-5-3-r15', 'vyaj-infinity-cache-v3-5-3-r16', 'vyaj-infinity-cache-v3-5-3-r17', 'vyaj-infinity-cache-v3-5-3-r18', 'vyaj-infinity-cache-v3-5-3-r19', 'vyaj-infinity-cache-v3-5-3-r20', 'vyaj-infinity-cache-v3-5-3-r21', 'vyaj-infinity-cache-v3-5-3-r22', 'vyaj-infinity-cache-v3-5-3-r23', 'vyaj-infinity-cache-v3-5-3-r24', 'vyaj-infinity-cache-v3-5-3-r25', 'vyaj-infinity-cache-v3-5-3-r26', 'vyaj-infinity-cache-v3-5-3-r27', 'vyaj-infinity-cache-v3-5-3-r28', 'vyaj-infinity-cache-v3-5-3-r29', 'vyaj-infinity-cache-v3-5-3-r30', 'vyaj-infinity-cache-v3-5-3-r31', 'other-app'],
     delete: async (name) => deleted.push(name),
   };
   const self = {
@@ -78,7 +78,7 @@ test("worker fails incomplete installs, waits for old tabs, preserves unrelated 
   missing = false;
   await fire("install");
   await fire("activate");
-  assert.deepEqual(deleted, ['vyaj-infinity-cache-v3-5-2', 'vyaj-infinity-cache-v3-5-3-r5', 'vyaj-infinity-cache-v3-5-3-r6', 'vyaj-infinity-cache-v3-5-3-r7', 'vyaj-infinity-cache-v3-5-3-r8', 'vyaj-infinity-cache-v3-5-3-r9', 'vyaj-infinity-cache-v3-5-3-r10', 'vyaj-infinity-cache-v3-5-3-r11', 'vyaj-infinity-cache-v3-5-3-r12', 'vyaj-infinity-cache-v3-5-3-r13', 'vyaj-infinity-cache-v3-5-3-r14', 'vyaj-infinity-cache-v3-5-3-r15', 'vyaj-infinity-cache-v3-5-3-r16', 'vyaj-infinity-cache-v3-5-3-r17', 'vyaj-infinity-cache-v3-5-3-r18', 'vyaj-infinity-cache-v3-5-3-r19', 'vyaj-infinity-cache-v3-5-3-r20', 'vyaj-infinity-cache-v3-5-3-r21', 'vyaj-infinity-cache-v3-5-3-r22', 'vyaj-infinity-cache-v3-5-3-r23', 'vyaj-infinity-cache-v3-5-3-r24', 'vyaj-infinity-cache-v3-5-3-r25', 'vyaj-infinity-cache-v3-5-3-r26', 'vyaj-infinity-cache-v3-5-3-r27', 'vyaj-infinity-cache-v3-5-3-r28', 'vyaj-infinity-cache-v3-5-3-r29']);
+  assert.deepEqual(deleted, ['vyaj-infinity-cache-v3-5-2', 'vyaj-infinity-cache-v3-5-3-r5', 'vyaj-infinity-cache-v3-5-3-r6', 'vyaj-infinity-cache-v3-5-3-r7', 'vyaj-infinity-cache-v3-5-3-r8', 'vyaj-infinity-cache-v3-5-3-r9', 'vyaj-infinity-cache-v3-5-3-r10', 'vyaj-infinity-cache-v3-5-3-r11', 'vyaj-infinity-cache-v3-5-3-r12', 'vyaj-infinity-cache-v3-5-3-r13', 'vyaj-infinity-cache-v3-5-3-r14', 'vyaj-infinity-cache-v3-5-3-r15', 'vyaj-infinity-cache-v3-5-3-r16', 'vyaj-infinity-cache-v3-5-3-r17', 'vyaj-infinity-cache-v3-5-3-r18', 'vyaj-infinity-cache-v3-5-3-r19', 'vyaj-infinity-cache-v3-5-3-r20', 'vyaj-infinity-cache-v3-5-3-r21', 'vyaj-infinity-cache-v3-5-3-r22', 'vyaj-infinity-cache-v3-5-3-r23', 'vyaj-infinity-cache-v3-5-3-r24', 'vyaj-infinity-cache-v3-5-3-r25', 'vyaj-infinity-cache-v3-5-3-r26', 'vyaj-infinity-cache-v3-5-3-r27', 'vyaj-infinity-cache-v3-5-3-r28', 'vyaj-infinity-cache-v3-5-3-r29', 'vyaj-infinity-cache-v3-5-3-r30']);
   offline = true;
   for (const path of [
     "index.html",
@@ -91,4 +91,38 @@ test("worker fails incomplete installs, waits for old tabs, preserves unrelated 
     );
     assert.equal(result.status, 200);
   }
+});
+
+test("cases audit phase 1-6 safety: no false merge, no dummy filing/hearing, BigInt interest & Q&A proof", async () => {
+  globalThis.__vyajServer = { sdk: { apps: [{}], initializeApp: () => {}, app: () => ({}), auth: () => ({}), firestore: Object.assign(() => ({}), { Timestamp: {}, FieldValue: {} }) } };
+  const repo = await import("../src/data/cases-repo.js");
+  assert.equal(repo.isCompleteCaseNo("SUMMARY SUIT NO. OF 2026"), false);
+  assert.equal(repo.isCompleteCaseNo("SUMMARY SUIT NO. 142 OF 2026"), true);
+  assert.equal(repo.sanitizeJudgeName("IN THE MUMBAI CITY CIVIL COURT MAZGAON"), "");
+  assert.equal(repo.sanitizeJudgeName("Hon. Shri A. B. Joshi"), "Hon. Shri A. B. Joshi");
+
+  const existing = [{
+    id: "case-1", borrowerId: "", borrowerName: "Other Person", mobile: "", caseType: "summary37",
+    cnr: "", caseNo: "SUMMARY SUIT NO. OF 2026", courtName: "", judgeName: "", filingDate: "",
+    stage: "केस दाखल", status: "active", nextHearingDate: "", advocateName: "", advocateMobile: "",
+    oppositeAdvocate: "", claimAmount: 100000, expensesTotal: 0, recoveredTotal: 0,
+    chequeBounceDate: "", noticeDate: "", notes: "", hearings: [], ledgerEntries: [],
+    createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z"
+  }];
+  const plan = repo.buildCaseUpsertPlan(existing, {
+    borrowerName: "Dipesh Premnath Gamre", caseNo: "SUMMARY SUIT NO. OF 2026",
+    courtName: "Mumbai City Civil Court", judgeName: "MUMBAI CITY CIVIL COURT",
+    claimAmount: 290000, caseType: "summary37", filingDate: "", nextHearingDate: ""
+  });
+  assert.equal(plan.action, "create");
+  assert.equal(plan.mergedCase.caseNo, "");
+  assert.equal(plan.mergedCase.filingDate, "");
+  assert.equal(plan.mergedCase.judgeName, "");
+  assert.equal(plan.mergedCase.hearings.length, 0);
+
+  const calc = repo.computeCaseInterestTillDatePaise(290000, 18, "2026-01-01", "2027-01-01", false);
+  assert.equal(calc.days, 365);
+  assert.equal(calc.interestPaise, 5220000n);
+  const qa = repo.answerCasePdfQuestion(plan.mergedCase, "Pudhil hearing?");
+  assert.ok(qa.answer.includes("माहिती उपलब्ध नाही"));
 });
