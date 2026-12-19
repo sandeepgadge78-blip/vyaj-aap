@@ -96,6 +96,7 @@ export interface CourtCase {
   challanGrn?: string;
   loanDate?: string;
   auditWarnings?: string[];
+  legalMeta?: CourtCaseLegalMeta;
   sourceFileName?: string;
   createdAt: string;
   updatedAt: string;
@@ -1249,6 +1250,7 @@ export interface SmartPdfAnalysis {
   netSalaryInr?: number;
   attachableSalaryPaise?: bigint;
   auditWarnings: string[];
+  legalMeta?: CourtCaseLegalMeta;
   extractedDocs: ExtractedPdfDocCandidate[];
   warning?: string;
 }
@@ -1424,11 +1426,21 @@ export async function parseAdvancedCourtPdfFile(file: File, borrowers: Borrower[
   const rateMatch = rawText.match(/(?:interest[\s\S]{0,60}?(?:@|at\s*(?:the\s*)?rate\s*(?:of\s*)?)|@\s*)(\d{1,2}(?:\.\d{1,2})?)\s*%\s*(?:p\.?a\.?|per\s*annum)?/i);
   const courtInterestPct = rateMatch ? Number(rateMatch[1]) : undefined;
   let courtFeePaid: number | undefined;
-  const feeM = /Court\s*Fees?\s*Stamps?\s*(?:Rs\.?|₹)?\s*([0-9,]+(?:\.\d{1,2})?)/i.exec(rawText) || /paid\s*(?:Rs\.?|₹)\s*([0-9,]+)(?:\s*\/-)?[\s\S]{0,18}ourt\s*fee/i.exec(rawText);
-  if (feeM && feeM[1]) { const fn = Number(feeM[1].replace(/,/g, "")); if (Number.isFinite(fn) && fn >= 50 && fn <= 500000) courtFeePaid = Math.round(fn); }
+  const feeCandidates = [
+    /Court\s*Fees?\s*Stamps?[^\d\n]{0,20}(?:Rs\.?|₹)?\s*([1-9][0-9,]{1,7}(?:\.\d{1,2})?)/i.exec(rawText),
+    /CHALLAN[\s\S]{0,900}?Total[^\d]{0,15}([1-9][0-9,]{2,7})(?:[.\s]\d{2})?/i.exec(rawText),
+    /paid\s*(?:Rs\.?|₹)\s*([1-9][0-9,]{1,7})(?:\s*\/-)?[\s\S]{0,22}ourt\s*fee/i.exec(rawText)
+  ];
+  for (const fm of feeCandidates) {
+    if (fm && fm[1]) {
+      const fn = Number(fm[1].replace(/,/g, ""));
+      if (Number.isFinite(fn) && fn >= 50 && fn <= 500000) { courtFeePaid = Math.round(fn); break; }
+    }
+  }
   const grnM = /\bGRN\s*[:#-]?\s*([A-Z0-9]{10,24})\b/i.exec(rawText);
   const challanGrn = grnM ? grnM[1].toUpperCase() : undefined;
   const audit = runLegalPdfAudit(rawText, courtFeePaid);
+  const legalMeta = extractLegalMetaFromPdfText(rawText);
   let netSalaryInr: number | undefined; let attachableSalaryPaise: bigint | undefined;
   if (docKind === "SalarySlip") {
     const nm = rawText.match(/(?:net\s*(?:pay|salary|payable)|take\s*home)[^\d]{0,20}(?:rs\.?|₹)?\s*([\d,]+(?:\.\d{1,2})?)/i);
@@ -1450,8 +1462,8 @@ export async function parseAdvancedCourtPdfFile(file: File, borrowers: Borrower[
     if (advM && (advM[1] || advM[2])) d.advocateName = (advM[1] || advM[2]).trim();
     const advMobM = /(?:Advocate[\s\S]{0,160}?)(?:Mob(?:ile)?\.?\s*(?:No\.?)?[:\s.-]*)(?:\+91[\s-]?)?([6-9]\d{4}\s*\d{5})/i.exec(rawText);
     if (advMobM && advMobM[1]) d.advocateMobile = advMobM[1].replace(/\s+/g, "");
-    const notM = /notice\s*of\s*demand\s*dated\s*([^\n,;]{6,25})/i.exec(rawText);
-    if (notM && notM[1]) { const iso = parseFlexibleDateIso(notM[1].replace(/\b[0O]?1st\b/i, "01")); if (iso) d.noticeDate = iso; }
+    const notM = /(?:notice\s*of\s*demand\s*dated|speed\s*post[^\n]{0,25}|st\s*with)\s*([0-9]{1,2}[/-][0-9]{1,2}[/-]\d{4}|[0-9]{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]{3,9}[,.]?\s*\d{4})/i.exec(rawText);
+    if (notM && notM[1]) { const iso = parseFlexibleDateIso(notM[1].replace(/\b[0O]?1st\b/i, "01")); if (iso) { d.noticeDate = iso; if (legalMeta && !legalMeta.noticeDueDate) legalMeta.noticeDueDate = addDaysToIso(iso, 15); } }
     if (docKind === "Judgment" || docKind === "Decree") { d.stage = `निकाली (${docKind.toUpperCase()})`; d.status = "closed"; }
     else if (docKind === "Plaint") { d.stage = "केस दाखल"; d.status = "active"; }
     const savedClaim = d.claimAmount; d.borrowerId = ""; linkBorrowerIfFound(d, borrowers);
@@ -1462,8 +1474,88 @@ export async function parseAdvancedCourtPdfFile(file: File, borrowers: Borrower[
     courtInterestPct: courtInterestPct && courtInterestPct > 0 && courtInterestPct <= 36 ? courtInterestPct : undefined,
     decreePrincipal: legalClaimAmt > 0 ? legalClaimAmt : (wordsAmt > 0 ? wordsAmt : baseDrafts[0]?.claimAmount),
     courtFeePaid, challanGrn, loanDate: audit.loanDate, netSalaryInr, attachableSalaryPaise,
-    auditWarnings: audit.warnings, extractedDocs, warning
+    auditWarnings: audit.warnings, legalMeta, extractedDocs, warning
   };
+}
+
+export interface CourtCaseLegalMeta {
+  defendantResidenceAddr?: string;
+  defendantOfficeAddr?: string;
+  defendantEmpId?: string;
+  plaintiffName?: string;
+  constitutedAttorney?: string;
+  licenseNo?: string;
+  poaDate?: string;
+  advocateBarReg?: string;
+  advocateEmail?: string;
+  advocateAltMobile?: string;
+  challanCin?: string;
+  challanRefNo?: string;
+  challanBank?: string;
+  challanDate?: string;
+  lodgingNo?: string;
+  courtRoomNo?: string;
+  verificationDate?: string;
+  originalsCustody?: string;
+  preSuitInterestWaived?: boolean;
+  noticeDueDate?: string;
+  noticeRpadOffice?: string;
+}
+
+function addDaysToIso(iso: string, days: number): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if (!m) return "";
+  const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + days));
+  return dt.toISOString().slice(0, 10);
+}
+
+function cleanLegalMetaObj(obj: CourtCaseLegalMeta): CourtCaseLegalMeta | undefined {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined && v !== null && v !== "") out[k] = v;
+  }
+  return Object.keys(out).length ? (out as CourtCaseLegalMeta) : undefined;
+}
+
+function extractLegalMetaFromPdfText(rawText: string): CourtCaseLegalMeta | undefined {
+  const flat = rawText.replace(/\s+/g, " ");
+  const fixOcrName = (v: string) => v.replace(/\bCadge\b/g, "Gadge").replace(/\s+/g, " ").trim();
+  const fixOcrAddr = (v: string) => v.replace(/\b8-2\//g, "B-2/").replace(/2nt!/gi, "2nd").replace(/\s+/g, " ").trim().slice(0, 140);
+
+  const resAddrM = /Defendant\s+is\s+having\s+his\s+residence\s+address\s+at\s+([^.]{10,120})/i.exec(flat)
+    || /residence\s*address\s*at\s*([^.]{10,120}?(?:Mumbai[-\s]*\d{2,6}|Maharashtra[-\s]*\d{6}))/i.exec(flat);
+  const offAddrM = /of[frt][il]ce\s*address\s*at\s*([^.]{10,130}?(?:Mumbai[-\s]*\d{2,6}|Maharashtra[-\s]*\d{6}))/i.exec(flat);
+  const empIdM = /(?:Id|Emp(?:loyee)?\s*Id)\s*No\.?\s*[:#-]?\s*([A-Z0-9]{6,20})/i.exec(rawText);
+  const plM = /(?:Mrs\.?|Mr\.?|Ms\.?|Smt\.?|Shri\.?)\s+([A-Z][A-Za-z. ]{4,42})\s+(?:of\s+Mumbai|Through\s+her\s+constituted)/i.exec(flat);
+  const caM = /constituted\s*attorney\s+(?:Mr\.?|Mrs\.?|Ms\.?|Shri\.?)?\s*([A-Z][A-Za-z. ]{4,42}?)(?:\s+of\s+Mumbai|\s+Plaintiff|\s+Versus)/i.exec(flat);
+  const licM = /License\s*No\.?\s*[:#-]?\s*([A-Z]{2,5}[-\s]?\d{2,8})/i.exec(rawText);
+  const barM = /Reg\.?\s*No\.?\s*[:#-]?\s*([A-Z]{2,5}\/\d{2,6}\/\d{4})/i.exec(rawText);
+  const emailM = /([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/.exec(rawText.replace(/\s+@/g, "@"));
+  const altMobM = /Mobile\s*No\.?[^\d]{0,15}[6-9]\d{9}\s*\/\s*([6-9]\d{9})/i.exec(rawText);
+  const cinM = /Bank\s*CIN[\s\S]{0,30}?(\d{16,24})\s+([A-Z0-9]{8,16})/i.exec(rawText);
+  const chDateM = /Date\s+(\d{2}\/\d{2}\/\d{4})[-\s]+\d{2}[:\s]?\d{2}/i.exec(rawText);
+  const chBankM = /Payment\s*Details\s+([A-Z][A-Z ]{4,35}BANK[A-Z ]{0,20})/i.exec(rawText);
+  const waived = /plaintiff\s*waived[\s\S]{0,45}filing|waived\s*interest/i.test(rawText);
+  const origRet = /original\s*seen\s*verified|original\s*seen\s*&?\s*returned/i.test(rawText);
+
+  const meta: CourtCaseLegalMeta = {
+    defendantResidenceAddr: resAddrM?.[1] ? fixOcrAddr(resAddrM[1]) : undefined,
+    defendantOfficeAddr: offAddrM?.[1] ? fixOcrAddr(offAddrM[1]) : undefined,
+    defendantEmpId: empIdM?.[1] ? empIdM[1].trim().toUpperCase() : undefined,
+    plaintiffName: plM?.[1] ? fixOcrName(plM[1]) : undefined,
+    constitutedAttorney: caM?.[1] ? fixOcrName(caM[1]) : undefined,
+    licenseNo: licM?.[1] ? licM[1].replace(/\s+/g, "").toUpperCase() : undefined,
+    advocateBarReg: barM?.[1] ? barM[1].trim().toUpperCase() : undefined,
+    advocateEmail: emailM?.[1] ? emailM[1].trim().toLowerCase() : undefined,
+    advocateAltMobile: altMobM?.[1] ? altMobM[1].trim() : undefined,
+    challanCin: cinM?.[1] ? cinM[1].trim() : undefined,
+    challanRefNo: cinM?.[2] ? cinM[2].trim().toUpperCase() : undefined,
+    challanBank: chBankM?.[1] ? chBankM[1].replace(/\s+/g, " ").trim() : undefined,
+    challanDate: chDateM?.[1] ? parseFlexibleDateIso(chDateM[1]) : undefined,
+    originalsCustody: origRet ? "परत मिळाली (Original Seen & Returned)" : undefined,
+    preSuitInterestWaived: waived ? true : undefined
+  };
+  return cleanLegalMetaObj(meta);
 }
 
 export interface CourtCaseDoc {

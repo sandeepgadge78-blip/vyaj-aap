@@ -1188,9 +1188,24 @@ function openSmartLegalPdfModal() {
                         pl.mergedCase.courtInterestPct = lastAnalysis.courtInterestPct;
                         pl.changes.push(`कोर्ट व्याज: ${lastAnalysis.courtInterestPct}%`);
                     }
-                    if (lastAnalysis?.courtFeePaid && !pl.mergedCase.courtFeePaid) {
+                    if (lastAnalysis?.courtFeePaid && lastAnalysis.courtFeePaid !== pl.mergedCase.courtFeePaid) {
                         pl.mergedCase.courtFeePaid = lastAnalysis.courtFeePaid;
-                        pl.changes.push(`कोर्ट फी: ₹${lastAnalysis.courtFeePaid.toLocaleString("en-IN")}`);
+                        pl.changes.push(`कोर्ट फी चलन: ₹${lastAnalysis.courtFeePaid.toLocaleString("en-IN")}`);
+                    }
+                    if (lastAnalysis?.courtFeePaid && lastAnalysis.courtFeePaid > 0) {
+                        const entries = [...(pl.mergedCase.ledgerEntries || [])];
+                        const hasFeeExp = entries.some((e) => e.kind === "expense" && (/कोर्ट\s*फी|challan|grn/i.test(e.note || "") || Math.abs(e.amount - lastAnalysis.courtFeePaid) < 1));
+                        if (!hasFeeExp) {
+                            entries.unshift({
+                                date: lastAnalysis.legalMeta?.challanDate || getIstTodayIso(0),
+                                kind: "expense",
+                                amount: lastAnalysis.courtFeePaid,
+                                note: `कोर्ट फी चलन${lastAnalysis.challanGrn ? ` (${lastAnalysis.challanGrn})` : ""}`
+                            });
+                            pl.mergedCase.ledgerEntries = entries;
+                            pl.mergedCase.expensesTotal = entries.filter((e) => e.kind === "expense").reduce((a, b) => a + Number(b.amount || 0), 0);
+                            pl.changes.push(`खर्चात चलन जोडले: ₹${lastAnalysis.courtFeePaid.toLocaleString("en-IN")}`);
+                        }
                     }
                     if (lastAnalysis?.challanGrn && !pl.mergedCase.challanGrn) {
                         pl.mergedCase.challanGrn = lastAnalysis.challanGrn;
@@ -1199,6 +1214,23 @@ function openSmartLegalPdfModal() {
                     if (lastAnalysis?.loanDate && !pl.mergedCase.loanDate) {
                         pl.mergedCase.loanDate = lastAnalysis.loanDate;
                         pl.changes.push(`कर्ज दिनांक: ${lastAnalysis.loanDate}`);
+                    }
+                    if (lastAnalysis?.legalMeta) {
+                        const mergedMeta = { ...(pl.mergedCase.legalMeta || {}) };
+                        for (const [mk, mv] of Object.entries(lastAnalysis.legalMeta)) {
+                            if (mv !== undefined && mv !== "" && !mergedMeta[mk])
+                                mergedMeta[mk] = mv;
+                        }
+                        if (Object.keys(mergedMeta).length)
+                            pl.mergedCase.legalMeta = mergedMeta;
+                        if (lastAnalysis.legalMeta.defendantOfficeAddr && !pl.mergedCase.garnisheeEmployer) {
+                            pl.mergedCase.garnisheeEmployer = lastAnalysis.legalMeta.defendantOfficeAddr.slice(0, 90);
+                            pl.changes.push("ऑफिस पत्ता (Garnishee) जोडला");
+                        }
+                        if (lastAnalysis.legalMeta.defendantEmpId)
+                            pl.changes.push(`Emp ID: ${lastAnalysis.legalMeta.defendantEmpId}`);
+                        if (lastAnalysis.legalMeta.challanCin)
+                            pl.changes.push("चलन Bank CIN जोडला");
                     }
                     if (lastAnalysis?.auditWarnings.length)
                         pl.mergedCase.auditWarnings = lastAnalysis.auditWarnings;
@@ -1374,6 +1406,102 @@ async function downloadOrShareMultiPagePdf(c, doc, dataUrls, mode) {
     setTimeout(() => URL.revokeObjectURL(url), 4000);
     showToast(`✅ HD PDF तयार झाले (${dataUrls.length} पाने)!`, "ok");
 }
+function openLegalDossierModal(c) {
+    const uid = getState().user?.uid;
+    if (!uid)
+        return;
+    const lm = c.legalMeta || {};
+    openModal("legalDossierModal", `
+    <div class="modal-head"><h3>📑 पूर्ण केस डॉसियर — ${esc(c.borrowerName)}</h3><button type="button" class="sm" id="ldClose">✕</button></div>
+    <div style="max-height:66vh; overflow-y:auto; padding-right:2px;">
+      <div class="field-group"><label for="ldResAddr">🏠 प्रतिवादी घरचा पत्ता</label><input type="text" id="ldResAddr" value="${esc(lm.defendantResidenceAddr || "")}" /></div>
+      <div class="field-group"><label for="ldOffAddr">🏢 प्रतिवादी ऑफिस पत्ता (Garnishee)</label><input type="text" id="ldOffAddr" value="${esc(lm.defendantOfficeAddr || c.garnisheeEmployer || "")}" /></div>
+      <div class="row" style="gap:6px;">
+        <div class="field-group" style="flex:1;"><label for="ldEmpId">🪪 Employee / Govt ID</label><input type="text" id="ldEmpId" value="${esc(lm.defendantEmpId || "")}" /></div>
+        <div class="field-group" style="flex:1;"><label for="ldLic">📜 परवाना क्र.</label><input type="text" id="ldLic" value="${esc(lm.licenseNo || "")}" /></div>
+      </div>
+      <div class="row" style="gap:6px;">
+        <div class="field-group" style="flex:1;"><label for="ldPl">👤 वादी (Plaintiff)</label><input type="text" id="ldPl" value="${esc(lm.plaintiffName || "")}" /></div>
+        <div class="field-group" style="flex:1;"><label for="ldCa">✍️ कुलमुखत्यार (CA)</label><input type="text" id="ldCa" value="${esc(lm.constitutedAttorney || "")}" /></div>
+      </div>
+      <div class="row" style="gap:6px;">
+        <div class="field-group" style="flex:1;"><label for="ldBar">⚖️ वकील Bar Reg.</label><input type="text" id="ldBar" value="${esc(lm.advocateBarReg || "")}" /></div>
+        <div class="field-group" style="flex:1;"><label for="ldAltM">📞 वकील दुसरा मोबाईल</label><input type="text" id="ldAltM" value="${esc(lm.advocateAltMobile || "")}" /></div>
+      </div>
+      <div class="field-group"><label for="ldEmail">✉️ वकील ईमेल</label><input type="email" id="ldEmail" value="${esc(lm.advocateEmail || "")}" /></div>
+      <div class="row" style="gap:6px;">
+        <div class="field-group" style="flex:1;"><label for="ldFee">🧾 कोर्ट फी चलन (₹)</label><input type="number" id="ldFee" value="${esc(c.courtFeePaid || "")}" /></div>
+        <div class="field-group" style="flex:1;"><label for="ldGrn">GRN क्रमांक</label><input type="text" id="ldGrn" value="${esc(c.challanGrn || "")}" /></div>
+      </div>
+      <div class="row" style="gap:6px;">
+        <div class="field-group" style="flex:1;"><label for="ldCin">🏦 Bank CIN</label><input type="text" id="ldCin" value="${esc(lm.challanCin || "")}" /></div>
+        <div class="field-group" style="flex:1;"><label for="ldRef">Ref No.</label><input type="text" id="ldRef" value="${esc(lm.challanRefNo || "")}" /></div>
+      </div>
+      <div class="row" style="gap:6px;">
+        <div class="field-group" style="flex:1;"><label for="ldLodg">🏛️ Lodging / Filing No.</label><input type="text" id="ldLodg" value="${esc(lm.lodgingNo || "")}" /></div>
+        <div class="field-group" style="flex:1;"><label for="ldRoom">Court Room No.</label><input type="text" id="ldRoom" value="${esc(lm.courtRoomNo || "")}" /></div>
+      </div>
+      <div class="row" style="gap:6px;">
+        <div class="field-group" style="flex:1;"><label for="ldCust">🔐 मूळ कागदपत्रे कस्टडी</label>
+          <select id="ldCust">
+            <option value="">-- निवडा --</option>
+            <option value="परत मिळाली (Original Seen & Returned)" ${lm.originalsCustody === "परत मिळाली (Original Seen & Returned)" ? "selected" : ""}>परत मिळाली (स्वतःकडे)</option>
+            <option value="कोर्टात जमा" ${lm.originalsCustody === "कोर्टात जमा" ? "selected" : ""}>कोर्टात जमा</option>
+            <option value="वकिलाकडे" ${lm.originalsCustody === "वकिलाकडे" ? "selected" : ""}>वकिलाकडे</option>
+          </select>
+        </div>
+        <div class="field-group" style="flex:1;"><label for="ldPostOff">📮 ऑफिस Speed Post No.</label><input type="text" id="ldPostOff" value="${esc(lm.noticeRpadOffice || "")}" /></div>
+      </div>
+      <label style="display:flex; align-items:center; gap:6px; font-size:0.74rem; margin-top:4px;"><input type="checkbox" id="ldWaived" ${lm.preSuitInterestWaived ? "checked" : ""} /> दावा दाखल करण्यापूर्वीचे व्याज माफ (Pre-Suit Interest Waived)</label>
+    </div>
+    <div class="row" style="gap:8px; margin-top:10px;"><button type="button" class="success" style="flex:1;" id="ldSave">💾 डॉसियर सेव्ह करा</button><button type="button" id="ldCancel">रद्द</button></div>
+  `, {
+        onAfterRender: (card) => {
+            if (!card)
+                return;
+            card.querySelector("#ldClose")?.addEventListener("click", () => closeModal("legalDossierModal"));
+            card.querySelector("#ldCancel")?.addEventListener("click", () => closeModal("legalDossierModal"));
+            card.querySelector("#ldSave")?.addEventListener("click", async () => {
+                const val = (id) => (card.querySelector(`#${id}`)?.value || "").trim();
+                const feeVal = Number(val("ldFee") || 0);
+                const rawMeta = {
+                    ...lm,
+                    defendantResidenceAddr: val("ldResAddr"),
+                    defendantOfficeAddr: val("ldOffAddr"),
+                    defendantEmpId: val("ldEmpId").toUpperCase(),
+                    licenseNo: val("ldLic").toUpperCase(),
+                    plaintiffName: val("ldPl"),
+                    constitutedAttorney: val("ldCa"),
+                    advocateBarReg: val("ldBar").toUpperCase(),
+                    advocateAltMobile: val("ldAltM"),
+                    advocateEmail: val("ldEmail").toLowerCase(),
+                    challanCin: val("ldCin"),
+                    challanRefNo: val("ldRef").toUpperCase(),
+                    lodgingNo: val("ldLodg"),
+                    courtRoomNo: val("ldRoom"),
+                    originalsCustody: val("ldCust"),
+                    noticeRpadOffice: val("ldPostOff"),
+                    preSuitInterestWaived: card.querySelector("#ldWaived")?.checked ? true : undefined
+                };
+                const cleanMeta = {};
+                for (const [k, v] of Object.entries(rawMeta))
+                    if (v !== undefined && v !== null && v !== "")
+                        cleanMeta[k] = v;
+                await saveCourtCase(uid, {
+                    ...c,
+                    courtFeePaid: feeVal > 0 ? feeVal : c.courtFeePaid,
+                    challanGrn: val("ldGrn").toUpperCase() || c.challanGrn,
+                    garnisheeEmployer: val("ldOffAddr").slice(0, 90) || c.garnisheeEmployer,
+                    legalMeta: Object.keys(cleanMeta).length ? cleanMeta : undefined,
+                    updatedAt: new Date().toISOString()
+                });
+                closeModal("legalDossierModal");
+                showToast("✅ पूर्ण केस डॉसियर सेव्ह झाले!", "ok");
+                await refreshWorkspace();
+            });
+        }
+    });
+}
 function openAddCustomDocModal(c) {
     const uid = getState().user?.uid;
     if (!uid)
@@ -1513,6 +1641,8 @@ function bindCourtVaultAndDarkhastEvents(shell) {
     const byId = (id) => casesCache.find((x) => x.id === id);
     shell.querySelectorAll("[data-ic-darkhast]").forEach((b) => b.addEventListener("click", () => { const c = byId(b.getAttribute("data-ic-darkhast")); if (c)
         openDarkhastGarnisheeModal(c); }));
+    shell.querySelectorAll("[data-ic-dossier]").forEach((b) => b.addEventListener("click", () => { const c = byId(b.getAttribute("data-ic-dossier")); if (c)
+        openLegalDossierModal(c); }));
     shell.querySelectorAll("[data-cdoc-add]").forEach((b) => b.addEventListener("click", () => { const c = byId(b.getAttribute("data-cdoc-add")); if (c)
         openAddCustomDocModal(c); }));
     shell.querySelectorAll("[data-cdoc-index]").forEach((b) => b.addEventListener("click", () => { const c = byId(b.getAttribute("data-cdoc-index")); if (c)
@@ -1952,8 +2082,29 @@ function renderExpandedCasePaneHtml(c, tab) {
       <div class="muted" style="font-size:0.7rem; margin:6px 0; line-height:1.45;">
         ${c.cnr ? `<div>CNR: <strong style="color:var(--text);">${esc(c.cnr)}</strong> ${c.caseNo ? `• क्र.: ${esc(c.caseNo)}` : ""}</div>` : ""}
         ${c.courtName ? `<div>कोर्ट: ${esc(c.courtName)} ${c.judgeName ? `• ${esc(c.judgeName)}` : ""}</div>` : ""}
-        ${c.advocateName ? `<div>वकील: ${esc(c.advocateName)} ${c.advocateMobile ? `(${esc(c.advocateMobile)})` : ""}</div>` : ""}
+        ${c.advocateName ? `<div>वकील: ${esc(c.advocateName)} ${c.advocateMobile ? `(${esc(c.advocateMobile)})` : ""}${c.legalMeta?.advocateAltMobile ? ` / ${esc(c.legalMeta.advocateAltMobile)}` : ""}${c.legalMeta?.advocateBarReg ? ` • ${esc(c.legalMeta.advocateBarReg)}` : ""}</div>` : ""}
+        ${c.courtFeePaid ? `<div>🧾 कोर्ट फी चलन: <strong style="color:var(--text);">₹${Number(c.courtFeePaid).toLocaleString("en-IN")}</strong>${c.challanGrn ? ` • GRN: <code>${esc(c.challanGrn)}</code>` : ""}${c.legalMeta?.challanCin ? ` • CIN: <code>${esc(c.legalMeta.challanCin)}</code>` : ""}</div>` : ""}
       </div>
+      ${(() => {
+            const lm = c.legalMeta;
+            const hasMeta = Boolean(lm && Object.keys(lm).length);
+            return `<details data-stop-open="1" style="margin:6px 0; border:1px solid var(--border); border-radius:8px; padding:5px 8px; background:rgba(59,130,246,0.04);">
+          <summary style="cursor:pointer; font-size:0.7rem; font-weight:800; color:var(--accent);">📑 पूर्ण केस डॉसियर (पत्ते, Emp ID, वकील, चलन, कस्टडी)${hasMeta ? " ✅" : ""}</summary>
+          <div style="font-size:0.69rem; line-height:1.5; margin-top:5px;">
+            ${lm?.defendantResidenceAddr ? `<div>🏠 <strong>घरचा पत्ता:</strong> ${esc(lm.defendantResidenceAddr)}</div>` : ""}
+            ${lm?.defendantOfficeAddr ? `<div>🏢 <strong>ऑफिस पत्ता:</strong> ${esc(lm.defendantOfficeAddr)}</div>` : ""}
+            ${lm?.defendantEmpId ? `<div>🪪 <strong>Employee ID:</strong> <code>${esc(lm.defendantEmpId)}</code></div>` : ""}
+            ${lm?.plaintiffName || lm?.constitutedAttorney ? `<div>👤 <strong>वादी / CA:</strong> ${esc(lm?.plaintiffName || "-")}${lm?.constitutedAttorney ? ` (CA: ${esc(lm.constitutedAttorney)})` : ""}${lm?.licenseNo ? ` • परवाना: <strong>${esc(lm.licenseNo)}</strong>` : ""}</div>` : ""}
+            ${lm?.advocateEmail ? `<div>✉️ <strong>वकील ईमेल:</strong> <a href="mailto:${esc(lm.advocateEmail)}" style="color:var(--accent);">${esc(lm.advocateEmail)}</a></div>` : ""}
+            ${lm?.challanBank || lm?.challanRefNo || lm?.challanDate ? `<div>🏦 <strong>चलन बँक:</strong> ${esc(lm?.challanBank || "-")} ${lm?.challanRefNo ? `• Ref: <code>${esc(lm.challanRefNo)}</code>` : ""} ${lm?.challanDate ? `• ${esc(fmtDateShort(lm.challanDate))}` : ""}</div>` : ""}
+            ${lm?.lodgingNo || lm?.courtRoomNo ? `<div>🏛️ <strong>Lodging / Room:</strong> ${esc(lm?.lodgingNo || "-")} / ${esc(lm?.courtRoomNo || "-")}</div>` : ""}
+            ${lm?.originalsCustody ? `<div>🔐 <strong>मूळ कागदपत्रे:</strong> <strong>${esc(lm.originalsCustody)}</strong></div>` : ""}
+            ${lm?.noticeDueDate || lm?.noticeRpadOffice ? `<div>📮 <strong>नोटीस मुदत / ऑफिस पोस्ट:</strong> ${lm?.noticeDueDate ? esc(fmtDateShort(lm.noticeDueDate)) : "-"}${lm?.noticeRpadOffice ? ` • Office Track: <code>${esc(lm.noticeRpadOffice)}</code>` : ""}</div>` : ""}
+            ${lm?.preSuitInterestWaived ? `<div class="warn-text">ℹ️ <strong>Pre-Suit व्याज:</strong> दावा दाखल करण्यापूर्वीचे व्याज माफ (Waived)</div>` : ""}
+            <div style="margin-top:6px;"><button type="button" class="primary xs" data-stop-open="1" data-ic-dossier="${esc(c.id)}">✏️ पूर्ण डॉसियर एडिट करा</button></div>
+          </div>
+        </details>`;
+        })()}
       <div class="row" style="gap:5px; flex-wrap:wrap; margin-top:6px;">
         ${c.cnr ? `<button type="button" class="primary xs" data-stop-open="1" data-ic-sync="${esc(c.id)}">🔄 Sync eCourts</button>` : ""}
         <button type="button" class="teal xs" data-stop-open="1" data-ic-brief="${esc(c.id)}">📤 WhatsApp Brief</button>
