@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   release:
-    if: github.repository == 'sandeepgadge78-blip/vyaj-aap' && github.event.before == '615a791dca242885b008b086b06e94620297258e'
+    if: github.repository == 'sandeepgadge78-blip/vyaj-aap' && github.event.before == 'fbb7aaed49f94965ddfac53a04d4d7f32b9c5908'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -19,7 +19,7 @@ jobs:
           node-version: '22'
       - name: Build and verify release
         run: |
-          test "$(git rev-parse HEAD:src)" = "faf79a76e46c9f7332e0333e213316a5e8e01896"
+          test "$(git rev-parse HEAD:src)" = "9710749b4b8904d4a564b1bb0b367c5062e68ebe"
           npm ci --ignore-scripts
           npm run verify
           git diff --exit-code src/
@@ -51,3 +51,17 @@ jobs:
           check().catch(e=>{ console.error('Rules preflight failed',e.response?.status || e.name); process.exitCode=1; });
           JS
           "$RUNNER_TEMP/cli/node_modules/.bin/firebase" deploy --project hishob-4b548 --only hosting --non-interactive
+      - name: Verify live case modules and service worker
+        run: |
+          set -euo pipefail
+          for file in sw.js src/case-files/panel.mjs src/case-files/reader.mjs src/features/case-intake.js; do
+            url="https://hishob-4b548.web.app/$file?release=$GITHUB_SHA"
+            for attempt in {1..10}; do
+              if curl -fsS --max-time 15 "$url" -o "$RUNNER_TEMP/live" && cmp -s "dist/$file" "$RUNNER_TEMP/live"; then
+                echo "Verified $file"
+                break
+              fi
+              if [ "$attempt" = 10 ]; then exit 1; fi
+              sleep 5
+            done
+          done
