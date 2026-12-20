@@ -23,6 +23,27 @@ export function bounded(promise,ms){
   return Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Document processing timed out')),ms)})]).finally(()=>clearTimeout(timer));
 }
 // Only coarse page geometry leaves this step. Never derive case values from shapes.
+export async function startOcr(create,signal){
+  let expired=false;
+  try{
+    signal?.throwIfAborted();
+    return await bounded(Promise.resolve().then(create).then(async worker=>{
+      if(expired||signal?.aborted){
+        await worker.terminate().catch(()=>{});
+        throw Error("OCR cancelled");
+      }
+      return worker;
+    }),60000);
+  }catch(e){expired=true;throw e}
+}
+export async function recognizePage(worker,canvas,signal){
+  signal?.throwIfAborted();
+  let cancel;
+  const abort=new Promise((_,reject)=>{cancel=()=>reject(Error("OCR cancelled"))});
+  signal?.addEventListener("abort",cancel,{once:true});
+  try{return await bounded(Promise.race([worker.recognize(canvas),abort]),45000)}
+  finally{signal?.removeEventListener("abort",cancel)}
+}
 function scanLayout(canvas){
   const thumb=document.createElement("canvas");
   thumb.width=120;thumb.height=160;
@@ -78,7 +99,8 @@ function isNoisyOrLegacyFont(s){
 }
 export async function readPages(file,progress=()=>{},recognize,signal,onMiss,layouts,preview){
   if(!file.size||file.size>32*1024*1024)throw Error('Choose a PDF up to 32 MB');
-  const [lib,response]=await Promise.all([load(),fetch(base+'pdf.worker.min.mjs',{integrity:workerHash,credentials:'omit',signal:AbortSignal.timeout(30000)})]);
+  signal?.throwIfAborted();
+  const [lib,response]=await Promise.all([load(),fetch(base+'pdf.worker.min.mjs',{integrity:workerHash,credentials:'omit',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(30000)]):AbortSignal.timeout(30000)})]);
   if(!response.ok)throw Error('PDF worker unavailable');
   const url=URL.createObjectURL(new Blob([await response.arrayBuffer()],{type:'text/javascript'}));
   let port,worker,task,ocr,offline=false;
@@ -131,7 +153,7 @@ export async function readPages(file,progress=()=>{},recognize,signal,onMiss,lay
           if(layouts)layouts[n-1]=shape;
           if(!offline){
             if(!ocr){
-              try{ocr=await bounded(recognize(),60000)}
+              try{ocr=await startOcr(recognize,signal)}
               catch(initErr){signal?.throwIfAborted();if(!onMiss)throw initErr;offline=true;onMiss();continue}
             }
             const sideways=shape.vertical>.78&&shape.height<.35&&shape.ink<.25;
@@ -142,20 +164,32 @@ export async function readPages(file,progress=()=>{},recognize,signal,onMiss,lay
             }
             proc=preprocessForOcr(canvas);
             try{
-              const {data}=await bounded(ocr.recognize(proc),45000);
+              let {data}=await recognizePage(ocr,proc,signal);
+              if(data.confidence<65 && shape.ink>.015){
+                progress(done,ocrQueue.length,"OCR retry");
+                const retry=await recognizePage(ocr,canvas,signal);
+                if(retry.data.confidence>data.confidence)data=retry.data;
+              }
+              shape.confidence=data.confidence;
+              if(!(data.confidence>=65)){onMiss?.();continue}
               const txt=(data?.text||"").trim();
               if(/salary month|pay commission|basic pay|gross pay|net salary|वेतन पत्रक/i.test(txt))shape.pay=true;
               if(/सावकारी|अनुज्ञप्ती|money lending licen[cs]e/i.test(txt))shape.licence=true;
               if(/आधार|aadhaar|year of birth|identification authority|ओळखपत्र/i.test(txt))shape.identity=true;
-              if(txt && (data.confidence>=30 || /[\u0900-\u097f]{3}|[A-Za-z]{4}/.test(txt))){
+              if(txt){
                 const existing=pages[n-1];
-                pages[n-1]=(existing&&!isNoisyOrLegacyFont(existing)?existing+"\n"+txt:txt).replace(/[ \t]+/g,' ').trim();
+                pages[n-1]=existing && existing!==txt ? existing+"\n"+txt : txt;
               }else onMiss?.();
             }catch{
+              await ocr?.terminate().catch(()=>{});ocr=null;
               signal?.throwIfAborted();
               onMiss?.();
             }
           }
+        }catch{
+          signal?.throwIfAborted();
+          if(!onMiss)throw Error("Page rendering failed");
+          onMiss(n);
         }finally{
           releaseCanvas(proc);releaseCanvas(canvas);page.cleanup();
         }

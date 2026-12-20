@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   release:
-    if: github.repository == 'sandeepgadge78-blip/vyaj-aap' && github.event.before == '9198edf1617b0e3ce8a41a047c20312f241d89ba'
+    if: github.repository == 'sandeepgadge78-blip/vyaj-aap' && github.event.before == 'b4504768365c390b04f03fb0aaa8158f4dfe3a97'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -19,7 +19,7 @@ jobs:
           node-version: '22'
       - name: Build and verify release
         run: |
-          test "$(git rev-parse HEAD:src)" = "d20cf0a3f143d4841ff67a455f0d7fe6e9bbabae"
+          test "$(git rev-parse HEAD:src)" = "d1d62240af7d095391563d0f8fb29d4385acdfe7"
           npm ci --ignore-scripts
           npm run verify
           git diff --exit-code src/
@@ -54,7 +54,7 @@ jobs:
       - name: Verify live case modules and service worker
         run: |
           set -euo pipefail
-          for file in sw.js src/case-files/panel.mjs src/case-files/reader.mjs src/features/case-intake.js src/features/cases.js; do
+          for file in sw.js src/core/ledger-v16.js src/data/cases-repo.js src/case-files/panel.mjs src/case-files/reader.mjs src/features/case-intake.js src/features/cases.js; do
             url="https://hishob-4b548.web.app/$file?release=$GITHUB_SHA"
             for attempt in {1..10}; do
               if curl -fsS --max-time 15 "$url" -o "$RUNNER_TEMP/live" && cmp -s "dist/$file" "$RUNNER_TEMP/live"; then

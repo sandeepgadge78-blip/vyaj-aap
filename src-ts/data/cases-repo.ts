@@ -4,7 +4,7 @@ import type { Borrower } from "../types/domain.js";
 import { getState, assertNotDemoSandbox } from "../core/store.js";
 import { requireAccount, stableJson, writeAtomicAuditLog } from "./account-image.js";
 import { db } from "../core/firebase.js";
-import { getIstTodayIso, toPaise } from "../core/ledger-v16.js";
+import { getIstTodayIso, toPaise, divRoundHalfUp, rateToScaled } from "../core/ledger-v16.js";
 import { sha256HexFast } from "../core/wasm-engine.js";
 
 export type CaseTypeCode = "ni138" | "summary37" | "civil" | "execution" | "notice";
@@ -86,6 +86,8 @@ export interface CourtCase {
   tasks?: CaseTask[];
   noticeRpadNo?: string;
   order37Stage?: string;
+  courtAward?: number;
+  courtInterestStopDate?: string;
   decreePrincipal?: number;
   courtInterestPct?: number;
   courtInterestStartDate?: string;
@@ -258,6 +260,10 @@ export async function saveCourtCase(uid: string, item: CourtCase): Promise<Court
     createdAt: item.createdAt || now, updatedAt: now
   }, ref.id);
   delete clean.legacyBase;
+  for (const n of [clean.courtAward,clean.decreePrincipal,clean.courtInterestPct]) {
+    if (n !== undefined && (!Number.isFinite(n) || n < 0)) throw Error("Check court amounts");
+  }
+  if (clean.courtInterestStopDate && clean.courtInterestStartDate && clean.courtInterestStopDate < clean.courtInterestStartDate) throw Error("Check interest period");
   const keep = attachmentIds(clean.courtDocs);
   if(clean.cnr)clean.cnr=clean.cnr.replace(/[\s-]/g,"").toUpperCase();
   if(clean.cnr&&!/^[A-Z0-9]{16}$/.test(clean.cnr))throw new Error("Invalid CNR");
@@ -1234,35 +1240,45 @@ export function recoverableExpenses(c: CourtCase) {
   return total > costs ? total - costs : 0n;
 }
 
-export function computeCasesPortfolioTotals(cases: CourtCase[]): {
-  totalCount: number;
-  activeCount: number;
-  upcoming7Count: number;
-  claimPaise: bigint;
-  expensesPaise: bigint;
-  recoveredPaise: bigint;
-  netPendingPaise: bigint;
-} {
-  let activeCount = 0;
-  let upcoming7Count = 0;
-  let claimPaise = 0n;
-  let expensesPaise = 0n;
-  let costsDue = 0n;
-  let recoveredPaise = 0n;
-  for (const c of cases) {
-    if (c.status === "active") {
+// Award includes the fixed portion. Interest applies only to the specified principal.
+export function caseBalance(c: CourtCase, asOf = getIstTodayIso(0)) {
+  const principal = c.decreePrincipal ?? (c.courtAward == null ? c.claimAmount : 0);
+  const end = c.courtInterestStopDate && c.courtInterestStopDate < asOf ? c.courtInterestStopDate : asOf;
+  const interest = computeCourtInterestPaise(principal, c.courtInterestPct ?? 0, c.courtInterestStartDate, end);
+  const basePaise = toPaise(c.courtAward ?? c.decreePrincipal ?? c.claimAmount ?? 0);
+  const totalPaise = basePaise + interest.interestPaise;
+  const net = totalPaise + recoverableExpenses(c) - toPaise(c.recoveredTotal ?? 0);
+  return {...interest, basePaise, totalPaise, pendingPaise:net > 0n ? net : 0n, excessPaise:net < 0n ? -net : 0n};
+}
+
+export function computeCasesPortfolioTotals(cases: CourtCase[]) {
+  let activeCount=0, upcoming7Count=0, claimPaise=0n, expensesPaise=0n, recoveredPaise=0n;
+  let netPendingPaise=0n, excessPaise=0n;
+  const asOf=getIstTodayIso(0);
+  const groups=new Map<string | CourtCase,CourtCase[]>();
+  for(const c of cases){
+    if(c.status==="active"){
       activeCount++;
-      const d = diffDaysFromToday(c.nextHearingDate || "");
-      if (d !== null && d >= 0 && d <= 7) upcoming7Count++;
+      const d=diffDaysFromToday(c.nextHearingDate || "");
+      if(d!==null && d>=0 && d<=7)upcoming7Count++;
     }
-    claimPaise += toPaise(c.claimAmount || 0);
-    expensesPaise += toPaise(c.expensesTotal || 0);
-    costsDue += recoverableExpenses(c);
-    recoveredPaise += toPaise(c.recoveredTotal || 0);
+    const key=c.parentCaseId || c.id || c;
+    const family=groups.get(key) ?? [];
+    family.push(c);
+    groups.set(key,family);
+    expensesPaise+=toPaise(c.expensesTotal ?? 0);
+    recoveredPaise+=toPaise(c.recoveredTotal ?? 0);
   }
-  const gross = claimPaise + costsDue;
-  const netPendingPaise = gross > recoveredPaise ? gross - recoveredPaise : 0n;
-  return { totalCount: cases.length, activeCount, upcoming7Count, claimPaise, expensesPaise, recoveredPaise, netPendingPaise };
+  for(const family of groups.values()){
+    const root=family.find(c=>!c.parentCaseId);
+    const debt=root ?? family[0];
+    claimPaise+=toPaise(debt.claimAmount ?? 0);
+    let net=caseBalance(debt,asOf).totalPaise;
+    for(const c of family)net+=recoverableExpenses(c)-toPaise(c.recoveredTotal ?? 0);
+    if(net<0n)excessPaise-=net;
+    else netPendingPaise+=net;
+  }
+  return {totalCount:cases.length,activeCount,upcoming7Count,claimPaise,expensesPaise,recoveredPaise,netPendingPaise,excessPaise};
 }
 
 // VYAJ_LIVE_ECOURTS_SYNC_V1: Cloudflare Worker Live eCourts Auto-Sync
@@ -1429,8 +1445,7 @@ export function computeCourtInterestPaise(
     return { days: 0, interestPaise: 0n, totalPaise: pPaise };
   }
   const days = Math.floor((eMs - sMs) / 86400000);
-  const bps = BigInt(Math.round(annualPct * 100));
-  const interestPaise = (pPaise * bps * BigInt(days)) / 3650000n;
+  const interestPaise = divRoundHalfUp(pPaise * rateToScaled(annualPct) * BigInt(days), 365000000n);
   return { days, interestPaise, totalPaise: pPaise + interestPaise };
 }
 
@@ -1860,19 +1875,7 @@ export function computeCaseInterestTillDatePaise(
   tillIso: string,
   waived = false
 ): { days: number; interestPaise: bigint; totalPaise: bigint } {
-  const pPaise = toPaise(principalInr || 0);
-  if (waived || pPaise <= 0n || !annualRatePct || annualRatePct <= 0 || !startIso || !tillIso) {
-    return { days: 0, interestPaise: 0n, totalPaise: pPaise };
-  }
-  const sMs = Date.parse(`${startIso}T00:00:00Z`);
-  const eMs = Date.parse(`${tillIso}T00:00:00Z`);
-  if (!Number.isFinite(sMs) || !Number.isFinite(eMs) || eMs <= sMs) {
-    return { days: 0, interestPaise: 0n, totalPaise: pPaise };
-  }
-  const days = Math.floor((eMs - sMs) / 86400000);
-  const rateScaled = BigInt(Math.round(annualRatePct * 100));
-  const interestPaise = (pPaise * rateScaled * BigInt(days) + 1825000n) / 3650000n;
-  return { days, interestPaise, totalPaise: pPaise + interestPaise };
+  return computeCourtInterestPaise(principalInr, waived || !tillIso ? 0 : annualRatePct, startIso, tillIso);
 }
 
 export function buildCaseEvidenceChecks(c: CourtCase): CaseEvidenceCheck[] {
@@ -1943,7 +1946,7 @@ export function buildCaseEvidenceChecks(c: CourtCase): CaseEvidenceCheck[] {
     status: c.courtInterestPct && c.courtInterestPct > 0 ? "Matched" : "Review Required",
     summary: c.courtInterestPct
       ? `कोर्ट मंजूर दर: ${c.courtInterestPct}% p.a.`
-      : `मागणी दर: ${lm.claimedInterestPct || 18}% p.a. • कोर्ट मंजूर दर: Pending (हुकूमनामा येईपर्यंत रिक्त ठेवा).${lm.preSuitInterestWaived ? " दाखलपूर्वीचे व्याज माफ (₹0)." : ""}`,
+      : `मागणी दर: ${lm.claimedInterestPct ?? "—"}% p.a. • कोर्ट मंजूर दर: Pending (हुकूमनामा येईपर्यंत रिक्त ठेवा).${lm.preSuitInterestWaived ? " दाखलपूर्वीचे व्याज माफ (₹0)." : ""}`,
     pages: "प.1, 16, 40",
     docSlot: "auto_particulars"
   });
@@ -1951,7 +1954,7 @@ export function buildCaseEvidenceChecks(c: CourtCase): CaseEvidenceCheck[] {
   checks.push({
     id: "notice_and_postal",
     title: "नोटीस दिनांक व पोस्टल पुरावा",
-    status: c.noticeDate ? (lm.noticeRpadOffice ? "Matched" : "Review Required") : "Missing",
+    status: c.noticeDate ? (c.noticeRpadNo ? "Matched" : "Review Required") : "Missing",
     summary: c.noticeDate
       ? `नोटीस ${c.noticeDate}${lm.noticeDueDate ? ` (15 दिवस: ${lm.noticeDueDate})` : ""} — स्पीड पोस्ट रसीद / ट्रॅकिंग तपासा.`
       : "कायदेशीर नोटीस दिनांक आढळली नाही.",

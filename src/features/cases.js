@@ -2,7 +2,7 @@
 import { documentGroups, roles } from "./case-intake.js";
 import { getState, isDemoSandboxActive } from "../core/store.js";
 import { formatPaiseInr, getIstTodayIso, paiseToRupees, toPaise } from "../core/ledger-v16.js";
-import { CASE_TYPE_LABELS, CASE_STAGES, recoverableExpenses, listCourtCases, saveCourtCase, deleteCourtCase, diffDaysFromToday, computeNi138Deadlines, parseUploadedCaseFile, parseRawCaseText, buildCaseUpsertPlan, computeCasesPortfolioTotals, loadEcourtsLiveConfig, saveEcourtsLiveConfig, testEcourtsLiveProxy, syncSingleCaseLiveFromEcourts, computeCourtInterestPaise, computeMaharashtraSec43RefundPaise, parseAdvancedCourtPdfFile, COURT_DOC_SLOTS, saveCourtCaseDocBlob, loadCourtCaseDocBlob, discardStagedPages, computeDarkhastAlert, computeCpcSec60AttachablePaise, isCompleteCaseNo, sanitizeJudgeName, computeCaseSha256, buildCaseEvidenceChecks, answerCasePdfQuestion, computeCaseInterestTillDatePaise, findDuplicateActiveCaseGroups, setDuplicateLink, mergeCourtCasePair } from "../data/cases-repo.js";
+import { CASE_TYPE_LABELS, CASE_STAGES, recoverableExpenses, listCourtCases, saveCourtCase, deleteCourtCase, diffDaysFromToday, computeNi138Deadlines, parseUploadedCaseFile, parseRawCaseText, buildCaseUpsertPlan, computeCasesPortfolioTotals, loadEcourtsLiveConfig, saveEcourtsLiveConfig, testEcourtsLiveProxy, syncSingleCaseLiveFromEcourts, caseBalance, computeMaharashtraSec43RefundPaise, parseAdvancedCourtPdfFile, COURT_DOC_SLOTS, saveCourtCaseDocBlob, loadCourtCaseDocBlob, discardStagedPages, computeDarkhastAlert, computeCpcSec60AttachablePaise, isCompleteCaseNo, sanitizeJudgeName, computeCaseSha256, buildCaseEvidenceChecks, answerCasePdfQuestion, computeCaseInterestTillDatePaise, findDuplicateActiveCaseGroups, setDuplicateLink, mergeCourtCasePair } from "../data/cases-repo.js";
 import { esc, fmtDateShort, cleanMobile, showToast, triggerCall, openWhatsApp, openModal, closeModal, openConfirmDialog, printPureWhiteA4 } from "../ui/dom-utils.js";
 let casesCache = [];
 let linkedCopies = [];
@@ -101,7 +101,7 @@ function buildPdfRowsHtml(rows, isClosedSection) {
       <td style="padding:5px 6px; border:1px solid #cbd5e1;"><div>${esc(c.courtName || "-")}</div>${c.advocateName ? `<div style="font-size:10px; color:#475569;">वकील: ${esc(c.advocateName)}</div>` : ""}</td>
       <td style="padding:5px 6px; border:1px solid #cbd5e1;">${esc(c.stage)}</td>
       <td style="padding:5px 6px; border:1px solid #cbd5e1; white-space:nowrap;">${c.nextHearingDate ? esc(fmtDateShort(c.nextHearingDate)) : (isClosedSection ? "निकाली" : "प्रलंबित")}</td>
-      <td style="padding:5px 6px; border:1px solid #cbd5e1; text-align:right; white-space:nowrap;"><strong>${esc(formatPaiseInr(toPaise(c.claimAmount)))}</strong><div style="font-size:10px; color:#475569;">खर्च: ${esc(formatPaiseInr(toPaise(c.expensesTotal)))} • जमा: ${esc(formatPaiseInr(toPaise(c.recoveredTotal)))}</div></td>
+      <td style="padding:5px 6px; border:1px solid #cbd5e1; text-align:right; white-space:nowrap;"><strong>${esc(formatPaiseInr(toPaise(c.claimAmount)))}</strong><div style="font-size:10px; color:#475569;">खर्च: ${esc(formatPaiseInr(toPaise(c.expensesTotal)))} • जमा: ${esc(formatPaiseInr(toPaise(c.recoveredTotal)))}</div><div>बाकी: ${esc(formatPaiseInr(caseBalance(c).pendingPaise))}</div></td>
     </tr>
   `).join("");
 }
@@ -179,15 +179,17 @@ function downloadCasesCsv(list) {
     const ordered = [...sortActiveCases(list.filter((c) => c.status === "active")), ...sortClosedCases(list.filter((c) => c.status !== "active"))];
     const cell = (v) => {
         const s = String(v ?? "").replace(/"/g, '""');
-        const safe = /^[=+\-@]/.test(s) ? `'${s}` : s;
+        const safe = /^(?:[\t\r\n]|\s*[=+\-@])/.test(s) ? `'${s}` : s;
         return `"${safe}"`;
     };
-    const header = ["Status", "Borrower / Party", "Mobile", "Case Type", "Case No", "CNR", "Court", "Judge / VC", "Stage / Disposal", "Next / Decision Date", "Claim (INR)", "Expenses (INR)", "Recovered (INR)", "Advocate"].map(cell).join(",");
+    const header = ["Status", "Borrower / Party", "Mobile", "Case Type", "Case No", "CNR", "Court", "Judge / VC", "Stage / Disposal", "Next / Decision Date", "Claim (INR)", "Expenses (INR)", "Recovered (INR)", "Advocate", "Award (INR)", "Interest principal (INR)", "Court interest (INR)", "Pending (INR)", "Excess (INR)", "Parent ID"].map(cell).join(",");
     const lines = ordered.map((c) => [
         c.status === "active" ? "ACTIVE" : "CLOSED",
         c.borrowerName, c.mobile || "", CASE_TYPE_LABELS[c.caseType] || c.caseType,
         c.caseNo || "", c.cnr || "", c.courtName || "", c.judgeName || "",
-        c.stage, c.nextHearingDate || "", c.claimAmount, c.expensesTotal, c.recoveredTotal, c.advocateName || ""
+        c.stage, c.nextHearingDate || "", c.claimAmount, c.expensesTotal, c.recoveredTotal, c.advocateName || "",
+        c.courtAward ?? "", c.decreePrincipal ?? "", paiseToRupees(caseBalance(c).interestPaise),
+        paiseToRupees(caseBalance(c).pendingPaise), paiseToRupees(caseBalance(c).excessPaise), c.parentCaseId || ""
     ].map(cell).join(","));
     const blob = new Blob(["\uFEFF" + [header, ...lines].join("\r\n")], { type: "text/csv;charset=utf-8" });
     const a = document.createElement("a");
@@ -710,11 +712,13 @@ function openCaseProFinanceModal(c) {
       </div>
     </div>
     <div class="grid-2">
-      <div class="field-group"><label for="cpfDecree">डिक्री / मूळ रक्कम (₹)</label><input type="number" id="cpfDecree" value="${esc(c.decreePrincipal || c.claimAmount || "")}" /></div>
-      <div class="field-group"><label for="cpfIntPct">कोर्ट व्याज दर (% वार्षिक)</label><input type="number" step="0.1" id="cpfIntPct" value="${esc(c.courtInterestPct || "")}" placeholder="उदा. 9 किंवा 18" /></div>
+      <div class="field-group"><label for="cpfAward">कोर्टाने मंजूर केलेली एकूण रक्कम ₹</label><input type="number" id="cpfAward" min="0" step=".01" value="${esc(c.courtAward ?? "")}" /></div>
+      <div class="field-group"><label for="cpfStop">व्याज थांबवण्याची तारीख</label><input type="date" id="cpfStop" value="${esc(c.courtInterestStopDate ?? "")}"/></div>
+      <div class="field-group"><label for="cpfDecree">व्याजाचे मूळ मुद्दल (₹)</label><input type="number" id="cpfDecree" value="${esc(c.decreePrincipal ?? "")}" /></div>
+      <div class="field-group"><label for="cpfIntPct">कोर्ट व्याज दर (% वार्षिक)</label><input type="number" step="0.1" id="cpfIntPct" value="${esc(c.courtInterestPct ?? "")}" placeholder="उदा. 9 किंवा 18" /></div>
     </div>
     <div class="grid-2">
-      <div class="field-group"><label for="cpfIntStart">व्याज सुरू तारीख</label><input type="date" id="cpfIntStart" value="${esc(c.courtInterestStartDate || c.filingDate || "")}" /></div>
+      <div class="field-group"><label for="cpfIntStart">व्याज सुरू तारीख</label><input type="date" id="cpfIntStart" value="${esc(c.courtInterestStartDate ?? "")}" /></div>
       <div class="field-group"><label for="cpfRpad">नोटीस RPAD क्र. (ऐच्छिक)</label><input type="text" id="cpfRpad" value="${esc(c.noticeRpadNo || "")}" placeholder="RM123456789IN" /></div>
     </div>
     <div class="grid-2">
@@ -749,13 +753,20 @@ function openCaseProFinanceModal(c) {
             card.querySelector("#cpfCancelBtn")?.addEventListener("click", () => closeModal("caseProFinModal"));
             card.querySelector("#cpfSaveBtn")?.addEventListener("click", async () => {
                 const val = (id) => (card.querySelector(`#${id}`)?.value || "").trim();
-                const num = (id) => { const n = Number(val(id)); return Number.isFinite(n) && n > 0 ? n : 0; };
+                if (Array.from(card.querySelectorAll('input[type=number]')).some(x => x.validity.badInput || (x.value && !/^\d{1,12}(?:\.\d{1,2})?$/.test(x.value))) ||
+                    Number(val("cpfIntPct")) > 100 || (val("cpfStop") && val("cpfStop") < val("cpfIntStart")) || toPaise(val("cpfWdr") || 0) > toPaise(val("cpfDep") || 0)) {
+                    showToast("रक्कम, कोर्ट जमा, दर व तारखा तपासा", "err");
+                    return;
+                }
+                const num = (id) => paiseToRupees(toPaise(val(id) || 0));
                 const updated = {
                     ...c,
                     priority: val("cpfPriority") || "normal",
                     order37Stage: val("cpfO37") || undefined,
-                    decreePrincipal: num("cpfDecree") || undefined,
-                    courtInterestPct: num("cpfIntPct") || undefined,
+                    courtAward: val("cpfAward") ? num("cpfAward") : undefined,
+                    courtInterestStopDate: val("cpfStop") || undefined,
+                    decreePrincipal: val("cpfDecree") ? num("cpfDecree") : undefined,
+                    courtInterestPct: val("cpfIntPct") ? num("cpfIntPct") : undefined,
                     courtInterestStartDate: val("cpfIntStart") || undefined,
                     noticeRpadNo: val("cpfRpad") || undefined,
                     courtDepositedTotal: num("cpfDep"),
@@ -824,7 +835,7 @@ function openAddTaskModal(c) {
     });
 }
 function renderCaseProPanelsHtml(c) {
-    const ci = computeCourtInterestPaise(c.decreePrincipal || c.claimAmount || 0, c.courtInterestPct || 0, c.courtInterestStartDate);
+    const ci = caseBalance(c);
     const depP = toPaise(c.courtDepositedTotal || 0);
     const wdrP = toPaise(c.courtWithdrawnTotal || 0);
     const pendCourtP = depP > wdrP ? depP - wdrP : 0n;
@@ -1232,14 +1243,23 @@ async function launchFiles(selected, initial, view) {
             ocr: async () => (await import("./ocr-scanner.js")).loadTesseractOnDemand(),
             create: (borrowerName, caseType, cnr, hash) => {
                 const draft = buildCaseUpsertPlan([], { borrowerName, caseType, cnr }).mergedCase;
-                if (!cnr)
-                    draft.id = "file_" + hash;
+                draft.id = cnr ? "cnr_" + cnr : "file_" + hash;
                 return draft;
             },
+            amount: (raw) => paiseToRupees(toPaise(raw)),
             write: (id, key, data) => saveCourtCaseDocBlob(uid, id, key, data, "application/octet-stream"),
             read: (id, key) => loadCourtCaseDocBlob(uid, id, key),
             discard: (id, ids) => discardStagedPages(uid, id, ids),
-            save: (item) => saveCourtCase(uid, item), refresh: async (id, existing = false) => {
+            save: async (item) => {
+                const saved = await saveCourtCase(uid, item);
+                check();
+                const index = casesCache.findIndex(x => x.id === saved.id);
+                if (index < 0)
+                    casesCache.unshift(saved);
+                else if ((casesCache[index].caseRevision ?? 0) <= (saved.caseRevision ?? 0))
+                    casesCache[index] = saved;
+                return saved;
+            }, refresh: async (id, existing = false) => {
                 check();
                 selectedCaseId = null;
                 activeOsTab = "cases";
@@ -1247,7 +1267,7 @@ async function launchFiles(selected, initial, view) {
                 expandedCaseTab = "docs";
                 casesFilter = "all";
                 casesSearch = "";
-                await refreshWorkspace();
+                renderWorkspaceDom();
                 showToast(existing ? "कागदपत्रे उपलब्ध आहेत" : "कागदपत्रे सेव्ह झाली", "ok");
                 document.querySelector('[data-cdoc-list]')?.scrollIntoView({ block: "nearest" });
             } });
@@ -1851,7 +1871,7 @@ function importedRows(c, items = importsFor(c)) {
         const label = maskSensitiveCaseView ? g.tag : g.title;
         const filename = maskSensitiveCaseView ? "File " + (index + 1) : record.fileName;
         const description = maskSensitiveCaseView ? [] : [...new Set(facts)];
-        const ocrSlice = (record.pageTexts || []).slice(g.start - 1, g.end).join(" ");
+        const ocrSlice = maskSensitiveCaseView ? "" : (record.pageTexts || []).slice(g.start - 1, g.end).join(" ");
         const search = [label, g.tag, g.role, filename, range, ocrSlice, ...description].join(" ").toLowerCase();
         return `<div data-stop-open="1" data-cdoc-item="${esc(search)}" class="meta-box" style="padding:9px;overflow-wrap:anywhere;font-size:.75rem">
       <strong>${esc(label)}</strong> · ${esc(g.role)} · प. ${range}
@@ -2449,7 +2469,7 @@ function renderCaseDetailViewHtml(c) {
     const mob = cleanMobile(c.mobile);
     const advMob = cleanMobile(c.advocateMobile);
     const vcUrl = extractVcUrl(c);
-    const netP = toPaise(c.claimAmount) + recoverableExpenses(c) - toPaise(c.recoveredTotal);
+    const netP = caseBalance(c).pendingPaise;
     const ni = c.caseType === "ni138" && (c.chequeBounceDate || c.noticeDate)
         ? computeNi138Deadlines(c.chequeBounceDate, c.noticeDate) : null;
     const hearings = c.hearings || [];
@@ -2537,7 +2557,7 @@ function renderCaseDetailViewHtml(c) {
 }
 // VYAJ_CASES_BORROWER_CARD_UI_A
 function sendCaseWhatsAppBrief(c) {
-    const ci = computeCourtInterestPaise(c.decreePrincipal || c.claimAmount || 0, c.courtInterestPct || 0, c.courtInterestStartDate);
+    const ci = caseBalance(c);
     const grossRec = ci.totalPaise + recoverableExpenses(c);
     const recP = toPaise(c.recoveredTotal || 0);
     const netRec = grossRec > recP ? grossRec - recP : 0n;
@@ -2548,7 +2568,7 @@ function sendCaseWhatsAppBrief(c) {
         `CNR: ${c.cnr || "-"}`,
         `कोर्ट: ${c.courtName || "-"}`,
         `स्टेज: ${c.stage} | पुढची तारीख: ${c.nextHearingDate ? fmtDateShort(c.nextHearingDate) : "-"}`,
-        `दावा/डिक्री: ${formatPaiseInr(toPaise(c.decreePrincipal || c.claimAmount || 0))}`,
+        `दावा/डिक्री: ${formatPaiseInr(ci.basePaise)}`,
         c.courtInterestPct ? `कोर्ट व्याज (${c.courtInterestPct}%): ${formatPaiseInr(ci.interestPaise)}` : "",
         `एकूण वसूलपात्र बाकी: *${formatPaiseInr(netRec)}*`
     ].filter(Boolean).join("\n");
@@ -2612,20 +2632,21 @@ async function openCompareProofModal(c, defaultLeft, defaultRight) {
 }
 function openInterestTillDateModal(c) {
     const lm = c.legalMeta || {};
-    const initRate = c.courtInterestPct || lm.claimedInterestPct || 18;
-    const initStart = c.courtInterestStartDate || c.filingDate || c.loanDate || getIstTodayIso(0);
+    const ci = caseBalance(c);
+    const initRate = c.courtInterestPct ?? "";
+    const initStart = c.courtInterestStartDate ?? "";
     openModal("caseCalcTillDateModal", `
     <div class="modal-head"><h3>🧮 BigInt व्याज कॅल्क्युलेटर (Calculate Till Date)</h3><button type="button" class="sm" id="ctdClose">✕</button></div>
     <div class="meta-box" style="font-size:0.7rem; margin-bottom:7px;">
-      मुद्दल: <strong>${esc(formatPaiseInr(toPaise(c.decreePrincipal || c.claimAmount || 0)))}</strong> • मागणी दर: <strong>${esc(lm.claimedInterestPct || 18)}%</strong> • कोर्ट मंजूर दर: <strong>${c.courtInterestPct ? `${esc(c.courtInterestPct)}%` : "Pending"}</strong>
+      दावा / मंजूर रक्कम: <strong>${esc(formatPaiseInr(ci.basePaise))}</strong> • मागणी दर: <strong>${esc(lm.claimedInterestPct ?? "—")}%</strong> • कोर्ट मंजूर दर: <strong>${c.courtInterestPct ? `${esc(c.courtInterestPct)}%` : "Pending"}</strong>
     </div>
     <div class="grid-2" style="gap:6px;">
-      <div class="field-group"><label>मुद्दल (₹)</label><input type="number" id="ctdPrin" value="${esc(c.decreePrincipal || c.claimAmount || 0)}" /></div>
+      <div class="field-group"><label>मुद्दल (₹)</label><input type="number" id="ctdPrin" value="${esc(c.decreePrincipal ?? (c.courtAward == null ? c.claimAmount : 0))}" /></div>
       <div class="field-group"><label>वार्षिक दर (% p.a.)</label><input type="number" step="0.25" id="ctdRate" value="${esc(initRate)}" /></div>
       <div class="field-group"><label>सुरू दिनांक</label><input type="date" id="ctdStart" value="${esc(initStart)}" /></div>
-      <div class="field-group"><label>अंतिम दिनांक (Till Date)</label><input type="date" id="ctdTill" value="${esc(getIstTodayIso(0))}" /></div>
+      <div class="field-group"><label>अंतिम दिनांक (Till Date)</label><input type="date" id="ctdTill" value="${esc(c.courtInterestStopDate && c.courtInterestStopDate < getIstTodayIso(0) ? c.courtInterestStopDate : getIstTodayIso(0))}" /></div>
     </div>
-    <label style="display:flex; align-items:center; gap:6px; font-size:0.72rem; margin:6px 0;"><input type="checkbox" id="ctdWaive" ${lm.preSuitInterestWaived ? "checked" : ""} /> व्याज माफ / Stop Interest (₹0)</label>
+    <label style="display:flex; align-items:center; gap:6px; font-size:0.72rem; margin:6px 0;"><input type="checkbox" id="ctdWaive" /> व्याज माफ / Stop Interest (₹0)</label>
     <div id="ctdOut" class="meta-box" style="margin:8px 0; border-left:3px solid var(--ok); font-size:0.76rem;"></div>
     <div class="row" style="gap:6px;">
       <button type="button" class="primary sm" style="flex:1;" id="ctdCalcBtn">🧮 हिशोब करा</button>
@@ -2646,7 +2667,8 @@ function openInterestTillDateModal(c) {
                 const res = computeCaseInterestTillDatePaise(p, r, s, e, w);
                 const expP = recoverableExpenses(c);
                 const recP = toPaise(c.recoveredTotal || 0);
-                const netP = res.totalPaise + expP > recP ? res.totalPaise + expP - recP : 0n;
+                const gross = toPaise(c.courtAward ?? p) + res.interestPaise + expP;
+                const netP = gross > recP ? gross - recP : 0n;
                 if (out)
                     out.innerHTML = `<div>कालावधी: <strong>${res.days} दिवस</strong> • व्याज (BigInt): <strong class="warn-text">${esc(formatPaiseInr(res.interestPaise))}</strong></div><div>एकूण (मुद्दल + व्याज + खर्च - वसुली): <strong class="err">${esc(formatPaiseInr(netP))}</strong></div>`;
                 return { p, r, s, e, w, res, netP };
@@ -2655,7 +2677,11 @@ function openInterestTillDateModal(c) {
             card.querySelector("#ctdCalcBtn")?.addEventListener("click", run);
             card.querySelector("#ctdPrintBtn")?.addEventListener("click", () => {
                 const d = run();
-                printPureWhiteA4(`<h2>${esc(c.borrowerName)}</h2><p>Case: ${esc(c.caseNo || "Pending")} | Court: ${esc(c.courtName || "-")}</p><table border="1" cellspacing="0" cellpadding="6" style="width:100%;border-collapse:collapse;"><tr><td>Principal</td><td>${esc(formatPaiseInr(toPaise(d.p)))}</td></tr><tr><td>Period (${d.s} to ${d.e})</td><td>${d.res.days} days @ ${d.w ? "0% (Waived)" : `${d.r}% p.a.`}</td></tr><tr><td>Interest (BigInt Paise)</td><td>${esc(formatPaiseInr(d.res.interestPaise))}</td></tr><tr><td>Court/Advocate Expenses</td><td>${esc(formatPaiseInr(toPaise(c.expensesTotal || 0)))}</td></tr><tr><td>Total Recovery</td><td>${esc(formatPaiseInr(toPaise(c.recoveredTotal || 0)))}</td></tr><tr><td><strong>Net Receivable</strong></td><td><strong>${esc(formatPaiseInr(d.netP))}</strong></td></tr></table>`);
+                if (!d.s || !d.e || d.e < d.s || (!d.w && !card.querySelector("#ctdRate").value) || d.r < 0 || d.p < 0) {
+                    showToast("मुद्दल, तारखा व व्याजदर तपासा", "err");
+                    return;
+                }
+                printPureWhiteA4(`<h2>${esc(c.borrowerName)}</h2><p>Case: ${esc(c.caseNo || "Pending")} | Court: ${esc(c.courtName || "-")}</p><table border="1" cellspacing="0" cellpadding="6" style="width:100%;border-collapse:collapse;"><tr><td>Principal</td><td>${esc(formatPaiseInr(toPaise(d.p)))}</td></tr><tr><td>Fixed amount</td><td>${esc(formatPaiseInr(toPaise(c.courtAward ?? d.p)))}</td></tr><tr><td>Period (${d.s} to ${d.e})</td><td>${d.res.days} days @ ${d.w ? "0% (Waived)" : `${d.r}% p.a.`}</td></tr><tr><td>Interest (BigInt Paise)</td><td>${esc(formatPaiseInr(d.res.interestPaise))}</td></tr><tr><td>Recoverable Expenses</td><td>${esc(formatPaiseInr(recoverableExpenses(c)))}</td></tr><tr><td>Total Recovery</td><td>${esc(formatPaiseInr(toPaise(c.recoveredTotal || 0)))}</td></tr><tr><td><strong>Net Receivable</strong></td><td><strong>${esc(formatPaiseInr(d.netP))}</strong></td></tr></table>`);
             });
         }
     });
@@ -2701,9 +2727,9 @@ function openLegalDraftGeneratorModal(c) {
     const pend = (v) => (v ? String(v) : "[PENDING — भरा]");
     const templates = [
         { id: "demand_notice", label: "१. कायदेशीर नोटीस (Demand Notice)", build: () => `LEGAL DEMAND NOTICE\nDate: ${pend(c.noticeDate)}\nTo: ${c.borrowerName}\nResidence: ${pend(lm.defendantResidenceAddr)}\nOffice: ${pend(lm.defendantOfficeAddr)}\n\nUnder instructions of ${pend(lm.plaintiffName)} (CA: ${pend(lm.constitutedAttorney)}), you are called upon to pay Rs.${(c.claimAmount || 0).toLocaleString("en-IN")}/- within 15 days from receipt of this notice.` },
-        { id: "promissory_note", label: "२. वचनचिठ्ठी ड्राफ्ट (Promissory Note)", build: () => `ON DEMAND PROMISSORY NOTE\nDate: ${pend(c.loanDate)} | Amount: Rs.${(c.claimAmount || 0).toLocaleString("en-IN")}/-\nDebtor: ${c.borrowerName} (${pend(lm.defendantResidenceAddr)})\nCreditor: ${pend(lm.plaintiffName)}\nInterest: ${pend(lm.claimedInterestPct || 18)}% p.a.` },
+        { id: "promissory_note", label: "२. वचनचिठ्ठी ड्राफ्ट (Promissory Note)", build: () => `ON DEMAND PROMISSORY NOTE\nDate: ${pend(c.loanDate)} | Amount: Rs.${(c.claimAmount || 0).toLocaleString("en-IN")}/-\nDebtor: ${c.borrowerName} (${pend(lm.defendantResidenceAddr)})\nCreditor: ${pend(lm.plaintiffName)}\nInterest: ${pend(lm.claimedInterestPct ?? "—")}% p.a.` },
         { id: "form10", label: "३. नमुना १० (Form No. 10)", build: () => `FORM NO. 10 — LOAN PARTICULARS\nDebtor: ${c.borrowerName}\nLoan Date: ${pend(c.loanDate)}\nPrincipal: Rs.${(c.claimAmount || 0).toLocaleString("en-IN")}/-\nLicence No.: ${pend(lm.licenseNo)}` },
-        { id: "particulars", label: "४. दावा तपशील (Particulars of Claim)", build: () => `PARTICULARS OF CLAIM\nPrincipal Claim: Rs.${(c.claimAmount || 0).toLocaleString("en-IN")}/-\nPre-Suit Interest: ${lm.preSuitInterestWaived ? "Rs.0/- (Waived)" : "[PENDING]"}\nClaimed Future Interest: ${pend(lm.claimedInterestPct || 18)}% p.a. from filing\nCourt Awarded Rate: ${c.courtInterestPct ? `${c.courtInterestPct}%` : "[PENDING ORDER]"}\nCourt Fee Paid: Rs.${(c.courtFeePaid || 0).toLocaleString("en-IN")}/- (GRN: ${pend(c.challanGrn)})` },
+        { id: "particulars", label: "४. दावा तपशील (Particulars of Claim)", build: () => `PARTICULARS OF CLAIM\nPrincipal Claim: Rs.${(c.claimAmount || 0).toLocaleString("en-IN")}/-\nPre-Suit Interest: ${lm.preSuitInterestWaived ? "Rs.0/- (Waived)" : "[PENDING]"}\nClaimed Future Interest: ${pend(lm.claimedInterestPct ?? "—")}% p.a. from filing\nCourt Awarded Rate: ${c.courtInterestPct ? `${c.courtInterestPct}%` : "[PENDING ORDER]"}\nCourt Fee Paid: Rs.${(c.courtFeePaid || 0).toLocaleString("en-IN")}/- (GRN: ${pend(c.challanGrn)})` },
         { id: "interest_stmt", label: "५. खाते व व्याज विवरणपत्र (Interest Statement)", build: () => `ACCOUNT & INTEREST STATEMENT\nCase: ${pend(c.caseNo)} | Party: ${c.borrowerName}\nPrincipal: Rs.${(c.claimAmount || 0).toLocaleString("en-IN")}/-\nExpenses: Rs.${(c.expensesTotal || 0).toLocaleString("en-IN")}/-\nRecovered: Rs.${(c.recoveredTotal || 0).toLocaleString("en-IN")}/-` },
         { id: "settlement", label: "६. तडजोड पत्र (Settlement Letter)", build: () => `CONSENT / SETTLEMENT TERMS\nBetween ${pend(lm.plaintiffName)} AND ${c.borrowerName}\nCase No.: ${pend(c.caseNo)} (${pend(c.courtName)})\nAgreed Settlement Amount: Rs.${(c.settlementAmount || c.claimAmount || 0).toLocaleString("en-IN")}/-` },
         { id: "receipt", label: "७. वसुली पावती (Recovery Receipt)", build: () => `RECOVERY RECEIPT\nReceived from: ${c.borrowerName}\nTotal Recovered Till Date: Rs.${(c.recoveredTotal || 0).toLocaleString("en-IN")}/-\nCase No.: ${pend(c.caseNo)}` },
@@ -2742,7 +2768,7 @@ function openLegalDraftGeneratorModal(c) {
     });
 }
 function renderExpandedCasePaneHtml(c, tab) {
-    const ci = computeCourtInterestPaise(c.decreePrincipal || c.claimAmount || 0, c.courtInterestPct || 0, c.courtInterestStartDate);
+    const ci = caseBalance(c);
     const depP = toPaise(c.courtDepositedTotal || 0);
     const wdrP = toPaise(c.courtWithdrawnTotal || 0);
     const pendCourtP = depP > wdrP ? depP - wdrP : 0n;
@@ -2756,8 +2782,9 @@ function renderExpandedCasePaneHtml(c, tab) {
     const vcUrl = extractVcUrl(c);
     if (tab === "summary") {
         return `
+      <div class="meta-box">दावा ${esc(formatPaiseInr(toPaise(c.claimAmount)))} · मंजूर रक्कम ${c.courtAward == null ? "—" : esc(formatPaiseInr(ci.basePaise))} · व्याजाचे मुद्दल ${c.decreePrincipal == null ? "—" : esc(formatPaiseInr(toPaise(c.decreePrincipal)))} · जादा वसुली ${esc(formatPaiseInr(ci.excessPaise))}</div>
       <div class="case-kpi-8">
-        <div class="case-kpi-box"><span>मूळ दावा / डिक्री</span><strong class="gold-text">${esc(formatPaiseInr(toPaise(c.decreePrincipal || c.claimAmount || 0)))}</strong></div>
+        <div class="case-kpi-box"><span>मूळ दावा / डिक्री</span><strong class="gold-text">${esc(formatPaiseInr(ci.basePaise))}</strong></div>
         <div class="case-kpi-box"><span>कोर्ट व्याज दर</span><strong>${c.courtInterestPct ? `${esc(c.courtInterestPct)}% p.a.` : "-"}</strong></div>
         <div class="case-kpi-box"><span>बाकी कोर्ट व्याज</span><strong class="warn-text">${esc(formatPaiseInr(ci.interestPaise))}</strong></div>
         <div class="case-kpi-box"><span>एकूण वसूलपात्र</span><strong class="err">${esc(formatPaiseInr(netRecP))}</strong></div>
@@ -2833,7 +2860,7 @@ function renderExpandedCasePaneHtml(c, tab) {
         const lm = c.legalMeta || {};
         return `
       <div class="meta-box" style="margin-bottom:6px; padding:6px 8px; font-size:0.7rem;">
-        मुद्दल: <strong>${esc(formatPaiseInr(toPaise(c.claimAmount || 0)))}</strong> • दाखलपूर्वी व्याज: <strong>${lm.preSuitInterestWaived ? "₹0 (माफ)" : "-"}</strong> • मागणी दर: <strong>${esc(lm.claimedInterestPct || 18)}%</strong> • कोर्ट मंजूर दर: <strong class="warn-text">${c.courtInterestPct ? `${esc(c.courtInterestPct)}%` : "Pending"}</strong>
+        मुद्दल: <strong>${esc(formatPaiseInr(toPaise(c.claimAmount || 0)))}</strong> • दाखलपूर्वी व्याज: <strong>${lm.preSuitInterestWaived ? "₹0 (माफ)" : "-"}</strong> • मागणी दर: <strong>${esc(lm.claimedInterestPct ?? "—")}%</strong> • कोर्ट मंजूर दर: <strong class="warn-text">${c.courtInterestPct ? `${esc(c.courtInterestPct)}%` : "Pending"}</strong>
       </div>
       <div class="row" style="gap:5px; margin-bottom:7px; flex-wrap:wrap;">
         <button type="button" class="primary xs" data-stop-open="1" data-ic-calc="${esc(c.id)}">🧮 Calculate Till Date</button>
@@ -3002,7 +3029,7 @@ function renderCasesTabHtml() {
             const tab = isOpen ? expandedCaseTab : "summary";
             const vcUrl = extractVcUrl(c);
             const callNum = cleanMobile(c.mobile) || cleanMobile(c.advocateMobile);
-            const ci = computeCourtInterestPaise(c.decreePrincipal || c.claimAmount || 0, c.courtInterestPct || 0, c.courtInterestStartDate);
+            const ci = caseBalance(c);
             const grossP = ci.totalPaise + recoverableExpenses(c);
             const recP = toPaise(c.recoveredTotal || 0);
             const netP = grossP > recP ? grossP - recP : 0n;
@@ -3035,7 +3062,7 @@ function renderCasesTabHtml() {
               </div>
 
               <div class="case-kpi-3">
-                <div><div class="muted">दावा / डिक्री</div><strong class="gold-text">${esc(formatPaiseInr(toPaise(c.decreePrincipal || c.claimAmount || 0)))}</strong></div>
+                <div><div class="muted">दावा / डिक्री</div><strong class="gold-text">${esc(formatPaiseInr(ci.basePaise))}</strong></div>
                 <div><div class="muted">कोर्ट व्याज</div><strong>${c.courtInterestPct ? `${esc(c.courtInterestPct)}%` : esc(c.stage.slice(0, 12))}</strong></div>
                 <div><div class="muted">एकूण बाकी</div><strong class="err">${esc(formatPaiseInr(netP))}</strong></div>
               </div>
@@ -3140,9 +3167,11 @@ function renderCalendarTabHtml() {
   `;
 }
 function renderReportsTabHtml() {
+    const report = computeCasesPortfolioTotals(casesCache);
     const actCount = casesCache.filter((c) => c.status === "active").length;
     const clsCount = casesCache.filter((c) => c.status !== "active").length;
     return `
+    <div class="meta-box">मूळ केस व जोडलेली दरखास्त एकत्र · बाकी ${esc(formatPaiseInr(report.netPendingPaise))} · जादा वसुली ${esc(formatPaiseInr(report.excessPaise))}</div>
     <div class="meta-box" style="padding:11px; margin-bottom:8px;">
       <div style="font-weight:900; font-size:0.88rem; margin-bottom:4px;">🖨️ दोन-विभाग संपूर्ण यादी PDF (तुमच्या सूचनेनुसार)</div>
       <div class="muted" style="font-size:0.74rem; margin-bottom:8px;">एकाच A4 Landscape PDF मध्ये <strong>आधी सर्व चालू केसेस (${actCount})</strong> पुढच्या तारखेनुसार क्रमाने आणि खाली वेगळ्या विभागात <strong>निकाली / Judgment केसेस (${clsCount})</strong> निकालाच्या तारखेसह येतील.</div>

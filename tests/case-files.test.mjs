@@ -148,3 +148,60 @@ test('refillFromExistingFile updates tags and fills only empty fields without du
   assert.equal(updated.courtFeePaid,3200);
   assert.equal(updated.challanGrn,'MH9999888877');
 });
+
+test('Marathi headings and no false opposing party',()=>{
+ const {fields}=analyse(['वादी राम पाटील\nविरुद्ध\nप्रतिवादी श्याम कदम\nपुढील सुनावणी दिनांक २१/१२/२०२६']);
+ assert.equal(fields.plaintiff,'राम पाटील');
+ assert.equal(fields.borrowerName,'श्याम कदम');
+ assert.equal(fields.hearing,'2026-12-21');
+ assert.equal(analyse(['Versus\nMr. Ajay Patil\nDefendant']).fields.plaintiff,undefined);
+ assert.throws(()=>reviewedCase(row,{plaintiff:'Example'},{sha256:'1'},true));
+});
+test('canonical summary suit across cover sheets, name alone never preselects',()=>{
+ const page='Summary Suit No. 24 of 2026\nVersus\nExample';
+ assert.equal(analyse(['Index',page]).fields.caseNo,'24/2026');
+ assert.equal(matchCases([row],analyse(['Defendant: Example'])).suggested,undefined);
+ const existing={...row,caseNo:'Summary Suit No. 24 of 2026'};
+ assert.equal(matchCases([existing],analyse([page])).suggested,existing);
+});
+test('award is independent, explicit zeros survive and tracking is not an office',()=>{
+ const a=reviewedCase({...row,claimAmount:0,courtInterestPct:0,courtFeePaid:0},{claimAmount:'1000',award:'902.55',courtInterestPct:'12',challan:'99',trackingNo:'AA123456789IN'},{sha256:'x'},true);
+ assert.deepEqual([a.claimAmount,a.courtInterestPct,a.courtFeePaid,a.courtAward],[0,0,0,902.55]);
+ assert.equal(a.legalMeta?.noticeRpadOffice,undefined);
+ assert.equal(a.noticeRpadNo,'AA123456789IN');
+});
+test('verified rescan retains original name, roles, manual fields and verification',()=>{
+ const prev={sha256:'a',fileName:'old.pdf',tags:['Order'],roles:['Court'],fields:{award:'150'},source:{award:1},verified:true,pageSubDocIds:['p']};
+ const saved=refillFromExistingFile({...row,caseFiles:[prev]},{award:'999'},{...prev,tags:['Review'],roles:['Review'],fields:{award:'999'},fileName:'renamed.pdf',verified:false},true);
+ const f=saved.caseFiles[0];
+ assert.deepEqual([f.fileName,f.tags[0],f.roles[0],f.fields.award,f.verified,saved.courtAward],['old.pdf','Order','Court','150',true,undefined]);
+});
+test('additional legal categories and reusable custom titles',()=>{
+ const data=analyse(['Employer Salary Confirmation Letter','Property attachment order','Court deposit receipt','Advocate fee bill','Withdrawal order']);
+ assert.deepEqual(data.tags,['Employer letter','Property attachment','Court deposit receipt','Advocate bill','Withdrawal order']);
+ assert.equal(documentGroups({...data,categories:{1:'Custom proof'}})[0].title,'Custom proof');
+});
+test('parallel chunks keep byte order and wait for outstanding writes on failure',async()=>{
+ const data=new Uint8Array(1500000);data[450000]=99;data[900000]=72;
+ const file=new Blob([data]),ids=[],map=new Map();
+ let active=0,peak=0;
+ await storeFile(file,async(id,url)=>{active++;peak=Math.max(active,peak);await new Promise(r=>setTimeout(r,active===1?25:1));active--;map.set(id,url);return true},ids);
+ assert.ok(peak>1&&peak<=3);
+ const restored=await restoreFile({pageSubDocIds:ids,sha256:await hash(await file.arrayBuffer())},id=>map.get(id));
+ assert.equal(restored.size,file.size);
+ let settled=0;
+ await assert.rejects(storeFile(file,async()=>{await new Promise(r=>setTimeout(r,5));return ++settled!==1},[]));
+ assert.equal(settled,3);
+});
+test('OCR cancellation interrupts an in-flight operation',async()=>{
+ const {recognizePage}=await import('../src/case-files/reader.mjs');
+ const ctrl=new AbortController();
+ const job=recognizePage({recognize:()=>new Promise(()=>{})},{},ctrl.signal);
+ ctrl.abort();await assert.rejects(job,/cancelled/);
+});
+
+test('PDF.js party heading without table borders',()=>{
+ const out=analyse(['Judgment\nSUMMARY CIVIL SUIT NO.278 OF 2025\nExample Party\nAge: 30 years\nVersus\nOther Person\nAge: 31 years']);
+ assert.equal(out.fields.plaintiff,'Example Party');
+ assert.equal(out.fields.borrowerName,'Other Person');
+});
