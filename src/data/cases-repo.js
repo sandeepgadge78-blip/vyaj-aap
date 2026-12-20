@@ -141,10 +141,33 @@ export async function saveCourtCase(uid, item) {
     }, ref.id);
     delete clean.legacyBase;
     const keep = attachmentIds(clean.courtDocs);
+    if (clean.cnr)
+        clean.cnr = clean.cnr.replace(/[\s-]/g, "").toUpperCase();
+    if (clean.cnr && !/^[A-Z0-9]{16}$/.test(clean.cnr))
+        throw new Error("Invalid CNR");
+    if (clean.parentCaseId === ref.id)
+        throw new Error("A case cannot be its own parent");
+    if (new TextEncoder().encode(JSON.stringify(clean)).length > 950000)
+        throw new Error("Case metadata size limit. No changes saved.");
     await db.runTransaction(async (tx) => {
         const snap = await tx.get(ref);
         caseCollection(uid);
         checkRevision(snap, item);
+        const prior = snap.data() || {};
+        if (prior.duplicateOf)
+            throw new Error("Open the original case");
+        if (clean.cnr && clean.cnr !== prior.cnr && ref.id !== "cnr_" + clean.cnr) {
+            const concurrent = await tx.get(col.doc("cnr_" + clean.cnr));
+            if (concurrent.exists)
+                throw new Error("CNR already filed");
+        }
+        if (clean.parentCaseId) {
+            const parent = await tx.get(col.doc(segment(clean.parentCaseId)));
+            if (!parent.exists || parent.data().caseType === "execution" || parent.data().duplicateOf)
+                throw new Error("Invalid original case");
+        }
+        if ((prior.caseFiles || []).some((f) => !clean.caseFiles?.some(x => x.sha256 === f.sha256)))
+            throw new Error("Missing original PDF");
         const old = attachmentIds(snap.data()?.courtDocs);
         for (const id of old)
             if (!keep.has(id))
@@ -158,6 +181,10 @@ export async function saveCourtCase(uid, item) {
 }
 export async function deleteCourtCase(uid, item) {
     const ref = caseCollection(uid).doc(segment(item.id));
+    for (const key of ["parentCaseId", "duplicateOf"]) {
+        if (!(await caseCollection(uid).where(key, "==", item.id).limit(1).get({ source: "server" })).empty)
+            throw new Error("Unlink related cases first");
+    }
     const pages = await ref.collection("docs").get({ source: "server" });
     if (pages.size > 490)
         throw new Error("एकाच वेळी इतकी कागदपत्रे हटवता येत नाहीत.");
@@ -198,6 +225,9 @@ export async function discardStagedPages(uid, caseId, ids) {
         const snap = await tx.get(ref);
         caseCollection(uid);
         const keep = attachmentIds(snap.data()?.courtDocs);
+        for (const f of snap.data()?.caseFiles || [])
+            for (const key of f.pageSubDocIds)
+                keep.add(key);
         for (const id of ids)
             if (!keep.has(id))
                 tx.delete(ref.collection("docs").doc(segment(id)));
@@ -689,8 +719,7 @@ function linkBorrowerIfFound(draft, borrowers) {
             draft.borrowerName = String(matched.name || "");
         if (!draft.mobile && matched.mobile)
             draft.mobile = String(matched.mobile);
-        if (!draft.claimAmount && matched.principal)
-            draft.claimAmount = Number(matched.principal) || 0;
+        // A borrower balance is not evidence of the amount claimed in court.
     }
     return draft;
 }
@@ -761,10 +790,10 @@ export function parseRawCaseText(rawText, fileName, borrowers) {
                         caseNo: (regNoStr || String(x.case_no || x.caseNo || x.caseNumber || x.registrationNo || "")).trim(),
                         courtName: String(x.establishment_name || x.courtName || x.court || x.district_name || "").trim(),
                         judgeName: String(x.court_no_desg_name || x.judgeName || x.judge || "").trim(),
-                        filingDate: parseFlexibleDateIso(String(x.filingDate || "")) || (x.fil_year && Number(x.fil_year) > 1990 ? `${x.fil_year}-01-01` : (x.reg_year && Number(x.reg_year) > 1990 ? `${x.reg_year}-01-01` : "")),
+                        filingDate: parseFlexibleDateIso(String(x.filingDate || "")),
                         stage,
                         status: isDisposed ? "closed" : "active",
-                        nextHearingDate: parseFlexibleDateIso(String(x.date_next_list || x.nextHearingDate || x.nextDate || "")),
+                        nextHearingDate: isDisposed ? "" : parseFlexibleDateIso(String(x.date_next_list || x.nextHearingDate || x.nextDate || "")),
                         lastHearingDate: parseFlexibleDateIso(String(x.date_last_list || "")),
                         advocateName: String(x.advocateName || x.advocate || "").trim(),
                         advocateMobile: String(x.advocateMobile || "").trim(),
@@ -908,47 +937,31 @@ export async function parseUploadedCaseFile(file, borrowers) {
     return { drafts: parseRawCaseText(text, name, borrowers) };
 }
 export function buildCaseUpsertPlan(existingCases, draft) {
-    const dCnr = String(draft.cnr || "").trim().toUpperCase();
+    const dCnr = String(draft.cnr || "").replace(/[\s-]/g, "").toUpperCase();
     const dNo = normStr(draft.caseNo || "");
     const dName = normPartyName(draft.borrowerName || "");
-    const draftIsClosed = draft.status === "closed" || String(draft.stage || "").startsWith("निकाली");
     let match;
     let matchReason = "";
     const validCaseNo = isCompleteCaseNo(draft.caseNo) ? String(draft.caseNo || "").trim() : "";
     const safeJudge = sanitizeJudgeName(draft.judgeName);
     const candidateMatches = [];
     if (dCnr) {
-        match = existingCases.find((c) => c.cnr && c.cnr.toUpperCase() === dCnr);
+        if (!/^[A-Z0-9]{16}$/.test(dCnr))
+            throw new Error("Review invalid CNR");
+        const hits = existingCases.filter(c => c.cnr?.replace(/[\s-]/g, "").toUpperCase() === dCnr);
+        if (hits.length > 1)
+            throw new Error("Multiple cases share a CNR. Review before importing.");
+        match = hits[0];
         if (match)
-            matchReason = `CNR जुळला (${dCnr})`;
-    }
-    if (!match && validCaseNo && dNo) {
-        match = existingCases.find((c) => isCompleteCaseNo(c.caseNo) && normStr(c.caseNo || "") === dNo);
-        if (match)
-            matchReason = `केस क्र. जुळला (${validCaseNo})`;
-    }
-    if (!match && !draftIsClosed && dName && dName !== normPartyName("अज्ञात ग्राहक")) {
-        const sameActive = existingCases.filter((c) => c.status === "active" && normPartyName(c.borrowerName) === dName);
-        if (dCnr) {
-            const pendingPlaints = sameActive.filter((c) => !c.cnr);
-            if (pendingPlaints.length === 1) {
-                match = pendingPlaints[0];
-                matchReason = "eCourts ↔ Plaint ऑटो-लिंक (नाव जुळले)";
-            }
-        }
-        else {
-            const ecMatches = sameActive.filter((c) => Boolean(c.cnr));
-            if (ecMatches.length === 1) {
-                match = ecMatches[0];
-                matchReason = "Plaint ↔ eCourts ऑटो-लिंक (नाव जुळले)";
-            }
-        }
+            matchReason = "CNR matched";
     }
     if (!match) {
         for (const c of existingCases) {
             const sameBorrower = Boolean(draft.borrowerId && c.borrowerId && c.borrowerId === draft.borrowerId);
             const sameName = Boolean(dName && dName !== normPartyName("अज्ञात ग्राहक") && normPartyName(c.borrowerName) === dName);
-            if (sameBorrower || sameName)
+            if (dCnr && c.cnr)
+                continue;
+            if (sameBorrower || sameName || (validCaseNo && dNo === normStr(c.caseNo || "")))
                 candidateMatches.push(c);
         }
     }
@@ -964,7 +977,7 @@ export function buildCaseUpsertPlan(existingCases, draft) {
             });
         }
         const created = normalizeCaseRecord({
-            id: "",
+            id: dCnr ? "cnr_" + dCnr : crypto.randomUUID(),
             borrowerId: draft.borrowerId || "",
             borrowerName: draft.borrowerName || "अज्ञात ग्राहक",
             mobile: draft.mobile || "",
@@ -1013,7 +1026,8 @@ export function buildCaseUpsertPlan(existingCases, draft) {
         changes.push(`प्रतिवादी नाव सुधारले: ${merged.borrowerName}`);
     }
     applyStr("cnr", dCnr, "CNR");
-    applyStr("caseNo", validCaseNo, "केस क्र.");
+    if (!merged.caseNo)
+        applyStr("caseNo", validCaseNo, "केस क्र.");
     applyStr("courtName", draft.courtName, "कोर्ट");
     applyStr("judgeName", safeJudge, "न्यायाधीश");
     if (draft.filingDate && !(draft.filingDate.endsWith("-01-01") && merged.filingDate && !merged.filingDate.endsWith("-01-01"))) {
@@ -1030,7 +1044,7 @@ export function buildCaseUpsertPlan(existingCases, draft) {
     }
     if (draft.borrowerId && !merged.borrowerId)
         merged.borrowerId = draft.borrowerId;
-    if (draft.claimAmount && draft.claimAmount > 0 && (!merged.claimAmount || draft.claimAmount > merged.claimAmount)) {
+    if (draft.claimAmount && draft.claimAmount > 0 && !merged.claimAmount) {
         merged.claimAmount = draft.claimAmount;
         changes.push(`दावा रक्कम: ₹${draft.claimAmount.toLocaleString("en-IN")}`);
     }
@@ -1059,6 +1073,10 @@ export function buildCaseUpsertPlan(existingCases, draft) {
             changes.push(`पुढची तारीख: ${draft.nextHearingDate}`);
         }
     }
+    if (draft.status === "closed") {
+        merged.status = "closed";
+        merged.nextHearingDate = "";
+    }
     if (!changes.length)
         changes.push("फाईलमधील माहिती आधीच अद्ययावत आहे (तारीख सिंक)");
     return { action: "update", matchReason, existingCase: match, mergedCase: merged, changes };
@@ -1067,29 +1085,73 @@ function totalDocPagesCount(c) {
     return (c.courtDocs || []).reduce((acc, d) => acc + Math.max(1, d.pageSubDocIds?.length || d.pageCount || 1), 0);
 }
 export function findDuplicateActiveCaseGroups(cases) {
+    const groups = [];
     const byName = new Map();
-    const skip = normPartyName("अज्ञात ग्राहक");
+    const byCnr = new Map();
     for (const c of cases) {
-        if (c.status !== "active")
+        if (c.duplicateOf)
             continue;
-        const k = normPartyName(c.borrowerName);
-        if (!k || k === skip)
+        const name = normPartyName(c.borrowerName);
+        const cnr = c.cnr?.replace(/[\s-]/g, "").toUpperCase();
+        if (cnr) {
+            const prior = byCnr.get(cnr) || [];
+            if (prior.length)
+                groups.push([prior[0], c]);
+            prior.push(c);
+            byCnr.set(cnr, prior);
+        }
+        if (!name || name === normPartyName("अज्ञात ग्राहक"))
             continue;
-        const arr = byName.get(k) || [];
-        arr.push(c);
-        byName.set(k, arr);
+        const prior = byName.get(name) || [];
+        for (const other of prior) {
+            if ((other.cnr && cnr) || other.caseType !== c.caseType || other.parentCaseId === c.id || c.parentCaseId === other.id)
+                continue;
+            if (isCompleteCaseNo(c.caseNo) && isCompleteCaseNo(other.caseNo) && normStr(c.caseNo || "") !== normStr(other.caseNo || ""))
+                continue;
+            groups.push([other, c]);
+        }
+        prior.push(c);
+        byName.set(name, prior);
     }
-    const out = [];
-    for (const grp of byName.values()) {
-        if (grp.length < 2)
-            continue;
-        const hasMissingCnr = grp.some((c) => !c.cnr);
-        const cnrs = grp.map((c) => String(c.cnr || "").toUpperCase()).filter(Boolean);
-        const hasDupCnr = cnrs.length !== new Set(cnrs).size;
-        if (hasMissingCnr || hasDupCnr)
-            out.push(grp);
+    return groups;
+}
+// Group a reviewed duplicate without moving or destroying the evidence.
+export async function setDuplicateLink(uid, primary, copy, undo = false) {
+    const col = caseCollection(uid);
+    if (primary.id === copy.id || primary.duplicateOf || (!undo && copy.duplicateOf) || (undo && copy.duplicateOf !== primary.id))
+        throw new Error("Invalid link");
+    if (!undo) {
+        if (copy.cnr && copy.cnr !== primary.cnr)
+            throw new Error("Select the CNR case as primary");
+        if (copy.caseType !== primary.caseType || copy.parentCaseId || primary.parentCaseId === copy.id)
+            throw new Error("Different proceedings");
+        if (copy.ledgerEntries.length || copy.recoveredTotal || copy.expensesTotal || copy.nextHearingDate || copy.tasks?.some(t => !t.done) || copy.claimAmount && toPaise(copy.claimAmount) !== toPaise(primary.claimAmount))
+            throw new Error("Review money, hearing and tasks before grouping");
+        for (const key of ["parentCaseId", "duplicateOf"])
+            if (!(await col.where(key, "==", copy.id).limit(1).get({ source: "server" })).empty)
+                throw new Error("Case already has linked records");
     }
-    return out;
+    const a = col.doc(segment(primary.id)), b = col.doc(segment(copy.id));
+    await db.runTransaction(async (tx) => {
+        const [left, right] = await Promise.all([tx.get(a), tx.get(b)]);
+        caseCollection(uid);
+        if (!left.exists || !right.exists)
+            throw new Error("Case is missing");
+        checkRevision(left, primary);
+        checkRevision(right, copy);
+        for (const [ref, snap] of [[a, left], [b, right]]) {
+            const caseAuditId = crypto.randomUUID();
+            const row = { ...snap.data(), id: ref.id, caseAuditId, caseRevision: (snap.data().caseRevision || 0) + 1, updatedAt: new Date().toISOString() };
+            if (ref === b) {
+                if (undo)
+                    delete row.duplicateOf;
+                else
+                    row.duplicateOf = primary.id;
+            }
+            tx.set(ref, row);
+            writeAtomicAuditLog(tx, uid, "CASE_UPDATED", (undo ? "Unlink " : "Group ") + copy.id + " / " + primary.id, "", caseAuditId);
+        }
+    });
 }
 export function pickMasterAndSecondaryCase(a, b) {
     const pa = totalDocPagesCount(a);
@@ -1101,6 +1163,10 @@ export function pickMasterAndSecondaryCase(a, b) {
     return (a.createdAt || "") <= (b.createdAt || "") ? [a, b] : [b, a];
 }
 export function mergeCourtCasePair(master, sec) {
+    if (master.cnr && sec.cnr && master.cnr.toUpperCase() !== sec.cnr.toUpperCase())
+        throw new Error("CNR conflict");
+    if ((sec.caseFiles?.length || master.caseFiles?.length || sec.ledgerEntries?.some(x => x.internalCost) || master.ledgerEntries?.some(x => x.internalCost)) && master.id !== sec.id && (sec.caseRevision || sec.legacyBase))
+        throw new Error("Review files and visit expenses before merge.");
     const pickDate = (d1, d2) => {
         if (d1 && !d1.endsWith("-01-01"))
             return d1;
@@ -1166,11 +1232,17 @@ export function mergeCourtCasePair(master, sec) {
         updatedAt: new Date().toISOString()
     };
 }
+export function recoverableExpenses(c) {
+    const costs = (c.ledgerEntries || []).reduce((sum, e) => e.kind === "expense" && e.internalCost ? sum + toPaise(e.amount) : sum, 0n);
+    const total = toPaise(c.expensesTotal || 0);
+    return total > costs ? total - costs : 0n;
+}
 export function computeCasesPortfolioTotals(cases) {
     let activeCount = 0;
     let upcoming7Count = 0;
     let claimPaise = 0n;
     let expensesPaise = 0n;
+    let costsDue = 0n;
     let recoveredPaise = 0n;
     for (const c of cases) {
         if (c.status === "active") {
@@ -1181,9 +1253,10 @@ export function computeCasesPortfolioTotals(cases) {
         }
         claimPaise += toPaise(c.claimAmount || 0);
         expensesPaise += toPaise(c.expensesTotal || 0);
+        costsDue += recoverableExpenses(c);
         recoveredPaise += toPaise(c.recoveredTotal || 0);
     }
-    const gross = claimPaise + expensesPaise;
+    const gross = claimPaise + costsDue;
     const netPendingPaise = gross > recoveredPaise ? gross - recoveredPaise : 0n;
     return { totalCount: cases.length, activeCount, upcoming7Count, claimPaise, expensesPaise, recoveredPaise, netPendingPaise };
 }

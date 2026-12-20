@@ -1078,7 +1078,10 @@ function restoreOperations(paths: any, payload: any, current: any, verifiedCheck
         null, stripId(doc), "केस पान " + id, { court: true });
     }
     for (const [id, row] of cases) {
-      for (const meta of row.courtDocs || []) {
+      for (const file of row.caseFiles || []) {
+        if (!Array.isArray(file.pageSubDocIds) || !file.pageSubDocIds.length || !/^[a-f0-9]{64}$/.test(file.sha256)) throw new Error("Incomplete PDF manifest");
+      }
+      for (const meta of [...(row.courtDocs || []), ...(row.caseFiles || [])]) {
         for (const key of [...(meta.pageSubDocIds || []), ...(meta.subDocId ? [meta.subDocId] : [])])
           if (!pages.get(id)?.has(key)) throw new Error("केसचे पान बॅकअपमध्ये नाही.");
       }

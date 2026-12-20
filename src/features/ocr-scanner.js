@@ -11,7 +11,7 @@ let tesseractLoadPromise = null;
 // =========================================================================
 // १. On-Demand Tesseract.js लोडर (फक्त स्कॅन बटण दाबल्यावरच लोड होईल — अ‍ॅपवर ०% लोड)
 // =========================================================================
-function loadTesseractOnDemand() {
+export function loadTesseractOnDemand() {
     if (window.Tesseract && typeof window.Tesseract.recognize === "function") {
         return Promise.resolve(window.Tesseract);
     }

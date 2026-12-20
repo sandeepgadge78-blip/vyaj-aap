@@ -1,0 +1,33 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {analyse,matchCases,reviewedCase,readIndex,storeFile,restoreFile,hash} from '../src/features/case-intake.js';
+const cnr='ABCD000000012025', row={cnr,status:'closed',borrowerName:'Example',claimAmount:500};
+test('CNR matches closed matter',()=>assert.equal(matchCases([row],analyse([cnr])).exact,true));
+test('name match is a candidate only',()=>assert.ok(!matchCases([row],analyse(['Versus\nExample'])).exact));
+test('multiple CNRs stop filing',()=>assert.ok(matchCases([],analyse([cnr,'ABCD000000022025'])).blocked));
+test('multiple matching records stop filing',()=>assert.ok(matchCases([row,row],analyse([cnr])).blocked));
+test('conflicting CNR blocked',()=>assert.throws(()=>reviewedCase(row,{cnr:'ABCD000000022025'},{},true)));
+test('existing claim preserved',()=>assert.equal(reviewedCase(row,{claimAmount:'900'},{},true).claimAmount,500));
+test('repeat PDF blocked',()=>assert.throws(()=>reviewedCase({...row,caseFiles:[{sha256:'a'}]},{},{sha256:'a'},true)));
+test('no field fill without consent',()=>assert.equal(reviewedCase(row,{filingDate:'2025-01-01'},{},false).filingDate,undefined));
+test('scan awaits review',()=>assert.deepEqual(analyse(['']).tags,['Review']));
+test('show cause notice fields',()=>{const r=analyse(['Show cause notice No. 12/2025 Reply by 02/02/2026']);assert.equal(r.tags[0],'Show cause');assert.equal(r.fields.replyBy,'2026-02-02');assert.equal(r.fields.processNo,'12/2025')});
+test('service report fields',()=>{const r=analyse(['Bailiff report No. 32 Service status: Not served Date of service: 31/02/2025']);assert.equal(r.tags[0],'Bailiff report');assert.equal(r.fields.serviceResult,'Not served');assert.equal(r.fields.service,undefined)});
+test('no claimed rate becomes court rate',()=>assert.equal(analyse(['Gist of prayer rate of 24%']).fields.courtInterestPct,undefined));
+test('summons and hearing',()=>{const r=analyse(['Summons to appear Returnable on 21/11/2026']);assert.equal(r.tags[0],'Summons');assert.equal(r.fields.returnDate,'2026-11-21')});
+test('index rejects wrong file, gaps and unknown types',()=>{const o={version:1,sha256:'a',groups:[{from:1,to:2,slot:'Plaint'}]};assert.throws(()=>readIndex(o,'b',2));assert.throws(()=>readIndex(o,'a',3));assert.deepEqual(readIndex(o,'a',2),['Plaint','Plaint']);o.groups[0].slot='invalid';assert.throws(()=>readIndex(o,'a',2))});
+test('binary roundtrip and corruption detection',async()=>{const file=new Blob([new Uint8Array(450001)]),map=new Map(),ids=[];await storeFile(file,(id,url)=>map.set(id,url),ids);const rec={pageSubDocIds:ids,sha256:await hash(await file.arrayBuffer())};assert.equal((await restoreFile(rec,id=>map.get(id))).size,file.size);map.set(ids[1],'data:application/octet-stream;base64,Ag==');await assert.rejects(restoreFile(rec,id=>map.get(id)))});
+test('failed write aborts',async()=>await assert.rejects(storeFile(new Blob(['data']),()=>false,[])));
+test('different layouts and Marathi digits preserve court facts',()=>{
+ const d=analyse(['समन्स\nप्रतिवादी: उदाहरण नाव\nप्रकरण क्र. ४५/२०२५\nपुढील तारीख: ३/४/२०२६\nMHCC-01-002222-2025']);
+ assert.equal(d.fields.borrowerName,'उदाहरण नाव');assert.equal(d.fields.hearing,'2026-04-03');
+ assert.equal(d.fields.caseNo,'45/2025');assert.equal(d.fields.cnr,'MHCC010022222025');
+});
+test('a procedural status is not a respondent',()=>assert.equal(analyse(['Versus\nExample Person\nDefendant - Ex-parte.']).fields.borrowerName,'Example Person'));
+test('two service attempts keep independent evidence',()=>{
+ const r=analyse(['Bailiff report No. 12 Service status: Refused','Bailiff report No. 13 Service status: Served']);
+ assert.equal(r.events.length,2);assert.equal(r.events[1].facts.serviceResult,'Served');assert.ok(r.conflicts.includes('serviceResult'));
+});
+test('conflicting claims do not fill a balance',()=>assert.equal(analyse(['Claim amount: 250','Claim amount: 500']).fields.claimAmount,undefined));
+test('invalid edited dates are rejected',()=>assert.throws(()=>reviewedCase(row,{filingDate:'2025-02-29'},{},true)));
+test('execution and decree are distinct',()=>assert.deepEqual(analyse(['Execution application no. 41/2025','Final decree','Warrant of attachment']).tags,['Execution','Decree','Warrant']));
