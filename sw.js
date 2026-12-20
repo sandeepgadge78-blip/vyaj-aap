@@ -1,5 +1,5 @@
 // Pin the module graph to one verified release until all previous clients have closed.
-const CACHE_NAME = "vyaj-infinity-cache-v3-5-3-r40-case-review";
+const CACHE_NAME = "vyaj-infinity-cache-v3-5-3-r41-case-offline";
 const SDK_ASSETS = ["app", "auth", "firestore", "messaging", "app-check"].map(
   (name) => "https://www.gstatic.com/firebasejs/13.4.0/firebase-" + name + "-compat.js"
 );
@@ -64,6 +64,9 @@ const CORE_ASSETS = [
   "./src/features/case-intake.js",
   "./src/case-files/panel.mjs",
   "./src/case-files/reader.mjs",
+  "./src/case-files/sha256.mjs",
+  "./src/case-files/inbox.mjs",
+  "./src/case-files/pack.mjs",
   "./src/features/security-pin.js",
   "./src/features/reminders-fcm.js",
   "./src/features/foreclosure.js",
@@ -115,7 +118,7 @@ self.addEventListener("activate", event => {
 });
 self.addEventListener("message", event => {
   if (event.data?.type === "CLEAR_ALL_CACHES") {
-    event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(appCache).map(k => caches.delete(k)))));
+    event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k=>appCache(k)||k==="vyaj-case-pack-v1").map(k => caches.delete(k)))));
   }
 });
 
@@ -176,10 +179,11 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
 
   // Versioned Firebase SDK CDN files: Cache-First
-  if (SDK_ASSETS.includes(url.href) || /^https:\/\/cdn\.jsdelivr\.net\/npm\/pdfjs-dist@5\.6\.205\/build\/pdf(?:\.worker)?\.min\.mjs$/.test(url.href)) {
+  if (url.href==="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js" || SDK_ASSETS.includes(url.href) || /^https:\/\/cdn\.jsdelivr\.net\/npm\/pdfjs-dist@5\.6\.205\/build\/pdf(?:\.worker)?\.min\.mjs$/.test(url.href)) {
     event.respondWith(
       caches.open(CACHE_NAME).then(async (cache) => {
-        const hit = await cache.match(event.request);
+        const hit = await cache.match(event.request) ||
+          (url.hostname==="cdn.jsdelivr.net" && await (await caches.open("vyaj-case-pack-v1")).match(event.request));
         if (hit) return hit;
         const net = await fetch(event.request);
         if (net && net.ok) cache.put(event.request, net.clone()).catch(() => {});

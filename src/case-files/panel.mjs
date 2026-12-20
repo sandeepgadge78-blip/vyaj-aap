@@ -1,4 +1,6 @@
-import {analyse,canonicalSuit,matchCases,compatible,hash,storeFile,restoreFile,reviewedCase,refillFromExistingFile,slots,readIndex} from '../features/case-intake.js';
+import {analyse,canonicalSuit,matchCases,compatible,hashFile,restoreFile,reviewedCase,refillFromExistingFile,slots,readIndex} from '../features/case-intake.js';
+import {stage,pending,resume,recover,cancel,offlineCases,rememberCases} from './inbox.mjs';
+import {installPack,createOcr} from './pack.mjs';
 const FIELD_LABELS={
   award:"कोर्ट मंजूर रक्कम (₹)",courtInterestStartDate:"कोर्ट व्याज सुरू",
   borrowerName:"प्रतिवादी नाव (Defendant)",cnr:"CNR क्र.",caseNo:"केस क्र.",courtName:"कोर्टाचे नाव",
@@ -32,9 +34,10 @@ function pageList(tags){
   }
   return groups;
 }
-export function openFiles(api){
+export async function openFiles(api){
   const {check,borrowers}=api;
   let selected=api.selected;
+  if(!navigator.onLine && !api.cases.length)api.cases=await offlineCases(api);
   const cases=[...api.cases], queue=[];
   let savedId="", previewUrl="";
   const release=()=>{if(previewUrl)URL.revokeObjectURL(previewUrl);previewUrl=""};
@@ -60,6 +63,16 @@ export function openFiles(api){
   root.oncancel=e=>{if(saving)e.preventDefault()};
   root.onclose=()=>{
     release();root.remove();
+    if(!navigator.onLine){
+      window.addEventListener("online",async()=>{
+        try{
+          check();
+          if(!(await pending(api)).length)return;
+          await resume(api,()=>{},updated);
+          if(savedId){check();await api.refresh(savedId)}
+        }catch{/* Locked or conflicted. The encrypted inbox stays available. */}
+      },{once:true});
+    }
     if(savedId){try{check();void api.refresh(savedId).catch(e=>alert(e.message))}catch{/* session ended */}}
   };
   button(root,'Close',()=>{if(!saving)root.close()});
@@ -68,6 +81,7 @@ export function openFiles(api){
   for(const r of selected?.caseFiles||[]){
     const details=el('details','',root);
     el('summary',r.fileName+' · '+r.tags.length+' pages',details);
+    if(r.reviewPages?.length)el("p","OCR तपासा · पान "+r.reviewPages.join(", "),details);
     if(r.inferred?.length)el("p","Layout suggestions · p. "+r.inferred.join(", "),details);
     for(const [k,v] of Object.entries(r.fields))el('div',(FIELD_LABELS[k]||k)+' · '+v+' (प. '+(r.source[k]||'manual')+')',details);
     for(const event of r.events||[])el("p",event.kind+" · प. "+event.page+" · "+Object.values(event.facts).join(" · "),details);
@@ -89,6 +103,56 @@ export function openFiles(api){
   const input=el('input','',root);input.type='file';input.multiple=true;input.accept='.pdf,.jpg,.jpeg,.png,.webp';
   const status=el('p','',root),result=el('section','',root);
 
+  const savedRows=el("section","",root);
+  const progress=(label,n,total)=>{status.textContent=label+" "+n+" / "+total};
+  function updated(saved){
+    savedId=saved.id;
+    const idx=cases.findIndex(row=>row.id===saved.id);
+    if(idx<0)cases.push(saved);else cases[idx]=saved;
+    if(selected?.id===saved.id)selected=saved;
+    void rememberCases(api,cases).catch(()=>{});
+  }
+  async function paintQueue(){
+    const rows=await pending(api);
+    check();
+    savedRows.replaceChildren();
+    if(rows.length)el("strong","Device वर सुरक्षित · Sync बाकी "+rows.length,savedRows);
+    for(const row of rows){
+      el("p",row.name+" · "+row.done+"/"+row.total,savedRows);
+      button(savedRows,"मूळ फाईल डाउनलोड",async()=>{
+        const file=await recover(api,row.id);check();
+        const a=el("a");a.download=file.name;a.href=URL.createObjectURL(file);a.click();
+        setTimeout(()=>URL.revokeObjectURL(a.href),15000);
+      });
+      button(savedRows,"Queue मधून काढा",async()=>{
+        if(busy||!confirm("या डिव्हाइसवरील प्रलंबित प्रत काढायची? आधी मूळ फाईल डाउनलोड करा."))return;
+        await cancel(api,row.id);await paintQueue();
+      });
+    }
+    return rows.length;
+  }
+  async function sync(){
+    if(busy||!root.open||!navigator.onLine)return;
+    input.disabled=busy=true;
+    try{
+      if(await paintQueue()){
+        await resume(api,progress,updated);
+        status.textContent="Sync पूर्ण";
+      }
+    }catch(e){status.textContent=e.message}
+    finally{input.disabled=busy=false;await paintQueue().catch(()=>{})}
+  }
+  button(root,"Sync / Resume",sync);
+  button(root,"Offline PDF + मराठी OCR तयार करा",async()=>{
+    if(busy)return;
+    input.disabled=busy=true;
+    try{
+      await installPack((n,t)=>progress("Offline",n,t));check();
+      await rememberCases(api,cases);
+      status.textContent="Offline PDF + OCR तयार";
+    }finally{input.disabled=busy=false}
+  });
+  window.addEventListener("online",sync,{signal:controller.signal});
   const batch=el("p","",root);
   const skip=button(root,"पुढील फाईल",async()=>{if(!busy&&queue.length)await processFile(queue.shift())});
   skip.hidden=true;
@@ -103,9 +167,9 @@ export function openFiles(api){
       const webp=await file.slice(0,4).text()==="RIFF"&&await file.slice(8,12).text()==="WEBP";
       const kind=webp?"image/webp":header[0]===255&&header[1]===216&&header[2]===255?"image/jpeg":
         header.join(",")==="137,80,78,71,13,10,26,10"?"image/png":(await file.slice(0,5).text()==="%PDF-"?"application/pdf":"");
-      if(!kind||file.size>32*1024*1024)throw Error("Choose a PDF, JPG, PNG or WebP up to 32 MB");
+      if(!kind||file.size>(kind==="application/pdf"?128:32)*1024*1024)throw Error("PDF up to 128 MB or JPG/PNG/WebP up to 32 MB");
       status.textContent="फाईल तपासत आहे…";
-      const sha256=await hash(await file.arrayBuffer());
+      const sha256=await hashFile(file,()=>{check();controller.signal.throwIfAborted()});
       const existing=refillTarget?null:cases.find(c=>c.caseFiles?.some(r=>r.sha256===sha256));
       if(existing){
         status.textContent="आधीच अपलोड आहे · "+[existing.borrowerName,existing.caseNo,existing.cnr].filter(Boolean).join(" · ");
@@ -115,6 +179,7 @@ export function openFiles(api){
       }
       const {readPages}=await import('./reader.mjs');
       let missed=false;
+      const reviewPages=new Set();
       const layouts=[];
       let pages;
       if(kind!=="application/pdf"){
@@ -127,19 +192,18 @@ export function openFiles(api){
           const canvas=document.createElement("canvas");
           canvas.width=Math.ceil(image.width*scale);canvas.height=Math.ceil(image.height*scale);
           canvas.getContext("2d").drawImage(image,0,0,canvas.width,canvas.height);
-          const {startOcr,recognizePage}=await import("./reader.mjs");
-          worker=await startOcr(async()=>(await api.ocr()).createWorker("mar+eng"),controller.signal);
+          const {startOcr,bestScan}=await import("./reader.mjs");
+          worker=await startOcr(createOcr,controller.signal);
           controller.signal.throwIfAborted();
-          const {data}=await recognizePage(worker,canvas,controller.signal);
-          layouts[0]={confidence:data.confidence};
+          const data=await bestScan(worker,canvas,controller.signal);
+          layouts[0]={confidence:data.confidence,weakNumber:data.weakNumber};
           pages=[data.confidence>=65?(data.text||"").slice(0,80000):""];
           missed=!pages[0];
           canvas.width=1;canvas.height=1;
         }catch{pages=[""];missed=true}finally{image.close();await worker?.terminate().catch(()=>{})}
-      }else pages=await readPages(file,(n,total,phase="PDF")=>{check();status.textContent=phase+" · "+n+" / "+total},api.ocr?async()=>{
-        const tess=await api.ocr();
-        check();return tess.createWorker("mar+eng");
-      }:undefined,controller.signal,()=>{missed=true},layouts);
+      }else pages=await readPages(file,(n,total,phase="PDF")=>{check();status.textContent=phase+" · "+n+" / "+total},async()=>{check();return createOcr()},controller.signal,n=>{missed=true;reviewPages.add(n)},layouts);
+      if(missed&&pages.length===1)reviewPages.add(1);
+      layouts.forEach((l,i)=>{if(l?.weakNumber)reviewPages.add(i+1)});
       if(!root.open)return;
       check();
       const data=analyse(pages,layouts),match=matchCases(cases,data);
@@ -149,6 +213,7 @@ export function openFiles(api){
       const suggestion=locked||(match.exact?match.candidates[0]:data.tags.includes("Execution")?null:match.suggested);
       status.textContent=refillTarget?'पुन्हा स्कॅन पूर्ण · रिकामे तपशील भरा':match.exact?'CNR जुळला':selected?'निवडलेली केस':suggestion?'जुळणारी केस सुचवली · तपासून सेव्ह करा':'तपशील तयार आहेत · सेव्ह करा';
       if(data.inferred.length)el("p","लेआउट अंदाज · प. "+data.inferred.join(", "),result);
+      if(reviewPages.size)el("p","OCR तपासा · पान "+[...reviewPages].sort((a,b)=>a-b).join(", "),result);
       if(missed)el("p","काही पानांचे OCR अपूर्ण आहे. सेव्ह करण्यापूर्वी तपासा.",result);
       if(!pages.some(t=>/[\p{L}]{2}/u.test(t)))el("p","मजकूर सापडला नाही. मूळ फाईल सेव्ह होईल.",result);
       const target=el('select','',result);
@@ -307,12 +372,13 @@ export function openFiles(api){
           !confirm("भिन्न केस क्रमांक "+c.caseNo+" / "+fields.caseNo+". मूळ कागदपत्र तपासले आहे का?"))return;
         if(c.borrowerName&&fields.borrowerName&&fields.borrowerName.toLowerCase()!==c.borrowerName.toLowerCase()&&!confirm("वेगळी नावे: "+c.borrowerName+" / "+fields.borrowerName+". खात्री आहे का?"))return;
         if(!refillTarget&&target.value==="+"&&match.candidates.length&&!confirm("समान नावाची केस आधीच आहे. वेगळी नवीन केस बनवायची का?"))return;
+        if(apply.checked && reviewPages.size && !confirm("OCR अस्पष्ट आहे. नाव, केस क्रमांक व आर्थिक तपशील मूळ फाईलवरून तपासले का?"))return;
         if(apply.checked && ["award","decreePrincipal","courtInterestPct","courtInterestStartDate","claimAmount","challan","hearing","garnisheeNetSalary"].some(k=>fields[k]) &&
           !confirm("रक्कम, व्याज आणि तारखा मूळ कागदपत्राशी तपासल्या आहेत का?"))return;
         const acceptClaim=!refillTarget&&apply.checked && c.claimAmount===0 && fields.claimAmount && target.value!=="+" &&
           confirm("सध्याचा दावा ₹0 आहे. तपासलेली रक्कम ₹"+fields.claimAmount+" स्वीकारायची का?");
         const staged=[],record={sha256,mime:kind,roles:data.roles.map((role,i)=>tags[i]===data.tags[i]?role:"Review"),
-          categories,manualPages:tags.flatMap((t,i)=>t===data.tags[i]?[]:[i+1]),
+          categories,reviewPages:[...reviewPages],manualPages:tags.flatMap((t,i)=>t===data.tags[i]?[]:[i+1]),
           manualFields:[...editors.keys()].filter(k=>fields[k]!==data.fields[k]),
           starts:data.starts,titles:Object.fromEntries(Object.entries(data.titles).filter(([n])=>tags[n-1]==="Review")),
           fileName:file.name.slice(0,180),tags:[...tags],inferred:data.inferred.filter(n=>tags[n-1]===data.tags[n-1]),
@@ -328,29 +394,18 @@ export function openFiles(api){
         saving=true;
         input.disabled=busy=true;save.disabled=true;
         try{
-          if(!refillTarget){
-            let complete=0;
-            const count=Math.ceil(file.size/450000);
-            await storeFile(file,async(id,url)=>{
-              for(let attempt=0;attempt<3;attempt++){
-                check();controller.signal.throwIfAborted();
-                if(await api.write(c.id,id,url)){
-                  status.textContent="अपलोड "+(++complete)+" / "+count;
-                  return true;
-                }
-                if(attempt<2)await new Promise(resolve=>setTimeout(resolve,400*(attempt+1)));
-              }
-              return false;
-            },staged);
+          if(refillTarget){
+            if(!navigator.onLine)throw Error("Rescan needs connection");
+            updated(await api.save(next));
+          }else{
+            const id=await stage(api,next,file,progress);
+            try{
+              if(navigator.onLine)await resume(api,progress,updated,id);
+              else status.textContent="Device वर सुरक्षित · Sync बाकी";
+            }catch(e){status.textContent="Sync बाकी · "+e.message}
+            const left=await paintQueue();
+            if(left && !queue.length){result.replaceChildren();return}
           }
-          check();const saved=await api.save(next);
-          savedId=saved.id;
-          const idx=cases.findIndex(row=>row.id===saved.id);
-          if(idx<0)cases.push(saved);else cases[idx]=saved;
-          if(selected?.id===saved.id)selected=saved;
-        }catch(e){
-          for(let i=0;i<staged.length;i+=6)await api.discard(c.id,staged.slice(i,i+6)).catch(()=>{status.textContent='Check incomplete upload'});
-          throw e;
         }finally{input.disabled=busy=saving=false}
         if(!root.open)return;
         if(queue.length){await processFile(queue.shift());return}
@@ -368,7 +423,10 @@ export function openFiles(api){
     await processFile(file,null);
   };
   root.showModal();
+  if(!navigator.onLine)status.textContent="Offline · तपासून सेव्ह केलेल्या फाईल्स Sync साठी ठेवण्यात येतील";
   if(api.initial)void input.onchange();
+  else if(navigator.onLine)void sync();
+  else void paintQueue().catch(e=>{status.textContent=e.message});
 }
 
 // Keep only the current page in memory. Reuse one PDF worker until the dialog closes.

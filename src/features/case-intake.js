@@ -624,7 +624,8 @@ export function analyse(input, layouts = []) {
     }
     if (fields.caseNo)
         fields.caseNo = canonicalSuit(fields.caseNo);
-    const pageTexts = flat.map(t => t.slice(0, 320));
+    const excerpt = Math.min(320, Math.floor(80000 / flat.length));
+    const pageTexts = flat.map(t => t.slice(0, excerpt));
     return { ...describePages(tags, pages, fields), fields, source, tags, inferred, cnrs, events, pageTexts, conflicts: [...conflicts] };
 }
 export function canonicalSuit(no) {
@@ -643,6 +644,17 @@ export function matchCases(cases, { fields, cnrs }) {
 }
 export function compatible(c, f) { return !c.cnr || !f.cnr || cnrKey(c.cnr) === cnrKey(f.cnr); }
 export const hash = async (data) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data)), x => x.toString(16).padStart(2, '0')).join('');
+export async function hashFile(file, check = () => { }) {
+    const path = "../case-files/sha256.mjs";
+    const { sha256 } = await import(path);
+    const state = sha256.create();
+    for (let offset = 0; offset < file.size; offset += 524288) {
+        check();
+        state.update(await file.slice(offset, offset + 524288).arrayBuffer());
+    }
+    check();
+    return state.hex();
+}
 export async function storeFile(file, write, staged) {
     const chunk = 450000;
     for (let base = 0; base < file.size; base += 3 * chunk) {
@@ -671,12 +683,12 @@ export async function restoreFile(record, read) {
         for (const url of parts) {
             if (!url.startsWith('data:application/octet-stream;base64,'))
                 throw Error('Invalid chunk');
-            chunks.push(Uint8Array.from(atob(url.split(',')[1]), ch => ch.charCodeAt(0)));
+            chunks.push(new Blob([Uint8Array.from(atob(url.split(',')[1]), ch => ch.charCodeAt(0))]));
         }
     }
     const mime = record.mime;
     const blob = new Blob(chunks, { type: mime === "image/png" || mime === "image/jpeg" || mime === "image/webp" ? mime : "application/pdf" });
-    if (await hash(await blob.arrayBuffer()) !== record.sha256)
+    if (await hashFile(blob) !== record.sha256)
         throw Error('PDF checksum mismatch');
     return blob;
 }

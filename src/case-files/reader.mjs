@@ -1,7 +1,7 @@
 // PDF bytes never leave the browser. Only static, versioned resources are fetched.
-const base='https://cdn.jsdelivr.net/npm/pdfjs-dist@5.6.205/build/';
-const mainHash='sha384-sfVIUNurWp6s9lXJDrPCvC2JDtjF871M0ER6b5/miQp0vmd0DMcYNG9T/P3JWHSk';
-const workerHash='sha384-r+v7valyP+Zngo8+Z4PXjhQQPVmnAGB76tYU0BRrtcyH5ueek2POzl/YQtvRmVBB';
+export const base='https://cdn.jsdelivr.net/npm/pdfjs-dist@5.6.205/build/';
+export const mainHash='sha384-sfVIUNurWp6s9lXJDrPCvC2JDtjF871M0ER6b5/miQp0vmd0DMcYNG9T/P3JWHSk';
+export const workerHash='sha384-r+v7valyP+Zngo8+Z4PXjhQQPVmnAGB76tYU0BRrtcyH5ueek2POzl/YQtvRmVBB';
 let loading;
 async function load(){
   if(!loading)loading=new Promise((resolve,reject)=>{
@@ -88,6 +88,37 @@ function releaseCanvas(c){
   const ctx=c.getContext?.("2d");
   c.width=1;c.height=1;ctx?.clearRect(0,0,1,1);
 }
+// Keep the best readable pass. A weak digit is never trusted solely because
+// the surrounding legal boilerplate has high recognition confidence.
+export function rateScan(data){
+  const score=Number(data?.confidence);
+  const text=String(data?.text||"").trim();
+  const weakNumber=data?.words?.some(w=>/[\d०-९]/.test(w.text)&&!(w.confidence>=75))||false;
+  return {text,confidence:Number.isFinite(score)?score:0,weakNumber};
+}
+export async function bestScan(worker,canvas,signal,retry=()=>{}){
+  const clean=preprocessForOcr(canvas);
+  try{
+    const run=async src=>rateScan((await recognizePage(worker,src,signal)).data);
+    let best=await run(clean);
+    if(!best.text||best.confidence<80||best.weakNumber){
+      retry();
+      const plain=await run(canvas);
+      const numbers=t=>t.match(/[\d०-९]+/g)?.join(",")||"";
+      const conflict=plain.confidence>=65&&best.confidence>=65&&numbers(plain.text)!==numbers(best.text);
+      if(plain.text && (!best.text||plain.confidence>best.confidence))best=plain;
+      if(conflict)best.weakNumber=true;
+    }
+    if(best.confidence<50 && scanLayout(canvas).ink>.015){
+      const ctx=clean.getContext("2d");
+      ctx.translate(clean.width,clean.height);ctx.rotate(Math.PI);
+      ctx.drawImage(canvas,10,10);
+      const rotated=await run(clean);
+      if(rotated.text && rotated.confidence>best.confidence)best=rotated;
+    }
+    return best;
+  }finally{releaseCanvas(clean)}
+}
 function isNoisyOrLegacyFont(s){
   const words=s.match(/[\p{L}\p{M}]{3,}/gu)||[];
   if(words.length<5||words.join('').length<s.length*0.24)return true;
@@ -98,20 +129,29 @@ function isNoisyOrLegacyFont(s){
   return false;
 }
 export async function readPages(file,progress=()=>{},recognize,signal,onMiss,layouts,preview){
-  if(!file.size||file.size>32*1024*1024)throw Error('Choose a PDF up to 32 MB');
+  if(!file.size||file.size>128*1024*1024)throw Error('Choose a PDF up to 128 MB');
   signal?.throwIfAborted();
   const [lib,response]=await Promise.all([load(),fetch(base+'pdf.worker.min.mjs',{integrity:workerHash,credentials:'omit',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(30000)]):AbortSignal.timeout(30000)})]);
   if(!response.ok)throw Error('PDF worker unavailable');
   const url=URL.createObjectURL(new Blob([await response.arrayBuffer()],{type:'text/javascript'}));
-  let port,worker,task,ocr,offline=false;
+  let port,worker,task,ocr,offline=false,range;
   try{
     signal?.throwIfAborted();
     port=new Worker(url,{type:'module'});
     worker=lib.PDFWorker.create({port});
     // stopAtErrors:false allows recovery on minor xref/font quirks common in Indian court & scanner PDFs.
-    task=lib.getDocument({worker,data:new Uint8Array(await file.arrayBuffer()),isEvalSupported:false,useWasm:false,enableXfa:false,stopAtErrors:false,maxImageSize:16000000});
+    const chunk=512*1024;
+    let stopped=false;
+    range=new lib.PDFDataRangeTransport(file.size,new Uint8Array(await file.slice(0,chunk).arrayBuffer()));
+    range.abort=()=>{stopped=true};
+    range.requestDataRange=(begin,end)=>{
+      file.slice(begin,end).arrayBuffer().then(part=>{
+        if(!stopped&&!signal?.aborted)range.onDataRange(begin,new Uint8Array(part));
+      }).catch(()=>{void task?.destroy().catch(()=>{})});
+    };
+    task=lib.getDocument({worker,range,rangeChunkSize:chunk,disableStream:true,disableAutoFetch:true,isEvalSupported:false,useWasm:false,enableXfa:false,stopAtErrors:false,maxImageSize:16000000});
     const pdf=await bounded(task.promise,30000);
-    if(pdf.numPages>220)throw Error('Split files larger than 220 pages');
+    if(pdf.numPages>1000)throw Error('Split files larger than 1000 pages');
     if(preview)return await preview(pdf);
     const pages=new Array(pdf.numPages).fill("");
     const ocrQueue=[];
@@ -142,7 +182,6 @@ export async function readPages(file,progress=()=>{},recognize,signal,onMiss,lay
         progress(done,ocrQueue.length,'OCR');
         const page=await bounded(pdf.getPage(n),15000);
         const canvas=document.createElement('canvas');
-        let proc=null;
         try{
           const view=page.getViewport({scale:1});
           const targetPx=pdf.numPages>25?1450:1900;
@@ -151,10 +190,12 @@ export async function readPages(file,progress=()=>{},recognize,signal,onMiss,lay
           await bounded(page.render({canvas,viewport}).promise,30000);
           const shape=scanLayout(canvas);
           if(layouts)layouts[n-1]=shape;
+          if(shape.ink<.001 && !pages[n-1]){onMiss?.(n);continue}
+          if(offline)onMiss?.(n);
           if(!offline){
             if(!ocr){
               try{ocr=await startOcr(recognize,signal)}
-              catch(initErr){signal?.throwIfAborted();if(!onMiss)throw initErr;offline=true;onMiss();continue}
+              catch(initErr){signal?.throwIfAborted();if(!onMiss)throw initErr;offline=true;onMiss(n);continue}
             }
             const sideways=shape.vertical>.78&&shape.height<.35&&shape.ink<.25;
             if(sideways){
@@ -162,28 +203,23 @@ export async function readPages(file,progress=()=>{},recognize,signal,onMiss,lay
               canvas.width=Math.ceil(rotated.width);canvas.height=Math.ceil(rotated.height);
               await bounded(page.render({canvas,viewport:rotated}).promise,30000);
             }
-            proc=preprocessForOcr(canvas);
             try{
-              let {data}=await recognizePage(ocr,proc,signal);
-              if(data.confidence<65 && shape.ink>.015){
-                progress(done,ocrQueue.length,"OCR retry");
-                const retry=await recognizePage(ocr,canvas,signal);
-                if(retry.data.confidence>data.confidence)data=retry.data;
-              }
+              const data=await bestScan(ocr,canvas,signal,()=>progress(done,ocrQueue.length,"OCR retry"));
+              shape.weakNumber=data.weakNumber;
               shape.confidence=data.confidence;
-              if(!(data.confidence>=65)){onMiss?.();continue}
-              const txt=(data?.text||"").trim();
+              if(!(data.confidence>=65)){onMiss?.(n);continue}
+              const txt=data.text.slice(0,80000);
               if(/salary month|pay commission|basic pay|gross pay|net salary|वेतन पत्रक/i.test(txt))shape.pay=true;
               if(/सावकारी|अनुज्ञप्ती|money lending licen[cs]e/i.test(txt))shape.licence=true;
               if(/आधार|aadhaar|year of birth|identification authority|ओळखपत्र/i.test(txt))shape.identity=true;
               if(txt){
                 const existing=pages[n-1];
                 pages[n-1]=existing && existing!==txt ? existing+"\n"+txt : txt;
-              }else onMiss?.();
+              }else onMiss?.(n);
             }catch{
               await ocr?.terminate().catch(()=>{});ocr=null;
               signal?.throwIfAborted();
-              onMiss?.();
+              onMiss?.(n);
             }
           }
         }catch{
@@ -191,13 +227,14 @@ export async function readPages(file,progress=()=>{},recognize,signal,onMiss,lay
           if(!onMiss)throw Error("Page rendering failed");
           onMiss(n);
         }finally{
-          releaseCanvas(proc);releaseCanvas(canvas);page.cleanup();
+          releaseCanvas(canvas);page.cleanup();
         }
       }
     }
     return pages;
   }finally{
     await ocr?.terminate().catch(()=>{});
+    range?.abort();
     if(task)await bounded(task.destroy(),3000).catch(()=>{});
     worker?.destroy();port?.terminate();URL.revokeObjectURL(url);
   }

@@ -1239,8 +1239,9 @@ async function launchFiles(selected, initial, view) {
                 await module.showGroup({ selected, record, group, check, read: (id, key) => loadCourtCaseDocBlob(uid, id, key) });
             return;
         }
-        module.openFiles({ selected, initial, cases: casesCache, borrowers: getState().borrowers || [], check,
-            ocr: async () => (await import("./ocr-scanner.js")).loadTesseractOnDemand(),
+        await module.openFiles({ selected, initial, cases: casesCache, borrowers: getState().borrowers || [], check,
+            uid, key: async () => (await import("../data/offline-queue.js")).getOrCreateNonExtractableQueueKey(uid),
+            list: () => listCourtCases(uid),
             create: (borrowerName, caseType, cnr, hash) => {
                 const draft = buildCaseUpsertPlan([], { borrowerName, caseType, cnr }).mergedCase;
                 draft.id = cnr ? "cnr_" + cnr : "file_" + hash;
@@ -3515,8 +3516,27 @@ export async function openCourtCasesModal() {
         showToast("Demo मध्ये न्यायालयीन नोंदी बंद आहेत.", "info");
         return;
     }
+    if (workspaceUid !== uid) {
+        casesCache = [];
+        linkedCopies = [];
+    }
     workspaceUid = uid;
     selectedCaseId = null;
     activeOsTab = "cases";
+    if (!navigator.onLine) {
+        await launchFiles();
+        return;
+    }
     await refreshWorkspace();
+    if (getState().user?.uid === uid && workspaceUid === uid) {
+        const path = "../case-files/inbox.mjs";
+        const inbox = await import(path);
+        const api = { uid, key: async () => (await import("../data/offline-queue.js")).getOrCreateNonExtractableQueueKey(uid),
+            check: () => { if (getState().user?.uid !== uid || workspaceUid !== uid || isDemoSandboxActive() || document.getElementById("appShell")?.classList.contains("hidden"))
+                throw Error("Session ended"); } };
+        if ((await inbox.pending(api).catch(() => [])).length) {
+            api.check();
+            await launchFiles();
+        }
+    }
 }

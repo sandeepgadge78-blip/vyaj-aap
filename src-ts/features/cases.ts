@@ -1189,8 +1189,9 @@ async function launchFiles(selected?: CourtCase,initial?: File,view?:{index:numb
       if(record&&group)await module.showGroup({selected,record,group,check,read:(id:string,key:string)=>loadCourtCaseDocBlob(uid,id,key)});
       return;
     }
-    module.openFiles({selected,initial,cases:casesCache,borrowers:getState().borrowers||[],check,
-      ocr:async()=> (await import("./ocr-scanner.js")).loadTesseractOnDemand(),
+    await module.openFiles({selected,initial,cases:casesCache,borrowers:getState().borrowers||[],check,
+      uid,key:async()=>(await import("../data/offline-queue.js")).getOrCreateNonExtractableQueueKey(uid),
+      list:()=>listCourtCases(uid),
       create:(borrowerName: string,caseType: CaseTypeCode,cnr:string,hash:string)=>{
         const draft=buildCaseUpsertPlan([],{borrowerName,caseType,cnr}).mergedCase;
         draft.id=cnr?"cnr_"+cnr:"file_"+hash;
@@ -3179,8 +3180,17 @@ export async function openCourtCasesModal(): Promise<void> {
   const uid = getState().user?.uid;
   if (!uid) { showToast("कृपया आधी लॉगिन करा.", "err"); return; }
   if (isDemoSandboxActive()) { showToast("Demo मध्ये न्यायालयीन नोंदी बंद आहेत.", "info"); return; }
+  if(workspaceUid!==uid){casesCache=[];linkedCopies=[]}
   workspaceUid = uid;
   selectedCaseId = null;
   activeOsTab = "cases";
+  if(!navigator.onLine){await launchFiles();return}
   await refreshWorkspace();
+  if(getState().user?.uid===uid && workspaceUid===uid){
+    const path="../case-files/inbox.mjs";
+    const inbox=await import(path);
+    const api={uid,key:async()=>(await import("../data/offline-queue.js")).getOrCreateNonExtractableQueueKey(uid),
+      check:()=>{if(getState().user?.uid!==uid||workspaceUid!==uid||isDemoSandboxActive()||document.getElementById("appShell")?.classList.contains("hidden"))throw Error("Session ended")}};
+    if((await inbox.pending(api).catch(()=>[])).length){api.check();await launchFiles()}
+  }
 }
