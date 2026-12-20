@@ -18,7 +18,7 @@ async function load(){
   });
   return loading;
 }
-function bounded(promise,ms){
+export function bounded(promise,ms){
   let timer;
   return Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Document processing timed out')),ms)})]).finally(()=>clearTimeout(timer));
 }
@@ -42,7 +42,7 @@ function scanLayout(canvas){
   return {ink,dark:dark/(108*148),height:rows.filter(x=>x>=16).length/148,
     width:columns.filter(x=>x>=22).length/108,vertical:Math.max(...columns)/148};
 }
-export async function readPages(file,progress=()=>{},recognize,signal,onMiss,layouts){
+export async function readPages(file,progress=()=>{},recognize,signal,onMiss,layouts,preview){
   if(!file.size||file.size>32*1024*1024)throw Error('Choose a PDF up to 32 MB');
   const [lib,response]=await Promise.all([load(),fetch(base+'pdf.worker.min.mjs',{integrity:workerHash,credentials:'omit',signal:AbortSignal.timeout(30000)})]);
   if(!response.ok)throw Error('PDF worker unavailable');
@@ -55,6 +55,7 @@ export async function readPages(file,progress=()=>{},recognize,signal,onMiss,lay
     task=lib.getDocument({worker,data:new Uint8Array(await file.arrayBuffer()),isEvalSupported:false,useWasm:false,enableXfa:false,stopAtErrors:true,maxImageSize:16000000});
     const pdf=await bounded(task.promise,30000),pages=[];
     if(pdf.numPages>220)throw Error('Split files larger than 220 pages');
+    if(preview)return await preview(pdf);
     for(let n=1;n<=pdf.numPages;n++){
       signal?.throwIfAborted(); progress(n,pdf.numPages);
       const page=await bounded(pdf.getPage(n),15000);

@@ -44,7 +44,7 @@ export function openFiles(api){
   root.onclose=()=>root.remove();
   button(root,'Close',()=>{if(!saving)root.close()});
   el('h3',selected?.borrowerName||'Court files',root);
-  el('p','Choose a PDF. Details are filled automatically. The original stays intact.',root);
+  el('p','Choose a PDF, JPG, PNG or WebP. Details are filled automatically. The original stays intact.',root);
   for(const r of selected?.caseFiles||[]){
     const details=el('details','',root);
     el('summary',r.fileName+' · '+r.tags.length+' pages',details);
@@ -66,20 +66,48 @@ export function openFiles(api){
       });
     }
   }
-  const input=el('input','',root);input.type='file';input.accept='.pdf';
+  const input=el('input','',root);input.type='file';input.accept='.pdf,.jpg,.jpeg,.png,.webp';
   const status=el('p','',root),result=el('section','',root);
   input.onchange=async()=>{
     const file=api.initial||input.files[0];api.initial=null;result.replaceChildren();if(!file||busy)return;
     input.disabled=busy=true;
     try{
-      check();if(file.size>32*1024*1024||await file.slice(0,5).text()!=='%PDF-')throw Error('Choose a valid PDF up to 32 MB');
-      status.textContent='Checking PDF…';
+      check();
+      const header=new Uint8Array(await file.slice(0,8).arrayBuffer());
+      const webp=await file.slice(0,4).text()==="RIFF"&&await file.slice(8,12).text()==="WEBP";
+      const kind=webp?"image/webp":header[0]===255&&header[1]===216&&header[2]===255?"image/jpeg":
+        header.join(",")==="137,80,78,71,13,10,26,10"?"image/png":(await file.slice(0,5).text()==="%PDF-"?"application/pdf":"");
+      if(!kind||file.size>32*1024*1024)throw Error("Choose a PDF, JPG, PNG or WebP up to 32 MB");
+      status.textContent="Checking file…";
       const sha256=await hash(await file.arrayBuffer());
-      if(cases.some(c=>c.caseFiles?.some(r=>r.sha256===sha256)))throw Error('Already filed • same PDF');
+      const existing=cases.find(c=>c.caseFiles?.some(r=>r.sha256===sha256));
+      if(existing){
+        status.textContent="Already filed · "+[existing.borrowerName,existing.caseNo,existing.cnr].filter(Boolean).join(" · ");
+        button(result,"Open saved documents",async()=>{check();root.close();await api.refresh(existing.id,true)});
+        return;
+      }
       const {readPages}=await import('./reader.mjs');
       let missed=false;
       const layouts=[];
-      const pages=await readPages(file,(n,total,phase="PDF")=>{check();status.textContent=phase+" · "+n+" / "+total},api.ocr?async()=>{
+      let pages;
+      if(kind!=="application/pdf"){
+        status.textContent="OCR · 1 / 1";
+        const image=await createImageBitmap(file);
+        let worker;
+        try{
+          check();controller.signal.throwIfAborted();
+          const scale=Math.min(1,2100/Math.max(image.width,image.height));
+          const canvas=document.createElement("canvas");
+          canvas.width=Math.ceil(image.width*scale);canvas.height=Math.ceil(image.height*scale);
+          canvas.getContext("2d").drawImage(image,0,0,canvas.width,canvas.height);
+          const {bounded:limit}=await import("./reader.mjs");
+          worker=await limit((await api.ocr()).createWorker("mar+eng"),60000);
+          controller.signal.throwIfAborted();
+          const {data}=await limit(worker.recognize(canvas),45000);
+          pages=[data.confidence>=50?data.text.slice(0,80000):""];
+          missed=!pages[0];
+        }catch{pages=[""];missed=true}finally{image.close();await worker?.terminate().catch(()=>{})}
+      }else pages=await readPages(file,(n,total,phase="PDF")=>{check();status.textContent=phase+" · "+n+" / "+total},api.ocr?async()=>{
         const tess=await api.ocr();
         check();return tess.createWorker("mar+eng");
       }:undefined,controller.signal,()=>{missed=true},layouts);
@@ -92,7 +120,7 @@ export function openFiles(api){
       status.textContent=match.exact?'CNR matched':selected?'Selected case':suggestion?'Suggested case · verify before saving':'Select the correct case';
       if(data.inferred.length)el("p","Suggested from document layout · p. "+data.inferred.join(", "),result);
       if(missed)el("p","OCR incomplete. Check the original before saving.",result);
-      if(!pages.some(t=>/[\p{L}]{2}/u.test(t)))el("p","No readable text. Original PDF only.",result);
+      if(!pages.some(t=>/[\p{L}]{2}/u.test(t)))el("p","No readable text. Original file only.",result);
       const target=el('select','',result);
       option(target,'Select case','');
       for(const c of selected?[selected]:match.exact?match.candidates:[...new Set([...match.candidates,...cases])]){
@@ -128,8 +156,8 @@ export function openFiles(api){
       }
       for(const event of data.events)el("p",event.kind+" · p. "+event.page+" · "+Object.entries(event.facts).map(([k,v])=>k+" "+v).join(" · "),result);
       const tags=[...data.tags];
-      const preview=el('a','Open original PDF for review',result);
-      preview.href=URL.createObjectURL(file);preview.target='_blank';preview.rel='noopener noreferrer';
+      const preview=el('a','Open original for review',result);
+      preview.href=URL.createObjectURL(file.slice(0,file.size,kind));preview.target='_blank';preview.rel='noopener noreferrer';
       root.addEventListener('close',()=>URL.revokeObjectURL(preview.href));
       const summary=el("p","",result);
       summary.dataset.pending="";summary.setAttribute("role","status");
@@ -205,7 +233,8 @@ export function openFiles(api){
         if(c.borrowerName&&fields.borrowerName&&fields.borrowerName.toLowerCase()!==c.borrowerName.toLowerCase()&&!confirm("Different names: "+c.borrowerName+" / "+fields.borrowerName+". Verify this case?"))return;
         if(target.value==="+"&&match.candidates.length&&!confirm("A matching name already exists. Create a separate case?"))return;
         if(!match.exact&&!selected&&!confirm("File under "+c.borrowerName+" · "+(c.cnr||c.caseNo||"CNR pending")+"?"))return;
-        const staged=[],record={sha256,fileName:file.name.slice(0,180),tags:[...tags],inferred:data.inferred.filter(n=>tags[n-1]===data.tags[n-1]),fields,events:data.events.map(e=>({...e,kind:tags[e.page-1]})),originalFields:data.fields,source:data.source,verified:false,pageSubDocIds:staged,uploadedAt:new Date().toISOString()};
+        const staged=[],record={sha256,mime:kind,roles:data.roles.map((role,i)=>tags[i]===data.tags[i]?role:"Review"),
+          starts:data.starts,titles:Object.fromEntries(Object.entries(data.titles).filter(([n])=>tags[n-1]==="Review")) ,fileName:file.name.slice(0,180),tags:[...tags],inferred:data.inferred.filter(n=>tags[n-1]===data.tags[n-1]),fields,events:data.events.map(e=>({...e,kind:tags[e.page-1]})),originalFields:data.fields,source:data.source,verified:false,pageSubDocIds:staged,uploadedAt:new Date().toISOString()};
         const next=reviewedCase(c,fields,record,apply.checked);
         if(!parent.hidden&&parent.value&&next.caseType==="execution")next.parentCaseId=parent.value;
         saving=true;
@@ -217,11 +246,61 @@ export function openFiles(api){
           for(let i=0;i<staged.length;i+=6)await api.discard(c.id,staged.slice(i,i+6)).catch(()=>{status.textContent='Check incomplete upload'});
           throw e;
         }finally{input.disabled=busy=saving=false}
-        root.close();await api.refresh();
+        root.close();await api.refresh(next.id);
       });
       updateReview();
     }catch(e){status.textContent=e.message}finally{input.disabled=busy=false}
   };
   root.showModal();
   if(api.initial)void input.onchange();
+}
+
+// Keep only the current page in memory. Reuse one PDF worker until the dialog closes.
+export async function showGroup(api){
+  const {selected:c,record,group:g,check}=api;
+  check();
+  const dialog=el("dialog","",document.body);
+  dialog.style.cssText="width:min(96vw,780px);max-height:90vh;box-sizing:border-box;overflow:auto;padding:12px;color:CanvasText;background:Canvas;border-radius:12px";
+  const controller=new AbortController();
+  let url;
+  const guard=setInterval(()=>{try{check()}catch{dialog.close()}},500);
+  dialog.onclose=()=>{controller.abort();clearInterval(guard);if(url)URL.revokeObjectURL(url);dialog.remove()};
+  button(dialog,"Close",()=>dialog.close());
+  el("strong",g.title+" · "+g.role,dialog);
+  const status=el("p","Verifying original…",dialog);
+  dialog.showModal();
+  try{
+    const pdf=await restoreFile(record,id=>{check();controller.signal.throwIfAborted();return api.read(c.id,id)});
+    check();if(!dialog.open)return;
+    url=URL.createObjectURL(pdf);
+    const link=el("a","Download original · "+record.fileName,dialog);
+    link.href=url;link.download=record.fileName;
+    if(pdf.type!=="application/pdf"){
+      const image=el("img","",dialog);image.style.width="100%";image.src=url;status.textContent="Verified original";return;
+    }
+    const {readPages}=await import("./reader.mjs");
+    await readPages(pdf,undefined,undefined,controller.signal,undefined,undefined,async doc=>{
+      check();controller.signal.throwIfAborted();
+      let at=g.start;
+      const prev=el("button","← Previous",dialog),next=el("button","Next →",dialog);
+      prev.onclick=()=>draw(at-1).catch(e=>{status.textContent=e.message});
+      next.onclick=()=>draw(at+1).catch(e=>{status.textContent=e.message});
+      const canvas=el("canvas","",dialog);canvas.style.cssText="width:100%;display:block;margin:8px auto";
+      async function draw(n){
+        if(n<g.start||n>g.end)return;
+        check();controller.signal.throwIfAborted();
+        prev.disabled=next.disabled=true;
+        const page=await doc.getPage(n);
+        try{
+          const view=page.getViewport({scale:1});
+          const viewport=page.getViewport({scale:Math.min(2.5,1900/Math.max(view.width,view.height))});
+          canvas.width=Math.ceil(viewport.width);canvas.height=Math.ceil(viewport.height);
+          await page.render({canvas,viewport}).promise;
+          check();at=n;status.textContent="Page "+n+" · "+g.start+"–"+g.end+" · SHA-256 OK";
+        }finally{page.cleanup();prev.disabled=at<=g.start;next.disabled=at>=g.end}
+      }
+      await draw(at);
+      if(dialog.open)await new Promise(resolve=>dialog.addEventListener("close",resolve,{once:true}));
+    });
+  }catch(e){if(dialog.open)status.textContent="Preview unavailable · "+e.message}
 }
