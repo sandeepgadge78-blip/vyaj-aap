@@ -34,7 +34,7 @@ for (const dir of ["css", "src", ".well-known"]) {
 // Compact statement indentation and standalone developer notes in large application modules.
 // Use source positions so multiline templates, comments and line numbers survive.
 for (const file of ["src/features/cases.js", "src/features/case-intake.js", "src/data/cases-repo.js", "src/case-files/panel.mjs", "src/case-files/reader.mjs",
-  "src/features/borrowers.js", "src/features/borrowers-modals.js", "src/features/dashboard.js"]) {
+  "src/features/borrowers.js", "src/features/borrowers-modals.js", "src/features/dashboard.js", "src/features/security-pin.js", "src/features/udhaari.js"]) {
   const path = join(dest, file);
   const source = await readFile(path, "utf8");
   const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest);
