@@ -287,6 +287,37 @@ with sync_playwright() as p:
       for(let i=0;i<3;i++){ui.openModal('testBack','test');ui.closeModal('testBack')}
       if(history.length!==depth)throw Error('history growth');
     }""",uid)
+    # Pre-upgrade manifests must be visible alongside legacy slots without another upload.
+    page.set_viewport_size({"width":390,"height":844})
+    page.evaluate("""async uid=>{
+      const store=await import('./src/core/store.js');
+      const repo=await import('./src/data/cases-repo.js');
+      const cases=await import('./src/features/cases.js');
+      store.setState({user:{uid}});
+      document.getElementById('appShell').classList.remove('hidden');
+      const uploadedAt=new Date().toISOString();
+      await repo.saveCourtCase(uid,{id:'old-packet',borrowerName:'Synthetic Party',caseType:'civil',
+        caseFiles:[{sha256:'a'.repeat(64),fileName:'Archive.pdf',pageSubDocIds:['example'],uploadedAt,
+          fields:{},source:{},tags:['Plaint','Plaint','Form 10','Judgment']}],
+        courtDocs:[{slot:'custom',fileName:'Legacy.jpg',label:'Existing photo',mimeType:'image/jpeg',uploadedAt}]});
+      await cases.openCourtCasesModal();
+    }""",uid)
+    page.locator('[data-c-toggle="old-packet"]').click()
+    page.locator('[data-ic-tab="docs"]').click()
+    assert page.locator('[data-import-open]').count()==3
+    assert page.locator('[data-cdoc-list] [data-cdoc-item]').count()==4
+    page.locator('[data-cdoc-search]').fill('judgment')
+    assert page.locator('[data-cdoc-item]:visible').count()==1
+    page.locator('[data-import-edit]:visible').click()
+    page.locator('#importTitle').fill('Signed decision')
+    page.locator('#importSave').click()
+    page.get_by_text('Signed decision',exact=True).wait_for()
+    persisted=page.evaluate("""async uid=>{
+      const repo=await import('./src/data/cases-repo.js');
+      const c=(await repo.listCourtCases(uid)).find(x=>x.id==='old-packet');
+      return [c.caseFiles[0].edits['4'].title,c.caseFiles[0].pageSubDocIds,c.courtDocs.length];
+    }""",uid)
+    assert persisted==['Signed decision',['example'],1],persisted
     assert not errors, errors
     browser.close()
 srv.shutdown()

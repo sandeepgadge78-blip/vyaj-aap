@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {analyse,matchCases,reviewedCase,readIndex,storeFile,restoreFile,hash} from '../src/features/case-intake.js';
+import {analyse,documentGroups,matchCases,reviewedCase,readIndex,storeFile,restoreFile,hash} from '../src/features/case-intake.js';
 const cnr='ABCD000000012025', row={cnr,status:'closed',borrowerName:'Example',claimAmount:500};
 test('CNR matches closed matter',()=>assert.equal(matchCases([row],analyse([cnr])).exact,true));
 test('name match is a candidate only',()=>assert.ok(!matchCases([row],analyse(['Versus\nExample'])).exact));
@@ -73,4 +73,40 @@ test('only infer account sheets with matching index sequence and boundaries',()=
  const layouts=[,,{licence:true},{ink:.75,dark:.08},{ink:.15}];
  assert.deepEqual(analyse(pages,layouts).tags.slice(2),['Licence','Cash book','Ledger','ID proof']);
  assert.deepEqual(analyse(pages.slice(0,-1),layouts).tags.slice(3),['Review','Review']);
+});
+test('old packet groups remain addressable without duplicating the original',()=>{
+  const file={tags:['Prayer','Plaint','Plaint','Form 10','Judgment','Judgment','Review'],inferred:[4]};
+  const groups=documentGroups(file);
+  assert.deepEqual(groups.map(g=>[g.start,g.end]),[[1,1],[2,3],[4,4],[5,6],[7,7]]);
+  assert.equal(groups[2].slot,'form10');
+  assert.equal(groups[2].suggested,true);
+  assert.equal(groups[3].role,'Court');
+  assert.equal(groups[4].role,'Review');
+  const edited=documentGroups({...file,edits:{2:{title:'First claim',role:'Other'}}});
+  assert.equal(edited[1].title,'First claim');
+  assert.equal(edited[1].end,3);
+  assert.equal(edited[1].role,'Other');
+  assert.equal(groups[1].title,'Plaint');
+});
+test('separate parties, custom headings and repeated process notices in a single packet',()=>{
+  const packet=analyse(['Plaint','Written Statement','Affidavit of Defendant','Employment Certificate','Summons No. 15','Summons No. 16','IN THE CIVIL COURT\nJUDGMENT\nOrder date: 1/4/2026']);
+  const docs=documentGroups(packet);
+  assert.deepEqual(docs.map(d=>d.role),['Plaintiff','Defendant','Defendant','Review','Court','Court','Court']);
+  assert.equal(docs[3].title,'Employment Certificate');
+  assert.equal(docs[6].tag,'Judgment');
+  assert.equal(packet.events.at(-1).facts['order date'],'1/4/2026');
+});
+test('only attribute a named identity document when it matches a unique party',()=>{
+  const packet=analyse(['Plaint\nPlaintiff: First Party\nDefendant: Second Party','Aadhaar\nFirst Party','Aadhaar\nSecond Party','Aadhaar\nFirst Party and Second Party']);
+  assert.deepEqual(packet.roles,['Plaintiff','Plaintiff','Defendant','Review']);
+  assert.equal(reviewedCase(row,packet.fields,{sha256:'new'},true).legalMeta.plaintiffName,'First Party');
+  assert.equal(reviewedCase({...row,legalMeta:{plaintiffName:'Saved Party'}},packet.fields,{sha256:'new'},true).legalMeta.plaintiffName,'Saved Party');
+});
+test('photo restoration uses validated image media and the same checksum guard',async()=>{
+  const img=new Blob([new Uint8Array([255,216,255,217])]);
+  const map=new Map(),ids=[];
+  await storeFile(img,(id,part)=>map.set(id,part),ids);
+  const record={sha256:await hash(await img.arrayBuffer()),mime:'image/jpeg',pageSubDocIds:ids};
+  assert.equal((await restoreFile(record,id=>map.get(id))).type,'image/jpeg');
+  assert.equal((await restoreFile({...record,mime:'text/html'},id=>map.get(id))).type,'application/pdf');
 });
