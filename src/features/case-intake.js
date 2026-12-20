@@ -113,6 +113,21 @@ function describePages(tags, pages, fields) {
             starts.push(i + 1);
         return paperRole(tag, pages[i], fields);
     });
+    // A party caption contains both names. Use the appointment clause for the whole instrument.
+    for (let i = 0; i < tags.length; i++) {
+        if (tags[i] !== "Vakalatnama")
+            continue;
+        let end = i;
+        while (tags[end + 1] === tags[i] && !/vakalat[an]*ama|वकीलपत्र|वकालतनामा/i.test(pages[end + 1]))
+            end++;
+        const body = pages.slice(i, end + 1).join(" ").replace(/\s+/g, " ");
+        const side = body.match(/\b(plaintiff|defendant)\b[^.]{0,45}\b(?:hereby appoint|do appoint)/i)?.[1];
+        if (side)
+            pageRoles.fill(side.toLowerCase() === "plaintiff" ? "Plaintiff" : "Defendant", i, end + 1);
+        if (i && tags[i - 1] === tags[i])
+            starts.push(i + 1);
+        i = end;
+    }
     // A signature on the final affidavit page can identify a preceding continuation.
     for (let i = tags.length - 1; i > 0; i--) {
         if (tags[i] === "Affidavit" && tags[i - 1] === tags[i] && pageRoles[i - 1] === "Review" &&
@@ -128,8 +143,15 @@ export function documentGroups(file) {
     for (const [i, tag] of file.tags.entries()) {
         const n = i + 1, last = groups.at(-1);
         const role = file.roles?.[i] || paperRole(tag);
-        if (last && last.tag === tag && !breaks.has(n) && !file.edits?.[n] && !file.categories?.[n] && (!file.titles?.[n]) &&
-            (role === "Review" || role === file.roles?.[last.start - 1] || (!file.roles && role === paperRole(tag))) && tag !== "ID proof" && tag !== "Review") {
+        const limit = last && file.edits?.[last.start]?.end;
+        if (limit && limit >= n && limit <= file.tags.length) {
+            last.end = n;
+            continue;
+        }
+        if (!limit && last && last.tag === tag && !breaks.has(n) && !file.edits?.[n] && !file.categories?.[n] && (!file.titles?.[n]) &&
+            (role === "Review" || last.role === "Review" || role === file.roles?.[last.start - 1] || (!file.roles && role === paperRole(tag))) && tag !== "ID proof" && tag !== "Review") {
+            if (last.role === "Review" && !file.edits?.[last.start])
+                last.role = role;
             last.end = n;
             last.suggested ||= guesses.has(n);
             continue;
@@ -281,6 +303,15 @@ export function analyse(input, layouts = []) {
         if (heading)
             tags[i] = headings.find(([, re]) => re.test(heading))?.[0] || "Review";
     }
+    // Index rows name documents without starting them.
+    for (const [i, t] of flat.entries()) {
+        if (/\bi\s*n\s*d\s*e\s*x\b/i.test(t.slice(0, 1100)) && /particulars|page\s*(?:no|number)|\b1[.)]\s*gist/i.test(t))
+            tags[i] = "Index";
+        else if (tags[i - 1] === "Index" && /^\d+[.)]\s/.test(t) && /\s\d+[.)]\s/.test(t) && /exhibit|affidavit|memorandum|challan|vakalat/i.test(t))
+            tags[i] = "Index";
+        else if (/^(?:वकीलपत्र|वकालतनामा|vakalatnama)\s*$/im.test(pages[i]))
+            tags[i] = "Vakalatnama";
+    }
     // Use printed ranges only when bounded and consistent with independent headings.
     for (const [index, text] of pages.entries()) {
         if (tags[index] !== "Index")
@@ -289,7 +320,7 @@ export function analyse(input, layouts = []) {
             const row = line.match(/^\s*(?:\d+[.)]?\s+)?(.{2,80}?)\s+(\d{1,3})\s*[-–—]\s*(\d{1,3})\s*$/);
             if (!row)
                 continue;
-            const slot = slots.find(x => x.toLowerCase() === row[1].trim().toLowerCase());
+            const slot = slots.find(x => x.toLowerCase() === row[1].trim().replace(/[. ]+$/, "").replace(/^(?:वकीलपत्र|वकालतनामा|vakalat[an]*ama)$/i, "Vakalatnama").toLowerCase());
             const from = Number(row[2]), to = Number(row[3]);
             if (!slot || from <= index + 1 || to < from || to > pages.length)
                 continue;
@@ -339,7 +370,7 @@ export function analyse(input, layouts = []) {
             for (let i = start + 1; i < end; i++) {
                 if (tags[i] === "Verification")
                     break;
-                const mention = a === "Plaint" && ["Power of attorney", "Promissory note", "Postal receipt"].includes(tags[i]) && /\b(?:plaintiff|defendant)\b/i.test(flat[i]) && !/^(?:power of attorney|promissory note|postal receipt)\s*(?:\n|$)/i.test(pages[i]);
+                const mention = a === "Plaint" && ["Power of attorney", "Promissory note", "Postal receipt", "Claim statement"].includes(tags[i]) && /\b(?:plaintiff|defendant)\b/i.test(flat[i]) && !/^(?:power of attorney|promissory note|postal receipt|particulars of claim)\s*(?:\n|$)/i.test(pages[i]);
                 if ((tags[i] !== "Review" && !mention) || flat[i].length < 80)
                     break;
                 tags[i] = a;
@@ -349,8 +380,21 @@ export function analyse(input, layouts = []) {
     const inferred = suggestScans(tags, flat, layouts);
     for (let i = 1; i < tags.length; i++) {
         if (tags[i] === "Review" && (tags[i - 1] === "Plaint" || (tags[i - 1] === "Claim statement" && tags[i - 2] === "Plaint")) && flat[i].length > 150 &&
-            /\b(?:plaintiff|defendant)\b/i.test(flat[i]) && /\b(?:claim in suit|plaintiff therefore pray|cause of action|this suit|executed at)\b/i.test(flat[i])) {
+            /\b(?:plaintiff|defendant)\b/i.test(flat[i]) && /\b(?:claim in suit|plaintiff therefore pray\w*|cause of action|this suit|executed at)\b/i.test(flat[i])) {
             tags[i] = "Plaint";
+            inferred.push(i + 1);
+        }
+    }
+    for (let i = 1; i < tags.length; i++) {
+        const t = flat[i], prev = tags[i - 1];
+        if (tags[i] !== "Review" || prev === "Review" || prev === "Index" || prev === "ID proof")
+            continue;
+        const page = t.match(/\bpage\s*(\d+)\s*(?:of|\/)\s*(\d+)\b/i);
+        const before = flat[i - 1].match(/\bpage\s*(\d+)\s*(?:of|\/)\s*(\d+)\b/i);
+        if ((page && before && page[2] === before[2] && +page[1] === +before[1] + 1 && +page[1] <= +page[2]) ||
+            /^(?:continued\b|contd\.?|पुढे चालू)/i.test(t) ||
+            (prev === "Vakalatnama" && /\b(?:my advocate|said advocate|we hereby appoint|to act and plead|accept the appointment|advocate for the|to,? the registrar)\b/i.test(t))) {
+            tags[i] = prev;
             inferred.push(i + 1);
         }
     }
@@ -432,6 +476,13 @@ export function analyse(input, layouts = []) {
                     addIfEmpty("licenseNo", pv.replace(/\s+/g, "").toUpperCase(), pageIndex);
             }
         }
+        // Keep page references independent of case totals and scheduled hearings.
+        const dates = [...new Set(Array.from(text.matchAll(/\b\d\d?[./-]\d\d?[./-]\d{4}\b/g), m => iso(m[0])).filter(Boolean))];
+        const amounts = [...new Set(Array.from(text.matchAll(/(?:₹|\bRs\.?|\bINR)\s*[\d,]+(?:\.\d{1,2})?|\b\d{1,2}(?:\.\d+)?\s*%/gi), m => m[0]))];
+        if (dates.length)
+            facts.dates = dates.join(", ");
+        if (amounts.length)
+            facts.amounts = amounts.join(", ");
         if (Object.keys(facts).length)
             events.push({ page: pageIndex + 1, kind: tags[pageIndex], facts });
     }
@@ -465,10 +516,16 @@ export function analyse(input, layouts = []) {
         }
     }
     const amount = (s) => s?.replace(/,/g, '');
-    if (tags[0] === 'Prayer') {
-        add('claimAmount', amount(flat[0].match(/sum of (?:to )?Rs\.?\s*([\d,]+(?:\.\d{1,2})?)/i)?.[1]));
-        add('claimedPrincipal', amount(flat[0].match(/principal sum of Rs\.?\s*([\d,]+(?:\.\d{1,2})?)/i)?.[1]));
-        add('claimedRate', flat[0].match(/rate of ([\d.]+)%/i)?.[1]);
+    for (const [i, t] of flat.entries()) {
+        if (tags[i] === "Index")
+            continue;
+        for (const m of t.matchAll(/(?:total\s+(?:suit\s+)?claim(?:\s+amount)?|suit\s+(?:is\s+)?valued\s+at|amount\s+claimed|दाव्याची\s+रक्कम|एकूण\s+दावा|claim\s+amount|suit\s+amount)\s*[:\-–]?\s*(?:Rs\.?|INR|₹|रु\.?)\s*((?:\d{1,3}(?:,\d\d)*,\d{3}|\d{1,3}(?:,\d{3})+|\d+)(?:\.\d\d?)?)(?![\d,]|\.\d)/gi))
+            add("claimAmount", amount(m[1]), i);
+        if (tags[i] !== "Prayer")
+            continue;
+        add('claimAmount', amount(t.match(/(?<!principal )sum of (?:to )?(?:Rs\.?|₹|INR)\s*([\d,]+(?:\.\d{1,2})?)/i)?.[1]), i);
+        add('claimedPrincipal', amount(t.match(/principal sum of Rs\.?\s*([\d,]+(?:\.\d{1,2})?)/i)?.[1]), i);
+        add('claimedRate', t.match(/rate of ([\d.]+)%/i)?.[1], i);
     }
     // Multi-page fallback extraction for real court bundles where page 1 is Index/Cover/Docket.
     for (const [i, s] of flat.entries()) {
@@ -624,7 +681,7 @@ export function analyse(input, layouts = []) {
     }
     if (fields.caseNo)
         fields.caseNo = canonicalSuit(fields.caseNo);
-    const excerpt = Math.min(320, Math.floor(80000 / flat.length));
+    const excerpt = Math.floor(80000 / flat.length);
     const pageTexts = flat.map(t => t.slice(0, excerpt));
     return { ...describePages(tags, pages, fields), fields, source, tags, inferred, cnrs, events, pageTexts, conflicts: [...conflicts] };
 }
@@ -773,6 +830,26 @@ function applyEmptyFields(next, fields, borrowers) {
         }
     }
     return next;
+}
+// Only propose changes to fields that passed the same validation and mapping as a new case.
+export function pdfCorrections(c, f, previous) {
+    validateReviewedFields(c, f);
+    const input = { ...f };
+    for (const k of previous?.verified ? Object.keys(previous.fields) : previous?.manualFields || [])
+        delete input[k];
+    const candidate = applyEmptyFields({ status: c.status }, input);
+    const changes = {};
+    function compare(old, values, prefix = "") {
+        for (const [k, to] of Object.entries(values)) {
+            const from = old[k];
+            if (k === "legalMeta" || k === "cnr" || k === "caseNo" || k === "status" || from == null || from === "" || from === to)
+                continue;
+            changes[prefix + k] = { from, to };
+        }
+    }
+    compare(c, candidate);
+    compare(c.legalMeta || {}, candidate.legalMeta || {}, "legalMeta.");
+    return changes;
 }
 export function reviewedCase(c, fields, record, apply, borrowers) {
     validateReviewedFields(c, fields);

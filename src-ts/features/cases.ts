@@ -1172,7 +1172,7 @@ function planImport(working: CourtCase[], draft: Parameters<typeof buildCaseUpse
   return linked;
 }
 
-async function launchFiles(selected?: CourtCase,initial?: File,view?:{index:number;start:number}) {
+async function launchFiles(selected?: CourtCase,initial?: File,view?:{index:number;start:number;page?:number}) {
   const owner = getState().user;
   if (!owner || !workspaceUid) return;
   const uid = workspaceUid;
@@ -1186,7 +1186,7 @@ async function launchFiles(selected?: CourtCase,initial?: File,view?:{index:numb
     if(view&&selected){
       const record=selected.caseFiles?.[view.index];
       const group=record&&documentGroups(record).find(x=>x.start===view.start);
-      if(record&&group)await module.showGroup({selected,record,group,check,read:(id:string,key:string)=>loadCourtCaseDocBlob(uid,id,key)});
+      if(record&&group)await module.showGroup({selected,record,group,page:view.page,check,read:(id:string,key:string)=>loadCourtCaseDocBlob(uid,id,key)});
       return;
     }
     await module.openFiles({selected,initial,cases:casesCache,borrowers:getState().borrowers||[],check,
@@ -1740,7 +1740,7 @@ function importedRows(c:CourtCase,items=importsFor(c)){
       ${description.length?`<details><summary>तपशील (${description.length})</summary>${description.map(x=>`<div>${esc(x)}</div>`).join("")}</details>`:""}
       <div class="row" style="gap:6px;margin-top:5px;flex-wrap:wrap">
         <button type="button" class="primary xs" data-import-open="${key}">पाने पहा</button>
-        <button type="button" class="xs" data-import-edit="${key}">नाव / पक्ष</button>
+        <button type="button" class="xs" data-import-edit="${key}">नाव / पक्ष / पाने</button>
       </div></div>`;
   }).join("");
 }
@@ -1750,6 +1750,7 @@ function editImport(c:CourtCase,index:number,start:number){
   if(!g||!record)return;
   const uid=workspaceUid,owner=getState().user;
   openModal("importEdit",`<h3>कागदपत्र · प. ${start}–${g.end}</h3>
+    <label>शेवटचे पान<input type="number" min="${start}" max="${record.tags.length}" id="importEnd" value="${g.end}"></label>
     <label>नाव<input id="importTitle" maxlength="100" value="${esc(g.title)}"></label>
     <label>पक्ष<select id="importRole">${roles.map(role=>`<option ${role===g.role?"selected":""}>${role}</option>`).join("")}</select></label>
     <button id="importSave" class="success">सेव्ह</button> <button id="importCancel">रद्द</button>`,{
@@ -1758,6 +1759,9 @@ function editImport(c:CourtCase,index:number,start:number){
       card.querySelector("#importCancel")?.addEventListener("click",()=>closeModal("importEdit"));
       const save=card.querySelector<HTMLButtonElement>("#importSave")!;
       save.onclick=async()=>{
+        const end=card.querySelector<HTMLInputElement>("#importEnd")!.valueAsNumber;
+        if(!Number.isInteger(end)||end<start||end>record.tags.length){showToast("पाने तपासा","err");return}
+        if(end>g.end&&!confirm("पान "+start+" ते "+end+" एकत्र दाखवायची?"))return;
         const title=card.querySelector<HTMLInputElement>("#importTitle")!.value.trim().slice(0,100);
         const role=roles.find(x=>x===card.querySelector<HTMLSelectElement>("#importRole")!.value);
         if(!title||!role){showToast("नाव व पक्ष तपासा","err");return}
@@ -1765,7 +1769,7 @@ function editImport(c:CourtCase,index:number,start:number){
         save.disabled=true;
         try{
           const caseFiles=[...(c.caseFiles||[])];
-          const updated:IndexedFile={...record,edits:{...record.edits,[start]:{title,role}}};
+          const updated:IndexedFile={...record,edits:{...record.edits,[start]:{title,role,end}}};
           caseFiles[index]=updated;
           await saveCourtCase(uid,{...c,caseFiles});
           closeModal("importEdit");await refreshWorkspace();
@@ -1921,9 +1925,9 @@ function bindCourtVaultAndDarkhastEvents(shell: HTMLElement): void {
     const c=byId(b.getAttribute("data-import-add"));if(c)void launchFiles(c);
   }));
   shell.querySelectorAll("[data-import-open],[data-import-edit]").forEach(b=>b.addEventListener("click",()=>{
-    const [id,i,n]=(b.getAttribute("data-import-open")||b.getAttribute("data-import-edit")||"").split("|");
+    const [id,i,n,page]=(b.getAttribute("data-import-open")||b.getAttribute("data-import-edit")||"").split("|");
     const c=byId(id);if(!c)return;
-    if(b.hasAttribute("data-import-open"))void launchFiles(c,undefined,{index:Number(i),start:Number(n)});
+    if(b.hasAttribute("data-import-open"))void launchFiles(c,undefined,{index:Number(i),start:Number(n),page:Number(page)});
     else editImport(c,Number(i),Number(n));
   }));
   shell.querySelectorAll("[data-cdoc-add]").forEach((b) => b.addEventListener("click", () => { const c = byId(b.getAttribute("data-cdoc-add")); if (c) openAddCustomDocModal(c); }));
@@ -2503,6 +2507,19 @@ function openLegalDraftGeneratorModal(c: CourtCase): void {
   });
 }
 
+function pdfReferences(c:CourtCase,finance=false){
+  if(maskSensitiveCaseView)return "";
+  const rows=(c.caseFiles||[]).flatMap((file,index)=>{
+    const r=file as IndexedFile, groups=documentGroups(r);
+    const entries=(r.events||[]).flatMap(e=>Object.entries(e.facts).map(([k,v])=>({k,v,page:e.page})));
+    for(const [k,v] of Object.entries(r.fields))entries.push({k,v,page:r.source?.[k]||1});
+    return entries.filter(({k,v})=>finance?/^(amounts|award|claimAmount|claimedPrincipal|claimedRate|decreePrincipal|courtInterestPct|challan|garnisheeNetSalary)$/i.test(k):k==="dates"||/^\d{4}-\d{2}-\d{2}$/.test(v)).map(({k,v,page})=>{
+      const g=groups.find(x=>x.start<=page&&page<=x.end);
+      return g?`<div><button class="xs" data-stop-open="1" data-import-open="${esc(c.id)}|${index}|${g.start}|${page}">${esc(g.title)} · प. ${page}</button> ${esc(k)} · ${esc(v)}</div>`:"";
+    });
+  });
+  return rows.length?`<details data-stop-open="1"><summary>PDF संदर्भ (${rows.length}) · ${finance?"स्वतंत्र व्यवहार नाहीत":"सर्व तारखा सुनावणीच्या नाहीत"}</summary>${rows.join("")}</details>`:"";
+}
 function renderExpandedCasePaneHtml(c: CourtCase, tab: CaseCardInnerTab): string {
   const ci = caseBalance(c);
   const depP = toPaise(c.courtDepositedTotal || 0);
@@ -2598,6 +2615,7 @@ function renderExpandedCasePaneHtml(c: CourtCase, tab: CaseCardInnerTab): string
     const entries = c.ledgerEntries || [];
     const lm = c.legalMeta || {};
     return `
+      ${pdfReferences(c,true)}
       <div class="meta-box" style="margin-bottom:6px; padding:6px 8px; font-size:0.7rem;">
         मुद्दल: <strong>${esc(formatPaiseInr(toPaise(c.claimAmount || 0)))}</strong> • दाखलपूर्वी व्याज: <strong>${lm.preSuitInterestWaived ? "₹0 (माफ)" : "-"}</strong> • मागणी दर: <strong>${esc(lm.claimedInterestPct ?? "—")}%</strong> • कोर्ट मंजूर दर: <strong class="warn-text">${c.courtInterestPct ? `${esc(c.courtInterestPct)}%` : "Pending"}</strong>
       </div>
@@ -2616,6 +2634,7 @@ function renderExpandedCasePaneHtml(c: CourtCase, tab: CaseCardInnerTab): string
     const hearings = c.hearings || [];
     const tasks = c.tasks || [];
     return `
+      ${pdfReferences(c)}
       <div class="row" style="gap:5px; margin-bottom:7px; flex-wrap:wrap;">
         <button type="button" class="primary xs" data-stop-open="1" data-c-hear="${esc(c.id)}">➕ तारीख / Reschedule</button>
         <button type="button" class="warn xs" data-stop-open="1" data-ic-remind="${esc(c.id)}">🔔 Set Reminder</button>
@@ -2683,14 +2702,15 @@ function renderExpandedCasePaneHtml(c: CourtCase, tab: CaseCardInnerTab): string
   if (tab === "timeline") {
     const lm = c.legalMeta || {};
     const items: Array<{ date: string; title: string; page?: string; slot?: string }> = [];
-    if (c.loanDate) items.push({ date: c.loanDate, title: "कर्ज / वचनचिठ्ठी दिनांक", page: "प.32–33", slot: "promissory_note" });
-    if (c.noticeDate) items.push({ date: c.noticeDate, title: "कायदेशीर नोटीस दिनांक", page: "प.37", slot: "demand_notice" });
-    if (lm.challanDate) items.push({ date: lm.challanDate, title: `कोर्ट फी चलन (₹${(c.courtFeePaid || 0).toLocaleString("en-IN")})`, page: "प.44", slot: "court_fee_challan" });
-    if (c.filingDate) items.push({ date: c.filingDate, title: "केस दाखल दिनांक", page: "प.5, 45", slot: "plaint" });
+    if (c.loanDate) items.push({ date: c.loanDate, title: "कर्ज / वचनचिठ्ठी दिनांक", slot: "promissory_note" });
+    if (c.noticeDate) items.push({ date: c.noticeDate, title: "कायदेशीर नोटीस दिनांक", slot: "demand_notice" });
+    if (lm.challanDate) items.push({ date: lm.challanDate, title: `कोर्ट फी चलन (₹${(c.courtFeePaid || 0).toLocaleString("en-IN")})`, slot: "court_fee_challan" });
+    if (c.filingDate) items.push({ date: c.filingDate, title: "केस दाखल दिनांक", slot: "plaint" });
     if (c.nextHearingDate) items.push({ date: c.nextHearingDate, title: `पुढील सुनावणी (${c.stage})`, page: "सुनावणी" });
     for (const te of lm.timelineEvents || []) items.push({ date: te.date, title: `${te.type}: ${te.title}`, page: te.pageHint });
     items.sort((a, b) => a.date.localeCompare(b.date));
     return `
+      ${pdfReferences(c)}
       <div class="row-between" style="margin-bottom:6px;"><strong style="font-size:0.74rem;">⏱️ Date Timeline (${items.length})</strong><button type="button" class="primary xs" data-stop-open="1" data-tl-add="${esc(c.id)}">➕ Add Event</button></div>
       ${!c.filingDate ? `<div class="warn-text" style="font-size:0.69rem; margin-bottom:4px;">⚠️ दाखल दिनांक: Pending (पुरावा आल्यावरच नोंदवा)</div>` : ""}
       ${items.length ? items.map((it) => `<div class="row-between" style="padding:5px 0; border-top:1px solid var(--border); font-size:0.71rem;"><div><strong>${esc(fmtDateShort(it.date))}</strong> • ${esc(it.title)} ${it.page ? `<span class="muted">(${esc(it.page)})</span>` : ""}</div>${it.slot ? `<button type="button" class="xs" data-stop-open="1" data-cdoc-view="${esc(c.id)}|${esc(it.slot)}">👁️ Proof</button>` : ""}</div>`).join("") : `<div class="muted" style="font-size:0.71rem;">अजून तारखा नोंदवलेल्या नाहीत.</div>`}
@@ -2807,7 +2827,7 @@ function renderCasesTabHtml(): string {
 
               <div class="case-kpi-3">
                 <div><div class="muted">दावा / डिक्री</div><strong class="gold-text">${esc(formatPaiseInr(ci.basePaise))}</strong></div>
-                <div><div class="muted">कोर्ट व्याज</div><strong>${c.courtInterestPct ? `${esc(c.courtInterestPct)}%` : esc(c.stage.slice(0, 12))}</strong></div>
+                <div><div class="muted">कोर्ट व्याज</div><strong>${c.courtInterestPct ? `${esc(c.courtInterestPct)}%` : "—"}</strong></div>
                 <div><div class="muted">एकूण बाकी</div><strong class="err">${esc(formatPaiseInr(netP))}</strong></div>
               </div>
 

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {analyse,documentGroups,matchCases,reviewedCase,refillFromExistingFile,readIndex,storeFile,restoreFile,hash} from '../src/features/case-intake.js';
+import {analyse,pdfCorrections,documentGroups,matchCases,reviewedCase,refillFromExistingFile,readIndex,storeFile,restoreFile,hash} from '../src/features/case-intake.js';
 const cnr='ABCD000000012025', row={cnr,status:'closed',borrowerName:'Example',claimAmount:500};
 test('CNR matches closed matter',()=>assert.equal(matchCases([row],analyse([cnr])).exact,true));
 test('name match is a candidate only',()=>assert.ok(!matchCases([row],analyse(['Versus\nExample'])).exact));
@@ -222,4 +222,27 @@ test('low confidence digits are flagged even on high-confidence pages',async()=>
  assert.equal(rateScan({text:'दावा रक्कम २५००',confidence:95,words:[{text:'२५००',confidence:41}]}).weakNumber,true);
  assert.equal(rateScan({text:'Order 47',confidence:98,words:[{text:'47',confidence:98}]}).weakNumber,false);
  assert.equal(rateScan({confidence:NaN,text:'123'}).confidence,0);
+});
+test('index mentions stay in the index and an appointment spans three pages',()=>{
+ const packet=analyse(['Gist of Prayer','INDEX\nParticulars Page No\n1. Vakalatnama 3–5','VAKALATNAMA','Continued\nParty names','Plaintiff above named do hereby appoint counsel','Summons No. 59']);
+ assert.deepEqual(documentGroups(packet).map(g=>[g.tag,g.start,g.end]),[['Prayer',1,1],['Index',2,2],['Vakalatnama',3,5],['Summons',6,6]]);
+ assert.equal(documentGroups(packet)[2].role,'Plaintiff');
+ const override=documentGroups({...packet,edits:{3:{end:4,title:'Signed',role:'Other'}}});
+ assert.deepEqual(override.map(g=>g.end),[1,2,4,5,6]);
+});
+test('page counters, date and money references survive without scheduling or posting transactions',()=>{
+ const r=analyse(['Affidavit of Plaintiff\nPage 1 of 3','Page 2 of 3\nOn 02/03/2026 and 07/04/2026 Rs.1,200 was requested','Page 3 of 3\nAmount claimed ₹2,50,100.75','Notice']);
+ assert.equal(documentGroups(r)[0].end,3);
+ assert.equal(r.events[0].facts.dates,'2026-03-02, 2026-04-07');
+ assert.equal(r.fields.claimAmount,'250100.75');
+ assert.equal(r.fields.hearing,undefined);
+ assert.equal(r.fields.award,undefined);
+});
+test('reviewed corrections handle zero, nested metadata and aliases but preserve protected fields',()=>{
+ const c={...row,claimAmount:0,courtAward:1,legalMeta:{plaintiffName:'Old'},nextHearingDate:'2026-02-02'};
+ const f={claimAmount:'102.25',award:'210',plaintiff:'New',hearing:'2026-04-03'};
+ assert.deepEqual(pdfCorrections(c,f,{manualFields:['award']}),{claimAmount:{from:0,to:102.25},'legalMeta.plaintiffName':{from:'Old',to:'New'}});
+ assert.deepEqual(pdfCorrections(c,f,{verified:true,fields:f}),{});
+ assert.equal(c.claimAmount,0);
+ assert.throws(()=>pdfCorrections(c,{...f,cnr:'ZZZZ000000012025'}),/CNR/);
 });

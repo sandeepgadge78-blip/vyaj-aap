@@ -1,4 +1,4 @@
-import {analyse,canonicalSuit,matchCases,compatible,hashFile,restoreFile,reviewedCase,refillFromExistingFile,slots,readIndex} from '../features/case-intake.js';
+import {analyse,pdfCorrections,documentGroups,canonicalSuit,matchCases,compatible,hashFile,restoreFile,reviewedCase,refillFromExistingFile,slots,readIndex} from '../features/case-intake.js';
 import {stage,pending,resume,recover,cancel,offlineCases,rememberCases} from './inbox.mjs';
 import {installPack,createOcr} from './pack.mjs';
 const FIELD_LABELS={
@@ -85,20 +85,17 @@ export async function openFiles(api){
     if(r.inferred?.length)el("p","Layout suggestions · p. "+r.inferred.join(", "),details);
     for(const [k,v] of Object.entries(r.fields))el('div',(FIELD_LABELS[k]||k)+' · '+v+' (प. '+(r.source[k]||'manual')+')',details);
     for(const event of r.events||[])el("p",event.kind+" · प. "+event.page+" · "+Object.values(event.facts).join(" · "),details);
-    let url;
-    root.addEventListener('close',()=>{if(url)URL.revokeObjectURL(url)});
-    for(const g of pageList(r.tags)){
-      button(details,g.tag+' · '+g.start+'–'+g.end,async()=>{
+    button(details,"पुन्हा स्कॅन व दुरुस्ती",async()=>{
+      if(busy)return;
+      busy=input.disabled=true;
+      try{
+        const pdf=await restoreFile(r,id=>{check();return api.read(selected.id,id)});
         check();
-        if(!url){
-          const pdf=await restoreFile(r,id=>api.read(selected.id,id));
-          check();if(!root.open)return;
-          url=URL.createObjectURL(pdf);
-        }
-        const a=el('a','Open PDF · p. '+g.start,details);
-        a.rel='noopener noreferrer';a.target='_blank';a.href=url+'#page='+g.start;a.click();
-      });
-    }
+        if(root.open)await processFile(new File([pdf],r.fileName,{type:pdf.type}),selected);
+      }finally{busy=input.disabled=false}
+    });
+    for(const g of documentGroups(r))button(details,g.title+' · '+g.start+'–'+g.end,
+      ()=>showGroup({...api,selected,record:r,group:g}));
   }
   const input=el('input','',root);input.type='file';input.multiple=true;input.accept='.pdf,.jpg,.jpeg,.png,.webp';
   const status=el('p','',root),result=el('section','',root);
@@ -171,10 +168,11 @@ export async function openFiles(api){
       status.textContent="फाईल तपासत आहे…";
       const sha256=await hashFile(file,()=>{check();controller.signal.throwIfAborted()});
       const existing=refillTarget?null:cases.find(c=>c.caseFiles?.some(r=>r.sha256===sha256));
+      if(existing&&selected&&existing.id!==selected.id)throw Error("PDF आधीच दुसऱ्या केसमध्ये आहे");
       if(existing){
         status.textContent="आधीच अपलोड आहे · "+[existing.borrowerName,existing.caseNo,existing.cnr].filter(Boolean).join(" · ");
         button(result,"📂 सेव्ह केलेली कागदपत्रे उघडा",async()=>{check();root.close();await api.refresh(existing.id,true)});
-        button(result,"🔄 पुन्हा स्कॅन करून रिकामे तपशील भरा",async()=>{await processFile(file,existing)});
+        button(result,"🔄 पुन्हा स्कॅन व दुरुस्ती",async()=>{await processFile(file,existing)});
         return;
       }
       const {readPages}=await import('./reader.mjs');
@@ -211,7 +209,7 @@ export async function openFiles(api){
       const locked=refillTarget||selected;
       if(locked&&(!compatible(locked,data.fields)||(match.exact&&match.candidates[0].id!==locked.id)))throw Error('CNR belongs to another case');
       const suggestion=locked||(match.exact?match.candidates[0]:data.tags.includes("Execution")?null:match.suggested);
-      status.textContent=refillTarget?'पुन्हा स्कॅन पूर्ण · रिकामे तपशील भरा':match.exact?'CNR जुळला':selected?'निवडलेली केस':suggestion?'जुळणारी केस सुचवली · तपासून सेव्ह करा':'तपशील तयार आहेत · सेव्ह करा';
+      status.textContent=refillTarget?'पुन्हा स्कॅन पूर्ण · तपशील तपासा':match.exact?'CNR जुळला':selected?'निवडलेली केस':suggestion?'जुळणारी केस सुचवली · तपासून सेव्ह करा':'तपशील तयार आहेत · सेव्ह करा';
       if(data.inferred.length)el("p","लेआउट अंदाज · प. "+data.inferred.join(", "),result);
       if(reviewPages.size)el("p","OCR तपासा · पान "+[...reviewPages].sort((a,b)=>a-b).join(", "),result);
       if(missed)el("p","काही पानांचे OCR अपूर्ण आहे. सेव्ह करण्यापूर्वी तपासा.",result);
@@ -351,11 +349,11 @@ export async function openFiles(api){
         const pending=tags.filter(t=>t==="Review").length;
         summary.textContent=(tags.length-pending)+" / "+tags.length+" पाने ओळखली"+(pending?" · "+pending+" अस्पष्ट पाने मूळ फाईलसह जतन":"");
       }
-      const label=el("label","",advanced);
+      const label=el("label","",result);
       const apply=el("input","",label);apply.type="checkbox";apply.checked=true;
       label.append(" रिकामे केस तपशील ऑटो-फिल करा");
-      el("p","सेव्ह केल्यावर फक्त रिकामे तपशील भरले जातील. जुनी माहिती पुसली जाणार नाही.",result);
-      const save=button(result,refillTarget?'✅ रिकामे तपशील अपडेट करा':'✅ सेव्ह व फाईल करा',async()=>{
+      el("p","जुनी माहिती बदलण्याआधी फरक तपासा. मूळ PDF जतन होईल.",result);
+      const save=button(result,refillTarget?'✅ तपशील अपडेट करा':'✅ सेव्ह व फाईल करा',async()=>{
         check();
         if(busy)return;
         if(!target.value)throw Error('कृपया केस निवडा');
@@ -375,8 +373,10 @@ export async function openFiles(api){
         if(apply.checked && reviewPages.size && !confirm("OCR अस्पष्ट आहे. नाव, केस क्रमांक व आर्थिक तपशील मूळ फाईलवरून तपासले का?"))return;
         if(apply.checked && ["award","decreePrincipal","courtInterestPct","courtInterestStartDate","claimAmount","challan","hearing","garnisheeNetSalary"].some(k=>fields[k]) &&
           !confirm("रक्कम, व्याज आणि तारखा मूळ कागदपत्राशी तपासल्या आहेत का?"))return;
-        const acceptClaim=!refillTarget&&apply.checked && c.claimAmount===0 && fields.claimAmount && target.value!=="+" &&
-          confirm("सध्याचा दावा ₹0 आहे. तपासलेली रक्कम ₹"+fields.claimAmount+" स्वीकारायची का?");
+        const previous=c.caseFiles?.find(f=>f.sha256===sha256);
+        const corrections=apply.checked?pdfCorrections(c,fields,previous):{};
+        const diff=Object.entries(corrections).map(([k,v])=>k+" · "+v.from+" → "+v.to);
+        const replace=target.value!=="+"&&diff.length&&confirm("PDF नुसार बदल स्वीकारायचे? Cancel केल्यास फक्त रिकामे तपशील भरतील.\n"+diff.join("\n"));
         const staged=[],record={sha256,mime:kind,roles:data.roles.map((role,i)=>tags[i]===data.tags[i]?role:"Review"),
           categories,reviewPages:[...reviewPages],manualPages:tags.flatMap((t,i)=>t===data.tags[i]?[]:[i+1]),
           manualFields:[...editors.keys()].filter(k=>fields[k]!==data.fields[k]),
@@ -387,9 +387,17 @@ export async function openFiles(api){
         const next=refillTarget
           ?refillFromExistingFile(c,fields,record,apply.checked,borrowers)
           :reviewedCase(c,fields,record,apply.checked,borrowers);
-        if(acceptClaim || (target.value==="+" && apply.checked && fields.claimAmount))next.claimAmount=api.amount(fields.claimAmount);
+        if(replace){
+          for(const [k,v] of Object.entries(corrections)){
+            if(k.startsWith("legalMeta."))next.legalMeta={...next.legalMeta,[k.slice(10)]:v.to};
+            else next[k]=v.to;
+          }
+          const saved=next.caseFiles.find(f=>f.sha256===sha256);
+          saved.corrections=[...(previous?.corrections||[]),{at:record.uploadedAt,changes:corrections}];
+        }
+        if(target.value==="+" && apply.checked && fields.claimAmount)next.claimAmount=api.amount(fields.claimAmount);
         if(!parent.hidden&&parent.value&&next.caseType==="execution")next.parentCaseId=parent.value;
-        if(new TextEncoder().encode(JSON.stringify(next)).length+Math.ceil(file.size/450000)*40>949000 && !refillTarget)
+        if(new TextEncoder().encode(JSON.stringify(next)).length+Math.ceil(file.size/450000)*40>949000)
           throw Error("Case metadata limit · upload cancelled before transfer");
         saving=true;
         input.disabled=busy=true;save.disabled=true;
@@ -455,15 +463,18 @@ export async function showGroup(api){
     const {readPages}=await import("./reader.mjs");
     await readPages(pdf,undefined,undefined,controller.signal,undefined,undefined,async doc=>{
       check();controller.signal.throwIfAborted();
-      let at=g.start;
+      let at=api.page>=g.start&&api.page<=g.end?api.page:g.start;
       const prev=el("button","← Previous",dialog),next=el("button","Next →",dialog);
       prev.onclick=()=>draw(at-1).catch(e=>{status.textContent=e.message});
       next.onclick=()=>draw(at+1).catch(e=>{status.textContent=e.message});
+      const jump=el("select","",dialog);
+      for(let i=1;i<=record.tags.length;i++)option(jump,(i>=g.start&&i<=g.end?"✓ ":"")+"पान "+i,i);
+      jump.onchange=()=>draw(Number(jump.value)).catch(e=>{status.textContent=e.message});
       const canvas=el("canvas","",dialog);canvas.style.cssText="width:100%;display:block;margin:8px auto";
       async function draw(n){
-        if(n<g.start||n>g.end)return;
+        if(n<1||n>record.tags.length||jump.disabled)return;
         check();controller.signal.throwIfAborted();
-        prev.disabled=next.disabled=true;
+        jump.disabled=prev.disabled=next.disabled=true;
         const page=await doc.getPage(n);
         try{
           const view=page.getViewport({scale:1});
@@ -471,7 +482,7 @@ export async function showGroup(api){
           canvas.width=Math.ceil(viewport.width);canvas.height=Math.ceil(viewport.height);
           await page.render({canvas,viewport}).promise;
           check();at=n;status.textContent="Page "+n+" · "+g.start+"–"+g.end+" · SHA-256 OK";
-        }finally{page.cleanup();prev.disabled=at<=g.start;next.disabled=at>=g.end}
+        }finally{page.cleanup();jump.disabled=false;jump.value=String(at);prev.disabled=at<=1;next.disabled=at>=record.tags.length}
       }
       const query=el("input","",dialog);query.placeholder="संपूर्ण विभागात शोधा";query.type="search";
       const matches=el("div","",dialog);
