@@ -19,7 +19,10 @@ const headings = [
     ['Salary slip', /^(?:pay\s*slip|salary slip)|gross pay.{0,100}net pay/i],
     ['Cash book', /^cash\s*book/i], ['Ledger', /^ledger\b|^खाते उतारा/i],
     ['Promissory note', /^(?:demand )?promissory note|^वचनचिठ्ठी/i],
-    ['Notice', /^(?:notice|नोटीस)(?:\s|$)/i],
+    ['ID proof', /\b(?:aadhaar|unique identification authority|permanent account number card|year of birth\s*[:\-]?\s*\d{4}.{0,20}(?:male|female))\b|आधार कार्ड/i],
+    ['Returned envelope', /returned to sender|return to sender|unclaimed.{0,35}post|परत पाठव/i],
+    ['Demand notice', /^(?:demand notice|notice (?:of demand|under section 138))\b/i],
+    ['Notice', /^(?:notice(?! to show cause)|नोटीस)(?:\s|$)/i],
     ['Exhibit', /^exhibit\s*[: -]?\w+\s+(?:copy|proof)/i],
     ['Index', /\bINDEX\b.*(?:PARTICULARS|PAGE NO)/i],
     ['Court fee challan', /CHALLAN.*(?:MTR|GRN)|GRN.*Court Fees Stamps/i],
@@ -54,7 +57,59 @@ function iso(raw) {
     const [d, m, y] = raw.split(/[./-]/).map(x => x.padStart(2, '0')), s = [y, m, d].join('-'), dt = new Date(s);
     return Number.isFinite(+dt) && dt.toISOString().slice(0, 10) === s ? s : '';
 }
-export function analyse(input) {
+// A scan hint can only fill an unknown category. Keep it separate from extracted facts.
+function suggestScans(tags, flat, layouts) {
+    const inferred = [];
+    const suggest = (i, label) => {
+        if (tags[i] === "Review" && layouts[i]) {
+            tags[i] = label;
+            inferred.push(i + 1);
+        }
+    };
+    const index = flat.filter((_, i) => tags[i] === "Index").join(" ");
+    const accounts = /licen[cs]e.{0,45}cash\s*book.{0,30}ledger/i.test(index);
+    for (const [i, shape] of layouts.entries()) {
+        if (!shape || tags[i] !== "Review")
+            continue;
+        if (shape.pay)
+            suggest(i, "Salary slip");
+        else if (shape.licence)
+            suggest(i, "Licence");
+        else if (shape.identity)
+            suggest(i, "ID proof");
+        else if (accounts && tags[i + 1] === "Promissory note" && shape.dark > .45 && shape.width > .8)
+            suggest(i, "Licence");
+        else if (tags[i - 1] === "Power of attorney" && tags[i + 2] === "Promissory note" && accounts && shape.ink > .06 && shape.ink < .3 && shape.width < .7)
+            suggest(i, "ID proof");
+        else if (tags[i - 1] === "Form 10" && accounts && shape.vertical > .65 && shape.width > .45)
+            suggest(i, "Licence");
+        else if (tags[i - 1] === "ID proof" && shape.vertical < .5 && shape.ink > .015 && shape.ink < .16 && shape.height < .35 && shape.width < .6)
+            suggest(i, "ID proof");
+        else if (tags[i - 1] === "Salary slip" && tags[i + 1] === "Demand notice" && shape.ink > .04 && shape.ink < .2 && shape.height < .32 && shape.width < .65)
+            suggest(i, "ID proof");
+    }
+    for (const [i, t] of tags.entries()) {
+        // Require the indexed sequence, a ruled spread and independent boundaries.
+        if (t === "Licence" && accounts && tags[i - 1] === "Form 10" && tags[i + 3] === "ID proof" &&
+            tags[i + 1] === "Review" && tags[i + 2] === "Review" && layouts[i + 1]?.ink > .55 && layouts[i + 1]?.dark < .2 &&
+            layouts[i + 2]?.ink > .03 && layouts[i + 2]?.ink < .35) {
+            suggest(i + 1, "Cash book");
+            suggest(i + 2, "Ledger");
+        }
+        if (t === "Postal receipt") {
+            const end = tags.indexOf("Postal tracking", i + 1);
+            if (end > i + 1 && end - i <= 5 && /returned|refused|unclaimed|addressee left/i.test(flat.slice(end, end + 3).join(" "))) {
+                for (let j = i + 1; j < end; j++) {
+                    const s = layouts[j];
+                    if (s && s.height > .8 && s.width > .4 && s.width < .9 && s.ink > .35 && s.ink < .82)
+                        suggest(j, "Returned envelope");
+                }
+            }
+        }
+    }
+    return inferred.sort((a, b) => a - b);
+}
+export function analyse(input, layouts = []) {
     const pages = input.map(p => p.normalize("NFC").replace(/[०-९]/g, d => String(d.charCodeAt(0) - 2406)).replace(/[\u200B-\u200D]/g, ""));
     if (!pages.length)
         throw Error('No pages');
@@ -62,19 +117,72 @@ export function analyse(input) {
     const ids = flat.map(p => Array.from(p.toUpperCase().matchAll(/\b([A-Z]{4}[\s-]?\d{2}[\s-]?\d{6}[\s-]?\d{4})\b/g), m => cnrKey(m[1])));
     const cnrs = [...new Set(ids.flat())];
     const tags = flat.map(s => headings.find(([, re]) => re.test(s.slice(0, 780)))?.[0] || 'Review');
-    // Only group sections bracketed by two identified headings.
-    if (tags[0] === 'Prayer' && tags[1] === 'Index') {
-        for (const [a, b] of [['Index', 'Filing form'], ['Plaint', 'Vakalatnama'], ['Vakalatnama', 'Address memo'], ['Affidavit', 'Court fee challan']]) {
+    // Use printed ranges only when bounded and consistent with independent headings.
+    for (const [index, text] of pages.entries()) {
+        if (tags[index] !== "Index")
+            continue;
+        for (const line of text.split(/\r?\n/)) {
+            const row = line.match(/^\s*(?:\d+[.)]?\s+)?(.{2,80}?)\s+(\d{1,3})\s*[-–—]\s*(\d{1,3})\s*$/);
+            if (!row)
+                continue;
+            const slot = slots.find(x => x.toLowerCase() === row[1].trim().toLowerCase());
+            const from = Number(row[2]), to = Number(row[3]);
+            if (!slot || from <= index + 1 || to < from || to > pages.length)
+                continue;
+            if (tags.slice(from - 1, to).every(t => t === "Review" || t === slot))
+                tags.fill(slot, from - 1, to);
+        }
+    }
+    const bundle = tags[0] === "Prayer" && tags[1] === "Index";
+    if (bundle) {
+        const filing = tags.indexOf("Filing form");
+        if (filing > 1 && filing <= 6) {
+            for (let i = 2; i < filing; i++)
+                if (/(?:^|\s)\d+\s*[.)]\s*\w/.test(flat[i].slice(0, 70)) && !/^(?:Judgment|Order|Decree|Execution|Show cause|Summons)$/.test(tags[i]))
+                    tags[i] = "Index";
+        }
+    }
+    for (const [i, text] of flat.entries()) {
+        const prev = tags[i - 1];
+        if (bundle && i === tags.length - 1 && /suit no\./i.test(text) && /plain\s*t\b.{0,35}dated/i.test(text))
+            tags[i] = "Plaint cover";
+        if (tags[i] !== "Review")
+            continue;
+        if (/^verification/i.test(text))
+            tags[i] = "Verification";
+        else if (/\bform\s*no\.?\s*10\b/i.test(text) && prev === "Promissory note")
+            tags[i] = "Form 10";
+        else if (prev === "Scrutiny" && /whether .{0,130}(?:leave|suit|plaint|averment)/i.test(text))
+            tags[i] = prev;
+        else if (prev === "Power of attorney" && /my attorney|my said attorney|on my behalf|in witness whereof|said attorney|virtue of power/i.test(text))
+            tags[i] = prev;
+        else if (prev === "Demand notice" && /my client|receipt of this notice|on behalf of my/i.test(text))
+            tags[i] = prev;
+        else if (/ack fee|postal tariff|india post.{0,80}counter/i.test(text))
+            tags[i] = "Postal receipt";
+    }
+    if (bundle) {
+        const scrutiny = tags.lastIndexOf("Scrutiny"), plaint = tags.indexOf("Plaint");
+        const indexText = flat.filter((_, i) => tags[i] === "Index").join(" ");
+        if (scrutiny >= 0 && plaint > scrutiny + 1 && plaint - scrutiny <= 10 && /scrutiny.{0,60}roz(?:ana?m|nama).{0,35}plaint/i.test(indexText)
+            && tags.slice(scrutiny + 1, plaint).every((t, j) => t === "Review" && flat[scrutiny + j + 1].length < 25)) {
+            tags.fill("Roznama", scrutiny + 1, plaint);
+        }
+        for (const [a, b] of [['Plaint', 'Vakalatnama'], ['Vakalatnama', 'Address memo'], ['Affidavit', 'Court fee challan']]) {
             const start = tags.indexOf(a), end = tags.indexOf(b, start + 1);
             if (start < 0 || end < 0 || end - start > 20)
                 continue;
-            const block = tags.slice(start + 1, end);
-            if (block.some(x => ['Judgment', 'Decree', 'Order', 'Summons', 'Show cause', 'Execution'].includes(x)))
-                continue;
-            for (let i = start + 1; i < end; i++)
+            for (let i = start + 1; i < end; i++) {
+                if (tags[i] === "Verification")
+                    break;
+                const mention = a === "Plaint" && ["Power of attorney", "Promissory note", "Postal receipt"].includes(tags[i]) && /\b(?:plaintiff|defendant)\b/i.test(flat[i]) && !/^(?:power of attorney|promissory note|postal receipt)\s*(?:\n|$)/i.test(pages[i]);
+                if ((tags[i] !== "Review" && !mention) || flat[i].length < 80)
+                    break;
                 tags[i] = a;
+            }
         }
     }
+    const inferred = suggestScans(tags, flat, layouts);
     const fields = {}, source = {}, conflicts = new Set();
     function add(k, v, i = 0) {
         if (!v?.trim() || conflicts.has(k))
@@ -94,6 +202,7 @@ export function analyse(input) {
         add('cnr', cnrs[0], ids.findIndex(a => a.includes(cnrs[0])));
     add('borrowerName', first.match(/(?:^|\n)\s*(?:Versus|V\/s\.?|Vs\.?)\s*\n\s*(?:Mr[s]?\.?\s+)?([^\n\]]{3,100})/i)?.[1]?.replace(/\s+Defendant.*$/i, ''));
     add('plaintiff', first.match(/(?:^|\n)\s*(?:Mrs?\.?\s+|SUMMARY CIVIL SUIT NO\..{1,50}\n)([^\n\]]{3,95})/i)?.[1]);
+    add('courtName', first.match(/(?:^|\n)\s*IN THE ([^\n]{3,95}\bCOURT\b[^\n]{0,55}(?:\n(?:FOR GREATER |AT |(?<=AT\n))[^\n]{2,48})?)/i)?.[1]?.replace(/\s+/g, ' '));
     const suit = flat[0].match(/(?:summary|sum) (?:civil )?suit no\.?\s*(\d+)\s*(?:of|\/)\s*(\d{4})/i);
     if (suit)
         add('caseNo', suit[1] + '/' + suit[2]);
@@ -171,7 +280,7 @@ export function analyse(input) {
             add('courtInterestStartDate', iso(rate?.[2]), i);
         }
     }
-    return { fields, source, tags, cnrs, events, conflicts: [...conflicts] };
+    return { fields, source, tags, inferred, cnrs, events, conflicts: [...conflicts] };
 }
 export function matchCases(cases, { fields, cnrs }) {
     if (cnrs.length > 1)
@@ -179,7 +288,11 @@ export function matchCases(cases, { fields, cnrs }) {
     const exact = fields.cnr ? cases.filter(c => cnrKey(c.cnr) === fields.cnr) : [];
     if (exact.length)
         return { blocked: exact.length > 1, candidates: exact, exact: exact.length === 1 };
-    return { candidates: cases.filter(c => compatible(c, fields) && fields.borrowerName && nameKey(c.borrowerName) === nameKey(fields.borrowerName)) };
+    const candidates = cases.filter(c => compatible(c, fields) && nameKey(fields.borrowerName) && nameKey(c.borrowerName) === nameKey(fields.borrowerName));
+    const same = candidates.filter(c => fields.caseNo && c.caseNo?.replace(/\s/g, "") === fields.caseNo.replace(/\s/g, ""));
+    const [one] = candidates;
+    const suggested = same.length === 1 ? same[0] : candidates.length === 1 && (!fields.caseNo || !one.caseNo) && one.caseType !== "execution" ? one : undefined;
+    return { candidates, suggested };
 }
 export function compatible(c, f) { return !c.cnr || !f.cnr || cnrKey(c.cnr) === cnrKey(f.cnr); }
 export const hash = async (data) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data)), x => x.toString(16).padStart(2, '0')).join('');
