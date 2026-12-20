@@ -1,5 +1,3 @@
-// Vyaj Hishob Vahi v4.0 - Multi-Language i18n Engine (मराठी / English / हिन्दी) (src-ts/core/i18n.ts)
-// Layer: core (zero app imports)
 const LANG_KEY = "vyaj_aap_lang_v1";
 export const SUPPORTED_LANGUAGES = Object.freeze({
     mr: { code: "mr", label: "मराठी" },

@@ -1,11 +1,10 @@
-// व्याज Infinity X - Zero-Load सिंगल रिअ‍ॅक्टिव्ह State Store (Reference-Memoized Cache + Account Reconciliation Counts) (src-ts/core/store.ts)
 import { computeBorrowerLedger, divRoundHalfUp, getIstCurrentYm, getIstTodayIso, toPaise, paiseToRupees, extractYm } from "./ledger-v16.js";
 function getInitialFilters() {
     return {
         search: "",
-        account: "active", // active | closed
-        job: "all", // all | govt | private | business
-        status: "all" // all | paid | partial | pending
+        account: "active",
+        job: "all",
+        status: "all"
     };
 }
 const initialState = {
@@ -43,7 +42,6 @@ export function assertNotDemoSandbox(actionLabel = "डेटा सेव्ह
         throw new Error(`Demo Sandbox Mode मध्ये ${actionLabel} करता येत नाही. आधी 'बाहेर पडा' दाबा.`);
     }
 }
-// Zero-Load Cache: फक्त borrowers किंवा udhaari डेटा बदलल्यासच मासिक रिपोर्ट पुन्हा मोजा
 const reportCacheByYm = new Map();
 const maxMonths = 3;
 let ledgerCache = new Map();
@@ -57,8 +55,6 @@ function rememberMonth(cache, ym, value) {
     if (cache.size > maxMonths)
         cache.delete(cache.keys().next().value);
 }
-// Firestore recreates objects on every snapshot. Compare complete plain records,
-// including legacy records without docVersion. Never guess for unsupported values.
 function snapshotKey(b) {
     try {
         return JSON.stringify(b, function (key, value) {

@@ -1,11 +1,7 @@
-// व्याज Infinity X - Master Pure White A4 Portrait PDF व Excel CSV Exporter (src-ts/features/pdf-reports.ts)
 import { getState } from "../core/store.js";
 import { fmtYmMr, fmtYmShortMr, formatPaiseInr, formatRupeesInr, getIstTodayIso } from "../core/ledger-v16.js";
 import { esc, cleanMobile, fmtDateShort, printPureWhiteA4, showToast } from "../ui/dom-utils.js";
 import { analyzeMonthlyActivity } from "./month-activity.js";
-// =========================================================================
-// १. Master Business A4 Portrait PDF (० काळे पट्टे • ० कोरी पेजेस • स्वतंत्र उधारी)
-// =========================================================================
 export function generateMasterMonthlyPdf(forceYm) {
     const { profile } = getState();
     const data = analyzeMonthlyActivity(forceYm);
@@ -151,9 +147,6 @@ export function generateMasterMonthlyPdf(forceYm) {
     </table>
   `);
 }
-// =========================================================================
-// २. Excel-Ready UTF-8 BOM Monthly CSV Export (व्याज + स्वतंत्र उधारी)
-// =========================================================================
 function csvCell(v) {
     let s = String(v ?? "");
     if (/^[\t\r ]*[=+\-@]/.test(s))

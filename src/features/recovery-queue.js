@@ -1,4 +1,3 @@
-// व्याज Infinity X - आजची WhatsApp वसुली रांग (Batch Recovery Queue + Anti-Spam Cooldown) (src-ts/features/recovery-queue.ts)
 import { getState, getUnifiedMonthReport } from "../core/store.js";
 import { formatRupeesInr, fmtYmMr, getIstTodayIso, parseStrictDate } from "../core/ledger-v16.js";
 import { computeCustomerRisk } from "./analytics-pro.js";
@@ -26,13 +25,13 @@ function markSentToday(itemKey) {
     try {
         localStorage.setItem(getSentStoreKey(), JSON.stringify({ date: today, items }));
     }
-    catch { /* ignore quota */ }
+    catch { }
 }
 function clearSentToday() {
     try {
         localStorage.removeItem(getSentStoreKey());
     }
-    catch { /* ignore */ }
+    catch { }
 }
 function getBorrowerPriority(b, ledger, todayIso) {
     const dates = [];

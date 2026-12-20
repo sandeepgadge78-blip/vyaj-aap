@@ -1,4 +1,3 @@
-// व्याज Infinity X - १००% स्वतंत्र उधारी Repository (Repeat Top-Up, Edit, Passbook, Conversion) (src-ts/data/udhaari-repo.ts)
 import { protectedOperation } from "./trusted.js";
 import { guardMonths } from "./month-control.js";
 import { db, getUserPaths } from "../core/firebase.js";

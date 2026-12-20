@@ -1,4 +1,3 @@
-// व्याज Infinity X - १००% स्वतंत्र उधारी मॅनेजर (Repeat Top-Up + Edit + पासबुक + UPI QR + व्याज खाते रूपांतरण + Auto Cashbook + Pure White A4 PDF) (src-ts/features/udhaari.ts)
 import { getState, getUnifiedMonthReport } from "../core/store.js";
 import { formatPaiseInr, formatRupeesInr, fmtYmMr, getIstTodayIso, paiseToRupees, toPaise } from "../core/ledger-v16.js";
 import { addUdhaari, topUpUdhaari, updateUdhaari, collectUdhaariReturn, convertUdhaariToBorrower, deleteUdhaari } from "../data/udhaari-repo.js";

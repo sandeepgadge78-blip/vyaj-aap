@@ -1,4 +1,3 @@
-// व्याज Infinity X - Financial Validation, Conflict Resolution व Server Duplicate Guard Engine (src-ts/core/financial-validator.ts)
 import { toPaise, paiseToRupees, parseStrictDate, getAdvanceWalletBalancePaise } from "./ledger-v16.js";
 const VALID_YM_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 const NON_NEGATIVE_KEYS = new Set([

@@ -1,5 +1,3 @@
-// Vyaj Hishob Vahi v4.0 - Privacy-First KYC, Guarantor Directory & Borrower Portal Engine (src-ts/core/kyc-engine.ts)
-// Layer: core (strictly forbids storing full 12-digit national IDs — last 4 masked digits only)
 const PAN_REGEX = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
 export function normalizePan(raw) {
     const s = String(raw || "").trim().toUpperCase();
@@ -10,7 +8,6 @@ export function normalizePan(raw) {
     }
     return s;
 }
-// Privacy Guard: Never accept or persist a full 12-digit government ID; only store last 4 digits masked.
 export function sanitizeMaskedGovId(raw) {
     const s = String(raw || "").trim();
     if (!s)

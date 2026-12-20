@@ -1,11 +1,7 @@
-// व्याज Infinity X - True Self-Healing Runtime Engine (src-ts/guardian/self-healer.ts)
-// वैशिष्ट्ये: Feature Error Boundaries, Local Cache Auto-Repair, PII-Scrubbed Telemetry,
-// SLO Health Monitor, Circuit Breaker Visibility व Safe Auto-Remediation Pass.
 import { getAllCircuitSnapshots, getHealActions, getSloHealth, recordHealAction, recordOperationOutcome, retryWithBackoff, scrubPii, withCircuitBreaker } from "../core/resilience.js";
 import { getRemoteKillSwitchStatus, isFeatureEnabled } from "../core/feature-flags.js";
 import { getLedgerWorkerStatus, getWasmEngineStatus } from "../core/wasm-engine.js";
 import { esc } from "../ui/dom-utils.js";
-// हे सुरक्षित डेटा कीज कधीही Auto-Repair मध्ये पुसले जात नाहीत
 const PROTECTED_STORAGE_PREFIXES = [
     "hishob_emergency_vault",
     "vyaj_aap_auto_snapshot_backups",
@@ -18,7 +14,6 @@ const PROTECTED_STORAGE_PREFIXES = [
     "vyaj_failed_audit_count_v1",
     "vyaj_gdrive_meta_"
 ];
-// हे तात्पुरते/कॅश कीज खराब (corrupt JSON) झाल्यास सुरक्षितपणे दुरुस्त/रीसेट करता येतात
 const REPAIRABLE_JSON_KEYS = [
     "vyaj_aap_error_logs_v1",
     "vyaj_self_heal_actions_v1",
@@ -26,10 +21,6 @@ const REPAIRABLE_JSON_KEYS = [
     "vyaj_infinity_modes_v1",
     "vyaj_remote_kill_switches_v1"
 ];
-/**
- * Isolates a UI section or feature action inside an Error Boundary.
- * If rendering or execution fails, the rest of the app continues running and a clean Marathi recovery UI is rendered.
- */
 export async function runWithErrorBoundary(sectionId, fn, options = {}) {
     const execute = async () => {
         const out = await fn();
@@ -53,7 +44,6 @@ export async function runWithErrorBoundary(sectionId, fn, options = {}) {
                 return { ok: true, value: retried, recovered: true };
             }
             catch {
-                // Proceed to isolated fallback UI
             }
         }
         recordOperationOutcome(false);
@@ -90,10 +80,6 @@ export async function runWithErrorBoundary(sectionId, fn, options = {}) {
 function isProtectedKey(key) {
     return PROTECTED_STORAGE_PREFIXES.some((prefix) => key.startsWith(prefix));
 }
-/**
- * Scans repairable localStorage caches for corrupted JSON and safely resets ONLY damaged entries
- * while strictly leaving all financial vaults, snapshots, and offline tx IDs untouched.
- */
 export function verifyAndRepairLocalStorage() {
     const repairedKeys = [];
     let checkedKeys = 0;
@@ -145,9 +131,6 @@ export function verifyAndRepairLocalStorage() {
     }
     return { checkedKeys, repairedKeys, protectedUntouched };
 }
-/**
- * Executes a non-destructive automatic self-healing pass and returns full observability snapshot.
- */
 export function runSystemSelfHealPass() {
     const localRepair = verifyAndRepairLocalStorage();
     const slo = getSloHealth();
@@ -170,9 +153,6 @@ export function runSystemSelfHealPass() {
         recentHealActions: getHealActions().slice(0, 15)
     };
 }
-/**
- * Generates a PII-scrubbed diagnostic bundle suitable for automated AI triage PR creation or developer support.
- */
 export function buildSanitizedDiagnosticReport(rawErrorText = "") {
     const snap = runSystemSelfHealPass();
     const lines = [

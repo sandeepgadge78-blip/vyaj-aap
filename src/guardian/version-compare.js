@@ -1,4 +1,3 @@
-// व्याज Infinity X - Smart Version Comparison (अपडेटपूर्वी आणि नंतरच्या हिशोबाची पैशा-पैशाची तुलना) (src-ts/guardian/version-compare.ts)
 import { getState, getUnifiedMonthReport } from "../core/store.js";
 import { toPaise, paiseToRupees } from "../core/ledger-v16.js";
 const BASELINE_KEY = "vyaj_infinity_version_baseline_v1";

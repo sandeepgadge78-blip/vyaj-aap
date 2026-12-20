@@ -234,10 +234,12 @@ export function openFiles(api){
         const pending=tags.filter(t=>t==="Review").length;
         summary.textContent=(tags.length-pending)+" / "+tags.length+" पाने ओळखली"+(pending?" · "+pending+" अस्पष्ट पाने मूळ फाईलसह जतन":"");
       }
-      const label=el("label","",advanced);
+      const label=el("label","",result);
       const apply=el("input","",label);apply.type="checkbox";apply.checked=true;
-      label.append(" रिकामे केस तपशील ऑटो-फिल करा");
-      el("p","सेव्ह केल्यावर फक्त रिकामे तपशील भरले जातील. जुनी माहिती पुसली जाणार नाही.",result);
+      label.append(" PDF मधील सर्व तपशील, तारखा व हिशोब ऑटो-फिल करा");
+      const owLbl=el("label","",result);owLbl.style.display="block";
+      const overwrite=el("input","",owLbl);overwrite.type="checkbox";overwrite.checked=true;
+      owLbl.append(" जुनी चुकीची माहिती PDF मधील अचूक माहितीने बदला (Overwrite)");
       const save=button(result,refillTarget?'✅ रिकामे तपशील अपडेट करा':'✅ सेव्ह व फाईल करा',async()=>{
         check();
         if(!target.value)throw Error('कृपया केस निवडा');
@@ -258,8 +260,8 @@ export function openFiles(api){
           fields,events:data.events.map(e=>({...e,kind:tags[e.page-1]})),originalFields:data.fields,source:data.source,
           pageTexts:data.pageTexts,verified:false,pageSubDocIds:staged,uploadedAt:new Date().toISOString()};
         const next=refillTarget
-          ?refillFromExistingFile(c,fields,record,apply.checked,borrowers)
-          :reviewedCase(c,fields,record,apply.checked,borrowers);
+          ?refillFromExistingFile(c,fields,record,apply.checked,borrowers,overwrite.checked)
+          :reviewedCase(c,fields,record,apply.checked,borrowers,overwrite.checked);
         if(!parent.hidden&&parent.value&&next.caseType==="execution")next.parentCaseId=parent.value;
         saving=true;
         input.disabled=busy=true;save.disabled=true;

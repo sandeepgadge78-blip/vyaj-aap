@@ -148,3 +148,42 @@ test('refillFromExistingFile updates tags and fills only empty fields without du
   assert.equal(updated.courtFeePaid,3200);
   assert.equal(updated.challanGrn,'MH9999888877');
 });
+
+test('multi-page Index, Vakalatnama, Power of Attorney and Affidavit stay grouped cleanly',()=>{
+  const pages=[
+    'INDEX PARTICULARS PAGE NO.\n1. Plaint 1-6',
+    '(C)\n8. Memorandum of address 13\n9. List of document 14\n10. Exhibit-A-colly. Copy power of attorney 15-24\n12. Exhibit C. Colly copy of Demand notice & Two copy of postal Receipt 31-33',
+    '(D)\nParticulars of claim 34\n14. Affidavit in support plaint. 35-37\n15. Court fee Challan 38\n16. Docket last page 39\nMr. Balbheem Patil\nAdvocate for plaintiff',
+    'VAKALATNAMA\nIn the City Civil Court',
+    'Signed & accepted',
+    'Advocate for plaintiff\nDated 02/11/2026',
+    'POWER OF ATTORNEY\nAnnexure-II',
+    '-2-\n1. To act on my behalf in all matters',
+    '-3-\nfor me and/or for and on my behalf warrants, Vakalatnamas as plaint, written statements\n3. To appear, on my behalf\nNotary',
+    '-4-\nIN WITNESS WHEREOF I have signed',
+    'AFFIDAVIT IN SUPPORT OF PLAINT',
+    '2. I say that the defendant borrowed Rs. 1,97,000/-',
+    'Solemnly affirmed at Mumbai'
+  ];
+  const r=analyse(pages);
+  const g=documentGroups(r);
+  assert.deepEqual(g.map(x=>[x.tag,x.start,x.end]),[['Index',1,3],['Vakalatnama',4,6],['Power of attorney',7,10],['Affidavit',11,13]]);
+  assert.equal(r.fields.advocateName,'Balbheem Patil');
+});
+test('overwrite mode replaces wrong case details and fills hearings + court fee ledger without duplicates',()=>{
+  const wrong={id:'c3',borrowerName:'Wrong Name',courtName:'Wrong Court',claimAmount:999,advocateName:'Old Adv',courtFeePaid:100,status:'active',hearings:[],ledgerEntries:[],expensesTotal:0};
+  const fields={borrowerName:'Radhabai Premnath',courtName:'City Civil & Sessions Court, Mumbai',claimAmount:'197000',advocateName:'Balbheem Patil',challan:'8450',challanGrn:'MH001234567890',filingDate:'2026-11-02',loanDate:'2026-05-26',noticeDate:'2026-08-15'};
+  const rec={sha256:'sha_ow',fileName:'suit.pdf',pageSubDocIds:['p1'],fields,source:{},tags:['Plaint'],uploadedAt:'2026-12-20'};
+  const updated=reviewedCase(wrong,fields,rec,true,[],true);
+  assert.equal(updated.borrowerName,'Radhabai Premnath');
+  assert.equal(updated.courtName,'City Civil & Sessions Court, Mumbai');
+  assert.equal(updated.claimAmount,197000);
+  assert.equal(updated.advocateName,'Balbheem Patil');
+  assert.equal(updated.courtFeePaid,8450);
+  assert.equal(updated.expensesTotal,8450);
+  assert.equal(updated.ledgerEntries.length,1);
+  assert.equal(updated.hearings.length,3);
+  const rescan=refillFromExistingFile(updated,fields,rec,true,[],true);
+  assert.equal(rescan.ledgerEntries.length,1);
+  assert.equal(rescan.hearings.length,3);
+});

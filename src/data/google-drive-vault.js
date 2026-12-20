@@ -1,6 +1,3 @@
-// व्याज Infinity X - Zero-Knowledge AES-256-GCM Google Drive Auto-Backup Vault (src-ts/data/google-drive-vault.ts)
-// क्लायंट-साइड AES-256-GCM + SHA-256 एन्क्रिप्शननंतरच Google Drive मध्ये सुरक्षित बॅकअप ठेवते.
-// Circuit Breaker आणि Exponential Backoff ने संरक्षित.
 import { recordHealAction, retryWithBackoff, withCircuitBreaker } from "../core/resilience.js";
 import { sha256HexFast } from "../core/wasm-engine.js";
 const DRIVE_API_BASE = "https://www.googleapis.com/drive/v3";
@@ -134,7 +131,7 @@ async function ensureBackupFolderId(accessToken) {
         const data = (await listRes.json());
         if (data.files && data.files.length > 0)
             return data.files[0].id;
-        break; // Create unified BACKUP_FOLDER_NAME if missing; legacy checked in restore list
+        break;
     }
     const createRes = await fetch(`${DRIVE_API_BASE}/files`, {
         method: "POST",

@@ -1,4 +1,3 @@
-// व्याज Infinity X - रोजचा ताळमेळ, महिना बंद व बॅकअप सराव पुनर्प्राप्ती (src-ts/features/ledger-controls.ts)
 import { getState, buildMonthReport } from "../core/store.js";
 import { getIstTodayIso, formatRupeesInr, toPaise } from "../core/ledger-v16.js";
 import { closeMonth, readMonthlyArchive } from "../data/month-control.js";

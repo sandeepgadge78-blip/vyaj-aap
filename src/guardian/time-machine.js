@@ -1,4 +1,3 @@
-// व्याज Infinity X - Financial Time Machine (जुन्या कोणत्याही तारखेचा अचूक आर्थिक स्नॅपशॉट) (src-ts/guardian/time-machine.ts)
 import { getState } from "../core/store.js";
 import { toPaise, paiseToRupees, parseStrictDate, getOpeningPrincipalPaise, computeBorrowerLedger, extractYm, getIstParts, compareYm } from "../core/ledger-v16.js";
 function toIsoDateOnly(val) {

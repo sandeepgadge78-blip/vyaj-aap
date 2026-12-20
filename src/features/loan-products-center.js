@@ -1,5 +1,3 @@
-// Vyaj Hishob Vahi v4.0 - EMI Loan Accounts, Gold Collateral, Pigmy/Group Loans, Multi-Loan & Origination Pipeline (src-ts/features/loan-products-center.ts)
-// Layer: features (100% BigInt Paise backed via src/core/loan-products.js)
 import { getState } from "../core/store.js";
 import { buildEmiLoanAccount, evaluateGoldCollateral, buildMicroLoanSchedule, groupLoansByCustomer } from "../core/loan-products.js";
 import { formatRupeesInr, getIstTodayIso } from "../core/ledger-v16.js";

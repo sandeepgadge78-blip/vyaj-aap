@@ -1,4 +1,3 @@
-// व्याज Infinity X - अचूक Pro-Rata खाते बंद (Foreclosure / Today's Settlement) कॅल्क्युलेटर (src-ts/features/foreclosure.ts)
 import { getState } from "../core/store.js";
 import { computeProRataForeclosurePaise, formatPaiseInr, paiseToRupees, getIstTodayIso, parseStrictDate } from "../core/ledger-v16.js";
 import { closeAccount } from "../data/borrowers-repo.js";

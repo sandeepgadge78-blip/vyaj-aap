@@ -1,5 +1,3 @@
-// Vyaj Hishob Vahi v4.0 - Enterprise Loan Products Engine (src-ts/core/loan-products.ts)
-// Layer: core (imports ledger-v16.js only — 100% BigInt Paise accurate)
 import { toPaise, paiseToRupees, divRoundHalfUp, parseStrictDate, getIstTodayIso, rateToScaled, calculateEmiBigInt as calculateLedgerEmiBigInt } from "./ledger-v16.js";
 export function calculateEmiBigInt({ principal, monthlyRate, months, type = "reducing" }) {
     const res = calculateLedgerEmiBigInt({

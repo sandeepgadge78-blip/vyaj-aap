@@ -1,4 +1,3 @@
-// व्याज Infinity X - ४-अंकी SHA-256 PIN + Fingerprint (Biometric) लॉक, 5-Attempt Lockout, Keyboard Unlock, Old-PIN Verification, प्रोफाईल, Settings, Cloud/Encrypted Backup Vault, Recycle Bin व Audit Log (src-ts/features/security-pin.ts)
 import { weeklyDriveState, disableWeeklyDrive, weeklyDriveBackup } from "../data/gdrive-backup.js";
 import { auth } from "../core/firebase.js";
 import { getState, updateUi } from "../core/store.js";
@@ -18,7 +17,7 @@ const BIO_ENABLED_KEY = "vyaj_aap_bio_enabled_v1";
 const BIO_CRED_ID_KEY = "vyaj_aap_bio_cred_id_v1";
 const SESSION_UNLOCKED_KEY = "vyaj_aap_pin_unlocked_session";
 const MAX_PIN_ATTEMPTS = 5;
-const PIN_LOCKOUT_MS = 30000; // ५ चुकीच्या प्रयत्नांनंतर ३० सेकंद Lockout
+const PIN_LOCKOUT_MS = 30000;
 const BIO_PUBKEY_KEY = "vyaj_aap_bio_pubkey_v1";
 const PIN_PBKDF2_ITERATIONS = 200000;
 let inactivityTimer = null;
@@ -48,7 +47,7 @@ function getSecStorage(baseKey) {
                         localStorage.setItem("vyaj_legacy_pin_owner", uid);
                     localStorage.setItem(sk, leg);
                 }
-                catch { /* ignore */ }
+                catch { }
                 return leg;
             }
         }
@@ -65,9 +64,6 @@ function removeSecStorage(baseKey) {
         localStorage.removeItem(baseKey);
     }
 }
-// =========================================================================
-// १. Fingerprint (WebAuthn Biometric) सहाय्यक फंक्शन्स
-// =========================================================================
 function bufToBase64Url(buf) {
     const bytes = new Uint8Array(buf);
     let bin = "";
@@ -108,7 +104,6 @@ export function isBiometricEnabled() {
         && getSecStorage(BIO_ENABLED_KEY) === "true"
         && Boolean(getSecStorage(BIO_CRED_ID_KEY));
 }
-// या डिव्हाइसवर फोनचा Fingerprint / Biometric सेन्सर नोंदवा
 async function registerBiometricCredential() {
     if (!window.isSecureContext)
         throw new Error("फिंगरप्रिंट लॉकसाठी सुरक्षित HTTPS लिंक आवश्यक आहे.");
@@ -135,8 +130,8 @@ async function registerBiometricCredential() {
                 displayName
             },
             pubKeyCredParams: [
-                { alg: -7, type: "public-key" }, // ES256
-                { alg: -257, type: "public-key" } // RS256
+                { alg: -7, type: "public-key" },
+                { alg: -257, type: "public-key" }
             ],
             authenticatorSelection: {
                 authenticatorAttachment: "platform",
@@ -161,7 +156,7 @@ async function registerBiometricCredential() {
             removeSecStorage(BIO_PUBKEY_KEY);
         }
     }
-    catch { /* ignore older browsers */ }
+    catch { }
     setSecStorage(BIO_ENABLED_KEY, "true");
     return true;
 }
@@ -198,7 +193,6 @@ function derToP1363(sigBytes, partLen = 32) {
     out.set(sTrim, partLen * 2 - sTrim.length);
     return out;
 }
-// नोंदवलेल्या Fingerprint ने पडताळणी करा
 async function verifyBiometricCredential() {
     const credIdStr = getSecStorage(BIO_CRED_ID_KEY);
     if (!credIdStr)
@@ -263,9 +257,6 @@ async function verifyBiometricCredential() {
     }
     return true;
 }
-// =========================================================================
-// २. ४-अंकी PBKDF2-SHA256 PIN लॉक, 5-Attempt Lockout, Keyboard + Fingerprint Unlock व Auto-Lock
-// =========================================================================
 function constantTimeHexEqual(a, b) {
     if (a.length !== b.length)
         return false;
@@ -321,7 +312,7 @@ function resetPinFailures() {
         removeSecStorage(PIN_FAILS_KEY);
         removeSecStorage(PIN_LOCK_UNTIL_KEY);
     }
-    catch { /* ignore */ }
+    catch { }
 }
 export function isPinEnabled() {
     return getSecStorage(PIN_ENABLED_KEY) === "true" && Boolean(getSecStorage(PIN_HASH_KEY));
@@ -339,13 +330,12 @@ export function dismissPinOverlay() {
         try {
             activeOverlayCleanup();
         }
-        catch { /* ignore */ }
+        catch { }
     }
     else {
         document.getElementById("vyajPinOverlay")?.remove();
     }
 }
-// PIN + Fingerprint लॉक किंवा सुरक्षा पडताळणी स्क्रीन (Lockout + Keyboard सपोर्टसह)
 export function showPinOverlay({ mode = "unlock", title = "", onVerified } = {}) {
     if (!isPinEnabled()) {
         onVerified?.();
@@ -419,7 +409,6 @@ export function showPinOverlay({ mode = "unlock", title = "", onVerified } = {})
         });
     };
     const isLockedOutNow = () => Date.now() < getPinLockUntil();
-    // ३० सेकंदांचा Lockout काउंटडाऊन दाखवा
     const syncLockoutUi = () => {
         const remMs = getPinLockUntil() - Date.now();
         if (remMs > 0) {
@@ -496,7 +485,6 @@ export function showPinOverlay({ mode = "unlock", title = "", onVerified } = {})
             handlePinKey(ev.key);
         }
     };
-    // Overlay बंद करताना Keyboard listener व Timer स्वच्छ काढून टाका
     const cleanupAndClose = () => {
         if (done)
             return;
@@ -519,7 +507,6 @@ export function showPinOverlay({ mode = "unlock", title = "", onVerified } = {})
         cleanupAndClose();
         onVerified?.();
     };
-    // एकच केंद्रीय PIN इनपुट हँडलर (बटणे व कीबोर्ड दोन्हींसाठी)
     const handlePinKey = async (v) => {
         if (done || checkingPin || isLockedOutNow() || !v)
             return;
@@ -548,12 +535,11 @@ export function showPinOverlay({ mode = "unlock", title = "", onVerified } = {})
                         try {
                             setSecStorage(PIN_HASH_KEY, await hashPin(entered));
                         }
-                        catch { /* ignore */ }
+                        catch { }
                     }
                     completeUnlock();
                     return;
                 }
-                // चुकीचा PIN: प्रयत्न मोजा व ५ व्या प्रयत्नावर ३० सेकंद Lockout लावा
                 const nextFails = getPinFailCount() + 1;
                 setSecStorage(PIN_FAILS_KEY, String(nextFails));
                 entered = "";
@@ -582,7 +568,6 @@ export function showPinOverlay({ mode = "unlock", title = "", onVerified } = {})
         }
     };
     window.addEventListener("keydown", handleKeyDown, true);
-    // फिंगरप्रिंट पडताळणी चालवणारे फंक्शन
     const triggerBioUnlock = async (silent = false) => {
         if (!bioReady || bioBusy || done || !document.getElementById("vyajPinOverlay"))
             return;
@@ -630,22 +615,20 @@ export function showPinOverlay({ mode = "unlock", title = "", onVerified } = {})
         try {
             sessionStorage.removeItem(secKey(SESSION_UNLOCKED_KEY));
         }
-        catch { /* ignore */ }
+        catch { }
         if (uid && uid !== "local")
             await removeFcmTokenOnSignOut(uid);
         try {
             await auth.signOut();
         }
-        catch { /* ignore */ }
+        catch { }
         showToast("🔒 खाते लॉगआउट झाले.", "ok");
     });
     overlay.querySelector("#pinBioBtn")?.addEventListener("click", () => triggerBioUnlock(false));
     keypadBtns.forEach((btn) => {
         btn.addEventListener("click", () => handlePinKey(btn.getAttribute("data-pk")));
     });
-    // जर आधीपासून Lockout सुरू असेल तर लगेच काउंटडाऊन दाखवा
     syncLockoutUi();
-    // अ‍ॅप उघडल्यावर स्क्रीन दिसत असल्यास फिंगरप्रिंट सेन्सर आपोआप सुरू करण्याचा प्रयत्न करा
     if (bioReady && document.visibilityState === "visible") {
         setTimeout(() => triggerBioUnlock(true), 280);
     }
@@ -671,7 +654,6 @@ export function initSecurityWatcher() {
     ["click", "touchstart", "keydown", "scroll"].forEach((evt) => {
         window.addEventListener(evt, resetAutoLockTimer, { passive: true });
     });
-    // फोनवर अ‍ॅप बॅकग्राउंडमधून परत उघडल्यावर Auto-Lock वेळ पूर्ण झाली असल्यास लगेच लॉक करा
     document.addEventListener("visibilitychange", () => {
         if (document.visibilityState === "visible") {
             const ms = Number(getState().settings?.autoLockMs || 300000);
@@ -690,7 +672,7 @@ export async function secureSignOut() {
         try {
             await auth.signOut();
         }
-        catch { /* ignore */ }
+        catch { }
         showToast("🔒 सुरक्षित लॉगआउट झाले.", "ok");
     };
     if (isPinEnabled()) {
@@ -700,9 +682,6 @@ export async function secureSignOut() {
         await doLogout();
     }
 }
-// =========================================================================
-// ३. बिझनेस प्रोफाईल (Auto-Branding व UPI ID) Modal
-// =========================================================================
 export function openProfileModal() {
     const p = getState().profile || {};
     openModal("profileModal", `
@@ -752,9 +731,6 @@ export function openProfileModal() {
         }
     });
 }
-// =========================================================================
-// ४. Settings, PIN + Fingerprint सेटअप (जुना PIN पडताळणीसह), Theme, Privacy व Safe Cache Clean
-// =========================================================================
 export function openSettingsModal() {
     const renderInner = () => {
         const st = getState();
@@ -896,7 +872,6 @@ export function openSettingsModal() {
                     resetAutoLockTimer();
                     showToast("✅ सेटिंग्ज सेव्ह झाल्या!", "ok");
                 });
-                // नवीन PIN सेव्ह किंवा बदलणे (आधीचा PIN चालू असल्यास जुन्या PIN ची पडताळणी अनिवार्य)
                 card.querySelector("#stPinSaveBtn")?.addEventListener("click", async () => {
                     const val = (card.querySelector("#stPinInp")?.value || "").trim();
                     if (!/^\d{4}$/.test(val)) {
@@ -926,7 +901,6 @@ export function openSettingsModal() {
                     closeModal("settingsModal");
                     showPinOverlay({ mode: "unlock" });
                 });
-                // PIN बंद करण्यासाठी आधी जुना PIN / फिंगरप्रिंट पडताळणी आवश्यक
                 card.querySelector("#stPinOffBtn")?.addEventListener("click", async () => {
                     if (!await openConfirmDialog({ title: "PIN लॉक बंद करा", message: "PIN लॉक बंद करायचा का? (सोबत फिंगरप्रिंट लॉकसुद्धा बंद होईल.)", confirmText: "हो, बंद करा", danger: true }))
                         return;
@@ -971,7 +945,6 @@ export function openSettingsModal() {
                         showToast("❌ फिंगरप्रिंट तपासणी रद्द किंवा अयशस्वी.", "err");
                     }
                 });
-                // फिंगरप्रिंट बंद करतानाही सुरक्षा पडताळणी आवश्यक
                 card.querySelector("#stBioOffBtn")?.addEventListener("click", async () => {
                     if (!await openConfirmDialog({ title: "फिंगरप्रिंट बंद करा", message: "फिंगरप्रिंट लॉक बंद करायचे का? (४-अंकी PIN चालू राहील.)", confirmText: "हो, बंद करा", danger: true }))
                         return;
@@ -1067,9 +1040,6 @@ export function openSettingsModal() {
     };
     renderInner();
 }
-// =========================================================================
-// ५. Encrypted Backup, Cloud Restore व Local 3-Snapshot Vault Modal
-// =========================================================================
 async function runEncryptedExportAction({ btn, passInput, share = false, shaOutEl = null, onDone = null }) {
     if (btn?.disabled)
         return;
@@ -1570,9 +1540,6 @@ export function openBackupVaultModal(onVaultUpdated = null) {
     };
     renderInner();
 }
-// =========================================================================
-// ६. Recycle Bin व Audit Log Modal
-// =========================================================================
 export function openRecycleAndAuditModal(initialTab = "recycle") {
     let tab = initialTab;
     const renderInner = () => {

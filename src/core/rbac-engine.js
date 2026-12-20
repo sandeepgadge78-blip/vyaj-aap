@@ -1,5 +1,3 @@
-// Vyaj Hishob Vahi v4.0 - RBAC Roles, Branch Scoping & Maker-Checker Engine (src-ts/core/rbac-engine.ts)
-// Layer: core (zero app imports)
 export const ROLE_DEFINITIONS = Object.freeze({
     owner: {
         id: "owner",

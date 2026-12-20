@@ -136,7 +136,6 @@ export function totals(d) {
     const total = principal + pending;
     return total > 0n ? { principal, pending, total } : null;
 }
-// Missing legal facts never masquerade as a completed, executed instrument.
 export function reviewWarnings(d, hasOverride = false, b) {
     const issues = [];
     if (!d.loanDate || !d.originalPrincipal || inputPaise(d.originalPrincipal) <= 0n)
@@ -461,7 +460,6 @@ export function openVachanChitthiModal(b) {
             editor.querySelector('[name="balanceDate"]').addEventListener("change", () => {
                 if (!iso(printDraft.balanceDate))
                     return;
-                // Month snapshots are recalculated, not presented as independently verified historical day balances.
                 const next = createPrintDraft(borrower, printDraft.balanceDate);
                 baseline = next;
                 for (const key of ["principal", "interest", "annualRate", "unpaidFrom", "unpaidFromDate"]) {
@@ -489,7 +487,6 @@ export function openVachanChitthiModal(b) {
                     return;
                 }
                 const html = renderVachanHtml(live, biz, printDraft, t, financialChanged());
-                // Synchronous print retains the click activation on mobile browsers.
                 if (afterPrintCleanup)
                     window.removeEventListener("afterprint", afterPrintCleanup);
                 afterPrintCleanup = () => {

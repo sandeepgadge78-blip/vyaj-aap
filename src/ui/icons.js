@@ -1,4 +1,3 @@
-// व्याज Infinity X - १००% ऑफलाइन Lucide-Style Professional Vector SVG Icons (Zero CDN • Zero Load) (src-ts/ui/icons.ts)
 const ICON_PATHS = {
     home: `<path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5"/><path d="M9 21v-6h6v6"/>`,
     calendar: `<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>`,

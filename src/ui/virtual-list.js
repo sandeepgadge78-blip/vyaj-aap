@@ -1,5 +1,3 @@
-// व्याज Infinity X - 60 FPS Virtualized List Windowing Helper (src-ts/ui/virtual-list.ts)
-// मोठ्या याद्या (1000+ ग्राहक) असतांना फक्त स्क्रीनवर दिसणारे घटक रेंडर करून स्मूथ स्क्रोलिंग ठेवते.
 export function computeVirtualWindow({ totalCount, scrollTop, viewportHeight, estimatedItemHeight = 148, overscan = 4 }) {
     const count = Math.max(0, Math.floor(totalCount));
     const rowH = Math.max(24, estimatedItemHeight);

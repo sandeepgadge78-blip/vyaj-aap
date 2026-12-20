@@ -1,5 +1,3 @@
-// Vyaj Hishob Vahi v4.0 - Firebase, Google Drive, Google Cloud Setup Hub + Multi-Language (MR/EN/HI) + Play Store/iOS + SaaS Admin (src-ts/features/cloud-platform-center.ts)
-// Layer: features (no direct Firestore imports)
 import { getState, getUnifiedMonthReport } from "../core/store.js";
 import { getLanguage, setLanguage, SUPPORTED_LANGUAGES } from "../core/i18n.js";
 import { fetchCloudConfig, saveCloudConfig, probeGoogleCloudHealth, readCachedCloudConfig } from "../data/cloud-config-repo.js";

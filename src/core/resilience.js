@@ -1,5 +1,3 @@
-// व्याज Infinity X - Core Self-Healing Resilience Primitives (Circuit Breaker, Exponential Backoff, PII Scrubber & SLO Tracker)
-// Pure TypeScript module inside src/core so data, guardian, and features layers can all use it cleanly.
 const HEAL_ACTIONS_KEY = "vyaj_self_heal_actions_v1";
 const MAX_HEAL_ACTIONS = 50;
 export class CircuitBreaker {
@@ -88,10 +86,6 @@ export function getCircuitBreaker(name, options) {
 export function getAllCircuitSnapshots() {
     return Array.from(circuitRegistry.values()).map((c) => c.snapshot());
 }
-/**
- * Runs `fn` guarded by a named CircuitBreaker; if circuit is OPEN or `fn` fails and `fallback` is supplied,
- * seamlessly returns fallback and logs a Self-Healing action.
- */
 export async function withCircuitBreaker(name, fn, options = {}) {
     const cb = getCircuitBreaker(name, options);
     if (!cb.canExecute()) {
@@ -154,9 +148,6 @@ export async function retryWithBackoff(fn, options = {}) {
     }
     throw lastErr;
 }
-/**
- * Scrubs Indian phone numbers, emails, rupee amounts, and sensitive tokens before error telemetry storage.
- */
 export function scrubPii(input) {
     return String(input || "")
         .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, "[EMAIL]")
@@ -220,7 +211,6 @@ export function recordHealAction(entry) {
     }
     return rec;
 }
-// Rolling 5-minute SLO tracker (error rate & automated recovery health)
 const sloWindow = [];
 const SLO_WINDOW_MS = 300_000;
 export function recordOperationOutcome(ok) {

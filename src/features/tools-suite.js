@@ -1,4 +1,3 @@
-// व्याज Infinity X - Tools Suite: व्याज अंदाज, EMI कॅल्क्युलेटर, कॅशबुक व Enterprise System Guardian (System Info + Financial Audit + Crash Monitor) (src-ts/features/tools-suite.ts)
 import { getState } from "../core/store.js";
 import { isFeatureEnabled, getOperatingMode } from "../core/feature-flags.js";
 import { toPaise, divRoundHalfUp, calcInterestPaise, formatPaiseInr, formatRupeesInr, getIstTodayIso, getIstParts, getIstCurrentYm, daysInMonth, diffDaysStrict, calculateEmiBigInt, fmtYmMr } from "../core/ledger-v16.js";
@@ -16,9 +15,6 @@ import { runSystemSelfHealPass, buildSanitizedDiagnosticReport } from "../guardi
 import { initWasmEngine } from "../core/wasm-engine.js";
 import { esc, fmtDateShort, openModal, closeModal, openConfirmDialog, openWhatsApp, showToast } from "../ui/dom-utils.js";
 import { svgIcon } from "../ui/icons.js";
-// =========================================================================
-// १. स्वतंत्र व्याज अंदाज कॅल्क्युलेटर (Zero DB Writes + Strict Date Check)
-// =========================================================================
 let previewMode = "dates";
 let lastQuoteMsg = "";
 export function openInterestPreviewModal() {
@@ -193,9 +189,6 @@ export function openInterestPreviewModal() {
     };
     renderInner();
 }
-// =========================================================================
-// २. अचूक EMI कॅल्क्युलेटर (Flat व Reducing + हप्ता वेळापत्रक)
-// =========================================================================
 export function openEmiModal() {
     const html = `
     <div class="modal-head">
@@ -264,9 +257,6 @@ export function openEmiModal() {
         }
     });
 }
-// =========================================================================
-// ३. रोजचा कॅशबुक (Cashbook & Daily Cashflow)
-// =========================================================================
 let cbMonth = getIstCurrentYm();
 export function openCashbookModal() {
     const renderInner = () => {
@@ -417,14 +407,13 @@ export function openCashbookModal() {
     };
     renderInner();
 }
-// मजकूर सुरक्षित कॉपी करण्यासाठी सहाय्यक
 async function copyTextSafe(text) {
     if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
         try {
             await navigator.clipboard.writeText(text);
             return true;
         }
-        catch { /* fallback to textarea */ }
+        catch { }
     }
     try {
         const ta = document.createElement("textarea");
@@ -441,10 +430,6 @@ async function copyTextSafe(text) {
         return false;
     }
 }
-// =========================================================================
-// ४. Enterprise System Guardian & System Information Center
-// (Error Detector, Financial Audit, Time Machine, Version Compare, Tests, Crash Monitor व System Info)
-// =========================================================================
 let guardianTab = "errors";
 let tmSelectedDate = getIstTodayIso(-30);
 let guardianRenderSeq = 0;
@@ -591,7 +576,6 @@ export function openSystemGuardianModal(onJumpBorrower, initialTab = null) {
         }
         else if (guardianTab === "sysinfo") {
             const renderMs = performance.getEntriesByName("vyaj-list-render", "measure").at(-1)?.duration;
-            // सर्व तांत्रिक माहिती (BigInt Engine, Schema, Cache, Storage, Offline Queue) फक्त इथेच
             const pendingTx = uid ? await getPendingTxList(uid) : [];
             const bkMeta = getLastBackupMeta();
             const localSnaps = getLocalSnapshots();
@@ -602,14 +586,14 @@ export function openSystemGuardianModal(onJumpBorrower, initialTab = null) {
                 if ("caches" in window)
                     cacheList = await caches.keys();
             }
-            catch { /* ignore */ }
+            catch { }
             try {
                 if ("serviceWorker" in navigator) {
                     const reg = await navigator.serviceWorker.getRegistration();
                     swState = reg?.active ? "सक्रिय (Offline Ready)" : "नोंदणी प्रतीक्षेत";
                 }
             }
-            catch { /* ignore */ }
+            catch { }
             try {
                 if (navigator.storage && typeof navigator.storage.estimate === "function") {
                     const est = await navigator.storage.estimate();
@@ -618,7 +602,7 @@ export function openSystemGuardianModal(onJumpBorrower, initialTab = null) {
                     storageTxt = `${usedMb} MB वापरलेले (एकूण क्षमता ~${quotaMb} MB)`;
                 }
             }
-            catch { /* ignore */ }
+            catch { }
             await initWasmEngine().catch(() => false);
             const healSnap = runSystemSelfHealPass();
             const modeName = getOperatingMode() === "enterprise360" ? "Enterprise 360" : getOperatingMode().toUpperCase();
@@ -807,7 +791,7 @@ export function openSystemGuardianModal(onJumpBorrower, initialTab = null) {
                             indexedDB.deleteDatabase("firestore/[DEFAULT]/hishob-4b548/main");
                         }
                     }
-                    catch { /* ignore */ }
+                    catch { }
                     await triggerSafeRecovery({ clearCache: true });
                 });
             }

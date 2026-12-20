@@ -1,4 +1,3 @@
-// व्याज Infinity X - 4-Tab Fintech ग्राहक कार्ड, Smart Diff + Typing Protection, BigInt पेमेंट, V16 बँकिंग कंट्रोल्स, Customer Risk बॅज, 1-Click Rate Sync, Offline UPI QR, Passbook व स्मार्ट वायदा Modal (src-ts/features/borrowers.ts)
 import { getState, updateFilters, getUnifiedMonthReport } from "../core/store.js";
 import { isFeatureEnabled } from "../core/feature-flags.js";
 import { formatRupeesInr, formatPaiseInr, fmtYmMr, getIstTodayIso, getIstCurrentYm, getIstParts, parseStrictDate, nextYm, prevYm, MONTHS_MR, evaluateCompound, toPaise, paiseToRupees, calcInterestPaise, daysInMonth } from "../core/ledger-v16.js";
@@ -9,10 +8,9 @@ import { openForeclosureModal } from "./foreclosure.js";
 import { buildPassbookData, openPassbookModal, openDigitalReceiptModal, openVachanChitthiModal, openDocsModal, openDrillListModal, renderBorrowerDocsTab } from "./borrowers-modals.js";
 import { esc, cleanMobile, fmtDateShort, prepareSmartSearch, showToast, triggerCall, openWhatsApp, openModal, closeModal, openConfirmDialog, openPromptDialog } from "../ui/dom-utils.js";
 let openCardId = null;
-const activeTabByCard = new Map(); // borrowerId -> ledger | loan | contact | tools
-const busyPayIds = new Set(); // Double-Tap Payment Guard
-const busyActionKeys = new Set(); // Double-Tap Action Guard
-// Smart Diff व Typing Protection स्टेट (बॅकग्राउंड Sync मुळे टाइपिंग पुसले जाऊ नये म्हणून)
+const activeTabByCard = new Map();
+const busyPayIds = new Set();
+const busyActionKeys = new Set();
 let lastReport = null;
 let lastBorrowersScopeSig = "";
 let pendingDeferredRender = false;
@@ -33,7 +31,6 @@ function jobLabelMr(jobType) {
         return "व्यवसाय";
     return "";
 }
-// सध्याच्या मुद्दल व % दराप्रमाणे चालू महिन्याचे अपेक्षित व्याज (BigInt पैसे) काढा
 function calcExpectedRateInterestPaise(b, ledger, activeYm) {
     const [yStr, mStr] = String(activeYm || getIstCurrentYm()).split("-");
     const mDays = daysInMonth(parseInt(yStr, 10) || getIstParts().year, parseInt(mStr, 10) || getIstParts().month);
@@ -46,7 +43,6 @@ function calcExpectedRateInterestPaise(b, ledger, activeYm) {
         months: 1
     });
 }
-// दिलेल्या तारखेत दिवस मागे किंवा पुढे करा (Timezone शिवाय अचूक गणना)
 function pmShiftIsoDate(iso, deltaDays) {
     const p = parseStrictDate(iso);
     if (!p.valid)
@@ -77,14 +73,12 @@ function getUnifiedPromises(b) {
             list.push({ id: `leg_${idx + 1}_${s}`, date: s, amount: 0, note: "", status: "pending" });
         }
     });
-    // स्मार्ट क्रमवारी: आधी येणाऱ्या तारखा (जवळची आधी), मग 'मुदत संपली' (नवीन आधी), शेवटी 'पूर्ण'
     const todayIso = getIstTodayIso(0);
     const upcoming = list.filter((p) => p.status !== "done" && p.date >= todayIso).sort((a, c) => a.date.localeCompare(c.date));
     const expired = list.filter((p) => p.status !== "done" && p.date < todayIso).sort((a, c) => c.date.localeCompare(a.date));
     const done = list.filter((p) => p.status === "done").sort((a, c) => c.date.localeCompare(a.date));
     return [...upcoming, ...expired, ...done];
 }
-// कार्डवर दाखवण्यासाठी योग्य वायदा निवडा (पुढची तारीख असल्यास तिला प्राधान्य, नसल्यासच थकीत)
 function pickCardPromise(promises) {
     const todayIso = getIstTodayIso(0);
     const tmrIso = getIstTodayIso(1);
@@ -109,7 +103,6 @@ function pickCardPromise(promises) {
         isOverdue: true
     };
 }
-// प्रत्येक वायदा नोंदीसाठी स्पष्ट स्थिती बॅज (आज / उद्या / पुढचा वायदा / मुदत संपली / पूर्ण)
 function getPromiseBadgeMeta(p) {
     const todayIso = getIstTodayIso(0);
     const tmrIso = getIstTodayIso(1);
@@ -123,9 +116,6 @@ function getPromiseBadgeMeta(p) {
         return { text: "📅 पुढचा वायदा", cls: "" };
     return { text: "⚠️ मुदत संपली", cls: "pending" };
 }
-// =========================================================================
-// १. ग्राहक यादी + सर्च + फिल्टर पिल्स रेंडर (Smart Diff + Typing Protection)
-// =========================================================================
 export function renderBorrowersSection(containerEl, forceRender = false) {
     if (!containerEl)
         return;
@@ -133,7 +123,6 @@ export function renderBorrowersSection(containerEl, forceRender = false) {
     const report = getUnifiedMonthReport();
     const hide = st.ui.hideAmounts;
     const f = st.filters;
-    // सर्च बार व फिल्टर शेल एकदाच तयार करा (टाइप करताना फोकस तुटू नये म्हणून)
     if (!containerEl.querySelector("#bFilterShell")) {
         containerEl.innerHTML = `
       <div id="bFilterShell">
@@ -181,7 +170,6 @@ export function renderBorrowersSection(containerEl, forceRender = false) {
                 updateFilters({ account: curF.account === "closed" ? "active" : "closed", status: "all" });
             }
         });
-        // युजरने टाइपिंग पूर्ण करून रकान्याबाहेर टॅप करताच प्रलंबित अपडेट शांतपणे लागू करा
         const createdListEl = containerEl.querySelector("#vyajBorrowersList");
         createdListEl?.addEventListener("focusout", () => {
             if (!pendingDeferredRender)
@@ -199,12 +187,10 @@ export function renderBorrowersSection(containerEl, forceRender = false) {
             }, 320);
         });
     }
-    // जर फिल्टर प्रोग्रॅमद्वारे बदलला (उदा. Jump to Card), तर सर्च इनपुटची किंमत सिंक ठेवा
     const searchInp = containerEl.querySelector("#vyajSearchInput");
     if (searchInp && document.activeElement !== searchInp && searchInp.value !== f.search) {
         searchInp.value = f.search;
     }
-    // सक्रिय फिल्टर पिल्स हायलाईट करा
     containerEl.querySelectorAll("[data-f-status]").forEach((b) => {
         b.classList.toggle("active", f.account === "active" && f.status === b.getAttribute("data-f-status"));
     });
@@ -262,7 +248,6 @@ export function renderBorrowersSection(containerEl, forceRender = false) {
         return buildBorrowerCardHtml(b, ledger, index, report.ym, hide, todayIso);
     }, (index) => {
         const { b, ledger } = filtered[index];
-        // Store reuses a ledger only for an identical, complete borrower snapshot.
         return JSON.stringify([context, index, b.id, ledgerIdentity(ledger), b.id === openCardId ? openTab : null]);
     }, forceRender);
     bindListEvents(listEl, filtered, report.ym);
@@ -297,8 +282,6 @@ let sizeObserver = null;
 let measuredWidth = 0;
 let measuredHeight = 0;
 const cardKeys = new WeakMap();
-// Keep native scroll anchoring. A visible slot grows with its contents, including
-// expanded forms. When it leaves the viewport retain its measured height.
 function renderVirtualizedList(list, count, openIndex, build, key, force) {
     sizeObserver?.disconnect();
     sizeObserver = null;
@@ -370,8 +353,6 @@ function renderVirtualizedList(list, count, openIndex, build, key, force) {
     }
     for (const stale of previous.slice(size))
         stale.remove();
-    // Sample collapsed rows after layout. Re-estimate empty slots when wrapping
-    // changes on rotation. Never assign a fixed height to a mounted payment form.
     if (canObserve && typeof ResizeObserver !== "undefined") {
         sizeObserver = new ResizeObserver(([entry], observer) => {
             if (observer !== sizeObserver || !list.isConnected || !entry)
@@ -385,7 +366,6 @@ function renderVirtualizedList(list, count, openIndex, build, key, force) {
                 .filter(height => height > 0).sort((a, b) => a - b);
             if (!heights.length)
                 return;
-            // Defer writes so a height change cannot re-enter the resize delivery loop.
             requestAnimationFrame(() => {
                 if (observer !== sizeObserver || !list.isConnected || list.clientWidth !== width)
                     return;
@@ -772,9 +752,6 @@ function buildExpandedTabsHtml(b, ledger, activeYm, tab, promises, hide, risk = 
     </div>
   `;
 }
-// =========================================================================
-// २. कार्डवरील सर्व इव्हेंट्सचे सुरक्षित नियंत्रण (Event Delegation)
-// =========================================================================
 function bindListEvents(listEl, rows, activeYm) {
     const findRow = (id) => rows.find((r) => r.b.id === id);
     listEl.onclick = async (ev) => {
@@ -1261,7 +1238,6 @@ function bindListEvents(listEl, rows, activeYm) {
         const front = target.closest("[data-toggle-card]");
         if (front) {
             const id = front.getAttribute("data-toggle-card");
-            // VYAJ_AUTO_RESET_TAB
             if (openCardId && openCardId !== id)
                 activeTabByCard.delete(openCardId);
             if (openCardId === id && id)
@@ -1285,7 +1261,6 @@ function bindListEvents(listEl, rows, activeYm) {
         }
     };
 }
-// डॅशबोर्डवरून थेट विशिष्ट ग्राहकाच्या कार्डवर उडी मारण्यासाठी
 export function jumpToBorrowerCard(containerEl, borrowerId) {
     if (!borrowerId)
         return;
@@ -1305,9 +1280,6 @@ export function jumpToBorrowerCard(containerEl, borrowerId) {
             card.scrollIntoView({ behavior: "smooth", block: "center" });
     }, 90);
 }
-// =========================================================================
-// ३. स्मार्ट वायदा Modal (कॅलेंडर Date Picker + झटपट बटणे + इतिहास Edit/Delete)
-// =========================================================================
 function openPromiseModal(b, ledger, initialEditId = null) {
     let localList = getUnifiedPromises(b);
     let editingId = null;
@@ -1580,9 +1552,6 @@ function openPromiseModal(b, ledger, initialEditId = null) {
     };
     renderInner();
 }
-// =========================================================================
-// ४. मागील बाकी महिने Modal (Atomic + Conflict Guard + Audit Log सहित)
-// =========================================================================
 function openManualPastDueModal(b, ledger, activeYm) {
     const defaultYm = prevYm(activeYm || getIstCurrentYm());
     const [defYStr, defMStr] = defaultYm.split("-");
@@ -1751,9 +1720,6 @@ function openManualPastDueModal(b, ledger, activeYm) {
     };
     renderInner();
 }
-// =========================================================================
-// ५. नवीन ग्राहक / Edit / Passbook / Offline UPI QR Receipt / Docs / Drill Modals
-// =========================================================================
 export function openAddBorrowerModal() {
     const st = getState();
     const defRate = st.settings?.defaultRate ?? 2;

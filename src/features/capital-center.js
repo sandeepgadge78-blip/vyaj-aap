@@ -1,5 +1,3 @@
-// Vyaj Hishob Vahi - Capital Management Center UI Modal (src-ts/features/capital-center.ts)
-// Layer: features (no direct Firestore imports — routed via src/data/capital-repo.js)
 import { getState, getUnifiedMonthReport } from "../core/store.js";
 import { computeCapitalPosition } from "../core/capital-math.js";
 import { formatRupeesInr, getIstTodayIso } from "../core/ledger-v16.js";

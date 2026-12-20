@@ -1,4 +1,3 @@
-// A logical copy of ledger data. A missing section in an older file means “not backed up”. (src-ts/data/account-image.ts)
 import { auth, Timestamp, FieldValue, getUserPaths } from "../core/firebase.js";
 import { getState, assertNotDemoSandbox, isDemoSandboxActive } from "../core/store.js";
 export function buildAuditPayload(uid, action, details, userEmail = "") {
@@ -185,6 +184,5 @@ export function localAccountImage(uid) {
 }
 export async function wipeAccountCloudData(uid) {
     requireAccount(uid);
-    // Protected records cannot be recursively verified or erased by a client.
     throw new Error("पूर्ण डेटा हटवण्यासाठी सुरक्षित सर्व्हर सेवा आवश्यक आहे. कोणताही डेटा हटवलेला नाही.");
 }

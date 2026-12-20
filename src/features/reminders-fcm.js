@@ -1,4 +1,3 @@
-// व्याज Infinity X - Auto 10/4/6 IST Push अलर्ट + FCM Token Sync (व्याज + स्वतंत्र उधारी) (src-ts/features/reminders-fcm.ts)
 import { FIREBASE_VAPID_KEY } from "../core/firebase.js";
 import { saveUserFcmToken, removeUserFcmToken } from "../data/cashbook-repo.js";
 import { getState, getUnifiedMonthReport } from "../core/store.js";
@@ -6,7 +5,7 @@ import { getIstParts, getIstTodayIso, fmtYmMr, paiseToRupees } from "../core/led
 import { openWhatsApp, openModal, closeModal, showToast, esc } from "../ui/dom-utils.js";
 const SENT_SLOTS_KEY = "vyaj_auto_push_sent_slots_v2";
 const DEVICE_FCM_TOKEN_KEY = "vyaj_device_fcm_token_v1";
-const SCHEDULE_HOURS = [10, 16, 18]; // सकाळी १०, दुपारी ४, संध्याकाळी ६ (IST)
+const SCHEDULE_HOURS = [10, 16, 18];
 let intervalId = null;
 function slotsStorageKey() {
     const uid = getState().user?.uid || "local";
@@ -28,7 +27,7 @@ function markSlotsSent(slots) {
     try {
         localStorage.setItem(slotsStorageKey(), JSON.stringify({ date: today, slots: merged }));
     }
-    catch { /* ignore */ }
+    catch { }
 }
 export async function showNativeNotification(title, body, tag = "vyaj-alert") {
     if (!("Notification" in window) || Notification.permission !== "granted")
@@ -45,7 +44,7 @@ export async function showNativeNotification(title, body, tag = "vyaj-alert") {
             }
         }
     }
-    catch { /* fallback to Notification ctor */ }
+    catch { }
     try {
         new Notification(title, opts);
         return true;
@@ -54,7 +53,6 @@ export async function showNativeNotification(title, body, tag = "vyaj-alert") {
         return false;
     }
 }
-// रूटवरील firebase-messaging-sw.js नोंदवून FCM Token Firestore मध्ये सेव्ह करा (बंद अ‍ॅपमध्येही Push येण्यासाठी)
 export async function syncFcmTokenToFirestore(uid) {
     if (!uid || !("Notification" in window) || Notification.permission !== "granted")
         return null;
@@ -68,7 +66,7 @@ export async function syncFcmTokenToFirestore(uid) {
             try {
                 localStorage.setItem(`${DEVICE_FCM_TOKEN_KEY}:${uid}`, token);
             }
-            catch { /* ignore */ }
+            catch { }
             await saveUserFcmToken(uid, token);
             return token;
         }
@@ -88,7 +86,7 @@ export async function removeFcmTokenOnSignOut(uid) {
         await removeUserFcmToken(uid, token);
         localStorage.removeItem(`${DEVICE_FCM_TOKEN_KEY}:${uid}`);
     }
-    catch { /* ignore */ }
+    catch { }
 }
 export async function enableFcmAndAutoPush(uid) {
     if (!("Notification" in window)) {
@@ -113,7 +111,6 @@ export async function enableFcmAndAutoPush(uid) {
     setTimeout(runIstSlotCheck, 1000);
     return true;
 }
-// आजचे व थकीत व्याज व स्वतंत्र उधारी वायदे IST वेळेनुसार तपासा
 export async function runIstSlotCheck() {
     if (!("Notification" in window) || Notification.permission !== "granted")
         return;
@@ -171,7 +168,6 @@ export function initAutoPushScheduler(getUidFn) {
             runIstSlotCheck();
     }, 300000);
 }
-// रिमाइंडर्स व WhatsApp ब्रॉडकास्ट Modal
 export function openRemindersModal() {
     const st = getState();
     const report = getUnifiedMonthReport();

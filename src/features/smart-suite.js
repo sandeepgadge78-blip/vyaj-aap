@@ -1,4 +1,3 @@
-// व्याज Infinity X - Smart Suite: Business Health Score (0-100), Smart Notification Center, Custom Dashboard Manager व Strict 2-Step Confirmation Marathi Voice Entry (src-ts/features/smart-suite.ts)
 import { getState, getUnifiedMonthReport } from "../core/store.js";
 import { formatRupeesInr, fmtYmMr, getIstTodayIso, getIstCurrentYm, getIstParts, parseStrictDate, toPaise, paiseToRupees } from "../core/ledger-v16.js";
 import { getLastBackupMeta, getWeeklyBackupReminderState } from "../data/backup-vault.js";
@@ -12,9 +11,6 @@ function getDashStorageKey() {
     const uid = getState().user?.uid;
     return uid ? `${CUSTOM_DASH_KEY}:${uid}` : CUSTOM_DASH_KEY;
 }
-// =========================================================================
-// १. Custom Dashboard Layout (आवडीनुसार कार्ड्स हलवणे व लपवणे)
-// =========================================================================
 export const DEFAULT_DASH_SECTIONS = [
     { id: "modeStrip", label: "Simple / Pro / Enterprise 360 मोड पट्टी", visible: true },
     { id: "alerts", label: "उधारी व व्याज वायदा अलर्ट पट्टी", visible: true },
@@ -63,7 +59,7 @@ export function saveDashboardLayout(layout) {
     try {
         localStorage.setItem(getDashStorageKey(), JSON.stringify(clean));
     }
-    catch { /* ignore */ }
+    catch { }
 }
 export function openCustomDashboardModal(onLayoutChanged) {
     let draft = getDashboardLayout();
@@ -148,9 +144,6 @@ export function openCustomDashboardModal(onLayoutChanged) {
     };
     renderInner();
 }
-// =========================================================================
-// २. Business Health Score (0–100 व्यवसायाच्या आर्थिक आरोग्याचे विश्लेषण)
-// =========================================================================
 function countOverduePromisesForHealth(rows, todayIso) {
     let overdue = 0;
     (rows || []).forEach(({ b, ledger }) => {
@@ -375,9 +368,6 @@ export function openBusinessHealthModal(actions = {}) {
         }
     });
 }
-// =========================================================================
-// ३. Smart Notification Center (तातडीचे / जोखीम अलर्ट / सिस्टीम वर्गीकरण)
-// =========================================================================
 export function buildSmartNotifications(st = getState(), report = getUnifiedMonthReport()) {
     const todayIso = getIstTodayIso(0);
     const urgent = [];
@@ -688,9 +678,6 @@ export function openSmartNotificationCenterModal(actions = {}, initialTab = "urg
     };
     renderInner();
 }
-// =========================================================================
-// ४. Marathi Voice Entry (Strict 2-Step Confirmation Guard + OCR Shortcut)
-// =========================================================================
 const DEVANAGARI_DIGITS = { "०": "0", "१": "1", "२": "2", "३": "3", "४": "4", "५": "5", "६": "6", "७": "7", "८": "8", "९": "9" };
 const MARATHI_NUM_PHRASES = [
     ["साडे तीन हजार", "3500"], ["साडेतीन हजार", "3500"], ["साडे दोन हजार", "2500"],
@@ -788,7 +775,7 @@ export function openMarathiVoiceModal(actions = {}) {
                 recognition.onresult = recognition.onerror = recognition.onend = null;
                 recognition.stop();
             }
-            catch { /* ignore */ }
+            catch { }
             recognition = null;
         }
     };
@@ -820,7 +807,6 @@ export function openMarathiVoiceModal(actions = {}) {
         const activeRows = (report.rows || []).filter(({ ledger }) => !ledger.isClosed);
         const hide = st.ui.hideAmounts;
         const chosen = activeRows.find(({ b }) => b.id === selectedBorrowerId) || null;
-        // पायरी २: अंतिम कन्फर्मेशन स्क्रीन (तुमच्या स्पष्ट परवानगीशिवाय सेव्ह नाही)
         if (step === "confirm" && chosen) {
             const amtNum = Number(selectedAmt || 0);
             const amtP = toPaise(amtNum);
@@ -923,7 +909,6 @@ export function openMarathiVoiceModal(actions = {}) {
             });
             return;
         }
-        // पायरी १: आवाज नोंद व तपशील संपादन
         const optionsHtml = [
             `<option value="">-- ग्राहक निवडा (${activeRows.length}) --</option>`,
             ...activeRows.map(({ b, ledger }) => `<option value="${esc(b.id)}" ${b.id === selectedBorrowerId ? "selected" : ""}>${esc(b.name)} (बाकी: ${formatRupeesInr(ledger.totalPayable, hide)})</option>`)

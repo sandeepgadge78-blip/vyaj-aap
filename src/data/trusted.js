@@ -1,4 +1,3 @@
-// व्याज Infinity X - Server-Managed Cutover & Protected Operation Router (src-ts/data/trusted.ts)
 import { auth, db, firebaseApp } from "../core/firebase.js";
 import { getState, assertNotDemoSandbox } from "../core/store.js";
 const paymentOptions = {

@@ -1,4 +1,3 @@
-// व्याज Infinity X - सुरक्षित Database Migration Engine (src-ts/data/migration-engine.ts)
 import { protectedOperation } from "./trusted.js";
 import { stableJson } from "./account-image.js";
 import { db, getUserPaths } from "../core/firebase.js";

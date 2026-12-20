@@ -1,4 +1,3 @@
-// व्याज Infinity X - Compact Enterprise 360 Dashboard (Lucide Vector Icons + Zero-Load Memoization + Custom Layout + Business Health Score + Dual-Ring Split + Day Summary) (src-ts/features/dashboard.ts)
 import { getState, setState, getUnifiedMonthReport } from "../core/store.js";
 import { getOperatingMode, setOperatingMode, isFeatureEnabled } from "../core/feature-flags.js";
 import { formatRupeesInr, formatPaiseInr, divRoundHalfUp, fmtYmMr, getIstTodayIso, getIstParts, parseStrictDate, toPaise, paiseToRupees } from "../core/ledger-v16.js";
@@ -16,7 +15,6 @@ let pendingSearch = "";
 let daySummaryDateIso = "";
 let dayModalTab = "all";
 let daySearch = "";
-// Zero-Load Memoization Cache (सर्च टाइप करताना Risk / Health / Promises पुन्हा मोजू नका)
 let derivedCacheReportRef = null;
 let derivedCacheMetaKey = "";
 let derivedCacheVal = null;
@@ -41,7 +39,6 @@ function getMemoizedDashboardMetrics(st, report, bkMeta, todayIso) {
     derivedCacheVal = { promises, health, dueUdhaari, dueUdSum, highRiskCount };
     return derivedCacheVal;
 }
-// कोणतीही तारीख किंवा UTC Timestamp अचूक IST तारखेत (YYYY-MM-DD) रूपांतरित करा
 function toIstDateIso(val) {
     if (!val)
         return "";
@@ -68,10 +65,9 @@ function toIstDateIso(val) {
                 return getIstParts(d).isoDate;
         }
     }
-    catch { /* ignore */ }
+    catch { }
     return "";
 }
-// दिलेल्या तारखेत दिवस मागे किंवा पुढे करा
 function shiftIsoDate(iso, deltaDays) {
     const p = parseStrictDate(iso);
     if (!p.valid)
@@ -109,7 +105,6 @@ function pickFirstDefined(...vals) {
     }
     return 0;
 }
-// निवडलेल्या तारखेच्या सर्व नोंदी गोळा करा (Read-Only, Reversal वगळून)
 function collectDaySummary(st, requestedIso) {
     const chk = parseStrictDate(requestedIso);
     const targetIso = chk.valid ? chk.iso : getIstTodayIso(0);
@@ -135,7 +130,6 @@ function collectDaySummary(st, requestedIso) {
         borrowers.forEach((b) => {
             const bName = b.name || "ग्राहक";
             const bId = b.id || "";
-            // १. नवीन खाते (उधारीमधून वर्ग केलेले खाते रोख खर्च म्हणून दुहेरी मोजू नका)
             const loanIso = toIstDateIso(b.loanDate);
             const createdIso = toIstDateIso(b.createdAt);
             const slot = String(b.createdAt || "").slice(0, 15);
@@ -175,7 +169,6 @@ function collectDaySummary(st, requestedIso) {
                     }
                 }
             }
-            // २. व्याज जमा (रद्द Reset नोंदी वगळून) + पावती दुरुस्ती
             (Array.isArray(b.paymentHistory) ? b.paymentHistory : []).forEach((p) => {
                 if (!p || p.isReversed || p.type === "PAYMENT_REVERSAL" || toIstDateIso(p.date) !== targetIso)
                     return;
@@ -249,7 +242,6 @@ function collectDaySummary(st, requestedIso) {
                     });
                 }
             });
-            // ३. अतिरिक्त मुद्दल / चक्रवाढ / मुद्दल परत (principalHistory सह सिंक)
             const seenPrinKeys = new Set();
             (Array.isArray(b.extraPrincipals) ? b.extraPrincipals : []).forEach((ev) => {
                 if (!ev)
@@ -290,7 +282,6 @@ function collectDaySummary(st, requestedIso) {
                     });
                 }
             });
-            // ४. मुद्दल परत
             (Array.isArray(b.principalReductions) ? b.principalReductions : []).forEach((ev) => {
                 if (!ev)
                     return;
@@ -358,7 +349,6 @@ function collectDaySummary(st, requestedIso) {
                     });
                 }
             });
-            // ५. खाते बंद सेटलमेंट
             if (b.accountStatus === "closed" && b.settlement) {
                 const settle = b.settlement;
                 const setIso = toIstDateIso(settle.closedAt || settle.date);
@@ -378,7 +368,6 @@ function collectDaySummary(st, requestedIso) {
                     });
                 }
             }
-            // ६. थेट अ‍ॅडव्हान्स वॉलेट जमा
             const wTxs = Array.isArray(b.v16AdvanceWallet?.transactions) ? b.v16AdvanceWallet.transactions : [];
             wTxs.forEach((tx) => {
                 if (!tx || tx.type !== "credit")
@@ -404,7 +393,6 @@ function collectDaySummary(st, requestedIso) {
                 });
             });
         });
-        // ७. स्वतंत्र उधारी नोंदी (सुरुवातीची रक्कम, Top-up वाढ व पावती दुरुस्तीसह)
         (st.udhaari || []).forEach((u) => {
             if (!u || u.isDeleted)
                 return;
@@ -531,7 +519,6 @@ function collectDaySummary(st, requestedIso) {
         }
     };
 }
-// दिवसाचा सारांश मोडल
 export function openTodaySummaryModal(actions = {}, initialDateIso = "") {
     const initChk = parseStrictDate(initialDateIso);
     daySummaryDateIso = initChk.valid ? initChk.iso : getIstTodayIso(0);
@@ -689,7 +676,6 @@ export function openTodaySummaryModal(actions = {}, initialDateIso = "") {
     };
     renderInner();
 }
-// आज, उद्या आणि थकीत वायदे काढा
 function collectPromiseBuckets(report) {
     const todayStr = getIstTodayIso(0);
     const tmrStr = getIstTodayIso(1);
@@ -745,7 +731,6 @@ function collectPromiseBuckets(report) {
     out.overdue.sort((a, c) => a.date.localeCompare(c.date));
     return out;
 }
-// बाकी व्याज विभागणी तपशील मोडल
 export function openPendingSplitModal(initialTab = "current", actions = {}) {
     pendingModalTab = initialTab;
     const renderInner = () => {
@@ -811,7 +796,6 @@ export function openPendingSplitModal(initialTab = "current", actions = {}) {
                     return;
                 card.querySelector("#psCloseBtn")?.addEventListener("click", () => closeModal("pendingSplitModal"));
                 card.querySelector("#psPrintPdfBtn")?.addEventListener("click", () => {
-                    // VYAJ_PENDING_PDF_PRINT
                     if (!filtered.length) {
                         showToast("प्रिंट करण्यासाठी कोणतीही बाकी नोंद नाही.", "err");
                         return;
@@ -910,9 +894,6 @@ export function openPendingSplitModal(initialTab = "current", actions = {}) {
     };
     renderInner();
 }
-// =========================================================================
-// मुख्य Compact Enterprise 360 डॅशबोर्ड रेंडर (Zero-Load Memoized + Lucide SVG Icons)
-// =========================================================================
 export function clearDashboardView() {
     derivedCacheReportRef = null;
     derivedCacheVal = null;
@@ -1261,7 +1242,6 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
         .filter((sec) => sec.visible && sectionHtmlMap[sec.id])
         .map((sec) => sectionHtmlMap[sec.id])
         .join("");
-    // इव्हेंट बाइंडिंग्स
     containerEl.querySelectorAll("[data-setmode]").forEach((btn) => {
         btn.addEventListener("click", () => {
             const m = btn.getAttribute("data-setmode");

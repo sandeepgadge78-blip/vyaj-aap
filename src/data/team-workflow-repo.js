@@ -1,5 +1,3 @@
-// Vyaj Hishob Vahi v4.0 - Team Roles, Branches, Maker-Checker Queue & Agent Field Collection Repo (src-ts/data/team-workflow-repo.ts)
-// Layer: data (Spark + Blaze compatible)
 import { auth, db, getUserPaths } from "../core/firebase.js";
 import { normalizeRole, buildMakerCheckerRequest, transitionMakerChecker } from "../core/rbac-engine.js";
 import { toPaise, paiseToRupees, getIstTodayIso } from "../core/ledger-v16.js";

@@ -1,4 +1,3 @@
-// व्याज Infinity X - कॅशबुक, बिझनेस प्रोफाईल व सेटिंग्ज क्लाउड सिंक व रिस्टोर Repository (src-ts/data/cashbook-repo.ts)
 import { protectedOperation, isServerManagedAccount } from "./trusted.js";
 import { guardMonths } from "./month-control.js";
 import { db, getUserPaths, FieldValue } from "../core/firebase.js";
@@ -133,7 +132,6 @@ export async function pullUserMetaAndCashbook(uid) {
     catch (err) {
         console.warn("Settings Pull Warning:", err?.message);
     }
-    // क) Live Remote Kill Switch & Canary Flags (users/{uid}/meta/remoteFlags)
     try {
         await withCircuitBreaker("remote_kill_switch_sync", async () => {
             const rfRef = paths.root?.collection?.("meta")?.doc?.("remoteFlags");
@@ -149,7 +147,6 @@ export async function pullUserMetaAndCashbook(uid) {
     }
     catch { }
 }
-// The monthly document remains authoritative after the compatibility copy fills up.
 export function canMirrorCashbook(rows) {
     return rows.length <= 1500 && new TextEncoder().encode(JSON.stringify(rows)).length <= 524288;
 }

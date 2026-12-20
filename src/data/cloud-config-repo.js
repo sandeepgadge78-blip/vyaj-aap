@@ -1,5 +1,3 @@
-// Vyaj Hishob Vahi v4.0 - Unified Firebase, Google Drive, Google Cloud, Payment Gateway & Comms Config Repo (src-ts/data/cloud-config-repo.ts)
-// Layer: data (stores non-secret client config in meta/cloudIntegrations + localStorage cache)
 import { activateAppCheck, auth, db, FIREBASE_CONFIG, getUserPaths } from "../core/firebase.js";
 import { assertSafeFirestorePayload } from "../core/financial-validator.js";
 import { requireAccount, writeAtomicAuditLog } from "./account-image.js";

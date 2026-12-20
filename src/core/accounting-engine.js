@@ -1,5 +1,3 @@
-// Vyaj Hishob Vahi v4.0 - Double-Entry General Ledger, P&L, Balance Sheet, Tally XML, NPA/DPD & ITR Engine (src-ts/core/accounting-engine.ts)
-// Layer: core (100% BigInt Paise — zero floating-point drift)
 import { toPaise, paiseToRupees, divRoundHalfUp, parseStrictDate, diffDaysStrict, getIstTodayIso, extractYm } from "./ledger-v16.js";
 export const CHART_OF_ACCOUNTS = Object.freeze([
     { code: "1001", name: "Cash in Hand", type: "asset" },

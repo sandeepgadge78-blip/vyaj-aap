@@ -1,5 +1,3 @@
-// Vyaj Hishob Vahi v4.0 - KYC Verification, Standalone Guarantors & Read-Only Borrower Portal Center (src-ts/features/kyc-crm-center.ts)
-// Layer: features (privacy-strict masked Gov ID — never persists full 12-digit IDs)
 import { getState, getUnifiedMonthReport } from "../core/store.js";
 import { buildGuarantorExposureMap, buildBorrowerPortalSummary } from "../core/kyc-engine.js";
 import { formatRupeesInr } from "../core/ledger-v16.js";

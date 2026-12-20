@@ -1,5 +1,3 @@
-// Vyaj Hishob Vahi v4.0 - Multi-Device Owner-Lease & Active Sessions Registry (src-ts/data/owner-lease.ts)
-// Layer: data (prevents silent multi-device conflicts + tracks active devices/sessions)
 import { db, FieldValue, getUserPaths } from "../core/firebase.js";
 import { requireAccount, writeAtomicAuditLog } from "./account-image.js";
 const DEVICE_ID_KEY = "vyaj_device_instance_id_v1";
@@ -150,7 +148,7 @@ export function startLeaseHeartbeat(uid, onLeaseLost) {
                 try {
                     leaseLostCallback?.();
                 }
-                catch { /* ignore */ }
+                catch { }
             }
         }).catch(() => { });
     }, 45000);

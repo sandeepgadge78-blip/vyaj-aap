@@ -1,4 +1,3 @@
-// व्याज Infinity X - Dedicated Financial Web Worker (UI Thread 60 FPS ठेवून बॅच गणना व Rust WASM) (src-ts/core/ledger.worker.ts)
 import { computeBorrowerLedgersBatchFast, initWasmEngine, sha256HexFast } from "./wasm-engine.js";
 if (typeof self !== "undefined" && typeof self.addEventListener === "function") {
     void initWasmEngine();

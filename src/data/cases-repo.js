@@ -1,4 +1,3 @@
-// व्याज Infinity X - न्यायालयीन केसेस (Court Cases) Repository & Multi-Format Smart Parser (src-ts/data/cases-repo.ts)
 import { getState, assertNotDemoSandbox } from "../core/store.js";
 import { requireAccount, stableJson, writeAtomicAuditLog } from "./account-image.js";
 import { db } from "../core/firebase.js";
@@ -115,11 +114,10 @@ export async function listCourtCases(uid) {
     caseCollection(uid);
     if (snap.metadata?.fromCache)
         throw new Error("ऑफलाइन आहे. अद्ययावत केससाठी इंटरनेट जोडा.");
-    // Retire the old plaintext mirror only after a successful server read.
     try {
         localStorage.removeItem("vyaj_court_cases_v1_" + uid);
     }
-    catch { /* storage unavailable */ }
+    catch { }
     const list = snap.docs.map((d) => {
         const raw = d.data();
         const item = normalizeCaseRecord({ ...raw, id: d.id }, d.id);
@@ -172,7 +170,6 @@ export async function saveCourtCase(uid, item) {
         for (const id of old)
             if (!keep.has(id))
                 tx.delete(ref.collection("docs").doc(id));
-        // Full replacement also clears optional fields explicitly removed by the editor.
         tx.set(ref, JSON.parse(JSON.stringify(clean)));
         writeAtomicAuditLog(tx, uid, snap.exists ? "CASE_UPDATED" : "CASE_CREATED", ref.id + " v" + clean.caseRevision, "", clean.caseAuditId);
     });
@@ -355,7 +352,6 @@ async function decompressBytes(bytes) {
                     return new Uint8Array(out);
             }
             catch {
-                // silent fallback, zero unhandled promise rejections
             }
         }
     }
@@ -719,7 +715,6 @@ function linkBorrowerIfFound(draft, borrowers) {
             draft.borrowerName = String(matched.name || "");
         if (!draft.mobile && matched.mobile)
             draft.mobile = String(matched.mobile);
-        // A borrower balance is not evidence of the amount claimed in court.
     }
     return draft;
 }
@@ -811,7 +806,6 @@ export function parseRawCaseText(rawText, fileName, borrowers) {
             }
         }
         catch {
-            // fall through to CSV / free text
         }
     }
     const firstLine = clean.split(/\r?\n/)[0] || "";
@@ -1115,7 +1109,6 @@ export function findDuplicateActiveCaseGroups(cases) {
     }
     return groups;
 }
-// Group a reviewed duplicate without moving or destroying the evidence.
 export async function setDuplicateLink(uid, primary, copy, undo = false) {
     const col = caseCollection(uid);
     if (primary.id === copy.id || primary.duplicateOf || (!undo && copy.duplicateOf) || (undo && copy.duplicateOf !== primary.id))
@@ -1269,7 +1262,6 @@ export function loadEcourtsLiveConfig() {
     proxySession = undefined;
     const empty = { provider: "ecourtsindia", proxyUrl: "" };
     try {
-        // Never carry a previous user's unscoped secrets to another login.
         localStorage.removeItem(ECOURTS_LIVE_CFG_KEY);
         const saved = JSON.parse(localStorage.getItem(ECOURTS_LIVE_CFG_KEY + ":" + owner?.uid) || "{}");
         return { provider: saved.provider || empty.provider, proxyUrl: String(saved.proxyUrl || "") };

@@ -1,5 +1,3 @@
-// Vyaj Hishob Vahi - Monthly Sharded Cashbook Engine (Solves Firestore 1 MiB Document Cap) (src-ts/data/cashbook-sharded.ts)
-// Layer: data (100% backward-compatible with legacy meta/cashbook)
 import { db, getUserPaths } from "../core/firebase.js";
 import { getIstCurrentYm, getIstTodayIso, parseStrictDate, toPaise, paiseToRupees } from "../core/ledger-v16.js";
 import { assertSafeFirestorePayload } from "../core/financial-validator.js";

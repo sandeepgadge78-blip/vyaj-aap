@@ -1,5 +1,3 @@
-// Vyaj Hishob Vahi - Isolated Demo Sandbox Mode (Zero Production DB Writes) (src-ts/features/demo-sandbox.ts)
-// Layer: features
 import { getState, setState, isDemoSandboxActive as isStoreSandboxActive, setDemoSandboxActive } from "../core/store.js";
 import { getIstCurrentYm, getIstTodayIso, prevYm } from "../core/ledger-v16.js";
 import { startBorrowersSync, stopBorrowersSync } from "../data/borrowers-repo.js";

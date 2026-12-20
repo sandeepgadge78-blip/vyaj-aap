@@ -1,10 +1,6 @@
-// व्याज Infinity X - Banking-Grade BigInt Financial Engine (src-ts/core/ledger-v16.ts)
-// वैशिष्ट्ये: BigInt पैसे गणित, Half-Up Rounding, Monthly/Daily/Yearly Actual/365, Reducing/Flat,
-// IST (Asia/Kolkata) घड्याळ, Strict Date Validator, Smart Historical Locks & Fixed-Interest Clean Sync,
-// Opt-in Compound, Advance Wallet, BigInt EMI आणि जुन्या app.js डेटाशी १००% सुसंगतता.
 const PCT_DENOM = 1000000n;
 const YEAR_DENOM = 365000000n;
-const FP_SCALE = 1000000000000000000n; // 10^18 Fixed-Point
+const FP_SCALE = 1000000000000000000n;
 export const MONTHS_MR = [
     "जानेवारी", "फेब्रुवारी", "मार्च", "एप्रिल", "मे", "जून",
     "जुलै", "ऑगस्ट", "सप्टेंबर", "ऑक्टोबर", "नोव्हेंबर", "डिसेंबर"
@@ -13,9 +9,6 @@ export const MONTHS_SHORT_MR = [
     "जाने", "फेब्रु", "मार्च", "एप्रि", "मे", "जून",
     "जुलै", "ऑग", "सप्टें", "ऑक्टो", "नोव्हें", "डिसें"
 ];
-// =========================================================================
-// १. BigInt पैसे व Half-Up Rounding (१ पैशाचीही चूक नाही)
-// =========================================================================
 export function divRoundHalfUp(num, den) {
     if (den === 0n)
         return 0n;
@@ -38,7 +31,6 @@ function scaledDecimal(raw, places) {
         return 0n;
     if (digits.length + shift > 512)
         throw new RangeError("Financial value outside supported range");
-    // Round once in decimal, including values written in scientific notation.
     const cut = digits.length + shift;
     const value = shift >= 0 ? BigInt(digits) * 10n ** BigInt(shift)
         : BigInt(digits.slice(0, cut) || "0") + (digits[cut] >= "5" ? 1n : 0n);
@@ -58,7 +50,6 @@ export function paiseToRupees(paise) {
     }
     return rupees;
 }
-// Privacy Mode (hideAmounts) सपोर्टसह INR फॉरमॅटिंग
 export function formatPaiseInr(paise, forceDecimals = false, hideAmounts = false) {
     if (hideAmounts)
         return "₹••••";
@@ -78,9 +69,6 @@ export function formatRupeesInr(val, hideAmounts = false) {
         return "₹••••";
     return formatPaiseInr(toPaise(val || 0), false, false);
 }
-// =========================================================================
-// २. IST (Asia/Kolkata) घड्याळ व Strict Calendar Validator
-// =========================================================================
 export function isLeapYear(year) {
     const y = Number(year);
     return (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
@@ -220,9 +208,6 @@ export function diffDaysStrict(startInput, endInput) {
         return { valid: false, error: "शेवटची तारीख सुरू तारखेपेक्षा आधीची असू शकत नाही." };
     return { valid: true, days: Math.round((en.utcMs - st.utcMs) / 86400000), start: st, end: en };
 }
-// =========================================================================
-// ३. मुख्य व्याज गणना (Monthly / Daily / Yearly Actual/365 + Historical Locks)
-// =========================================================================
 export function calcInterestPaise({ principalPaise, rate, ratePeriod = "monthly", days = 1, months = 1 }) {
     const P = toPaise(principalPaise);
     const R = rateToScaled(rate);
@@ -300,7 +285,6 @@ export function hasInterestWaiver(b, ym) {
     const lock = b.v16InterestLocks?.[ym];
     return !!lock && typeof lock === "object" && Array.isArray(lock.waivers) && lock.waivers.length > 0;
 }
-// A waiver fixes the net charge for one open month. It never creates a payment.
 export function projectInterestWaiver(b, ym, amount, id, reason, at) {
     if (!/^20\d{2}-(0[1-9]|1[0-2])$/.test(ym) || ym > getIstCurrentYm() || !b.startYm || ym < b.startYm ||
         b.isDeleted || b.accountStatus === "closed" || !id || !reason.trim() || amount <= 0n)
@@ -361,7 +345,6 @@ export function computeMonthInterestDetails(b, ym) {
         basePrincipalPaise, openingPrincipalPaise: openingPaise, terms
     };
 }
-// IST नुसार विलंब दंड (BigInt पैसे)
 export function computeLateFeeIstPaise(b, targetYm, isPaid = false, asOfIso = "") {
     if (isPaid || b?.accountStatus === "closed")
         return { daysLate: 0, feePaise: 0n };
@@ -384,9 +367,6 @@ export function computeLateFeeIstPaise(b, targetYm, isPaid = false, asOfIso = ""
         return { daysLate: 0, feePaise: 0n };
     return { daysLate: diff.days, feePaise: feePerDayPaise * BigInt(diff.days) };
 }
-// =========================================================================
-// ४. अतिरिक्त मुद्दल व मुद्दल कपात वाचन (जुने extraPrincipals / principalReductions + V16)
-// =========================================================================
 export function getPrincipalEventsInMonth(b, targetYm) {
     let addedPaise = 0n;
     let reducedPaise = 0n;
@@ -506,9 +486,6 @@ export function computeMonthCollectionBreakdown(borrower, ym, monthlyIntPaise) {
         extraOutNonCustomPaise
     };
 }
-// =========================================================================
-// ५. एकच केंद्रीय ग्राहक महिना हिशोब (Single Source of Truth — BigInt)
-// =========================================================================
 export function computeBorrowerLedger(borrower, targetYm, options = {}) {
     const ym = String(targetYm || getIstCurrentYm()).trim().slice(0, 7);
     const openingPaise = getOpeningPrincipalPaise(borrower);
@@ -555,7 +532,6 @@ export function computeBorrowerLedger(borrower, targetYm, options = {}) {
     const curDet = computeMonthInterestDetails(borrower, ym);
     const principalPaise = curDet.terms.principalPaise;
     const monthlyIntPaise = curDet.interestPaise;
-    // १. targetYm पर्यंतची सर्व customCashPaid रक्कम + Opt-in चक्रवाढ झालेली मागील बाकी
     let remainingCashPool = 0n;
     Object.entries(customCashPaid).forEach(([k, v]) => {
         if (compareYm(k, ym) <= 0)
@@ -567,7 +543,6 @@ export function computeBorrowerLedger(borrower, targetYm, options = {}) {
             remainingCashPool += toPaise(h.addedInterest);
         }
     });
-    // २. सर्व वर्षांचे customPastDues (startYm आधीचेही अचूक मोजा)
     const manualByYm = new Map();
     Object.keys(customPastDues)
         .filter((k) => /^\d{4}-\d{2}$/.test(k) && compareYm(k, ym) <= 0 && toPaise(customPastDues[k] || 0) > 0n)
@@ -581,7 +556,6 @@ export function computeBorrowerLedger(borrower, targetYm, options = {}) {
             manualByYm.set(mKey, { ym: mKey, remainingPaise: remP, remaining: paiseToRupees(remP), isManual: true });
         }
     });
-    // ३. startYm पासून targetYm आधीपर्यंतच्या नियमित महिन्यांची बाकी
     const combinedMap = new Map();
     let cursor = extractYm(borrower.startYm || borrower.loanDate) || ym;
     let guard = 0;
@@ -629,7 +603,6 @@ export function computeBorrowerLedger(borrower, targetYm, options = {}) {
             parts.push(`त्याआधीची बाकी: ${formatPaiseInr(olderSumP)}`);
         pastBreakdownText = parts.join(" | ");
     }
-    // ४. चालू महिन्याची जमा रक्कम (Cash-basis double-count मुक्त)
     const { paidThisMonthPaise, collectedInMonthPaise, extraOutList, extraInList } = computeMonthCollectionBreakdown(borrower, ym, monthlyIntPaise);
     const remainingThisMonthPaise = monthlyIntPaise > paidThisMonthPaise ? monthlyIntPaise - paidThisMonthPaise : 0n;
     let status = "pending";
@@ -671,9 +644,6 @@ export function computeBorrowerLedger(borrower, targetYm, options = {}) {
         interestType: curDet.terms.interestType
     };
 }
-// =========================================================================
-// ६. Historical Term Update, Principal/Edit Lock Sync, Opt-in Compound, Advance Wallet व BigInt EMI
-// =========================================================================
 export function buildHistoricalTermUpdate(b, newTerms, currentYm) {
     const curYm = String(currentYm || getIstCurrentYm()).trim().slice(0, 7);
     const effectiveYm = String(newTerms.effectiveYm || nextYm(curYm)).trim().slice(0, 7);

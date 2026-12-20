@@ -1,20 +1,14 @@
-// व्याज Infinity X - Advanced Business Analytics, Repayment-History-Only Risk Radar, Financial Audit Link व Universal Search Engine (src-ts/features/analytics-pro.ts)
 import { getState, getUnifiedMonthReport } from "../core/store.js";
 import { toPaise, formatRupeesInr, formatPaiseInr, compareYm, extractYm, fmtYmMr, prevYm, nextYm, getIstTodayIso, getIstCurrentYm, getIstParts } from "../core/ledger-v16.js";
 import { computeBorrowerLedgersBatchInWorker, computeBorrowerLedgersBatchSyncIfReady } from "../core/wasm-engine.js";
 import { openFinancialAuditModal } from "../guardian/financial-audit.js";
 import { esc, fmtDateShort, openModal, closeModal } from "../ui/dom-utils.js";
 import { svgIcon } from "../ui/icons.js";
-// =========================================================================
-// १. प्रत्यक्ष परतफेडीच्या इतिहासावर आधारित Customer Risk इंजिन
-// (सरकारी / खासगी नोकरीचा कोणताही वापर नाही — फक्त वास्तविक पेमेंट वर्तन)
-// =========================================================================
 function evaluateRepaymentHistory(b, targetYm) {
     const startYm = String(b?.startYm || "").trim().slice(0, 7);
     const curYm = String(targetYm || getIstCurrentYm()).trim().slice(0, 7);
     const paidMonths = b?.paidMonths || {};
     const partialPayments = b?.partialPayments || {};
-    // गेल्या जास्तीत जास्त २४ पूर्ण झालेल्या महिन्यांतील वेळेवर परतफेडीचा इतिहास काढा
     let elapsedMonths = 0;
     let fullyPaidPast = 0;
     let partialPast = 0;
@@ -36,7 +30,6 @@ function evaluateRepaymentHistory(b, targetYm) {
                 partialPast += 1;
         });
     }
-    // Passbook मधील रद्द न झालेल्या प्रत्यक्ष जमा नोंदी मोजा
     const validPayCount = (Array.isArray(b?.paymentHistory) ? b.paymentHistory : [])
         .filter((p) => p && !p.isReversed && p.type !== "PAYMENT_REVERSAL" && toPaise(p.amount || 0) > 0n)
         .length;
@@ -65,7 +58,6 @@ export function computeCustomerRisk(b, ledger, todayIso = getIstTodayIso()) {
     const totPayP = toPaise(ledger?.totalPayable || 0);
     const pastPendingMonthsCount = (ledger?.pastPendingMonths || []).filter((x) => x.remaining > 0).length;
     const hist = evaluateRepaymentHistory(b, ledger?.ym || getIstCurrentYm());
-    // १. मागील थकीत महिने व थकबाकीचे प्रमाण (सर्वाधिक महत्त्व)
     if (pastDueP > 0n) {
         if (pastPendingMonthsCount >= 3 || (mIntP > 0n && pastDueP >= mIntP * 3n)) {
             score += 58;
@@ -84,7 +76,6 @@ export function computeCustomerRisk(b, ledger, todayIso = getIstTodayIso()) {
             reasons.push(`मागील अर्धवट बाकी (${formatPaiseInr(pastDueP)})`);
         }
     }
-    // २. प्रत्यक्ष परतफेडीच्या इतिहासाचा दर (नोकरीऐवजी खऱ्या पेमेंट ट्रॅक रेकॉर्डवर आधारित)
     if (hist.elapsedMonths >= 2) {
         if (hist.repaymentRatePct < 45) {
             score += 22;
@@ -98,7 +89,6 @@ export function computeCustomerRisk(b, ledger, todayIso = getIstTodayIso()) {
             score = Math.max(0, score - 8);
         }
     }
-    // ३. तुटलेले / निघून गेलेले वायदे (पुढचा नवीन वायदा असल्यास दुहेरी दंड टाळा)
     const pendingDates = new Set();
     const doneDates = new Set();
     if (Array.isArray(b.promiseList)) {
@@ -138,7 +128,6 @@ export function computeCustomerRisk(b, ledger, todayIso = getIstTodayIso()) {
             reasons.push("१ वायदा तारीख निघून गेली");
         }
     }
-    // ४. चालू महिन्याच्या देय तारखेपेक्षा विलंब
     const todayDay = getIstParts().day;
     const dueDay = Number(b.interestDay || 0);
     if (ledger?.status !== "paid" && remCurP > 0n) {
@@ -198,9 +187,6 @@ export function computeCustomerRisk(b, ledger, todayIso = getIstTodayIso()) {
         historyStats: hist
     };
 }
-// =========================================================================
-// २. १२ महिन्यांचा वार्षिक नफा, Cash Flow व पुढील वसुली अंदाज गणना
-// =========================================================================
 function buildYearlyAnalyticsSnapshot(history, yearly) {
     const st = getState();
     const endYm = st.activeYm || getIstCurrentYm();
@@ -338,9 +324,6 @@ function buildYearlyAnalyticsSnapshot(history, yearly) {
         lowRiskCount
     };
 }
-// =========================================================================
-// ३. Universal Search इंजिन (ग्राहक + उधारी + कॅशबुक + Audit Log एकत्र शोध)
-// =========================================================================
 function runUniversalSearch(query) {
     const q = String(query || "").trim().toLowerCase();
     if (!q)
@@ -464,9 +447,6 @@ function renderUniversalSearchResultsHtml(query, hideAmounts) {
     }
     return sections.join("");
 }
-// =========================================================================
-// ४. मुख्य Analytics Pro, Repayment Risk Radar व Universal Search Modal
-// =========================================================================
 let analyticsTab = "yearly";
 let riskFilter = "all";
 let lastSearchText = "";
@@ -705,7 +685,7 @@ export function openAnalyticsProModal(callbacks = {}, initialTab = "yearly") {
                     try {
                         usInp.setSelectionRange(len, len);
                     }
-                    catch { /* ignore */ }
+                    catch { }
                     usInp.addEventListener("input", () => {
                         lastSearchText = usInp.value;
                         usBox.innerHTML = renderUniversalSearchResultsHtml(lastSearchText, hide);

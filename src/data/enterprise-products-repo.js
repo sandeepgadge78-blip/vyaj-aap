@@ -1,5 +1,3 @@
-// Vyaj Hishob Vahi v4.0 - Enterprise Loan Products, KYC/Guarantors & Double-Entry Accounting Repo (src-ts/data/enterprise-products-repo.ts)
-// Layer: data (Spark + Blaze compatible; accounting entries sharded monthly to prevent 1 MiB overflow)
 import { db, getUserPaths } from "../core/firebase.js";
 import { validateKycProfileInput } from "../core/kyc-engine.js";
 import { buildJournalEntry } from "../core/accounting-engine.js";

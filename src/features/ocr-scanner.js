@@ -1,4 +1,3 @@
-// व्याज Infinity X - On-Demand OCR पावती स्कॅनर (Zero Boot Load + Canvas Pre-Processing + Strict 2-Step Confirmation Guard) (src-ts/features/ocr-scanner.ts)
 import { getState, getUnifiedMonthReport } from "../core/store.js";
 import { formatRupeesInr, fmtYmMr, toPaise, paiseToRupees, getIstTodayIso } from "../core/ledger-v16.js";
 import { collectMonthlyPayment } from "../data/borrowers-repo.js";
@@ -8,9 +7,6 @@ import { svgIcon } from "../ui/icons.js";
 const TESSERACT_CDN_URL = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
 const TESSERACT_SRI = "sha384-GJqSu7vueQ9qN0E9yLPb3Wtpd7OrgK8KmYzC8T1IysG1bcvxvIO4qtYR/D3A991F";
 let tesseractLoadPromise = null;
-// =========================================================================
-// १. On-Demand Tesseract.js लोडर (फक्त स्कॅन बटण दाबल्यावरच लोड होईल — अ‍ॅपवर ०% लोड)
-// =========================================================================
 export function loadTesseractOnDemand() {
     if (window.Tesseract && typeof window.Tesseract.recognize === "function") {
         return Promise.resolve(window.Tesseract);
@@ -53,7 +49,6 @@ export function loadTesseractOnDemand() {
     });
     return tesseractLoadPromise;
 }
-// फोटोचा आकार व कॉन्ट्रास्ट अनुकूल करा (मोबाईलवर वेगवान आणि कमी RAM मध्ये OCR साठी)
 function preprocessReceiptImage(file) {
     return new Promise((resolve, reject) => {
         const reader = new FileReader();
@@ -75,7 +70,6 @@ function preprocessReceiptImage(file) {
                     return;
                 }
                 ctx.drawImage(img, 0, 0, w, h);
-                // हलका Grayscale + Contrast बूस्ट (छापील व डिजिटल पावतीवर अचूक वाचनासाठी)
                 try {
                     const imgData = ctx.getImageData(0, 0, w, h);
                     const d = imgData.data;
@@ -86,7 +80,7 @@ function preprocessReceiptImage(file) {
                     }
                     ctx.putImageData(imgData, 0, 0);
                 }
-                catch { /* ignore CORS/tainted canvas */ }
+                catch { }
                 resolve({
                     previewUrl: canvas.toDataURL("image/jpeg", 0.72),
                     ocrDataUrl: canvas.toDataURL("image/jpeg", 0.85)
@@ -97,14 +91,10 @@ function preprocessReceiptImage(file) {
         reader.readAsDataURL(file);
     });
 }
-// =========================================================================
-// २. पावतीच्या मजकुरातून रक्कम, मोबाईल, तारीख, UTR व ग्राहक ओळखणे
-// =========================================================================
 const DEVANAGARI_MAP = { "०": "0", "१": "1", "२": "2", "३": "3", "४": "4", "५": "5", "६": "6", "७": "7", "८": "8", "९": "9" };
 export function parseReceiptOcrText(rawText, activeRows = []) {
     const text = String(rawText || "").replace(/[०-९]/g, (c) => DEVANAGARI_MAP[c] || c);
     const lower = text.toLowerCase();
-    // १. पेमेंट माध्यम ओळखा
     let mode = "UPI";
     if (/(neft|rtgs|imps|bank|cheque|chq|account|ifsc|बँक)/i.test(lower))
         mode = "Bank";
@@ -112,13 +102,11 @@ export function parseReceiptOcrText(rawText, activeRows = []) {
         mode = "Cash";
     else if (/(upi|phonepe|gpay|google pay|paytm|bhim|utr|@ok|@ybl|@ibl|@axl)/i.test(lower))
         mode = "UPI";
-    // २. UTR / Transaction Reference नंबर शोधा
     let utr = "";
     const utrMatch = text.match(/(?:utr|ref(?:\s*no)?|txn(?:\s*id)?|transaction\s*id)[\s:#-]*([A-Z0-9]{8,22})/i)
         || text.match(/\b(\d{12})\b/);
     if (utrMatch)
         utr = utrMatch[1];
-    // ३. १०-अंकी भारतीय मोबाईल नंबर शोधा (UTR पेक्षा वेगळा + सर्व नंबर्स मधून ग्राहक जुळवा)
     let mobile = "";
     const rawMobMatches = text.match(/(?:\+91[\s-]?)?([6-9]\d{9})\b/g) || [];
     const mobCandidates = Array.from(new Set(rawMobMatches.map((m) => cleanMobile(m)).filter((m) => m.length === 10)));
@@ -126,7 +114,6 @@ export function parseReceiptOcrText(rawText, activeRows = []) {
         const knownMob = mobCandidates.find((m) => (activeRows || []).some(({ b }) => cleanMobile(b.mobile) === m));
         mobile = knownMob || mobCandidates[0];
     }
-    // ४. रक्कम ओळखा (₹ / Rs / INR / Paid / Amount ला प्राधान्य + सर्व पर्यायी रकमा)
     let amount = 0;
     const currencyPatterns = [
         /(?:₹|rs\.?|inr|amount|paid|total|received|जमा|रक्कम)[\s:=-]*([\d,]+(?:\.\d{1,2})?)/gi,
@@ -155,7 +142,6 @@ export function parseReceiptOcrText(rawText, activeRows = []) {
         }
     });
     if (scoredCandidates.size === 0) {
-        // Currency चिन्ह नसल्यास तारखेचे वर्ष व मोबाईल/UTR सोडून योग्य संख्या घ्या
         const plainNums = (text.match(/\b\d{1,3}(?:,\d{2,3})+(?:\.\d{1,2})?\b|\b\d{3,7}(?:\.\d{1,2})?\b/g) || [])
             .map((s) => Number(s.replace(/,/g, "")))
             .filter((n) => Number.isFinite(n) && n >= 50 && n <= 10000000 && !(n >= 2020 && n <= 2035));
@@ -168,12 +154,10 @@ export function parseReceiptOcrText(rawText, activeRows = []) {
     if (amountCandidates.length) {
         amount = amountCandidates[0];
     }
-    // ५. तारीख शोधा
     let detectedDate = "";
     const dMatch = text.match(/\b(\d{1,2}[/-]\d{1,2}[/-]\d{2,4})\b/) || text.match(/\b(\d{4}[/-]\d{1,2}[/-]\d{1,2})\b/);
     if (dMatch)
         detectedDate = dMatch[1];
-    // ६. ग्राहक जुळवा (आधी अचूक मोबाईल नंबरने, मग नावातील शब्दांनी)
     let matched = null;
     if (mobile.length === 10) {
         matched = (activeRows || []).find(({ b }) => cleanMobile(b.mobile) === mobile) || null;
@@ -206,9 +190,6 @@ export function parseReceiptOcrText(rawText, activeRows = []) {
     }
     return { amount, amountCandidates, mobile, mode, utr, detectedDate, matched, rawText: text.trim() };
 }
-// =========================================================================
-// ३. मुख्य OCR पावती स्कॅनर Modal (Strict 2-Step Confirmation Guard)
-// =========================================================================
 export function openOcrScannerModal(actions = {}) {
     let step = "scan";
     let ocrLang = "eng";
@@ -239,7 +220,6 @@ export function openOcrScannerModal(actions = {}) {
         const activeRows = (report.rows || []).filter(({ ledger }) => !ledger.isClosed);
         const hide = Boolean(st.ui?.hideAmounts);
         const chosen = activeRows.find(({ b }) => b.id === selectedBorrowerId) || null;
-        // पायरी २: अंतिम Confirmation कार्ड (तुमच्या स्पष्ट परवानगीशिवाय सेव्ह होणार नाही)
         if (step === "confirm" && chosen) {
             const amtNum = Number(selectedAmt || 0);
             const amtP = toPaise(amtNum);
@@ -341,7 +321,6 @@ export function openOcrScannerModal(actions = {}) {
             });
             return;
         }
-        // पायरी १: फोटो निवड + ऑन-डिमांड OCR स्कॅन + एडिटेबल प्रीव्ह्यू
         const optionsHtml = [
             `<option value="">-- ग्राहक निवडा (${activeRows.length}) --</option>`,
             ...activeRows.map(({ b, ledger }) => `<option value="${esc(b.id)}" ${b.id === selectedBorrowerId ? "selected" : ""}>${esc(b.name)} (बाकी: ${formatRupeesInr(ledger.totalPayable, hide)})</option>`)

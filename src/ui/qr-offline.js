@@ -1,4 +1,3 @@
-// व्याज Infinity X - १००% ऑफलाइन ISO-18004 UPI QR Code जनरेटर (Zero External API • Privacy Safe • Crisp Vector SVG) (src-ts/ui/qr-offline.ts)
 const GF_EXP = new Uint8Array(512);
 const GF_LOG = new Uint8Array(256);
 (() => {

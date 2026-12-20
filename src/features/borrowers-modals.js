@@ -1,10 +1,8 @@
-// व्याज Infinity X - ग्राहक Passbook, Digital Receipt, Vachan Chitthi, Docs व Drill-List Modals (src-ts/features/borrowers-modals.ts)
 import { getState, getUnifiedMonthReport } from "../core/store.js";
 import { formatRupeesInr, formatPaiseInr, fmtYmMr, fmtYmShortMr, getIstTodayIso, getIstCurrentYm, getIstParts, toPaise, computeBorrowerLedger, getOpeningPrincipalPaise } from "../core/ledger-v16.js";
 import { listBorrowerDocuments, addBorrowerDocument, deleteBorrowerDocument } from "../data/borrowers-repo.js";
 import { buildSafeUpiUri, generateQrSvgDataUrl } from "../ui/qr-offline.js";
 import { esc, isSafeImageDataUrl, compressImageFileToDataUrl, cleanMobile, fmtDateShort, showToast, openWhatsApp, openModal, closeModal, openConfirmDialog, printPureWhiteA4 } from "../ui/dom-utils.js";
-// कोणतीही तारीख किंवा UTC Timestamp अचूक IST तारखेत (YYYY-MM-DD) रूपांतरित करा
 function pbToIstIso(val) {
     if (!val)
         return "";
@@ -32,10 +30,9 @@ function pbToIstIso(val) {
         if (m)
             return m[1];
     }
-    catch { /* ignore */ }
+    catch { }
     return "";
 }
-// Passbook साठी सर्व नोंदी, Auto-Fix सुरुवातीचे मुद्दल आणि BigInt बेरीज तयार करा (Read-Only + Reversal सपोर्ट)
 export function buildPassbookData(b, activeYm) {
     const ledger = computeBorrowerLedger(b, activeYm);
     const events = [];
@@ -514,7 +511,6 @@ export function openPassbookModal(b) {
     };
     renderInner();
 }
-// १००% ऑफलाइन Vector UPI QR डिजिटल पावती (बाहेरील सर्व्हरशिवाय • प्रिंटमध्येही स्पष्ट QR)
 export function openDigitalReceiptModal(b, ledger, activeYm) {
     const { profile } = getState();
     const biz = String(profile?.bizName || "व्याज हिशोब वही");
@@ -685,7 +681,6 @@ export function openDocsModal(b) {
         }
     });
 }
-// डॅशबोर्ड KPI कार्ड्सवरील क्लिकसाठी तपशील यादी (सक्रिय खाती / मुद्दल / व्याज / जमा)
 export function openDrillListModal(drillType, onJumpBorrower) {
     const { ui } = getState();
     const report = getUnifiedMonthReport();

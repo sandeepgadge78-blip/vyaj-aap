@@ -1,4 +1,3 @@
-// व्याज Infinity X - Error Monitoring व Crash Recovery Engine (src-ts/guardian/error-monitor.ts)
 import { getIstParts } from "../core/ledger-v16.js";
 import { recordHealAction, recordOperationOutcome, scrubPii } from "../core/resilience.js";
 import { esc } from "../ui/dom-utils.js";
@@ -74,7 +73,6 @@ export function captureAppError(source = "APP", err = null, meta = {}) {
             online: typeof navigator !== "undefined" ? navigator.onLine : true
         };
         recordOperationOutcome(false);
-        // १० सेकंदांत ३+ गंभीर एरर्स आल्यास आपोआप Crash Recovery पट्टी दाखवा (dedupe करण्यापूर्वी मोजा)
         const now = Date.now();
         if (now - burstWindowStart > 10000) {
             burstWindowStart = now;

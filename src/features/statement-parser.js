@@ -1,4 +1,3 @@
-// व्याज Infinity X - UPI / बँक SMS स्मार्ट वसुली स्कॅनर (Auto-Match + 2-Step Confirmation) (src-ts/features/statement-parser.ts)
 import { getState, getUnifiedMonthReport } from "../core/store.js";
 import { formatRupeesInr, fmtYmMr, toPaise, getIstTodayIso } from "../core/ledger-v16.js";
 import { collectMonthlyPayment } from "../data/borrowers-repo.js";

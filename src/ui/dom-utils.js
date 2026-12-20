@@ -1,4 +1,3 @@
-// व्याज Infinity X - Shared UI Utilities, Zero-Observer Modal/Back Stack, Pure White Print व Marathi Phonetic Search (src-ts/ui/dom-utils.ts)
 import { getIstParts } from "../core/ledger-v16.js";
 const overlayStack = [];
 const onCloseCallbacks = new Map();
@@ -72,7 +71,6 @@ function marathiToRomanSkeleton(str) {
         out += map[ch] !== undefined ? map[ch] : ch;
     return out.replace(/f/g, "ph").replace(/w/g, "v").replace(/[aeiou\s\-_.,]/g, "");
 }
-// Keep phonetic data in memory only. Recheck the text even if a caller mutates a record.
 const searchIndex = new WeakMap();
 export function prepareSmartSearch(query) {
     const q = String(query || "").toLowerCase().trim();
@@ -135,7 +133,6 @@ export function openWhatsApp(mobile, text) {
         : `https://wa.me/?text=${encodeURIComponent(text)}`;
     try {
         const win = window.open(url, "_blank", "noopener,noreferrer");
-        // Under strict noopener spec, win is null even when a new tab/intent opened cleanly.
         void win;
         return true;
     }
@@ -441,7 +438,7 @@ export function closeModal(modalId) {
                 history.replaceState(null, "");
             }
         }
-        catch { /* ignore */ }
+        catch { }
     }
     const cb = onCloseCallbacks.get(modalId);
     if (typeof cb === "function") {
@@ -476,7 +473,7 @@ export function closeAllModals() {
                 history.replaceState(null, "");
             }
         }
-        catch { /* ignore */ }
+        catch { }
     }
     toClose.forEach((id) => {
         document.getElementById(id)?.classList.add("hidden");

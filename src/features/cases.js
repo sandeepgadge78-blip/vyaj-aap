@@ -1,4 +1,3 @@
-// व्याज Infinity X - स्वतंत्र न्यायालयीन केसेस प्रणाली (Full-Screen Court Cases OS — Phase 1)
 import { documentGroups, roles } from "./case-intake.js";
 import { getState, isDemoSandboxActive } from "../core/store.js";
 import { formatPaiseInr, getIstTodayIso, paiseToRupees, toPaise } from "../core/ledger-v16.js";
@@ -571,7 +570,6 @@ function openCaseMoneyModal(c) {
         }
     });
 }
-// VYAJ_CASES_LIVE_SYNC_UI_V1
 function renderLiveEcourtsPanelHtml() {
     const cfg = loadEcourtsLiveConfig();
     const activeWithCnr = casesCache.filter((c) => c.status === "active" && /^[A-Z]{4}\d{12}$/.test(String(c.cnr || "").toUpperCase().replace(/[^A-Z0-9]/g, "")));
@@ -670,7 +668,6 @@ function bindLiveEcourtsPanel(root) {
         showToast(`Live Sync पूर्ण: अपडेट ${updatedCount} • त्रुटी ${failedCount}`, failedCount ? "info" : "ok", 4000);
     });
 }
-// VYAJ_CASES_PRO_UI_P3_V1
 function openBorrowerDocsBridge(borrowerId) {
     closeCourtCasesWorkspace();
     setTimeout(() => {
@@ -967,7 +964,6 @@ function bindTasksAndNoticesTab(shell) {
         });
     });
 }
-// VYAJ_SMART_PDF_MODAL_B_V1
 const MAX_INLINE_VAULT_BYTES = 740000;
 function calcInlineVaultBytes(docs) {
     return docs.reduce((sum, d) => sum + (d.dataUrl ? d.dataUrl.length : 0), 0);
@@ -1022,7 +1018,6 @@ function uint8ToBase64(bytes) {
     return btoa(bin);
 }
 async function jpegBytesToHdDataUrl(jpegBytes) {
-    // 100% Original Lossless HD: keep untouched PDF JPEG bytes when <= 680 KB
     if (jpegBytes.byteLength <= 680 * 1024 && jpegBytes[0] === 0xFF && jpegBytes[1] === 0xD8) {
         return { dataUrl: `data:image/jpeg;base64,${uint8ToBase64(jpegBytes)}`, mimeType: "image/jpeg" };
     }
@@ -1539,7 +1534,6 @@ function openSmartLegalPdfModal() {
         }
     });
 }
-// VYAJ_CASES_VAULT_UI_C_V1
 async function readCourtDocAsDataUrl(file) {
     const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
     if (isPdf) {
@@ -1618,7 +1612,7 @@ async function downloadOrShareMultiPagePdf(c, doc, dataUrls, mode) {
                 }
             }
         }
-        catch { /* fallback to download */ }
+        catch { }
     }
     const url = URL.createObjectURL(pdfBlob);
     const a = document.createElement("a");
@@ -2535,7 +2529,6 @@ function renderCaseDetailViewHtml(c) {
     ${c.notes ? `<div class="meta-box" style="padding:8px 10px; font-size:0.74rem;"><strong>📝 टिप:</strong><div class="muted" style="margin-top:3px; white-space:pre-wrap;">${esc(c.notes)}</div></div>` : ""}
   `;
 }
-// VYAJ_CASES_BORROWER_CARD_UI_A
 function sendCaseWhatsAppBrief(c) {
     const ci = computeCourtInterestPaise(c.decreePrincipal || c.claimAmount || 0, c.courtInterestPct || 0, c.courtInterestStartDate);
     const grossRec = ci.totalPaise + recoverableExpenses(c);

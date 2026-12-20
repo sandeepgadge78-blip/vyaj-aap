@@ -1,5 +1,3 @@
-// Vyaj Hishob Vahi - Pure BigInt Paise Capital Management Engine (src-ts/core/capital-math.ts)
-// Layer: core (imports ledger-v16.js only)
 import { toPaise, paiseToRupees, divRoundHalfUp, parseStrictDate } from "./ledger-v16.js";
 export function validateCapitalEntryInput({ type, amount, date, note, source = "Cash" }) {
     const cleanType = type === "profit_draw"

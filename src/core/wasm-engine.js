@@ -1,4 +1,3 @@
-// व्याज Infinity X - Rust WASM Financial Engine Bridge + Self-Healing TS Fallback (src-ts/core/wasm-engine.ts)
 import { calcInterestPaise, compareYm, computeBorrowerLedger, computeMonthCollectionBreakdown, computeMonthInterestDetails, extractYm, getAdvanceWalletBalancePaise, getIstCurrentYm, getIstTodayIso, getOpeningPrincipalPaise, paiseToRupees, parseStrictDate, rateToScaled, toPaise } from "./ledger-v16.js";
 import { getCircuitBreaker, recordHealAction, recordOperationOutcome, withCircuitBreaker } from "./resilience.js";
 let cachedExports = null;
@@ -84,9 +83,6 @@ export function getWasmEngineStatus() {
         circuitState: getCircuitBreaker("rust_wasm_engine").getState()
     };
 }
-/**
- * Computes SHA-256 hex digest using Rust WASM (or WebCrypto fallback).
- */
 export async function sha256HexFast(text) {
     const bytes = new TextEncoder().encode(text);
     if (cachedExports || (await initWasmEngine())) {
@@ -110,9 +106,6 @@ export async function sha256HexFast(text) {
         .map((b) => b.toString(16).padStart(2, "0"))
         .join("");
 }
-/**
- * Single interest calculation via Rust WASM i128 core with automatic TS BigInt fallback.
- */
 export function calcInterestFastPaise(params) {
     const ex = cachedExports;
     if (ex) {
@@ -126,19 +119,14 @@ export function calcInterestFastPaise(params) {
             }
         }
         catch {
-            // Fall through to BigInt reference implementation
         }
     }
     return calcInterestPaise(params);
 }
-/**
- * Encodes an array of borrowers into the compact little-endian binary protocol expected by Rust `compute_ledger_batch`.
- */
 export function encodeBorrowersBatchBinary(borrowers, targetYm, asOfIso = "") {
     const cleanYm = String(targetYm || getIstCurrentYm()).trim().slice(0, 7);
     const targetYmPacked = packYm(cleanYm);
     const refAsOf = asOfIso ? packYmd(asOfIso) : packYmd(getIstTodayIso());
-    // Pre-calculate exact byte capacity
     let totalBytes = 4;
     const prepared = new Array(borrowers.length);
     for (let i = 0; i < borrowers.length; i++) {
@@ -161,7 +149,6 @@ export function encodeBorrowersBatchBinary(borrowers, targetYm, asOfIso = "") {
         const startYmStr = extractYm(b.startYm || b.loanDate) || cleanYm;
         const startYmPacked = packYm(startYmStr);
         const dueDay = Math.max(0, Math.min(31, parseInt(String(b.interestDay || 0), 10) || 0));
-        // Resolve terms
         const rawTerms = Array.isArray(b.v16Terms) ? b.v16Terms : [];
         const terms = [];
         for (const t of rawTerms) {
@@ -180,7 +167,6 @@ export function encodeBorrowersBatchBinary(borrowers, targetYm, asOfIso = "") {
                 fixedInterest: t.fixedInterest !== undefined ? toPaise(t.fixedInterest) : baseFixedP
             });
         }
-        // Locks
         const locks = [];
         if (b.v16InterestLocks && typeof b.v16InterestLocks === "object") {
             for (const [k, v] of Object.entries(b.v16InterestLocks)) {
@@ -197,7 +183,6 @@ export function encodeBorrowersBatchBinary(borrowers, targetYm, asOfIso = "") {
                 locks.push({ ymPacked: ymP, interestPaise: lockedP });
             }
         }
-        // Current month breakdown (uses exact same cash-basis logic as ledger-v16)
         const paidMonths = b.paidMonths || {};
         const partialPayments = b.partialPayments || {};
         const rawCurPaidEntry = paidMonths[cleanYm];
@@ -213,8 +198,6 @@ export function encodeBorrowersBatchBinary(borrowers, targetYm, asOfIso = "") {
                 }
             }
         }
-        // Note: directCurPaid depends on monthlyInterestPaise only to clamp partialPayments > monthlyIntPaise;
-        // compute with a generous upper bound if needed or exact breakdown when extraIn exists
         const extraInMap = b.extraIn || {};
         const extraOutMap = b.extraOut || {};
         const extraOutList = Array.isArray(extraOutMap[cleanYm]) ? extraOutMap[cleanYm] : [];
@@ -224,8 +207,6 @@ export function encodeBorrowersBatchBinary(borrowers, targetYm, asOfIso = "") {
             .reduce((s, x) => s + toPaise(x.amount || 0), 0n);
         const pastPaidP = toPaise((b.customCashPaid || {})[cleanYm] || 0) +
             toPaise((b.manualDueCollected || {})[cleanYm] || 0);
-        // Compute exact directCurPaid safely using current month's interest estimate
-        // (For exact parity even when extraIn > 0, we reuse computeMonthCollectionBreakdown if extraIn exists)
         let directCurP = 0n;
         const isSpecialPaid = Boolean(paidMonths[cleanYm] &&
             typeof paidMonths[cleanYm] === "object" &&
@@ -233,7 +214,6 @@ export function encodeBorrowersBatchBinary(borrowers, targetYm, asOfIso = "") {
                 (paidMonths[cleanYm].fromExtra &&
                     paidMonths[cleanYm].fromExtra !== cleanYm)));
         if (extraInList.length > 0 || isSpecialPaid) {
-            // Compute current month interest quickly so clamping matches 100%
             let matchedT = null;
             const sortedTerms = terms.slice().sort((a, c) => a.ymPacked - c.ymPacked);
             for (const t of sortedTerms) {
@@ -277,9 +257,8 @@ export function encodeBorrowersBatchBinary(borrowers, targetYm, asOfIso = "") {
             directCurP = computeMonthCollectionBreakdown(b, cleanYm, estIntP).directCurPaidPaise;
         }
         else {
-            directCurP = 0n; // decoded post-WASM by adding paidThisMonthPaise once
+            directCurP = 0n;
         }
-        // Pool & customPastDues (consume customPastDues first, exact match to ledger-v16 lines 507-531)
         let remainingCashPool = 0n;
         Object.entries(b.customCashPaid || {}).forEach(([k, v]) => {
             if (compareYm(k, cleanYm) <= 0)
@@ -302,7 +281,6 @@ export function encodeBorrowersBatchBinary(borrowers, targetYm, asOfIso = "") {
             remainingCashPool -= cutP;
             customPastDuesAfterPool += origP - cutP;
         });
-        // Historical paidMonths / partialPayments prior to targetYm
         const histMap = new Map();
         for (const [k, v] of Object.entries(paidMonths)) {
             if (!v)
@@ -448,7 +426,6 @@ function runWasmBatchWithExports(ex, borrowers, ym, asOfIso) {
             const pastDuePaise = view.getBigInt64(base + 48, true);
             const lateFeePaise = view.getBigInt64(base + 56, true);
             const totalPayablePaise = view.getBigInt64(base + 64, true);
-            // When no extraIn/fromCompound was present, add paidThisMonthPaise to collectedInMonthPaise
             const hasExtraIn = Array.isArray((b.extraIn || {})[ym]) && (b.extraIn || {})[ym].length > 0;
             const paidEntry = (b.paidMonths || {})[ym];
             const isSpecialPaid = Boolean(paidEntry && typeof paidEntry === "object" && (paidEntry.fromCompound || (paidEntry.fromExtra && paidEntry.fromExtra !== ym)));
@@ -476,10 +453,6 @@ function runWasmBatchWithExports(ex, borrowers, ym, asOfIso) {
         ex.dealloc(ptr, payload.length || 1);
     }
 }
-/**
- * Synchronous Rust WASM batch execution when the module is already instantiated and circuit is healthy.
- * Returns `null` if WASM is not ready yet or trips, allowing callers to fall back seamlessly.
- */
 export function computeBorrowerLedgersBatchSyncIfReady(borrowers, targetYm, options = {}) {
     const cb = getCircuitBreaker("rust_wasm_engine");
     if (!cachedExports || !cb.canExecute())
@@ -504,9 +477,6 @@ export function computeBorrowerLedgersBatchSyncIfReady(borrowers, targetYm, opti
         return null;
     }
 }
-/**
- * Computes full borrower batch via Rust WASM with transparent Self-Healing fallback to TypeScript BigInt.
- */
 export async function computeBorrowerLedgersBatchFast(borrowers, targetYm, options = {}) {
     const ym = String(targetYm || getIstCurrentYm()).trim().slice(0, 7);
     const asOfIso = options.asOfIso || "";
@@ -532,7 +502,6 @@ export async function computeBorrowerLedgersBatchFast(borrowers, targetYm, optio
             });
         }
     }
-    // Self-Healing Fallback: exact TypeScript BigInt ledger
     const rows = borrowers.map((b) => {
         const l = computeBorrowerLedger(b, ym, { asOfIso });
         return {
@@ -551,9 +520,6 @@ export async function computeBorrowerLedgersBatchFast(borrowers, targetYm, optio
     });
     return { engine: "ts-bigint", rows };
 }
-// =========================================================================
-// Dedicated 60 FPS Web Worker Bridge (ledger.worker.js + Circuit Breaker)
-// =========================================================================
 let ledgerWorker = null;
 let workerEngineKind = "idle";
 let workerSeq = 0;
@@ -639,9 +605,6 @@ function callLedgerWorker(payload, timeoutMs = 5000) {
         }
     });
 }
-/**
- * Warms up the background Web Worker and its Rust WASM instance off the UI thread.
- */
 export async function warmupLedgerWorker() {
     if (typeof Worker === "undefined")
         return "idle";
@@ -659,10 +622,6 @@ export function getLedgerWorkerStatus() {
         circuitState: getCircuitBreaker("ledger_worker").getState()
     };
 }
-/**
- * Executes heavy batch ledger calculations inside the Web Worker (60 FPS UI thread guarantee)
- * and automatically falls back to main-thread WASM/TS if the Worker is unavailable or trips.
- */
 export async function computeBorrowerLedgersBatchInWorker(borrowers, targetYm, options = {}) {
     const ym = String(targetYm || getIstCurrentYm()).trim().slice(0, 7);
     const asOfIso = options.asOfIso || "";

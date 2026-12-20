@@ -1,4 +1,3 @@
-// व्याज Infinity X - Automated Financial & Self-Healing Verification Suite (src-ts/guardian/self-tests.ts)
 import { toPaise, calcInterestPaise, daysInMonth, parseStrictDate, diffDaysStrict, calculateEmiBigInt, buildHistoricalTermUpdate, computeMonthInterestDetails, evaluateCompound, buildWalletTransaction, getIstTodayIso, getIstCurrentYm } from "../core/ledger-v16.js";
 import { scrubPii } from "../core/resilience.js";
 import { createTxId, markTxProcessed, isDuplicateTx } from "../data/offline-queue.js";

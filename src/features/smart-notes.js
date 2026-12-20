@@ -1,5 +1,3 @@
-// Vyaj Hishob Vahi - Smart Notes & Agreements Center (src-ts/features/smart-notes.ts)
-// Layer: features
 import { getState } from "../core/store.js";
 import { esc, fmtDateShort, openModal, closeModal } from "../ui/dom-utils.js";
 import { svgIcon } from "../ui/icons.js";

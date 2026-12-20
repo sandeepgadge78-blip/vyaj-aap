@@ -1,4 +1,3 @@
-// व्याज Infinity X - Closed Month Immutability & Revision Guard (src-ts/data/month-control.ts)
 import { protectedOperation } from "./trusted.js";
 import { db, getUserPaths } from "../core/firebase.js";
 import { getIstCurrentYm } from "../core/ledger-v16.js";

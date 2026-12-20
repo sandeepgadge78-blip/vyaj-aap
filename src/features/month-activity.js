@@ -1,10 +1,8 @@
-// व्याज Infinity X - '📋 महिना नोंदी' व Shared Monthly Activity Analyzer (कार्ड, नोंदी व PDF मध्ये १००% एकच हिशोब) (src-ts/features/month-activity.ts)
 import { getState, getUnifiedMonthReport } from "../core/store.js";
 import { extractYm, fmtYmMr, formatPaiseInr, formatRupeesInr, toPaise, paiseToRupees, prevYm, computeBorrowerLedger } from "../core/ledger-v16.js";
 import { esc, fmtDateShort, openModal, closeModal, printPureWhiteA4 } from "../ui/dom-utils.js";
 let activeTab = "newAcc";
 let searchQuery = "";
-// एकाच वेळी ६+ बल्क-इम्पोर्ट केलेली जुनी खाती ओळखा (ती 'नवीन खाती' मध्ये चुकून येऊ नयेत)
 function detectBulkImportBuckets(rows) {
     const counts = new Map();
     rows.forEach(({ b }) => {
@@ -40,13 +38,11 @@ function isTrulyNewInMonth(b, ledger, ym, bulkBuckets) {
         return true;
     return false;
 }
-// एक्स्ट्रा जमा रकमेचा १००% अचूक शेरा (मागील बाकी / मॅन्युअल बाकी / वॉलेट / अ‍ॅडव्हान्स)
 function buildExtraAllocationNote(b, ledger, ym) {
     if (ledger.collectedInMonthPaise <= ledger.monthlyInterestPaise) {
         return { extraPaise: 0n, note: "-" };
     }
     const extraP = ledger.collectedInMonthPaise - ledger.monthlyInterestPaise;
-    // १. जर थेट extraOut मध्ये नोंद असेल तर तीच १००% अचूक वापरा
     if (Array.isArray(ledger.extraOutList) && ledger.extraOutList.length > 0) {
         const parts = ledger.extraOutList.map((tr) => {
             if (tr.kind === "past")
@@ -59,7 +55,6 @@ function buildExtraAllocationNote(b, ledger, ym) {
         });
         return { extraPaise: extraP, note: parts.join(", ") };
     }
-    // २. आत्ताही मागील बाकी शिल्लक असल्यास एक्स्ट्रा रक्कम मागील बाकीतूनच वजा झाली आहे
     if (ledger.pastDuePaise > 0n) {
         const hasManual = Boolean(b.customPastDues && Object.keys(b.customPastDues).length > 0);
         return {
@@ -67,7 +62,6 @@ function buildExtraAllocationNote(b, ledger, ym) {
             note: `+${formatPaiseInr(extraP)} (${hasManual ? "मागील मॅन्युअल बाकीतून वजा" : "मागील बाकीतून वजा"})`
         };
     }
-    // ३. मागील महिन्याची बाकी तपासा
     const pYm = prevYm(ym);
     const startYm = extractYm(b.startYm);
     if (pYm && (!startYm || pYm >= startYm)) {
@@ -78,7 +72,6 @@ function buildExtraAllocationNote(b, ledger, ym) {
     }
     return { extraPaise: extraP, note: `+${formatPaiseInr(extraP)} (पुढील महिन्यात अ‍ॅडव्हान्स)` };
 }
-// Single Source of Truth: महिना नोंदी आणि Master PDF दोन्ही हाच एकत्रित डेटा वापरतील
 export function analyzeMonthlyActivity(forceYm) {
     const report = getUnifiedMonthReport(forceYm);
     const ym = report.ym;
@@ -96,7 +89,6 @@ export function analyzeMonthlyActivity(forceYm) {
         const pe = ledger.principalEvents;
         const isNew = isTrulyNewInMonth(b, ledger, ym, bulkBuckets);
         const extraInfo = buildExtraAllocationNote(b, ledger, ym);
-        // बंद खात्यात कोणतीच हालचाल नसेल तर वगळा
         if (ledger.isClosed && !isNew && pe.items.length === 0 && ledger.collectedInMonthPaise <= 0n)
             return;
         if (isNew) {
@@ -130,7 +122,6 @@ export function analyzeMonthlyActivity(forceYm) {
         }
         enrichedRows.push({ b, ledger, isNew, extraInfo });
     });
-    // स्वतंत्र उधारी हालचाल (दिलेली + परत मिळालेली)
     const udMoves = [];
     let udGivenInMonthP = 0n;
     let udRetInMonthP = 0n;
@@ -184,7 +175,6 @@ export function analyzeMonthlyActivity(forceYm) {
             udMoves.push({ kind: "returned", name: u.name || "व्यक्ती", amount: paiseToRupees(pP), date: String(u.returnedDate || ym), note: `घेतले: ${fmtYmMr(gYm)}` });
         }
     });
-    // टीप: चक्रवाढ (compoundedSumP) रोख खर्चात किंवा रोख जमेत कधीही मिसळत नाही
     const totalOutCash = paiseToRupees(newAccSumP + extraPrinAddP + udGivenInMonthP);
     const totalInCash = paiseToRupees(interestColP + extraPrinRedP + udRetInMonthP);
     return {

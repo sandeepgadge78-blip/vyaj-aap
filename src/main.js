@@ -1,4 +1,3 @@
-// व्याज Infinity X - मुख्य Application Shell व Controller (Enterprise 360 + Strict Security Gate + Feature-Flagged Drawer + Quick Collect Safe Sync) (src-ts/main.ts)
 import { auth, initOfflinePersistence } from "./core/firebase.js";
 import { getState, setState, updateUi, subscribeStore, resetStoreForUser, getUnifiedMonthReport, financialFeedsConfirmed, isDemoSandboxActive } from "./core/store.js";
 import { subscribeFeatureFlags, isFeatureEnabled, reloadFeatureFlagsForUser } from "./core/feature-flags.js";
@@ -45,22 +44,17 @@ if (typeof window !== "undefined") {
                 return false;
             sessionStorage.setItem(k, String(Date.now()));
         }
-        catch { /* ignore */ }
+        catch { }
         window.location.reload();
         return true;
     };
 }
 let maintenanceDoneUid = "";
-// Zero-Load Header Cache (सर्च टाइप करताना बेल अलर्ट पुन्हा मोजू नयेत म्हणून)
 let lastNotifBorrowersRef = null;
 let lastNotifUdhaariRef = null;
 let lastNotifKey = "";
 let cachedBellBadgeCount = 0;
-// =========================================================================
-// १. Global Error Monitor, Crash Guard व Theme Init
-// =========================================================================
 initErrorMonitor();
-/* VYAJ_ENT_THEMES_INIT */
 const VYAJ_ENTERPRISE_THEMES = ["midnight", "royal-gold", "pro-light", "emerald"];
 const VYAJ_THEME_LABELS = {
     midnight: "Midnight Enterprise",
@@ -103,7 +97,6 @@ function hideSplashScreen() {
     if (sp)
         sp.classList.add("splash-hide");
 }
-// लॉगिननंतर डेटा लोड झाल्यावर एकदाच बॅकग्राउंडमध्ये Auto-Migration व Daily Auto-Backup चालवा
 function scheduleBackgroundMaintenance() {
     const st = getState();
     if (isDemoSandboxActive())
@@ -145,9 +138,6 @@ function scheduleBackgroundMaintenance() {
         }
     }, 2400);
 }
-// =========================================================================
-// २. सर्व डॅशबोर्ड, Smart Suite, OCR व Enterprise 360 अ‍ॅक्शन्सचे केंद्रीय ऑब्जेक्ट
-// =========================================================================
 async function runFeatureGuarded(sectionId, fn) {
     const res = await runWithErrorBoundary(`feature_${sectionId}`, () => fn(), { autoRetryOnce: false });
     if (!res.ok) {
@@ -197,9 +187,6 @@ const appActions = {
         renderAll(true);
     }
 };
-// =========================================================================
-// ३. हेडर (Clean Name + SVG Icons + Zero-Load Bell), साइडबार ड्रॉवर व नेव्हिगेशन
-// =========================================================================
 function updateHeaderStatus() {
     const st = getState();
     const brandEl = document.getElementById("brandTitleText");
@@ -215,7 +202,6 @@ function updateHeaderStatus() {
     }
     if (syncEl)
         syncEl.textContent = st.ui.syncError || (st.ui.pendingOfflineCount ? "Sync pending (" + st.ui.pendingOfflineCount + ")" : st.ui.syncStatus === "Synced" && !financialFeedsConfirmed() ? "Syncing..." : st.ui.syncStatus || "Syncing...");
-    // १-क्लिक Privacy Mode SVG आयकॉन अपडेट करा
     if (privEl) {
         const hide = Boolean(st.ui.hideAmounts);
         const nextState = hide ? "1" : "0";
@@ -229,7 +215,6 @@ function updateHeaderStatus() {
     const voiceBtn = document.getElementById("headerVoiceBtn");
     if (voiceBtn)
         voiceBtn.classList.toggle("hidden", !isFeatureEnabled("voiceAndOcr"));
-    // Zero-Load Smart Bell Counter: फक्त डेटा, तारीख किंवा नेटवर्क बदलल्यासच अलर्ट मोजा
     if (dueBadge) {
         const curNotifKey = `${st.activeYm}|${getIstTodayIso()}|${st.ui.pendingOfflineCount}|${st.ui.isOnline ? 1 : 0}`;
         if (lastNotifBorrowersRef !== st.borrowers || lastNotifUdhaariRef !== st.udhaari || lastNotifKey !== curNotifKey) {
@@ -264,7 +249,7 @@ function recordDrawerRecent(id) {
         const next = [id, ...getDrawerRecentIds().filter((x) => x !== id)].slice(0, 5);
         localStorage.setItem(`${DRAWER_RECENT_KEY}:${uid}`, JSON.stringify(next));
     }
-    catch { /* ignore */ }
+    catch { }
 }
 function normalizeDrawerQuery(str) {
     return String(str || "")
@@ -301,7 +286,6 @@ function buildDrawerFeatureItems(delCnt) {
         items.push({ id: "udhaari", category: "primary", label: "उधारी", subtitle: "स्वतंत्र उधारी देणे-घेणे वही", icon: "handshake", btnClass: "purple", keywords: "udhaari udhari dene ghene baki personal hand loan credit" });
     }
     items.push({ id: "usearch", category: "primary", label: "ग्लोबल शोध", subtitle: "सर्व ग्राहक, मोबाईल व नोंदी शोधा", icon: "search", btnClass: "warn", keywords: "global universal search shodha find customer mobile name number" });
-    // Reports & Smart Tools
     items.push({ id: "health", category: "reports", label: "Business Health Score (0–100)", subtitle: "व्यवसाय आरोग्य व वसुली स्कोर", icon: "activity", btnClass: "success", keywords: "health score business vyavsay arogya performance rating 100" });
     if (allowAudit) {
         items.push({ id: "audit", category: "reports", label: "स्वतंत्र आर्थिक पडताळणी (Audit)", subtitle: "हिशोब चूक व ताळमेळ तपासणी", icon: "shieldCheck", btnClass: "teal", keywords: "audit padtalni verify check error reconciliation arthik hisob" });
@@ -330,7 +314,6 @@ function buildDrawerFeatureItems(delCnt) {
     if (allowVoiceOcr) {
         items.push({ id: "smsparse", category: "reports", label: "बँक SMS / UPI ऑटो-पार्सर", subtitle: "बँक मेसेज पेस्ट करून जमा नोंदवा", icon: "scan", keywords: "bank sms parser upi utr message paste auto statement" });
     }
-    // Security, Backup & System
     if (allowGuardian) {
         items.push({ id: "guardian", category: "system", label: "System Guardian व Crash Monitor", subtitle: "स्वयं-दुरुस्ती, एरर लॉग व हेल्थ चेक", icon: "shield", btnClass: "warn", keywords: "system guardian crash monitor self heal error diagnostics repair" });
     }
@@ -710,7 +693,6 @@ function closeSideDrawer() {
     if (backdrop)
         backdrop.classList.add("hidden");
 }
-// १२ महिन्यांचा झटपट Month Switcher Modal
 function openMonthsPickerModal() {
     const curActive = getState().activeYm;
     let cursor = getIstCurrentYm();
@@ -753,7 +735,6 @@ function openMonthsPickerModal() {
         }
     });
 }
-// फास्ट १-क्लिक वसुली Modal
 function openQuickCollectModal() {
     const draftAmounts = new Map();
     const renderInner = () => {
@@ -890,9 +871,6 @@ function openQuickCollectModal() {
     };
     renderInner();
 }
-// =========================================================================
-// ४. मुख्य रेंडर सायकल (Crash-Safe Boundary सहित)
-// =========================================================================
 function renderAll(forceDash = false, filtersOnly = false) {
     const st = getState();
     if (!st.user)
@@ -919,9 +897,6 @@ function renderAll(forceDash = false, filtersOnly = false) {
         showCrashRecoveryBanner("स्क्रीन रेंडर करताना तांत्रिक त्रुटी आली. कृपया Reload करा.");
     }
 }
-// =========================================================================
-// ५. Auth, Login, Silent Auto-Update Service Worker व बूटस्ट्रॅप
-// =========================================================================
 function bindAuthAndShellEvents() {
     const handleEmailLogin = async (ev) => {
         ev?.preventDefault();
@@ -991,18 +966,15 @@ function bindAuthAndShellEvents() {
         }
     });
     document.getElementById("drawerBackdrop")?.addEventListener("click", closeSideDrawer);
-    // १-क्लिक Header Privacy Mode टॉगल
     document.getElementById("headerPrivacyBtn")?.addEventListener("click", () => {
         const nextHide = !getState().ui.hideAmounts;
         updateUi({ hideAmounts: nextHide });
         showToast(nextHide ? "Privacy Mode चालू — सर्व रकमा लपवल्या!" : "सर्व रकमा पुन्हा दाखवल्या.", "ok", 1800);
     });
-    // १-क्लिक Marathi Voice Entry (आतूनच OCR वरही जाता येते)
     document.getElementById("headerVoiceBtn")?.addEventListener("click", () => {
         closeSideDrawer();
         openMarathiVoiceModal(appActions);
     });
-    // Smart Notification Center
     document.getElementById("headerBellBtn")?.addEventListener("click", () => {
         closeSideDrawer();
         openSmartNotificationCenterModal(appActions);
@@ -1023,14 +995,12 @@ function bindAuthAndShellEvents() {
     });
     document.getElementById("navPayBtn")?.addEventListener("click", () => { closeSideDrawer(); openQuickCollectModal(); });
 }
-// Silent Auto-Update Service Worker
 function registerServiceWorkerSilent() {
     if (!("serviceWorker" in navigator))
         return;
     const initSw = async () => {
         try {
             const reg = await navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" });
-            // Let the browser wait until old clients close before activating a new generation.
             reg.update().catch(() => { });
         }
         catch (err) {
@@ -1050,7 +1020,7 @@ async function ensurePersistentStorage() {
         if (!already)
             await navigator.storage.persist();
     }
-    catch { /* ignore */ }
+    catch { }
 }
 function bootstrap() {
     runSystemSelfHealPass();
@@ -1103,7 +1073,7 @@ function bootstrap() {
             try {
                 await auth.signOut();
             }
-            catch { /* ignore */ }
+            catch { }
         };
         try {
             const sess = await registerActiveSession(authUser.uid, authUser.email || "");
@@ -1116,7 +1086,6 @@ function bootstrap() {
             });
         }
         catch {
-            // Offline startup remains functional; real-time watch still binds safely when online
             stopSessionRevocationWatch = watchDeviceSessionRevocation(authUser.uid, () => {
                 void handleRevoked("हे डिव्हाइस दुसऱ्या डिव्हाइसवरून Revoke केले गेले आहे — सुरक्षित लॉगआउट होत आहे.");
             });
@@ -1215,7 +1184,6 @@ function bootstrap() {
     });
     setTimeout(() => {
         hideSplashScreen();
-        // X02 + S06: Mobile Black-Screen Safe-Boot Watchdog (never leaves user on an empty dark screen)
         const authEl = document.getElementById("authScreen");
         const shellEl = document.getElementById("appShell");
         const authHidden = !authEl || authEl.classList.contains("hidden");
@@ -1249,7 +1217,6 @@ function bootstrap() {
     }, 2200);
 }
 bootstrap();
-/* VYAJ_DOUBLE_BACK_GUARD */
 let vyajLastBackTs = 0;
 document.addEventListener("pointerdown", () => { vyajLastBackTs = 0; }, true);
 if (!history.state?.vyajHomeGuard) {

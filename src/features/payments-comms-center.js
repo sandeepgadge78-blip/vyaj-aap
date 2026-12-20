@@ -1,5 +1,3 @@
-// Vyaj Hishob Vahi v4.0 - Payment Links/UPI AutoPay, Bank Statement CSV Importer, Webhooks, WhatsApp Cloud API, DLT SMS & Legal E-Sign (src-ts/features/payments-comms-center.ts)
-// Layer: features (no direct Firestore imports)
 import { getState, getUnifiedMonthReport } from "../core/store.js";
 import { sha256Hex } from "../core/event-chain.js";
 import { formatRupeesInr, getIstTodayIso } from "../core/ledger-v16.js";

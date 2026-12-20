@@ -1,5 +1,3 @@
-// Vyaj Hishob Vahi - Monthly Bulk Interest & 0% Waiver Inspection Center (src-ts/features/bulk-interest.ts)
-// Layer: features (read-first verification + safe 1-click jump / rate sync)
 import { getState, getUnifiedMonthReport } from "../core/store.js";
 import { fmtYmMr, formatRupeesInr } from "../core/ledger-v16.js";
 import { syncInterestToCurrentRate } from "../data/borrowers-repo.js";

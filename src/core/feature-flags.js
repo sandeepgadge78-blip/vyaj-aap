@@ -1,8 +1,6 @@
-// व्याज Infinity X - Adaptive Feature Manager, Operating Modes & Remote Kill Switch (src-ts/core/feature-flags.ts)
 import { recordHealAction } from "./resilience.js";
 const BASE_STORAGE_KEY = "vyaj_infinity_modes_v1";
 const REMOTE_KILL_STORAGE_KEY = "vyaj_remote_kill_switches_v1";
-// हे ४ सुरक्षा व विश्वासार्हतेचे नियम कोणत्याही मोडमध्ये कधीही बंद होत नाहीत
 export const ALWAYS_ON_GUARDS = Object.freeze({
     securityPinAndAuth: true,
     financialValidation: true,
@@ -76,7 +74,7 @@ export const OPERATING_MODES = Object.freeze({
 });
 function normalizeModeId(id) {
     if (id === "ultra")
-        return "enterprise360"; // जुना Ultra मोड आपोआप Enterprise 360 वर सुरक्षित अपग्रेड करा
+        return "enterprise360";
     if (id === "simple" || id === "pro" || id === "enterprise360")
         return id;
     return "enterprise360";
@@ -140,10 +138,6 @@ function stableUserBucket(uid, featureKey) {
     }
     return (h >>> 0) % 100;
 }
-/**
- * Applies remote kill switches and canary percentages (e.g. from Firebase Remote Config / server flags).
- * Security guards (`ALWAYS_ON_GUARDS`) can NEVER be remotely disabled.
- */
 export function applyRemoteKillSwitches(payload) {
     const nextKilled = {};
     if (payload?.killedFeatures && typeof payload.killedFeatures === "object") {
@@ -212,7 +206,7 @@ export function setOperatingMode(modeId) {
 }
 export function setFeatureOverride(featureKey, enabled) {
     if (Object.prototype.hasOwnProperty.call(ALWAYS_ON_GUARDS, featureKey)) {
-        return false; // सुरक्षा व बॅकअप नियम कधीही बंद करता येणार नाहीत
+        return false;
     }
     currentConfig.overrides = { ...currentConfig.overrides, [featureKey]: Boolean(enabled) };
     persistConfig();

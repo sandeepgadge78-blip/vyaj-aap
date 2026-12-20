@@ -1,4 +1,3 @@
-// व्याज Infinity X - Borrowers Repository (BigInt वसुली + Atomic Wallet Apply + Reset Reversal + Fixed-Interest & Rate Sync + Safe Past-Due Ops) (src-ts/data/borrowers-repo.ts)
 import { protectedOperation } from "./trusted.js";
 import { guardMonths } from "./month-control.js";
 import { db, getUserPaths, FieldValue } from "../core/firebase.js";
@@ -17,9 +16,6 @@ let unsubAudit = null;
 let borrowersResyncTimer = null;
 let borrowersRetryCount = 0;
 const VALID_YM_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
-// =========================================================================
-// १. रिअल-टाइम Firestore Subscriptions व Audit Trail
-// =========================================================================
 export function stopBorrowersSync() {
     if (borrowersResyncTimer) {
         clearTimeout(borrowersResyncTimer);
@@ -197,7 +193,6 @@ export function buildPaymentSubdoc(txId, { ym, amount, mode, type = "PAYMENT", n
     }
     return docObj;
 }
-// सर्व ग्राहक बदलांसाठी सुरक्षित Atomic Transaction + Conflict Check + Offline Fallback हँडलर
 async function runAtomicBorrowerMutation(uid, borrower, buildMutationFn, { checkConflict = true, ym = getState().activeYm, extraYms = [], guardOnlyYms = [], paymentTxId = "" } = {}) {
     if (!uid || !borrower?.id)
         throw new Error("अवैध ग्राहक ID.");
@@ -254,9 +249,6 @@ async function runAtomicBorrowerMutation(uid, borrower, buildMutationFn, { check
         return out.result;
     });
 }
-// =========================================================================
-// २. ग्राहक जोडणे, एडिट, Version Snapshot व Delete/Restore
-// =========================================================================
 export function normalizeMobile(raw) {
     const digits = String(raw || "").replace(/\D/g, "");
     if (digits.length === 12 && digits.startsWith("91"))
@@ -379,7 +371,6 @@ async function updateBorrowerLocal(uid, borrower, patch, { saveVersion = true, u
         if (patch.originalPrincipal != null && toPaise(patch.originalPrincipal) !== getOpeningPrincipalPaise(liveDoc)) {
             throw new Error("मूळ मुद्दल बदलल्याने जुना हिशोब बदलेल. चालू मुद्दल सुधारा.");
         }
-        // Omit unchanged defaults from modal/legacy patches so pure metadata edits stay in borrowerBasicUpdate.
         const normalizedPatch = { ...patch };
         const equalChecks = {
             principal: (a, b) => toPaise(a ?? 0) === toPaise(b ?? 0),
@@ -398,7 +389,6 @@ async function updateBorrowerLocal(uid, borrower, patch, { saveVersion = true, u
             }
         }
         const nextPayload = { ...normalizedPatch, updatedAt: new Date().toISOString() };
-        // जर fixedMonthlyInterest शून्य केले तर जुने legacy fixedInterest फील्ड कायमचे काढा
         if ("fixedMonthlyInterest" in normalizedPatch && Number(normalizedPatch.fixedMonthlyInterest || 0) === 0 && "fixedInterest" in liveDoc) {
             nextPayload.fixedInterest = FieldValue.delete();
         }
@@ -468,7 +458,6 @@ async function updateBorrowerLocal(uid, borrower, patch, { saveVersion = true, u
         };
     }, { ym: curActiveYm });
 }
-// १-क्लिक सुरक्षित सिंक: निश्चित व्याज व चालू महिन्याचा जुना लॉक साफ करून सध्याच्या मुद्दल व % दराने व्याज लागू करा
 export const syncInterestToCurrentRate = protectedOperation("syncInterestToCurrentRate", syncInterestToCurrentRateLocal);
 async function syncInterestToCurrentRateLocal(uid, borrower, activeYm, userEmail = "") {
     const effYm = String(activeYm || getState().activeYm || getIstCurrentYm()).trim().slice(0, 7);
@@ -597,9 +586,6 @@ async function reopenAccountLocal(uid, borrower, userEmail = "") {
         audit: { action: "ACCOUNT_REOPENED", details: `${liveDoc.name || borrower.name} पुन्हा सुरू`, userEmail }
     }));
 }
-// =========================================================================
-// ३. समान BigInt पेमेंट वाटप इंजिन (नियमित वसुली व Atomic Wallet Apply दोन्हींसाठी)
-// =========================================================================
 export function buildPaymentAllocationPayload(liveBorrower, { targetYm, amtPaise, safeMode, sendExtraToWallet = false, safeTxId, nowIso, preDebitedWallet = null }) {
     const workingBorrower = preDebitedWallet
         ? { ...liveBorrower, v16AdvanceWallet: preDebitedWallet }
@@ -761,9 +747,6 @@ export function buildPaymentAllocationPayload(liveBorrower, { targetYm, amtPaise
     const paymentRecord = buildPaymentSubdoc(safeTxId, { ym: targetYm, amount: amtRupees, mode: safeMode, type: payType, nowIso });
     return { updatePayload, newTransfers, isNowFull, amtRupees, touchedYms, paymentRecord };
 }
-// =========================================================================
-// ४. BigInt अचूक पेमेंट वसुली (Server Transaction + Duplicate Guard + Conflict Check + Offline Queue)
-// =========================================================================
 export const collectMonthlyPayment = protectedOperation("collectMonthlyPayment", collectMonthlyPaymentLocal);
 async function collectMonthlyPaymentLocal(uid, borrower, { ym, amount, mode = "Cash", sendExtraToWallet = false, autoCashbook = false, txId, userEmail = "", _fromOfflineQueue = false, recordedAt = new Date().toISOString() }) {
     const { amtPaise, targetYm, safeMode } = validatePaymentInput(borrower, {
@@ -850,9 +833,6 @@ async function collectMonthlyPaymentLocal(uid, borrower, { ym, amount, mode = "C
     markTxProcessed(safeTxId);
     return { status: "committed", txId: safeTxId, transfers: txResult.transfers };
 }
-// =========================================================================
-// ५. Reset Payment (Atomic Transaction + Passbook Reversal + Wallet balancePaise Auto-Sync)
-// =========================================================================
 export const resetMonthPayment = protectedOperation("resetMonthPayment", resetMonthPaymentLocal);
 async function resetMonthPaymentLocal(uid, borrower, ym, userEmail = "", reason = "जमा रद्द") {
     if (!reason.trim())
@@ -912,8 +892,6 @@ async function resetMonthPaymentLocal(uid, borrower, ym, userEmail = "", reason 
             });
             updatePayload[`extraOut.${targetYm}`] = FieldValue.delete();
         }
-        // टीप: extraIn[targetYm] मध्ये इतर महिन्यांतून आलेले एक्स्ट्रा हस्तांतरण असते, ते येथे पुसू नका.
-        // परंतु जर हा महिना स्वतः दुसऱ्या महिन्याच्या (fromExtra) हस्तांतरणाने पूर्ण झाला असेल तर आधी तो मूळ महिना Reset करा.
         if (paidMonths[targetYm] && typeof paidMonths[targetYm] === "object" && paidMonths[targetYm].fromExtra) {
             throw new Error(`या महिन्याची बाकी (${paidMonths[targetYm].fromExtra}) मधून एक्स्ट्रा वसुलीने भरलेली आहे. कृपया आधी तो महिना Reset करा.`);
         }
@@ -1024,9 +1002,6 @@ async function resetMonthPaymentLocal(uid, borrower, ym, userEmail = "", reason 
     }, { ym: targetYm, extraYms: [targetYm] });
     return resetInfo;
 }
-// =========================================================================
-// ६. सुरक्षित मागील बाकी कपात व मॅन्युअल मागील बाकी (Atomic + Conflict + Duplicate Guard)
-// =========================================================================
 export const payPastDueAmount = protectedOperation("payPastDueAmount", payPastDueAmountLocal);
 async function payPastDueAmountLocal(uid, borrower, { ym, amount, mode = "Cash", txId, userEmail = "" }) {
     const { amtPaise, targetYm, safeMode } = validatePaymentInput(borrower, {
@@ -1125,9 +1100,6 @@ async function deleteManualPastDueLocal(uid, borrower, targetYm, userEmail = "")
         }
     }), { ym: safeYm, extraYms: [safeYm] });
 }
-// =========================================================================
-// ७. अतिरिक्त मुद्दल, मुद्दल कपात, Historical Lock, Compound, Atomic Wallet व Promises
-// =========================================================================
 export const addExtraPrincipal = protectedOperation("addExtraPrincipal", addExtraPrincipalLocal);
 async function addExtraPrincipalLocal(uid, borrower, amount, note = "अतिरिक्त मुद्दल", userEmail = "", { clearFixedInterest = false, effectiveYm = "" } = {}) {
     validatePrincipalChange(borrower, amount, "add");

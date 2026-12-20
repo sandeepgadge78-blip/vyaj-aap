@@ -1,5 +1,3 @@
-// Vyaj Hishob Vahi v4.0.1 - Google Drive GIS OAuth 2.0 + Firebase Google Fallback + 3-Tier Encrypted Backup (src-ts/data/gdrive-backup.ts)
-// Layer: data (reuses readAccountImage + encryptBackupPayload + SHA-256 verification; zero boot load)
 import { auth } from "../core/firebase.js";
 import { getOrCreateNonExtractableQueueKey } from "./offline-queue.js";
 import { unsealZeroKnowledgeBackup, sealZeroKnowledgeBackup, uploadEncryptedBackupToGoogleDrive } from "./google-drive-vault.js";
@@ -270,7 +268,7 @@ export async function listDriveBackups(accessToken) {
             });
         }
     }
-    catch { /* ignore legacy folder lookup */ }
+    catch { }
     const parentClause = folderIds.map((id) => `'${id}' in parents`).join(" or ");
     const q = encodeURIComponent(`(${parentClause}) and trashed=false`);
     const res = await driveFetch(`${DRIVE_API}/files?q=${q}&orderBy=createdTime desc&pageSize=30&fields=files(id,name,size,createdTime,description)`, accessToken);

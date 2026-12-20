@@ -1,5 +1,3 @@
-// Vyaj Hishob Vahi v4.0 - Team Roles, Branches, Maker-Checker, Field Agent GPS/EOD & Session Security Center (src-ts/features/team-security-center.ts)
-// Layer: features (no direct Firestore imports — routed through src/data/)
 import { getState } from "../core/store.js";
 import { ROLE_DEFINITIONS } from "../core/rbac-engine.js";
 import { formatRupeesInr, getIstTodayIso, toPaise, paiseToRupees } from "../core/ledger-v16.js";

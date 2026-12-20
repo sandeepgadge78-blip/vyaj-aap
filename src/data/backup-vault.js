@@ -1,4 +1,3 @@
-// व्याज Infinity X - PBKDF2 + AES-256-GCM + SHA-256 Encrypted Backup Vault, Chunked Cloud Backup, Full Cashbook/Profile Restore व True Rollback (src-ts/data/backup-vault.ts)
 import { protectedOperation, isServerManagedAccount } from "./trusted.js";
 import { getOrCreateNonExtractableQueueKey } from "./offline-queue.js";
 import { guardMonths } from "./month-control.js";
@@ -991,7 +990,6 @@ function restoreOperations(paths, payload, current, verifiedCheck = null) {
             throw new Error("कागदपत्राचा ग्राहक सापडला नाही.");
         records([doc], null, current.documents.filter((v) => v.borrowerId === owner).map((v) => v.doc), paths.borrowerDocs(owner), "कागदपत्र", false);
     }
-    // Restore missing records only. Never replace a newer court ledger or an existing page.
     if (payload.courtCases != null || payload.courtDocuments != null) {
         if (!Array.isArray(payload.courtCases) || !Array.isArray(payload.courtDocuments))
             throw new Error("केस बॅकअप अपूर्ण आहे.");
@@ -1414,8 +1412,6 @@ export async function restoreFromPayload(uid, payload, email = "", confirmChange
                 }
             });
         }
-        // Batch any remaining deferred months (beyond the per-transaction rule cap) across 4-month chunks
-        // so NO historical months are ever silently dropped during multi-month borrower restore.
         const remainingByYm = new Map();
         for (const [mk, mv] of Object.entries(deferredBorrowerMaps)) {
             if (!mv || typeof mv !== "object")

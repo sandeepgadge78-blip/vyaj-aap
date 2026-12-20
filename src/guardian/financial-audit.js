@@ -1,4 +1,3 @@
-// व्याज Infinity X - स्वतंत्र आर्थिक पडताळणी व ताळमेळ इंजिन (src-ts/guardian/financial-audit.ts)
 import { getState, getUnifiedMonthReport } from "../core/store.js";
 import { toPaise, paiseToRupees, formatRupeesInr, fmtYmMr, compareYm, extractYm, getIstCurrentYm, getOpeningPrincipalPaise, getAdvanceWalletBalancePaise } from "../core/ledger-v16.js";
 import { esc, openModal, closeModal } from "../ui/dom-utils.js";

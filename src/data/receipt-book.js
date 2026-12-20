@@ -1,4 +1,3 @@
-// व्याज Infinity X - पावती पुस्तिका, दैनंदिन ताळमेळ व सुरक्षित दुरुस्ती (src-ts/data/receipt-book.ts)
 import { protectedOperation } from "./trusted.js";
 import { db, getUserPaths } from "../core/firebase.js";
 import { projectInterestWaiver, toPaise, paiseToRupees, getIstParts, getIstTodayIso, getIstCurrentYm, extractYm, computeBorrowerLedger } from "../core/ledger-v16.js";
@@ -75,8 +74,6 @@ export function reconcileDay(data, date) {
     return { totals, receipts, entries };
 }
 export const correctReceipt = protectedOperation("correctReceipt", correctReceiptLocal);
-// Different operation name makes older deployed Functions fail closed instead of
-// silently ignoring the required receipt revision check.
 export const correctReceiptAtRevision = protectedOperation("correctReceiptAtRevision", async (uid, receipt, revised, reason, userEmail = "") => {
     if (receipt?.kind !== "borrower" || !Number.isSafeInteger(receipt.expectedDocVersion) ||
         receipt.expectedDocVersion < 0)

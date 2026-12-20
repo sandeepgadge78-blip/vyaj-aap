@@ -1,5 +1,3 @@
-// व्याज Infinity X - केंद्रीय Firebase कनेक्शन व Firestore पाथ मॅप (src-ts/core/firebase.ts)
-// टीप: विद्यमान hishob-4b548 डेटाबेसशी १००% सुसंगत — एकाही जुन्या रकान्याचा डेटा बदलणार नाही.
 export const FIREBASE_CONFIG = {
     apiKey: "AIzaSyDYpC1Pdm9jDtmNlT2J6BOPzk88QvBo8ds",
     authDomain: "hishob-4b548.firebaseapp.com",
@@ -32,7 +30,7 @@ export function activateAppCheck(siteKey) {
             if (cleanKey)
                 localStorage.setItem(APP_CHECK_SITE_KEY_CACHE, cleanKey);
         }
-        catch { /* ignore */ }
+        catch { }
     }
     if (appCheckActivated || !cleanKey)
         return appCheckActivated;
@@ -54,10 +52,9 @@ if (typeof window !== "undefined") {
         if (cachedKey)
             activateAppCheck(cachedKey);
     }
-    catch { /* ignore */ }
+    catch { }
 }
 let persistenceEnabled = false;
-// ऑफलाइन मोडसाठी Firestore स्थानिक कॅश सुरक्षितपणे सुरू करा
 export async function initOfflinePersistence() {
     if (persistenceEnabled)
         return true;
@@ -67,7 +64,6 @@ export async function initOfflinePersistence() {
         return true;
     }
     catch (err) {
-        // एकापेक्षा जास्त टॅब किंवा ब्राउझर मर्यादा असल्यास शांतपणे पुढे जा
         console.warn("Firestore Persistence Note:", err?.code || err?.message);
         return false;
     }
@@ -75,7 +71,6 @@ export async function initOfflinePersistence() {
 export function isPersistenceReady() {
     return persistenceEnabled;
 }
-// सर्व विद्यमान Firestore Collections चे अचूक पत्ते (जुना डेटा जसाच्या तसा वाचण्यासाठी)
 export function getUserPaths(uid) {
     const segment = (id) => {
         if (typeof id !== "string" || !id || id.includes("/") || id === "." || id === "..") {

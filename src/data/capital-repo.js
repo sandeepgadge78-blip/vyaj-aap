@@ -1,5 +1,3 @@
-// Vyaj Hishob Vahi - Owner Capital Management Repository (src-ts/data/capital-repo.ts)
-// Layer: data (imports core & data only; Spark + Blaze compatible)
 import { db, getUserPaths } from "../core/firebase.js";
 import { validateCapitalEntryInput } from "../core/capital-math.js";
 import { assertSafeFirestorePayload } from "../core/financial-validator.js";

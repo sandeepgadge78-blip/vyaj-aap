@@ -1,4 +1,3 @@
-// व्याज Infinity X - AES-256-GCM Encrypted IndexedDB Offline Queue + Self-Healing Sync (src-ts/data/offline-queue.ts)
 import { getState, updateUi, isDemoSandboxActive, assertNotDemoSandbox } from "../core/store.js";
 import { recordHealAction, recordOperationOutcome, retryWithBackoff, withCircuitBreaker } from "../core/resilience.js";
 import { stableJson } from "./account-image.js";
@@ -157,8 +156,6 @@ async function encryptObj(uid, obj) {
             data: Array.from(new Uint8Array(cipher))
         };
     }
-    // Fallback for test IDB shims that cannot structuredClone non-extractable CryptoKey:
-    // store per-record random salt alongside encrypted payload inside IndexedDB itself (zero localStorage dependency)
     const recordSalt = crypto.getRandomValues(new Uint8Array(16));
     const key = await deriveSaltQueueKey(uid, recordSalt);
     const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, plainBytes);
@@ -190,7 +187,6 @@ async function decryptObj(uid, record) {
         const plainBuf = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, data);
         return JSON.parse(new TextDecoder().decode(plainBuf));
     }
-    // Backward compatibility for legacy v1 records that relied on localStorage salt
     const legacySalt = getLegacyDeviceSaltBytes();
     if (!legacySalt)
         throw new Error("जुना salt उपलब्ध नाही");
@@ -431,7 +427,6 @@ export async function syncPendingQueue(uid) {
             try {
                 if (!handler || item.unreadable)
                     throw new Error("ऑफलाइन नोंद वाचता आली नाही.");
-                // Self-Healing: Circuit Breaker + Exponential Backoff for transient network failures
                 const result = await withCircuitBreaker("offline_queue_sync", () => retryWithBackoff(() => handler({ ...item.payload, uid, txId: item.txId, _fromOfflineQueue: true }), {
                     maxAttempts: 3,
                     baseDelayMs: 250,

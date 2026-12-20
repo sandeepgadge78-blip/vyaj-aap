@@ -1,5 +1,3 @@
-// Vyaj Hishob Vahi - Tamper-Evident SHA-256 Audit Hash Chain (src-ts/core/event-chain.ts)
-// Layer: core (zero app imports, pure deterministic crypto)
 const GENESIS_HASH = "0".repeat(64);
 function canonicalize(value) {
     if (typeof value === "bigint")

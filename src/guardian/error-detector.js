@@ -1,4 +1,3 @@
-// व्याज Infinity X - Financial Error Detection Engine (System Guardian) (src-ts/guardian/error-detector.ts)
 import { getState } from "../core/store.js";
 import { computeBorrowerLedger, toPaise, parseStrictDate, getIstCurrentYm, formatPaiseInr } from "../core/ledger-v16.js";
 export function runFinancialErrorScan(forceYm) {

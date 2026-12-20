@@ -1,5 +1,3 @@
-// Vyaj Hishob Vahi - Zero-Dependency Multi-Sheet .xlsx Workbook Exporter (src-ts/features/xlsx-exporter.ts)
-// Layer: features (pure OOXML + Store PKZIP builder, 100% offline, formula-injection safe)
 import { getState, getUnifiedMonthReport } from "../core/store.js";
 import { fmtYmMr, paiseToRupees } from "../core/ledger-v16.js";
 import { cleanMobile, showToast } from "../ui/dom-utils.js";

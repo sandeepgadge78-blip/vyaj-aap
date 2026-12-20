@@ -1,5 +1,3 @@
-// Vyaj Hishob Vahi v4.0 - Double-Entry GL, P&L, Balance Sheet, Trial Balance, Tally XML, NPA/DPD & ITR Center (src-ts/features/accounting-npa-center.ts)
-// Layer: features (100% BigInt Paise backed via src/core/accounting-engine.js)
 import { getState, getUnifiedMonthReport } from "../core/store.js";
 import { computeCapitalPosition } from "../core/capital-math.js";
 import { CHART_OF_ACCOUNTS, computeFinancialStatements, buildTallyPrimeXml, computeNpaAndDpdReport, computeItrFinancialYearReport } from "../core/accounting-engine.js";
