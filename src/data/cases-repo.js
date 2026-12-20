@@ -37,9 +37,11 @@ export function sanitizeJudgeName(raw) {
     const s = String(raw || "").replace(/\s+/g, " ").trim();
     if (!s || s.length < 3)
         return "";
-    if (/city\s*civil|mazgaon|greater\s*mumbai|summary\s*suit|order\s*xxxvii|in\s+the\s+(?:hon|court)|bombay\s*high|small\s*causes|sessions\s*court|plaintiff|defendant/i.test(s)) {
+    if (/city\s*civil|mazgaon|greater\s*mumbai|summary\s*suit|order\s*xxxvii|in\s+the\s+(?:hon|court)|bombay\s*high|small\s*causes|sessions\s*court|plaintiff|defendant|\bto\s+get\b|\bour\b/i.test(s)) {
         return "";
     }
+    if (/[A-Z]{2}[a-z]{2,}/.test(s) && !/\b(?:Hon|Shri|Smt|Justice|Judge|C\.?R\.?)\b/i.test(s))
+        return "";
     return s.slice(0, 80);
 }
 function caseCollection(uid) {
@@ -139,10 +141,33 @@ export async function saveCourtCase(uid, item) {
     }, ref.id);
     delete clean.legacyBase;
     const keep = attachmentIds(clean.courtDocs);
+    if (clean.cnr)
+        clean.cnr = clean.cnr.replace(/[\s-]/g, "").toUpperCase();
+    if (clean.cnr && !/^[A-Z0-9]{16}$/.test(clean.cnr))
+        throw new Error("Invalid CNR");
+    if (clean.parentCaseId === ref.id)
+        throw new Error("A case cannot be its own parent");
+    if (new TextEncoder().encode(JSON.stringify(clean)).length > 950000)
+        throw new Error("Case metadata size limit. No changes saved.");
     await db.runTransaction(async (tx) => {
         const snap = await tx.get(ref);
         caseCollection(uid);
         checkRevision(snap, item);
+        const prior = snap.data() || {};
+        if (prior.duplicateOf)
+            throw new Error("Open the original case");
+        if (clean.cnr && clean.cnr !== prior.cnr && ref.id !== "cnr_" + clean.cnr) {
+            const concurrent = await tx.get(col.doc("cnr_" + clean.cnr));
+            if (concurrent.exists)
+                throw new Error("CNR already filed");
+        }
+        if (clean.parentCaseId) {
+            const parent = await tx.get(col.doc(segment(clean.parentCaseId)));
+            if (!parent.exists || parent.data().caseType === "execution" || parent.data().duplicateOf)
+                throw new Error("Invalid original case");
+        }
+        if ((prior.caseFiles || []).some((f) => !clean.caseFiles?.some(x => x.sha256 === f.sha256)))
+            throw new Error("Missing original PDF");
         const old = attachmentIds(snap.data()?.courtDocs);
         for (const id of old)
             if (!keep.has(id))
@@ -156,6 +181,10 @@ export async function saveCourtCase(uid, item) {
 }
 export async function deleteCourtCase(uid, item) {
     const ref = caseCollection(uid).doc(segment(item.id));
+    for (const key of ["parentCaseId", "duplicateOf"]) {
+        if (!(await caseCollection(uid).where(key, "==", item.id).limit(1).get({ source: "server" })).empty)
+            throw new Error("Unlink related cases first");
+    }
     const pages = await ref.collection("docs").get({ source: "server" });
     if (pages.size > 490)
         throw new Error("एकाच वेळी इतकी कागदपत्रे हटवता येत नाहीत.");
@@ -196,6 +225,9 @@ export async function discardStagedPages(uid, caseId, ids) {
         const snap = await tx.get(ref);
         caseCollection(uid);
         const keep = attachmentIds(snap.data()?.courtDocs);
+        for (const f of snap.data()?.caseFiles || [])
+            for (const key of f.pageSubDocIds)
+                keep.add(key);
         for (const id of ids)
             if (!keep.has(id))
                 tx.delete(ref.collection("docs").doc(segment(id)));
@@ -259,6 +291,9 @@ export function parseFlexibleDateIso(raw) {
 function normStr(s) {
     return String(s || "").toLowerCase().replace(/[^a-z0-9\u0900-\u097f]+/g, " ").trim();
 }
+export function normPartyName(s) {
+    return normStr(String(s || "").replace(/^(?:(?:mr|mrs|ms|miss|smt|shri|shree|dr|adv|sau|late|prop|m\/s)\.?\s+)+/i, ""));
+}
 function parseAmountNum(raw) {
     if (typeof raw === "number" && Number.isFinite(raw))
         return Math.max(0, raw);
@@ -268,7 +303,7 @@ function parseAmountNum(raw) {
 }
 function detectCaseType(text) {
     const t = text.toLowerCase();
-    if (/summary\s*suit|order\s*xxxvii|u\/[o0]\.?\s*xxxvii|order\s*37|सारांश\s*दावा/i.test(t))
+    if (/summary\s*(?:civil\s*)?suit|order\s*xxxvii|u\/[o0]\.?\s*xxxvii|order\s*37|सारांश\s*दावा/i.test(t))
         return "summary37";
     if (/\b(?:sec(?:tion)?\.?\s*138|u\/s\.?\s*138|n\.?i\.?\s*act|negotiable\s*instruments|cheque\s*bounce|चेक\s*बाऊन्स)\b/i.test(t))
         return "ni138";
@@ -355,37 +390,66 @@ function decodePdfHexString(hex) {
     return bytes.map((b) => ((b >= 32 && b <= 126) || b === 9 || b === 10 || b === 13 ? String.fromCharCode(b) : " ")).join("");
 }
 function extractPdfOperatorsText(streamText) {
-    const lines = [];
+    const outLines = [];
     const blocks = streamText.match(/BT[\s\S]*?ET/g) || [streamText];
+    const opRe = /(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+T[dD]\b|(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+Tm\b|\bT\*|\(((?:\\.|[^\\()])*)\)\s*(Tj|'|")|<([0-9A-Fa-f\s]+)>\s*(Tj|'|")|\[((?:\\.|[^\]])*)\]\s*TJ/g;
     for (const blk of blocks) {
-        const tokens = [];
-        const re = /\(((?:\\.|[^\\()])*)\)\s*(?:Tj|'|")|<([0-9A-Fa-f\s]+)>\s*(?:Tj|'|")|\[((?:\\.|[^\]])*)\]\s*TJ/g;
+        let cur = "";
+        let prevTmY = null;
+        const flushLine = () => {
+            const s = cur.replace(/[ \t]+/g, " ").trim();
+            if (s)
+                outLines.push(s);
+            cur = "";
+        };
         let m;
-        while ((m = re.exec(blk)) !== null) {
-            if (m[1] !== undefined) {
-                const x = m[1].replace(/\\([()\\])/g, "$1").replace(/\\[nr]/g, " ");
-                if (x.trim())
-                    tokens.push(x);
+        opRe.lastIndex = 0;
+        while ((m = opRe.exec(blk)) !== null) {
+            if (m[1] !== undefined && m[2] !== undefined) {
+                const dy = Number(m[2]);
+                const dx = Number(m[1]);
+                if (Math.abs(dy) > 2.5)
+                    flushLine();
+                else if (cur && !cur.endsWith(" ") && Math.abs(dx) > 1.2)
+                    cur += " ";
             }
-            else if (m[2] !== undefined) {
-                const x = decodePdfHexString(m[2]);
-                if (x.trim())
-                    tokens.push(x);
+            else if (m[8] !== undefined) {
+                const ty = Number(m[8]);
+                if (prevTmY !== null && Math.abs(ty - prevTmY) > 2.5)
+                    flushLine();
+                else if (cur && !cur.endsWith(" "))
+                    cur += " ";
+                prevTmY = ty;
             }
-            else if (m[3] !== undefined) {
-                const subRe = /\(((?:\\.|[^\\()])*)\)|<([0-9A-Fa-f\s]+)>/g;
+            else if (m[0] === "T*") {
+                flushLine();
+            }
+            else if (m[9] !== undefined) {
+                if (m[10] === "'" || m[10] === '"')
+                    flushLine();
+                cur += m[9].replace(/\\([()\\])/g, "$1").replace(/\\[nr]/g, " ");
+            }
+            else if (m[11] !== undefined) {
+                if (m[12] === "'" || m[12] === '"')
+                    flushLine();
+                cur += decodePdfHexString(m[11]);
+            }
+            else if (m[13] !== undefined) {
+                const subRe = /\(((?:\\.|[^\\()])*)\)|<([0-9A-Fa-f\s]+)>|(-?\d+(?:\.\d+)?)/g;
                 let sm;
-                let j = "";
-                while ((sm = subRe.exec(m[3])) !== null)
-                    j += sm[1] !== undefined ? sm[1].replace(/\\([()\\])/g, "$1") : decodePdfHexString(sm[2]);
-                if (j.trim())
-                    tokens.push(j);
+                while ((sm = subRe.exec(m[13])) !== null) {
+                    if (sm[1] !== undefined)
+                        cur += sm[1].replace(/\\([()\\])/g, "$1");
+                    else if (sm[2] !== undefined)
+                        cur += decodePdfHexString(sm[2]);
+                    else if (sm[3] !== undefined && Number(sm[3]) < -180 && cur && !cur.endsWith(" "))
+                        cur += " ";
+                }
             }
         }
-        if (tokens.length)
-            lines.push(tokens.join(" ").replace(/\s+/g, " ").trim());
+        flushLine();
     }
-    return lines.join("\n");
+    return outLines.join("\n");
 }
 async function extractPdfPagesWithImages(buf) {
     const bytes = new Uint8Array(buf);
@@ -640,13 +704,13 @@ function parseCsvRows(text) {
 function linkBorrowerIfFound(draft, borrowers) {
     if (!borrowers.length)
         return draft;
-    const dName = normStr(draft.borrowerName);
+    const dName = normPartyName(draft.borrowerName);
     const dMob = String(draft.mobile || "").replace(/\D/g, "").slice(-10);
     const matched = borrowers.find((b) => {
         const bMob = String(b.mobile || "").replace(/\D/g, "").slice(-10);
         if (dMob.length === 10 && bMob === dMob)
             return true;
-        const bName = normStr(b.name || "");
+        const bName = normPartyName(b.name || "");
         return Boolean(dName && bName && (bName === dName || bName.includes(dName) || dName.includes(bName)));
     });
     if (matched) {
@@ -655,8 +719,7 @@ function linkBorrowerIfFound(draft, borrowers) {
             draft.borrowerName = String(matched.name || "");
         if (!draft.mobile && matched.mobile)
             draft.mobile = String(matched.mobile);
-        if (!draft.claimAmount && matched.principal)
-            draft.claimAmount = Number(matched.principal) || 0;
+        // A borrower balance is not evidence of the amount claimed in court.
     }
     return draft;
 }
@@ -727,10 +790,10 @@ export function parseRawCaseText(rawText, fileName, borrowers) {
                         caseNo: (regNoStr || String(x.case_no || x.caseNo || x.caseNumber || x.registrationNo || "")).trim(),
                         courtName: String(x.establishment_name || x.courtName || x.court || x.district_name || "").trim(),
                         judgeName: String(x.court_no_desg_name || x.judgeName || x.judge || "").trim(),
-                        filingDate: parseFlexibleDateIso(String(x.filingDate || "")) || (x.fil_year && Number(x.fil_year) > 1990 ? `${x.fil_year}-01-01` : (x.reg_year && Number(x.reg_year) > 1990 ? `${x.reg_year}-01-01` : "")),
+                        filingDate: parseFlexibleDateIso(String(x.filingDate || "")),
                         stage,
                         status: isDisposed ? "closed" : "active",
-                        nextHearingDate: parseFlexibleDateIso(String(x.date_next_list || x.nextHearingDate || x.nextDate || "")),
+                        nextHearingDate: isDisposed ? "" : parseFlexibleDateIso(String(x.date_next_list || x.nextHearingDate || x.nextDate || "")),
                         lastHearingDate: parseFlexibleDateIso(String(x.date_last_list || "")),
                         advocateName: String(x.advocateName || x.advocate || "").trim(),
                         advocateMobile: String(x.advocateMobile || "").trim(),
@@ -874,29 +937,31 @@ export async function parseUploadedCaseFile(file, borrowers) {
     return { drafts: parseRawCaseText(text, name, borrowers) };
 }
 export function buildCaseUpsertPlan(existingCases, draft) {
-    const dCnr = String(draft.cnr || "").trim().toUpperCase();
+    const dCnr = String(draft.cnr || "").replace(/[\s-]/g, "").toUpperCase();
     const dNo = normStr(draft.caseNo || "");
-    const dName = normStr(draft.borrowerName || "");
+    const dName = normPartyName(draft.borrowerName || "");
     let match;
     let matchReason = "";
     const validCaseNo = isCompleteCaseNo(draft.caseNo) ? String(draft.caseNo || "").trim() : "";
     const safeJudge = sanitizeJudgeName(draft.judgeName);
     const candidateMatches = [];
     if (dCnr) {
-        match = existingCases.find((c) => c.cnr && c.cnr.toUpperCase() === dCnr);
+        if (!/^[A-Z0-9]{16}$/.test(dCnr))
+            throw new Error("Review invalid CNR");
+        const hits = existingCases.filter(c => c.cnr?.replace(/[\s-]/g, "").toUpperCase() === dCnr);
+        if (hits.length > 1)
+            throw new Error("Multiple cases share a CNR. Review before importing.");
+        match = hits[0];
         if (match)
-            matchReason = `CNR जुळला (${dCnr})`;
-    }
-    if (!match && validCaseNo && dNo) {
-        match = existingCases.find((c) => isCompleteCaseNo(c.caseNo) && normStr(c.caseNo || "") === dNo);
-        if (match)
-            matchReason = `केस क्र. जुळला (${validCaseNo})`;
+            matchReason = "CNR matched";
     }
     if (!match) {
         for (const c of existingCases) {
             const sameBorrower = Boolean(draft.borrowerId && c.borrowerId && c.borrowerId === draft.borrowerId);
-            const sameName = Boolean(dName && dName !== normStr("अज्ञात ग्राहक") && normStr(c.borrowerName) === dName);
-            if (sameBorrower || sameName)
+            const sameName = Boolean(dName && dName !== normPartyName("अज्ञात ग्राहक") && normPartyName(c.borrowerName) === dName);
+            if (dCnr && c.cnr)
+                continue;
+            if (sameBorrower || sameName || (validCaseNo && dNo === normStr(c.caseNo || "")))
                 candidateMatches.push(c);
         }
     }
@@ -912,7 +977,7 @@ export function buildCaseUpsertPlan(existingCases, draft) {
             });
         }
         const created = normalizeCaseRecord({
-            id: "",
+            id: dCnr ? "cnr_" + dCnr : crypto.randomUUID(),
             borrowerId: draft.borrowerId || "",
             borrowerName: draft.borrowerName || "अज्ञात ग्राहक",
             mobile: draft.mobile || "",
@@ -961,20 +1026,30 @@ export function buildCaseUpsertPlan(existingCases, draft) {
         changes.push(`प्रतिवादी नाव सुधारले: ${merged.borrowerName}`);
     }
     applyStr("cnr", dCnr, "CNR");
-    applyStr("caseNo", validCaseNo, "केस क्र.");
+    if (!merged.caseNo)
+        applyStr("caseNo", validCaseNo, "केस क्र.");
     applyStr("courtName", draft.courtName, "कोर्ट");
     applyStr("judgeName", safeJudge, "न्यायाधीश");
-    applyStr("filingDate", draft.filingDate, "दाखल दिनांक");
+    if (draft.filingDate && !(draft.filingDate.endsWith("-01-01") && merged.filingDate && !merged.filingDate.endsWith("-01-01"))) {
+        applyStr("filingDate", draft.filingDate, "दाखल दिनांक");
+    }
     applyStr("advocateName", draft.advocateName, "वकील");
     applyStr("advocateMobile", draft.advocateMobile, "वकील मोबाईल");
     applyStr("mobile", draft.mobile, "मोबाईल");
     applyStr("chequeBounceDate", draft.chequeBounceDate, "बाऊन्स दिनांक");
     applyStr("noticeDate", draft.noticeDate, "नोटीस दिनांक");
+    if (draft.caseType && draft.caseType !== "civil" && merged.caseType === "civil") {
+        merged.caseType = draft.caseType;
+        changes.push(`प्रकार: ${CASE_TYPE_LABELS[draft.caseType] || draft.caseType}`);
+    }
     if (draft.borrowerId && !merged.borrowerId)
         merged.borrowerId = draft.borrowerId;
-    if (draft.claimAmount && draft.claimAmount > 0 && draft.claimAmount !== merged.claimAmount) {
+    if (draft.claimAmount && draft.claimAmount > 0 && !merged.claimAmount) {
         merged.claimAmount = draft.claimAmount;
         changes.push(`दावा रक्कम: ₹${draft.claimAmount.toLocaleString("en-IN")}`);
+    }
+    if (draft.notes && draft.notes.trim() && !(merged.notes || "").includes(draft.notes.trim().slice(0, 24))) {
+        merged.notes = [merged.notes, draft.notes.trim()].filter(Boolean).join(" • ").slice(0, 600);
     }
     const nextChanged = Boolean(draft.nextHearingDate && draft.nextHearingDate !== merged.nextHearingDate);
     const stageChanged = Boolean(draft.stage && draft.stage !== merged.stage);
@@ -998,15 +1073,176 @@ export function buildCaseUpsertPlan(existingCases, draft) {
             changes.push(`पुढची तारीख: ${draft.nextHearingDate}`);
         }
     }
+    if (draft.status === "closed") {
+        merged.status = "closed";
+        merged.nextHearingDate = "";
+    }
     if (!changes.length)
         changes.push("फाईलमधील माहिती आधीच अद्ययावत आहे (तारीख सिंक)");
     return { action: "update", matchReason, existingCase: match, mergedCase: merged, changes };
+}
+function totalDocPagesCount(c) {
+    return (c.courtDocs || []).reduce((acc, d) => acc + Math.max(1, d.pageSubDocIds?.length || d.pageCount || 1), 0);
+}
+export function findDuplicateActiveCaseGroups(cases) {
+    const groups = [];
+    const byName = new Map();
+    const byCnr = new Map();
+    for (const c of cases) {
+        if (c.duplicateOf)
+            continue;
+        const name = normPartyName(c.borrowerName);
+        const cnr = c.cnr?.replace(/[\s-]/g, "").toUpperCase();
+        if (cnr) {
+            const prior = byCnr.get(cnr) || [];
+            if (prior.length)
+                groups.push([prior[0], c]);
+            prior.push(c);
+            byCnr.set(cnr, prior);
+        }
+        if (!name || name === normPartyName("अज्ञात ग्राहक"))
+            continue;
+        const prior = byName.get(name) || [];
+        for (const other of prior) {
+            if ((other.cnr && cnr) || other.caseType !== c.caseType || other.parentCaseId === c.id || c.parentCaseId === other.id)
+                continue;
+            if (isCompleteCaseNo(c.caseNo) && isCompleteCaseNo(other.caseNo) && normStr(c.caseNo || "") !== normStr(other.caseNo || ""))
+                continue;
+            groups.push([other, c]);
+        }
+        prior.push(c);
+        byName.set(name, prior);
+    }
+    return groups;
+}
+// Group a reviewed duplicate without moving or destroying the evidence.
+export async function setDuplicateLink(uid, primary, copy, undo = false) {
+    const col = caseCollection(uid);
+    if (primary.id === copy.id || primary.duplicateOf || (!undo && copy.duplicateOf) || (undo && copy.duplicateOf !== primary.id))
+        throw new Error("Invalid link");
+    if (!undo) {
+        if (copy.cnr && copy.cnr !== primary.cnr)
+            throw new Error("Select the CNR case as primary");
+        if (copy.caseType !== primary.caseType || copy.parentCaseId || primary.parentCaseId === copy.id)
+            throw new Error("Different proceedings");
+        if (copy.ledgerEntries.length || copy.recoveredTotal || copy.expensesTotal || copy.nextHearingDate || copy.tasks?.some(t => !t.done) || copy.claimAmount && toPaise(copy.claimAmount) !== toPaise(primary.claimAmount))
+            throw new Error("Review money, hearing and tasks before grouping");
+        for (const key of ["parentCaseId", "duplicateOf"])
+            if (!(await col.where(key, "==", copy.id).limit(1).get({ source: "server" })).empty)
+                throw new Error("Case already has linked records");
+    }
+    const a = col.doc(segment(primary.id)), b = col.doc(segment(copy.id));
+    await db.runTransaction(async (tx) => {
+        const [left, right] = await Promise.all([tx.get(a), tx.get(b)]);
+        caseCollection(uid);
+        if (!left.exists || !right.exists)
+            throw new Error("Case is missing");
+        checkRevision(left, primary);
+        checkRevision(right, copy);
+        for (const [ref, snap] of [[a, left], [b, right]]) {
+            const caseAuditId = crypto.randomUUID();
+            const row = { ...snap.data(), id: ref.id, caseAuditId, caseRevision: (snap.data().caseRevision || 0) + 1, updatedAt: new Date().toISOString() };
+            if (ref === b) {
+                if (undo)
+                    delete row.duplicateOf;
+                else
+                    row.duplicateOf = primary.id;
+            }
+            tx.set(ref, row);
+            writeAtomicAuditLog(tx, uid, "CASE_UPDATED", (undo ? "Unlink " : "Group ") + copy.id + " / " + primary.id, "", caseAuditId);
+        }
+    });
+}
+export function pickMasterAndSecondaryCase(a, b) {
+    const pa = totalDocPagesCount(a);
+    const pb = totalDocPagesCount(b);
+    if (pa !== pb)
+        return pa > pb ? [a, b] : [b, a];
+    if (Boolean(a.cnr) !== Boolean(b.cnr))
+        return a.cnr ? [a, b] : [b, a];
+    return (a.createdAt || "") <= (b.createdAt || "") ? [a, b] : [b, a];
+}
+export function mergeCourtCasePair(master, sec) {
+    if (master.cnr && sec.cnr && master.cnr.toUpperCase() !== sec.cnr.toUpperCase())
+        throw new Error("CNR conflict");
+    if ((sec.caseFiles?.length || master.caseFiles?.length || sec.ledgerEntries?.some(x => x.internalCost) || master.ledgerEntries?.some(x => x.internalCost)) && master.id !== sec.id && (sec.caseRevision || sec.legacyBase))
+        throw new Error("Review files and visit expenses before merge.");
+    const pickDate = (d1, d2) => {
+        if (d1 && !d1.endsWith("-01-01"))
+            return d1;
+        if (d2 && !d2.endsWith("-01-01"))
+            return d2;
+        return d1 || d2 || "";
+    };
+    const pickNext = (d1, d2) => (d1 && d2 ? (d1 >= d2 ? d1 : d2) : (d1 || d2 || ""));
+    const hMap = new Map();
+    for (const h of [...(master.hearings || []), ...(sec.hearings || [])]) {
+        const k = `${h.date || ""}|${h.nextDate || ""}|${h.stage || ""}`;
+        if (!hMap.has(k))
+            hMap.set(k, h);
+    }
+    const lSeen = new Set((master.ledgerEntries || []).map((x) => `${x.date}|${x.kind}|${x.amount}|${x.note}`));
+    const mergedLedger = [...(master.ledgerEntries || [])];
+    for (const le of sec.ledgerEntries || []) {
+        const k = `${le.date}|${le.kind}|${le.amount}|${le.note}`;
+        if (!lSeen.has(k)) {
+            lSeen.add(k);
+            mergedLedger.push(le);
+        }
+    }
+    const mergedNotes = [master.notes, sec.notes]
+        .map((x) => String(x || "").trim())
+        .filter((v, i, arr) => v && (i === 0 || !arr[0].includes(v.slice(0, 24))))
+        .join(" • ")
+        .slice(0, 600);
+    const mergedType = master.caseType !== "civil" ? master.caseType : (sec.caseType || master.caseType);
+    const mergedStage = master.stage && master.stage !== "केस दाखल" ? master.stage : (sec.stage || master.stage);
+    return {
+        ...sec,
+        ...master,
+        id: master.id,
+        borrowerId: master.borrowerId || sec.borrowerId || "",
+        borrowerName: master.borrowerName.length >= sec.borrowerName.length ? master.borrowerName : sec.borrowerName,
+        mobile: master.mobile || sec.mobile || "",
+        caseType: mergedType,
+        cnr: master.cnr || sec.cnr || "",
+        caseNo: isCompleteCaseNo(master.caseNo) ? master.caseNo : (isCompleteCaseNo(sec.caseNo) ? sec.caseNo : (master.caseNo || sec.caseNo || "")),
+        courtName: master.courtName || sec.courtName || "",
+        judgeName: master.judgeName || sec.judgeName || "",
+        filingDate: pickDate(master.filingDate, sec.filingDate),
+        stage: mergedStage,
+        status: (master.status === "closed" || sec.status === "closed") ? "closed" : "active",
+        nextHearingDate: pickNext(master.nextHearingDate, sec.nextHearingDate),
+        advocateName: master.advocateName || sec.advocateName || "",
+        advocateMobile: master.advocateMobile || sec.advocateMobile || "",
+        oppositeAdvocate: master.oppositeAdvocate || sec.oppositeAdvocate || "",
+        claimAmount: Math.max(Number(master.claimAmount || 0), Number(sec.claimAmount || 0)),
+        courtFeePaid: Math.max(Number(master.courtFeePaid || 0), Number(sec.courtFeePaid || 0)),
+        expensesTotal: Math.max(Number(master.expensesTotal || 0), Number(sec.expensesTotal || 0)),
+        recoveredTotal: Math.max(Number(master.recoveredTotal || 0), Number(sec.recoveredTotal || 0)),
+        challanGrn: master.challanGrn || sec.challanGrn || "",
+        loanDate: master.loanDate || sec.loanDate || "",
+        chequeBounceDate: master.chequeBounceDate || sec.chequeBounceDate || "",
+        noticeDate: master.noticeDate || sec.noticeDate || "",
+        notes: mergedNotes,
+        hearings: Array.from(hMap.values()),
+        ledgerEntries: mergedLedger,
+        courtDocs: [...(master.courtDocs || [])],
+        legalMeta: { ...(sec.legalMeta || {}), ...(master.legalMeta || {}), isDraft: false },
+        updatedAt: new Date().toISOString()
+    };
+}
+export function recoverableExpenses(c) {
+    const costs = (c.ledgerEntries || []).reduce((sum, e) => e.kind === "expense" && e.internalCost ? sum + toPaise(e.amount) : sum, 0n);
+    const total = toPaise(c.expensesTotal || 0);
+    return total > costs ? total - costs : 0n;
 }
 export function computeCasesPortfolioTotals(cases) {
     let activeCount = 0;
     let upcoming7Count = 0;
     let claimPaise = 0n;
     let expensesPaise = 0n;
+    let costsDue = 0n;
     let recoveredPaise = 0n;
     for (const c of cases) {
         if (c.status === "active") {
@@ -1017,9 +1253,10 @@ export function computeCasesPortfolioTotals(cases) {
         }
         claimPaise += toPaise(c.claimAmount || 0);
         expensesPaise += toPaise(c.expensesTotal || 0);
+        costsDue += recoverableExpenses(c);
         recoveredPaise += toPaise(c.recoveredTotal || 0);
     }
-    const gross = claimPaise + expensesPaise;
+    const gross = claimPaise + costsDue;
     const netPendingPaise = gross > recoveredPaise ? gross - recoveredPaise : 0n;
     return { totalCount: cases.length, activeCount, upcoming7Count, claimPaise, expensesPaise, recoveredPaise, netPendingPaise };
 }
@@ -1258,15 +1495,28 @@ function extractLegalClaimAmount(text, wordsAmt) {
     }
     return wordsAmt >= 1000 ? wordsAmt : 0;
 }
-function classifyLegalPage(text) {
-    const t = text.toLowerCase();
+function normDevanagariDigits(s) {
+    return String(s || "").replace(/[०-९]/g, (ch) => String(ch.charCodeAt(0) - 0x0966));
+}
+function classifyLegalPage(text, pageNumber = 0) {
+    const t = normDevanagariDigits(text).toLowerCase();
     if (t.length < 12)
         return null;
+    if (/gist\s*[o0]f\s*prayer/i.test(t))
+        return { slot: "plaint", label: "दावा अर्ज — सारांश (Gist of Prayer)", exhibitTag: "Plaint", singlePage: true };
+    const idxNumHits = (t.match(/(?:^|\n|\s)\d{1,2}\.\s*(?:gist|index|case\s*filing|scrutiny|roznama|plaint|vakalat|memorandum|list\s*of\s*doc|exhibit|affidavit|court\s*fee|docket)/gi) || []).length;
+    if (/sr\.?\s*no\.?\s*particulars|i\s*n\s*d\s*[ei]\s*x/i.test(t) || (pageNumber > 0 && pageNumber <= 6 && idxNumHits >= 2)) {
+        return { slot: "auto_index", label: "अनुक्रमणिका (Index)", exhibitTag: "Index" };
+    }
+    if (/case\s*[-–]?\s*filing\s*form/i.test(t))
+        return { slot: "auto_filing_form", label: "केस फाईलिंग फॉर्म (Filing Form)", exhibitTag: "Filing", singlePage: true };
+    if (/scrutiny\s*sh\s*eet|registration\s*of\s*plaints\s*scrutiny/i.test(t))
+        return { slot: "auto_scrutiny", label: "स्क्रुटिनी शीट (Scrutiny Sheet)", exhibitTag: "Scrutiny", singlePage: true };
     if (/\bchallan\b[\s\S]{0,120}(?:grn|mtr\s*form|court\s*fees?\s*stamps?)/i.test(t))
         return { slot: "court_fee_challan", label: "कोर्ट फी चलन (GRN Challan)", exhibitTag: "Challan", singlePage: true };
-    if (/on\s*demand\s*i\/we\s*jointly|on\s*demand[\s\S]{0,40}\bpromise\s*to\s*pay\b/i.test(t))
+    if (/on\s*demand[\s\S]{0,30}promise\s*to\s*pay|jointly\s*and\s*severally\s*promise/i.test(t))
         return { slot: "promissory_note", label: "वचनचिठ्ठी (Promissory Note)", exhibitTag: "Exhibit-B", singlePage: true };
-    if (/form\s*[i1]?no\.?\s*10|rule\s*18/i.test(t) && /name\s*of\s*the\s*debtor|amount\s*of\s*loan|secured/i.test(t))
+    if (/^[\s\S]{0,140}form\s*[i1]?no\.?\s*10\b/i.test(t) && !/on\s*behalf\s*of\s*the\s*plaintiff/i.test(t))
         return { slot: "form10", label: "नमुना १० (Form No. 10)", exhibitTag: "Exhibit-B", singlePage: true };
     if (/vakalatnama|vakalatanama/i.test(t) && /welfare\s*fund|appoint/i.test(t))
         return { slot: "auto_vakalatnama", label: "वकीलपत्र (Vakalatnama)", exhibitTag: "Vakalatnama" };
@@ -1278,23 +1528,19 @@ function classifyLegalPage(text) {
         return { slot: "auto_poa", label: "कुलमुखत्यारपत्र (Power of Attorney)", exhibitTag: "Exhibit-A" };
     if (/under\s*instruction\s*and\s*on\s*behalf\s*of\s*my\s*client|by\s*speed\s*post\s*with/i.test(t))
         return { slot: "demand_notice", label: "कायदेशीर नोटीस (Demand Notice)", exhibitTag: "Exhibit-C" };
-    if (/amount\s*of\s*dishonored|grand\s*total[\s\S]{0,35}rs/i.test(t))
+    if (/department\s*of\s*posts|indiapost|consignment\/mo\s*tracking|sp_inland_doc|\b[a-z]{2}\d{9}in\b|net\s*amount\s*:\s*\d+/i.test(t))
+        return { slot: "auto_postal_track", label: "पोस्ट पावती / ट्रॅकिंग (India Post Proof)", exhibitTag: "Postal" };
+    if (/amount\s*of\s*dishonored|particulars\s*of\s*claim|grand\s*total[\s\S]{0,90}rs/i.test(t))
         return { slot: "auto_particulars", label: "दावा तपशील (Particulars of Claim)", exhibitTag: "Exhibit-D", singlePage: true };
     if (/af[fi1r\]]{2,3}davit\s*(?:through|in\s*su)|solemn\s*affirmation\s*as\s*under/i.test(t))
         return { slot: "auto_affidavit", label: "प्रतिज्ञापत्र (Affidavit)", exhibitTag: "Affidavit" };
-    if (/scrutiny\s*sheet/i.test(t))
-        return { slot: "auto_scrutiny", label: "स्क्रुटिनी शीट (Scrutiny Sheet)", exhibitTag: "Scrutiny", singlePage: true };
-    if (/sr\.?\s*no\.?\s*particulars|i\s*n\s*d\s*[ei]\s*x/i.test(t))
-        return { slot: "auto_index", label: "अनुक्रमणिका (Index)", exhibitTag: "Index" };
-    if (/gist\s*[o0]f\s*prayer/i.test(t))
-        return { slot: "plaint", label: "दावा अर्ज — सारांश (Gist of Prayer)", exhibitTag: "Plaint", singlePage: true };
     if (/summary\s*suit\s*no\.[\s\S]{0,180}an\s*adult\s*indian/i.test(t))
         return { slot: "auto_plaint_body", label: "मुख्य दावा अर्ज (Plaint & Verification)", exhibitTag: "Plaint" };
-    if (/unique\s*identification|aadhaar|आधार|\b\d{4}\s+\d{4}\s+\d{4}\b/i.test(t))
+    if (!/vakalat|summary\s*suit\s*no|on\s*behalf\s*of\s*the\s*plaintiff/i.test(t) && /unique\s*identification|aadhaar|आधार|aam\s*admi\s*ka\s*adhikar|blood\s*group|o\+ve|\bdob\s*:\s*\d{2}\/\d{2}|\b\d{4}\s+\d{4}\s+\d{4}\b/i.test(t))
         return { slot: "auto_id_cards", label: "ओळखपत्रे (ID Cards • Default Mask)", exhibitTag: "KYC-Mask" };
     if (/licence\s*for\s*carrying|money[\s-]*lending\s*licence|form\s*no\.?\s*2|qtai\]trfe/i.test(t))
         return { slot: "auto_license", label: "परवाना प्रत (Licence Copy)", exhibitTag: "Licence", singlePage: true };
-    if (/दो\s*लाख|पन्नास\s*हजार|खाते\s*उतारा|हस्तलिखित|cash\s*book|dayat`q4/i.test(t))
+    if (!/on\s*behalf\s*of\s*the\s*plaintiff/i.test(t) && /दो\s*लाख|पन्नास\s*हजार|खाते\s*उतारा|हस्तलिखित|cash\s*book|dayat`q4/i.test(t))
         return { slot: "auto_handwritten_ledger", label: "हस्तलिखित खाते (Handwritten Ledger)", exhibitTag: "Ledger" };
     if (/salary\s*slip|pay\s*slip|net\s*pay|basic\s*pay/i.test(t))
         return { slot: "auto_salary_slip", label: "पगार स्लिप (Salary Slip)", exhibitTag: "Salary" };
@@ -1306,6 +1552,20 @@ function classifyLegalPage(text) {
         return { slot: "judgment", label: "न्यायनिर्णय (Judgment)", exhibitTag: "Judgment" };
     if (/drawn\s*up\s*decree|decree\s*in\s*original/i.test(t))
         return { slot: "decree", label: "हुकूमनामा (Decree)", exhibitTag: "Decree" };
+    if (/cheque\s*return\s*memo|return\s*memo|funds\s*insufficient|insufficient\s*funds|exceeds\s*arrangement|account\s*closed|payment\s*stopped\s*by\s*drawer|dishonour\s*memo/i.test(t) && !/summary\s*suit\s*no|on\s*behalf\s*of\s*the\s*plaintiff/i.test(t))
+        return { slot: "cheque_return_memo", label: "चेक रिटर्न मेमो (Bank Return Memo)", exhibitTag: "Return-Memo", singlePage: true };
+    if (/pay\s*[a-z.\s]{2,40}or\s*bearer|a\/c\s*payee\s*only|valid\s*for\s*3\s*months|cheque\s*no\.?\s*\d{5,8}/i.test(t) && !/on\s*behalf\s*of\s*the\s*plaintiff|under\s*instruction/i.test(t))
+        return { slot: "cheque_copy", label: "चेक प्रत (Dishonoured Cheque)", exhibitTag: "Cheque", singlePage: true };
+    if (/section\s*138\s*(?:of\s*(?:the\s*)?)?n\.?i\.?\s*act|negotiable\s*instruments\s*act[\s\S]{0,120}(?:complaint|accused|complainant)/i.test(t))
+        return { slot: "complaint_138", label: "१३८ तक्रार अर्ज (NI 138 Complaint)", exhibitTag: "NI-138" };
+    if (/show\s*cause\s*notice|order\s*(?:xxi|21)\s*rule\s*22/i.test(t))
+        return { slot: "show_cause", label: "Show Cause Notice (O21 R22)", exhibitTag: "O21-R22" };
+    if (/garnishee|salary\s*attachment|order\s*(?:xxi|21)\s*rule\s*48/i.test(t))
+        return { slot: "garnishee", label: "पगार जप्ती / Garnishee", exhibitTag: "Garnishee" };
+    if (/consent\s*terms|lok\s*adalat|compromise\s*pursis|settlement\s*deed/i.test(t))
+        return { slot: "settlement", label: "तडजोड / Consent Terms", exhibitTag: "Settlement" };
+    if (/roznama|rozanama|interim\s*order|order\s*below\s*exh/i.test(t) && t.length > 40 && !/sr\.?\s*no\.?\s*particulars/i.test(t))
+        return { slot: "roznama_order", label: "रोज़नामा / कोर्ट ऑर्डर (Roznama)", exhibitTag: "Order" };
     if (/execution\s*application|darkhast/i.test(t))
         return { slot: "darkhast", label: "दरखास्त (Darkhast)", exhibitTag: "Darkhast" };
     return null;
@@ -1357,7 +1617,28 @@ export async function parseAdvancedCourtPdfFile(file, borrowers) {
                 if (!pg.jpegBytes)
                     continue;
                 const cleanOcr = pg.text.replace(/\s+/g, " ").trim().slice(0, 220);
-                const cls = classifyLegalPage(pg.text);
+                const prevSlot = extractedDocs[extractedDocs.length - 1]?.slot || "";
+                const isLast = pg.pageNumber === res.pages.length;
+                const isSecondLast = pg.pageNumber === res.pages.length - 1;
+                let cls = classifyLegalPage(pg.text, pg.pageNumber);
+                if (pg.pageNumber <= 5 && prevSlot === "auto_index" && cls && !["auto_index", "auto_filing_form", "auto_scrutiny", "auto_plaint_body"].includes(cls.slot)) {
+                    cls = { slot: "auto_index", label: "अनुक्रमणिका (Index)", exhibitTag: "Index" };
+                }
+                if (!cls && pg.pageNumber === 2 && prevSlot === "plaint" && !seen.has("auto_index") && cleanOcr.length < 360) {
+                    cls = { slot: "auto_index", label: "अनुक्रमणिका (Index)", exhibitTag: "Index" };
+                }
+                if (cls && cls.slot === "auto_id_cards" && seen.has("auto_id_cards") && !seen.has("auto_defendant_kyc") && (prevSlot === "auto_postal_track" || prevSlot === "demand_notice")) {
+                    cls = { slot: "auto_defendant_kyc", label: "प्रतिवादी ओळखपत्रे (Defendant KYC • Mask)", exhibitTag: "KYC-Mask" };
+                }
+                if (!cls && isSecondLast && !seen.has("court_fee_challan") && prevSlot === "auto_affidavit") {
+                    cls = { slot: "court_fee_challan", label: "कोर्ट फी चलन (GRN Challan • Rotated)", exhibitTag: "Challan", singlePage: true };
+                }
+                if (!cls && isLast && !seen.has("auto_docket") && extractedDocs.length >= 3) {
+                    cls = { slot: "auto_docket", label: "दावा कव्हर / Docket", exhibitTag: "Docket", singlePage: true };
+                }
+                if (!cls && prevSlot === "auto_poa" && cleanOcr.length <= 15 && !seen.has("auto_id_cards")) {
+                    cls = { slot: "auto_id_cards", label: "ओळखपत्रे / परवाना (ID Cards • Default Mask)", exhibitTag: "KYC-Mask" };
+                }
                 if (cls && !seen.has(cls.slot)) {
                     seen.add(cls.slot);
                     activeSingle = Boolean(cls.singlePage);
@@ -1368,6 +1649,13 @@ export async function parseAdvancedCourtPdfFile(file, borrowers) {
                         pages: [{ pageNumber: pg.pageNumber, jpegBytes: pg.jpegBytes, ocrText: cleanOcr }]
                     });
                 }
+                else if (cls && cls.slot === prevSlot && !activeSingle && extractedDocs.length) {
+                    const cur = extractedDocs[extractedDocs.length - 1];
+                    cur.endPageNumber = pg.pageNumber;
+                    cur.pages = cur.pages || [{ pageNumber: cur.pageNumber, jpegBytes: cur.jpegBytes, ocrText: cur.ocrSnippet }];
+                    cur.pages.push({ pageNumber: pg.pageNumber, jpegBytes: pg.jpegBytes, ocrText: cleanOcr });
+                    cur.pageCount = cur.pages.length;
+                }
                 else if (extractedDocs.length && !activeSingle) {
                     const cur = extractedDocs[extractedDocs.length - 1];
                     cur.endPageNumber = pg.pageNumber;
@@ -1377,10 +1665,8 @@ export async function parseAdvancedCourtPdfFile(file, borrowers) {
                 }
                 else if (activeSingle) {
                     activeSingle = false;
-                    const isLast = pg.pageNumber === res.pages.length;
-                    const prevSlot = extractedDocs[extractedDocs.length - 1]?.slot || "";
                     const fSlot = isLast ? "auto_docket" : (prevSlot === "auto_scrutiny" ? "auto_review_blank" : (prevSlot === "form10" ? "auto_handwritten_ledger" : (prevSlot === "auto_poa" ? "auto_license" : `auto_extra_${pg.pageNumber}`)));
-                    const fLabel = isLast ? "दावा कव्हर / Docket" : (prevSlot === "auto_scrutiny" ? "अस्पष्ट / रिकामी पाने (Review Required)" : (prevSlot === "form10" ? "हस्तलिखित खाते / परवाना (Review)" : "इतर संलग्न पाने"));
+                    const fLabel = isLast ? "दावा कव्हर / Docket" : (prevSlot === "auto_scrutiny" ? "अस्पष्ट / रिकामी पाने / रोज़नामा (Review)" : (prevSlot === "form10" ? "हस्तलिखित खाते / परवाना (Review)" : "इतर संलग्न पाने"));
                     const fTag = isLast ? "Docket" : (prevSlot === "auto_scrutiny" ? "Review" : "Annex");
                     if (!seen.has(fSlot)) {
                         seen.add(fSlot);
@@ -1405,6 +1691,17 @@ export async function parseAdvancedCourtPdfFile(file, borrowers) {
                     cur.pages = cur.pages || [{ pageNumber: cur.pageNumber, jpegBytes: cur.jpegBytes, ocrText: cur.ocrSnippet }];
                     cur.pages.push({ pageNumber: pg.pageNumber, jpegBytes: pg.jpegBytes, ocrText: cleanOcr });
                     cur.pageCount = cur.pages.length;
+                }
+                else {
+                    const initSlot = pg.pageNumber === 1 ? "plaint" : `auto_extra_${pg.pageNumber}`;
+                    seen.add(initSlot);
+                    extractedDocs.push({
+                        slot: initSlot, label: pg.pageNumber === 1 ? "दावा अर्ज — सारांश (Gist of Prayer)" : "इतर संलग्न पाने",
+                        exhibitTag: pg.pageNumber === 1 ? "Plaint" : "Annex",
+                        pageNumber: pg.pageNumber, endPageNumber: pg.pageNumber, pageCount: 1,
+                        ocrSnippet: cleanOcr, jpegBytes: pg.jpegBytes,
+                        pages: [{ pageNumber: pg.pageNumber, jpegBytes: pg.jpegBytes, ocrText: cleanOcr }]
+                    });
                 }
             }
         }
@@ -1453,15 +1750,23 @@ export async function parseAdvancedCourtPdfFile(file, borrowers) {
     }
     if (baseDrafts.length === 1 && docKind !== "eCourts") {
         const d = baseDrafts[0];
-        const vsM = /(?:Versus|V\/s\.?|Vs\.?)\s*\n+\s*(?:1\)?\s*)?(?:Mr\.?|Mrs\.?|Ms\.?|Smt\.?|Shri\.?|M\/s\.?)?\s*([A-Z][A-Za-z. ]{3,55})/i.exec(rawText);
+        const vsM = /(?:Versus|V\/s\.?|Vs\.?)\s*(?:\n\s*(?:Plaintiff|Complainant|Petitioner|Decree\s*Holder|Applicant)\s*)?\n+\s*(?:1\)?\s*)?(?:Mr\.?|Mrs\.?|Ms\.?|Smt\.?|Shri\.?|M\/s\.?)?\s*([A-Z][A-Za-z. ]{3,55})/i.exec(rawText);
         if (vsM && vsM[1]) {
-            const c = vsM[1].replace(/\b(?:Defendant|Respondent|Accused|Plaintiff|Opposite\s*Party)\b.*$/i, "").replace(/\s+/g, " ").trim();
+            const c = vsM[1]
+                .replace(/\b(?:Defendant|Respondent|Accused|Plaintiff|Complainant|Judgment\s*Debtor|Opposite\s*Party|of\s*Mumbai|ofMumbai|an\s*adult|Indian\s*Inhabitant)\b.*$/i, "")
+                .replace(/\s+/g, " ").trim();
             if (c.length >= 3)
                 d.borrowerName = c;
         }
-        const ctM = /IN\s+THE\s+([A-Z][A-Z ,&.-]{5,70}COURT[^\n]{0,40})(?:\n\s*(FOR\s+[^\n]{4,60}|AT\s+[^\n]{4,60}))?/i.exec(rawText);
-        if (ctM)
-            d.courtName = `${ctM[1]} ${ctM[2] || ""}`.replace(/\bMUMBAY\b/gi, "MUMBAI").replace(/\s+/g, " ").trim().slice(0, 95);
+        const ctM = /(?:IN\s+THE\s+COURT\s+OF\s+([^\n]{5,80})|IN\s+THE\s+([A-Z][A-Z ,&.-]{5,70}COURT[^\n]{0,40}))(?:\n\s*(FOR\s+[^\n]{4,60}|AT\s+[^\n]{4,60}))?/i.exec(rawText);
+        if (ctM) {
+            const cHead = ctM[1] ? `COURT OF ${ctM[1]}` : (ctM[2] || "");
+            d.courtName = `${cHead} ${ctM[3] || ""}`
+                .replace(/\bMUMBA\s*Y\b|\bMUMHA\s*Y\b|\bMUMHAI\b|MUMBAY(?=CITY)|l\\?1IJMBAI/gi, "MUMBAI")
+                .replace(/MUMBAICITY/gi, "MUMBAI CITY")
+                .replace(/\b(?:SUMMARY\s+SUIT|CRIMINAL\s+CASE|REGULAR\s+CIVIL\s+SUIT|SPECIAL\s+CIVIL\s+SUIT|DARKHAST)\b.*$/i, "")
+                .replace(/\s+/g, " ").trim().slice(0, 95);
+        }
         else if (!d.courtName && decodedCourt)
             d.courtName = decodedCourt;
         if (legalClaimAmt > 0)
@@ -1470,18 +1775,28 @@ export async function parseAdvancedCourtPdfFile(file, borrowers) {
             d.claimAmount = wordsAmt;
         if (/summary\s*suit|order\s*xxxvii|u\/[o0]\.?\s*xxxvii|order\s*37/i.test(rawText))
             d.caseType = "summary37";
-        const cnoM = /(SUMMARY\s+SUIT\s+NO\.?\s*[0-9]+\s*OF\s*\d{4})/i.exec(rawText);
+        const cnoM = /((?:SUMMARY\s+SUIT|S\.?C\.?C\.?|R\.?C\.?C\.?|R\.?C\.?S\.?|SPL\.?\s*C\.?S\.?|C\.?C\.?|CRI\.?\s*M\.?A\.?|DARKHAST|EXECUTION)\s*(?:NO\.?)?\s*[0-9]{1,6}\s*(?:OF|\/)\s*\d{4})/i.exec(rawText);
         d.caseNo = cnoM && isCompleteCaseNo(cnoM[1]) ? cnoM[1].replace(/\s+/g, " ").trim() : "";
+        if (!d.chequeBounceDate) {
+            const cbM = /(?:return\s*memo|dishonour(?:ed)?|bounce(?:d)?)[\s\S]{0,35}?(?:dated|dt\.?|on)\s*[:.-]?\s*([0-9]{1,2}[/.-][0-9]{1,2}[/.-]\d{4}|[0-9]{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]{3,9}[,.]?\s*\d{4})/i.exec(rawText);
+            if (cbM?.[1])
+                d.chequeBounceDate = parseFlexibleDateIso(cbM[1].replace(/,/g, " "));
+        }
         d.judgeName = sanitizeJudgeName(d.judgeName);
-        const advM = /(?:Advocates?\s*registered\s*address\s*\n+\s*(?:Mr\.?|Adv\.?)\s*([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2})|(?:Mr\.?|Adv\.?)\s*([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2})\s*\n+\s*Advocate)/i.exec(rawText);
-        if (advM && (advM[1] || advM[2]))
-            d.advocateName = (advM[1] || advM[2]).trim();
-        const advMobM = /(?:Advocate[\s\S]{0,160}?)(?:Mob(?:ile)?\.?\s*(?:No\.?)?[:\s.-]*)(?:\+91[\s-]?)?([6-9]\d{4}\s*\d{5})/i.exec(rawText);
+        const advM = /(?:do\s*hereby\s*appoint\s*(?:Mr\.?|Adv\.?)\s*([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2})|Advocates?\s*registered\s*address\s*\n+\s*(?:Mr\.?|Adv\.?)\s*([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2})|Advocate\s*High\s*[Cc]ourt\s*\n+\s*(?:Mr\.?|Adv\.?)\s*([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2})|(?:Mr\.?|Adv\.?)\s*([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2})[.,]?\s*\n+\s*Advocate)/i.exec(rawText);
+        const advFound = advM ? (advM[1] || advM[2] || advM[3] || advM[4] || "").replace(/\bAdvocate\b.*$/i, "").trim() : "";
+        if (advFound)
+            d.advocateName = advFound;
+        else if (d.advocateName && /for\s+plaintiff|\bdt\.|\d{2}\/\d{2}/i.test(d.advocateName))
+            d.advocateName = "";
+        const advMobM = /(?:Advocate[\s\S]{0,220}?)(?:Mob(?:ile)?\.?\s*(?:No\.?)?[:\s.;-]*)(?:\+91[\s-]?)?([6-9]\d{4}\s*\d{5})/i.exec(rawText);
         if (advMobM && advMobM[1])
             d.advocateMobile = advMobM[1].replace(/\s+/g, "");
-        const notM = /(?:notice\s*of\s*demand\s*dated|demand\s*notice\s*dated|speed\s*post[^\n]{0,25}|st\s*with)\s*([0-9]{1,2}[/.-][0-9]{1,2}[/.-]\d{4}|[0-9]{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]{3,9}[,.]?\s*\d{4})/i.exec(rawText);
+        if (d.mobile && (d.mobile === d.advocateMobile || d.mobile === legalMeta?.advocateAltMobile))
+            d.mobile = "";
+        const notM = /(?:notice\s*of\s*demand\s*dated|demand\s*notice\s*dated|speed\s*post[^\n]{0,25}|st\s*with)[\s\n:-]*([0-9]{1,2}[/.-][0-9]{1,2}[/.-]\d{4}|[0-9]{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]{3,9}[,.]?\s*\d{4})/i.exec(rawText);
         if (notM && notM[1]) {
-            const iso = parseFlexibleDateIso(notM[1].replace(/\b[0O]?1st\b/i, "01"));
+            const iso = parseFlexibleDateIso(notM[1].replace(/\b[0O]?1st\b/i, "01").replace(/,/g, " "));
             if (iso) {
                 d.noticeDate = iso;
                 if (legalMeta && !legalMeta.noticeDueDate)
@@ -1732,18 +2047,19 @@ function cleanLegalMetaObj(obj) {
 }
 function extractLegalMetaFromPdfText(rawText) {
     const flat = rawText.replace(/\s+/g, " ");
-    const fixOcrName = (v) => v.replace(/\bCadge\b/g, "Gadge").replace(/\s+/g, " ").trim();
-    const fixOcrAddr = (v) => v.replace(/\b8-2\//g, "B-2/").replace(/2nt!/gi, "2nd").replace(/\s+/g, " ").trim().slice(0, 140);
+    const fixOcrName = (v) => v.replace(/\bCadge\b/g, "Gadge").replace(/\bRadbabai\b/gi, "Radhabai").replace(/\bSan\s+deep\b/gi, "Sandeep").replace(/\s+/g, " ").trim();
+    const fixOcrAddr = (v) => v.replace(/\b8-2\//g, "B-2/").replace(/([A-Z]-\d)I(\d{2,4})/g, "$1/$2").replace(/2nt!/gi, "2nd").replace(/\s+/g, " ").trim().slice(0, 140);
     const resAddrM = /Defendant\s+is\s+having\s+his\s+residence\s+address\s+at\s+([^.]{10,120})/i.exec(flat)
-        || /residence\s*address\s*at\s*([^.]{10,120}?(?:Mumbai[-\s]*\d{2,6}|Maharashtra[-\s]*\d{6}))/i.exec(flat);
-    const offAddrM = /of[frt][il]ce\s*address\s*at\s*([^.]{10,130}?(?:Mumbai[-\s]*\d{2,6}|Maharashtra[-\s]*\d{6}))/i.exec(flat);
-    const empIdM = /(?:Id|Emp(?:loyee)?\s*Id)\s*No\.?\s*[:#-]?\s*([A-Z0-9]{6,20})/i.exec(rawText);
+        || /residence\s*address\s*at\s*([^.]{10,120}?(?:Mumbai[-\s]*\d{2,6}(?:\s*\d{3})?|Maharashtra[-\s]*\d{6}))/i.exec(flat);
+    const offAddrM = /of[frt][il]ce\s*address\s*at\s*([^.]{10,130}?(?:Mumbai[-\s]*\d{2,6}(?:\s*\d{3})?|Maharashtra[-\s]*\d{6}))/i.exec(flat);
+    const empIdM = /(?:\(\s*Id\.?|\bId\s*No\.?|\bEmp(?:loyee)?\s*Id\s*(?:No\.?)?)\s*[:#-]?\s*([A-Z]{2,8}\d[A-Z0-9]{2,12})\b/i.exec(rawText);
     const plM = /(?:Mrs\.?|Mr\.?|Ms\.?|Smt\.?|Shri\.?)\s+([A-Z][A-Za-z. ]{4,42})\s+(?:of\s+Mumbai|Through\s+her\s+constituted)/i.exec(flat);
     const caM = /constituted\s*attorney\s+(?:Mr\.?|Mrs\.?|Ms\.?|Shri\.?)?\s*([A-Z][A-Za-z. ]{4,42}?)(?:\s+of\s+Mumbai|\s+Plaintiff|\s+Versus)/i.exec(flat);
     const licM = /License\s*No\.?\s*[:#-]?\s*([A-Z]{2,5}[-\s]?\d{2,8})/i.exec(rawText);
     const barM = /Reg\.?\s*No\.?\s*[:#-]?\s*([A-Z]{2,5}\/\d{2,6}\/\d{4})/i.exec(rawText);
     const emailM = /([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/.exec(rawText.replace(/\s+@/g, "@"));
-    const altMobM = /Mobile\s*No\.?[^\d]{0,15}[6-9]\d{9}\s*\/\s*([6-9]\d{9})/i.exec(rawText);
+    const altMobM = /Mobile\s*No\.?[^\d]{0,15}[6-9]\d{9}\s*[\/|1]\s*([6-9]\d{9})/i.exec(rawText);
+    const rpadMatches = [...new Set((rawText.match(/\b[A-Z]{2}\d{9}IN\b/g) || []))];
     const cinM = /Bank\s*CIN[\s\S]{0,30}?(\d{16,24})\s+([A-Z0-9]{8,16})/i.exec(rawText);
     const chDateM = /Date\s+(\d{2}\/\d{2}\/\d{4})[-\s]+\d{2}[:\s]?\d{2}/i.exec(rawText);
     const chBankM = /Payment\s*Details\s+([A-Z][A-Z ]{4,35}BANK[A-Z ]{0,20})/i.exec(rawText);
@@ -1752,7 +2068,7 @@ function extractLegalMetaFromPdfText(rawText) {
     const meta = {
         defendantResidenceAddr: resAddrM?.[1] ? fixOcrAddr(resAddrM[1]) : undefined,
         defendantOfficeAddr: offAddrM?.[1] ? fixOcrAddr(offAddrM[1]) : undefined,
-        defendantEmpId: empIdM?.[1] ? empIdM[1].trim().toUpperCase() : undefined,
+        defendantEmpId: empIdM?.[1] ? empIdM[1].trim().toUpperCase().replace(/(\d)S(\d)/g, "$15$2") : undefined,
         plaintiffName: plM?.[1] ? fixOcrName(plM[1]) : undefined,
         constitutedAttorney: caM?.[1] ? fixOcrName(caM[1]) : undefined,
         licenseNo: licM?.[1] ? licM[1].replace(/\s+/g, "").toUpperCase() : undefined,
@@ -1764,7 +2080,8 @@ function extractLegalMetaFromPdfText(rawText) {
         challanBank: chBankM?.[1] ? chBankM[1].replace(/\s+/g, " ").trim() : undefined,
         challanDate: chDateM?.[1] ? parseFlexibleDateIso(chDateM[1]) : undefined,
         originalsCustody: origRet ? "परत मिळाली (Original Seen & Returned)" : undefined,
-        preSuitInterestWaived: waived ? true : undefined
+        preSuitInterestWaived: waived ? true : undefined,
+        noticeRpadOffice: rpadMatches.length ? rpadMatches.join(", ") : undefined
     };
     return cleanLegalMetaObj(meta);
 }
@@ -1781,7 +2098,29 @@ export const COURT_DOC_SLOTS = [
     { key: "darkhast", label: "दरखास्त (Execution)" },
     { key: "show_cause", label: "Show Cause Notice (O21 R22)" },
     { key: "garnishee", label: "Garnishee / पगार जप्ती" },
-    { key: "settlement", label: "तडजोड / Consent Terms" }
+    { key: "settlement", label: "तडजोड / Consent Terms" },
+    { key: "cheque_copy", label: "चेक प्रत (Dishonoured Cheque)" },
+    { key: "cheque_return_memo", label: "बँक रिटर्न मेमो (Cheque Return Memo)" },
+    { key: "complaint_138", label: "१३८ तक्रार अर्ज (NI 138 Complaint)" },
+    { key: "roznama_order", label: "रोज़नामा / कोर्ट ऑर्डर (Roznama)" },
+    { key: "auto_index", label: "अनुक्रमणिका (Index)" },
+    { key: "auto_filing_form", label: "केस फाईलिंग फॉर्म (Filing Form)" },
+    { key: "auto_scrutiny", label: "स्क्रुटिनी शीट (Scrutiny Sheet)" },
+    { key: "auto_plaint_body", label: "मुख्य दावा अर्ज (Plaint & Verification)" },
+    { key: "auto_vakalatnama", label: "वकीलपत्र (Vakalatnama)" },
+    { key: "auto_memo_addr", label: "पत्ता मेमो (Memo of Address)" },
+    { key: "auto_doc_list", label: "कागदपत्रे यादी (List of Docs)" },
+    { key: "auto_poa", label: "कुलमुखत्यारपत्र (Power of Attorney)" },
+    { key: "auto_id_cards", label: "ओळखपत्रे (ID Cards • Mask)" },
+    { key: "auto_defendant_kyc", label: "प्रतिवादी ओळखपत्रे (Defendant KYC • Mask)" },
+    { key: "auto_license", label: "परवाना प्रत (Licence Copy)" },
+    { key: "auto_handwritten_ledger", label: "हस्तलिखित खाते (Handwritten Ledger)" },
+    { key: "auto_postal_track", label: "पोस्ट पावती / ट्रॅकिंग (India Post Proof)" },
+    { key: "auto_particulars", label: "दावा तपशील (Particulars of Claim)" },
+    { key: "auto_affidavit", label: "प्रतिज्ञापत्र (Affidavit)" },
+    { key: "auto_docket", label: "दावा कव्हर / Docket" },
+    { key: "auto_salary_slip", label: "पगार स्लिप (Salary Slip)" },
+    { key: "auto_review_blank", label: "अस्पष्ट / रिकामी पाने (Review)" }
 ];
 export function computeDarkhastAlert(decreeDateIso) {
     if (!decreeDateIso)

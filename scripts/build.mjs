@@ -1,5 +1,6 @@
 // The PWA ships native ES modules. Package public files without backend or ledger data.
 import { mkdir, copyFile, cp, readFile, writeFile, access, rm } from "node:fs/promises";
+import ts from "typescript";
 import { join } from "node:path";
 
 const dest = "dist";
@@ -28,6 +29,24 @@ for (const dir of ["css", "src", ".well-known"]) {
     recursive: true,
     filter: (srcPath) => !srcPath.endsWith(`${dir.includes("/") ? "" : ""}package.json`) && !/[\\/]package\.json$/.test(srcPath)
   });
+}
+
+// Drop indentation before statements in the shipped Cases modules only.
+// Use source positions so multiline templates, comments and line numbers survive.
+for (const file of ["src/features/cases.js", "src/features/case-intake.js"]) {
+  const path = join(dest, file);
+  const source = await readFile(path, "utf8");
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest);
+  const lines = source.split("\n");
+  function compact(node) {
+    if (ts.isStatement(node)) {
+      const { line, character } = tree.getLineAndCharacterOfPosition(node.getStart(tree));
+      if (character && /^ +$/.test(lines[line].slice(0, character))) lines[line] = lines[line].slice(character);
+    }
+    ts.forEachChild(node, compact);
+  }
+  compact(tree);
+  await writeFile(path, lines.join("\n"));
 }
 
 // Stamp icon URLs while preserving the exact service worker release.

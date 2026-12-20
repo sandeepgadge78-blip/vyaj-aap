@@ -130,7 +130,10 @@ export async function readAccountImage(uid: string) {
     const collection = safeCol("courtCases").doc(row.id).collection("docs");
     const pages = await readList(collection);
     const ids = new Set(pages.map((page: any) => page.id));
-    for (const meta of row.courtDocs || []) {
+    for (const file of row.caseFiles || []) {
+        if (!Array.isArray(file.pageSubDocIds) || !file.pageSubDocIds.length || !/^[a-f0-9]{64}$/.test(file.sha256)) throw new Error("Incomplete PDF manifest");
+      }
+      for (const meta of [...(row.courtDocs || []), ...(row.caseFiles || [])]) {
       for (const id of [...(meta.pageSubDocIds || []), ...(meta.subDocId ? [meta.subDocId] : [])]) {
         if (!ids.has(id)) throw new Error("केसचे कागदपत्र अपूर्ण आहे. पुन्हा प्रयत्न करा.");
       }

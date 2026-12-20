@@ -493,3 +493,45 @@ test("Weekly Drive upload verifies content, skips duplicates and replaces change
     assert.equal(updates,1);
   } finally { globalThis.fetch = original; }
 });
+
+test("Case identity, linked execution and reversible duplicate review preserve records", async () => {
+  const r=await import("../src/data/cases-repo.js");
+  const d={borrowerName:"Synthetic Party",caseType:"summary37",cnr:"ABCD010000012026"};
+  const [a,b]=[1,2].map(()=>r.buildCaseUpsertPlan([],d).mergedCase);
+  assert.equal(a.id,b.id);
+  const writes=await Promise.allSettled([r.saveCourtCase(uid,a),r.saveCourtCase(uid,b)]);
+  assert.equal(writes.filter(x=>x.status==="fulfilled").length,1);
+  const primary=(await r.listCourtCases(uid))[0];
+  const copy=await r.saveCourtCase(uid,{...d,id:"copy",cnr:""});
+  await r.setDuplicateLink(uid,primary,copy);
+  const grouped=await r.listCourtCases(uid);
+  assert.equal(grouped.find(x=>x.id==="copy").duplicateOf,primary.id);
+  await assert.rejects(r.setDuplicateLink(uid,primary,copy,true));
+  await r.setDuplicateLink(uid,grouped.find(x=>x.id===primary.id),grouped.find(x=>x.id==="copy"),true);
+  const restored=await r.listCourtCases(uid);
+  assert.equal(restored.length,2);
+  assert.ok(restored.every(x=>!x.duplicateOf));
+  await assert.rejects(r.saveCourtCase(uid,{...d,id:"other"}));
+  await assert.rejects(r.saveCourtCase(uid,{...d,cnr:"",id:"bad",parentCaseId:"missing",caseType:"execution"}));
+  await r.saveCourtCase(uid,{...d,cnr:"ABCD010000022026",id:"execution",parentCaseId:primary.id,caseType:"execution"});
+  await assert.rejects(r.deleteCourtCase(uid,restored.find(x=>x.id===primary.id)));
+});
+
+test("Indexed PDF and bailiff visit survive an app backup and restore",async()=>{
+  const r=await import("../src/data/cases-repo.js");
+  const {readAccountImage}=await import("../src/data/account-image.js");
+  const {storeFile,hash,restoreFile}=await import("../src/features/case-intake.js");
+  const file=new Blob(["%PDF-1.7 synthetic fixture"]), ids=[], id="indexed";
+  await storeFile(file,(key,url)=>r.saveCourtCaseDocBlob(uid,id,key,url,"application/octet-stream"),ids);
+  const attachment={sha256:await hash(await file.arrayBuffer()),fileName:"fixture.pdf",pageSubDocIds:ids,source:{},fields:{},tags:["Bailiff report"],uploadedAt:new Date().toISOString()};
+  const row=await r.saveCourtCase(uid,{id,borrowerName:"Test",caseFiles:[attachment],expensesTotal:23.45,ledgerEntries:[{kind:"expense",amount:23.45,internalCost:true,category:"Bailiff visit",receiptRef:"T-2",proofHash:attachment.sha256}]});
+  assert.equal(r.recoverableExpenses(row),0n);
+  await assert.rejects(r.saveCourtCase(uid,{...row,caseFiles:[]}));
+  const image=await readAccountImage(uid);
+  await r.deleteCourtCase(uid,row);
+  await assert.rejects(backupVault.restoreFromPayload(uid,{...image,courtDocuments:[]},"",()=>true));
+  await backupVault.restoreFromPayload(uid,image,"",()=>true);
+  const [saved]=await r.listCourtCases(uid);
+  assert.equal(saved.ledgerEntries[0].proofHash,attachment.sha256);
+  assert.equal(await (await restoreFile(saved.caseFiles[0],key=>r.loadCourtCaseDocBlob(uid,id,key))).text(),await file.text());
+});

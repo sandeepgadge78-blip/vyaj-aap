@@ -1,5 +1,5 @@
 // Pin the module graph to one verified release until all previous clients have closed.
-const CACHE_NAME = "vyaj-infinity-cache-v3-5-3-r33";
+const CACHE_NAME = "vyaj-infinity-cache-v3-5-3-r38-case-documents";
 const SDK_ASSETS = ["app", "auth", "firestore", "messaging", "app-check"].map(
   (name) => "https://www.gstatic.com/firebasejs/13.4.0/firebase-" + name + "-compat.js"
 );
@@ -61,6 +61,9 @@ const CORE_ASSETS = [
   "./src/features/analytics-pro.js",
   "./src/features/smart-suite.js",
   "./src/features/ocr-scanner.js",
+  "./src/features/case-intake.js",
+  "./src/case-files/panel.mjs",
+  "./src/case-files/reader.mjs",
   "./src/features/security-pin.js",
   "./src/features/reminders-fcm.js",
   "./src/features/foreclosure.js",
@@ -119,7 +122,7 @@ self.addEventListener("message", event => {
 function isValidResponseForPath(pathname, res) {
   if (!res || res.status !== 200) return false;
   const ct = (res.headers.get("content-type") || "").toLowerCase();
-  if (pathname.endsWith(".js") && ct.includes("text/html")) return false;
+  if ((pathname.endsWith(".js") || pathname.endsWith(".mjs")) && ct.includes("text/html")) return false;
   if (pathname.endsWith(".css") && ct.includes("text/html")) return false;
   if (pathname.endsWith(".wasm") && ct.includes("text/html")) return false;
   if (pathname.endsWith(".json") && ct.includes("text/html")) return false;
@@ -173,7 +176,7 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
 
   // Versioned Firebase SDK CDN files: Cache-First
-  if (SDK_ASSETS.includes(url.href)) {
+  if (SDK_ASSETS.includes(url.href) || /^https:\/\/cdn\.jsdelivr\.net\/npm\/pdfjs-dist@5\.6\.205\/build\/pdf(?:\.worker)?\.min\.mjs$/.test(url.href)) {
     event.respondWith(
       caches.open(CACHE_NAME).then(async (cache) => {
         const hit = await cache.match(event.request);
@@ -205,7 +208,7 @@ self.addEventListener("fetch", (event) => {
   }
 
   // Always prefer fresh JS / CSS / JSON / WASM so updates appear immediately without stale old features
-  const isCodeAsset = url.pathname.endsWith(".js")
+  const isCodeAsset = url.pathname.endsWith(".js") || url.pathname.endsWith(".mjs")
     || url.pathname.endsWith(".css")
     || url.pathname.endsWith(".json")
     || url.pathname.endsWith(".wasm");

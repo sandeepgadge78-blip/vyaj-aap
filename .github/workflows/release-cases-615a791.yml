@@ -1,0 +1,67 @@
+name: Release verified case intake to Hosting
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-cases-615a791.yml']
+permissions:
+  contents: read
+jobs:
+  release:
+    if: github.repository == 'sandeepgadge78-blip/vyaj-aap' && github.event.before == '9198edf1617b0e3ce8a41a047c20312f241d89ba'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Build and verify release
+        run: |
+          test "$(git rev-parse HEAD:src)" = "d20cf0a3f143d4841ff67a455f0d7fe6e9bbabae"
+          npm ci --ignore-scripts
+          npm run verify
+          git diff --exit-code src/
+          npm install --prefix "$RUNNER_TEMP/cli" firebase-tools@15.34.2 --no-audit --no-fund
+      - name: Check current rules and publish Hosting only
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          set -euo pipefail
+          umask 077
+          export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/release.json"
+          trap 'rm -f "$GOOGLE_APPLICATION_CREDENTIALS"' EXIT
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT" > "$GOOGLE_APPLICATION_CREDENTIALS"
+          unset FIREBASE_SERVICE_ACCOUNT
+          node <<'JS'
+          const project = 'hishob-4b548';
+          const {GoogleAuth} = require('google-auth-library');
+          const hash = s => require('node:crypto').createHash('sha256').update(s.replace(/\r\n/g,'\n').trim()).digest('hex');
+          async function check() {
+            if (require(process.env.GOOGLE_APPLICATION_CREDENTIALS).project_id !== project) throw Error('Check release account');
+            const auth = new GoogleAuth({scopes:['https://www.googleapis.com/auth/cloud-platform']});
+            const client = await auth.getClient();
+            const read = async path => (await client.request({url:'https://firebaserules.googleapis.com/v1/'+path})).data;
+            const release = await read('projects/'+project+'/releases/cloud.firestore');
+            const {source} = await read(release.rulesetName);
+            const expected = ['5db93b8f96df2ee6cbb47a575e2647c7772d93ad5792ae11e3e2d723184f07ae',hash(require('node:fs').readFileSync('firestore.rules','utf8'))];
+            if (source.files.length !== 1 || !expected.includes(hash(source.files[0].content))) throw Error('Production rules differ from release base');
+          }
+          check().catch(e=>{ console.error('Rules preflight failed',e.response?.status || e.name); process.exitCode=1; });
+          JS
+          "$RUNNER_TEMP/cli/node_modules/.bin/firebase" deploy --project hishob-4b548 --only hosting --non-interactive
+      - name: Verify live case modules and service worker
+        run: |
+          set -euo pipefail
+          for file in sw.js src/case-files/panel.mjs src/case-files/reader.mjs src/features/case-intake.js src/features/cases.js; do
+            url="https://hishob-4b548.web.app/$file?release=$GITHUB_SHA"
+            for attempt in {1..10}; do
+              if curl -fsS --max-time 15 "$url" -o "$RUNNER_TEMP/live" && cmp -s "dist/$file" "$RUNNER_TEMP/live"; then
+                echo "Verified $file"
+                break
+              fi
+              if [ "$attempt" = 10 ]; then exit 1; fi
+              sleep 5
+            done
+          done
