@@ -319,5 +319,34 @@ with sync_playwright() as p:
     }""",uid)
     assert persisted==['Signed decision',['example'],1],persisted
     assert not errors, errors
+    print("queue",page.evaluate("""async uid=>{
+      const mod=await import('./src/case-files/inbox.mjs');
+      const {hashFile}=await import('./src/features/case-intake.js');
+      const {getOrCreateNonExtractableQueueKey:key}=await import('./src/data/offline-queue.js');
+      const data=new Blob([new Uint8Array(1900000)]);
+      const hashes=await hashFile(data);
+      const record={pageSubDocIds:[],sha256:hashes,fileName:'proof.pdf',mime:'application/pdf'};
+      const next={id:'file_'+hashes,borrowerName:'Synthetic',caseFiles:[record]};
+      const check=(condition,msg)=>{if(!condition)throw Error(msg)};
+      const files=new Map(),saved=[],writes=[];
+      let active=true;
+      const api={uid,cases:[],key:()=>key(uid),check(){if(!active)throw Error('locked')},
+         list:async()=>saved,write:async(id,k,url)=>{writes.push(k);files.set(k,url);return true},
+         read:async(id,k)=>files.get(k),save:async c=>{saved.push(structuredClone(c));return c}};
+      const id=await mod.stage(api,next,data,()=>{});
+      check(!(await mod.pending({...api,uid:uid+'-other',key:()=>key(uid+'-other')})).length,'cross-account visibility');
+      check(await hashFile(await mod.recover(api,id))===hashes,'recover');
+      await mod.resume(api,(_,n)=>{if(n===3)active=false},()=>{}).then(()=>{throw Error('ignored lock')},()=>{});
+      active=true;
+      check(saved.length===0 && writes.length===3 && (await mod.pending(api))[0].done===3,'checkpoint');
+      const fresh=await import('./src/case-files/inbox.mjs?restart');
+      await Promise.all([1,2].map(()=>fresh.resume(api,()=>{},()=>{})));
+      check(writes.length===5 && new Set(writes).size===5 && saved.length===1 && !(await mod.pending(api)).length,'resume idempotence');
+      const duplicate=await mod.stage(api,next,data,()=>{});
+      await mod.resume(api,()=>{},()=>{}).then(()=>{throw Error('duplicate accepted')},()=>{});
+      check(saved.length===1 && writes.length===5,'duplicate');
+      await mod.cancel({...api,discard:async()=>{}},duplicate);
+      return 'encrypted stage, owner isolation, session interruption, reload, resume, duplicate protection passed';
+    }""",uid))
     browser.close()
 srv.shutdown()

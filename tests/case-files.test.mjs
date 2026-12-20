@@ -205,3 +205,21 @@ test('PDF.js party heading without table borders',()=>{
  assert.equal(out.fields.plaintiff,'Example Party');
  assert.equal(out.fields.borrowerName,'Other Person');
 });
+
+test('streaming file hash is compatible with existing manifests and checks session per slice',async()=>{
+ const {hashFile}=await import('../src/features/case-intake.js');
+ const input=new Uint8Array(2200123);
+ input[524288]=123;input[2200122]=13;
+ const blob=new Blob([input]);
+ blob.arrayBuffer=()=>{throw Error('Unexpected whole-file read')};
+ let checks=0;
+ assert.equal(await hashFile(blob,()=>checks++),await hash(input.buffer));
+ assert.ok(checks>=5);
+ await assert.rejects(hashFile(blob,()=>{throw Error('Session ended')}),/Session ended/);
+});
+test('low confidence digits are flagged even on high-confidence pages',async()=>{
+ const {rateScan}=await import('../src/case-files/reader.mjs');
+ assert.equal(rateScan({text:'दावा रक्कम २५००',confidence:95,words:[{text:'२५००',confidence:41}]}).weakNumber,true);
+ assert.equal(rateScan({text:'Order 47',confidence:98,words:[{text:'47',confidence:98}]}).weakNumber,false);
+ assert.equal(rateScan({confidence:NaN,text:'123'}).confidence,0);
+});
