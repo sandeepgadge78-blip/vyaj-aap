@@ -1859,7 +1859,18 @@ export function buildCaseEvidenceChecks(c) {
     const checks = [];
     const lm = c.legalMeta || {};
     const docs = c.courtDocs || [];
-    const hasSlot = (s) => docs.some((d) => d.slot === s);
+    const cfTagSlot = {
+        "Promissory note": "promissory_note", "Form 10": "form10", "Demand notice": "demand_notice",
+        "Court fee challan": "court_fee_challan", "Plaint": "plaint", "Prayer": "plaint",
+        "Summons": "summons", "Bailiff report": "summons", "Licence": "auto_license",
+        "Claim statement": "auto_particulars", "Judgment": "judgment", "Decree": "decree"
+    };
+    const cfSlots = new Set();
+    for (const f of c.caseFiles || [])
+        for (const t of f.tags || [])
+            if (cfTagSlot[t])
+                cfSlots.add(cfTagSlot[t]);
+    const hasSlot = (s) => docs.some((d) => d.slot === s) || cfSlots.has(s);
     if (lm.plaintStatedFee && c.courtFeePaid) {
         const diff = Math.abs(lm.plaintStatedFee - c.courtFeePaid);
         checks.push({
@@ -1939,7 +1950,7 @@ export function buildCaseEvidenceChecks(c) {
         id: "exhibits_completeness",
         title: "मुख्य पुरावे व कागदपत्रे (Exhibits)",
         status: missingEx.length === 0 ? "Matched" : "Missing",
-        summary: missingEx.length === 0 ? `सर्व मुख्य पुरावे अपलोड आहेत (${docs.length} स्लॉट्स).` : `गहाळ कागदपत्रे: ${missingEx.join(", ")}`,
+        summary: missingEx.length === 0 ? `सर्व मुख्य पुरावे अपलोड आहेत (${docs.length + cfSlots.size} स्लॉट्स).` : `गहाळ कागदपत्रे: ${missingEx.join(", ")}`,
         pages: "प.22"
     });
     if (lm.licenseNo) {
@@ -1972,10 +1983,21 @@ export function answerCasePdfQuestion(c, rawQuery) {
         }
         return { answer: "माहिती उपलब्ध नाही — या केससाठी अधिकृत पुढील सुनावणी तारीख नोंदवलेली नाही." };
     }
+    const findCaseFileTag = (tagName) => {
+        for (const f of c.caseFiles || []) {
+            const idx = (f.tags || []).findIndex((t) => t === tagName);
+            if (idx >= 0)
+                return { page: idx + 1, extract: f.pageTexts?.[idx]?.slice(0, 220) };
+        }
+        return null;
+    };
     if (/form\s*10|नमुना\s*10|नमूना\s*10/.test(q)) {
         const f10 = docs.find((d) => d.slot === "form10");
         if (f10)
             return { answer: `Form No. 10 सापडला (${f10.pageRange || `प.${f10.pageNumber || 33}`}).`, pageHint: f10.pageRange || `प.${f10.pageNumber || 33}`, docSlot: f10.slot, extract: f10.ocrSnippet };
+        const cf10 = findCaseFileTag("Form 10");
+        if (cf10)
+            return { answer: `Form No. 10 सापडला (प.${cf10.page}).`, pageHint: `प.${cf10.page}`, docSlot: "form10", extract: cf10.extract };
         return { answer: "माहिती उपलब्ध नाही — Form 10 कागदपत्र अपलोड केलेले नाही." };
     }
     if (/vyaj|व्याज|interest|rate|दर/.test(q)) {
@@ -2016,6 +2038,15 @@ export function answerCasePdfQuestion(c, rawQuery) {
             if (words.some((w) => low.includes(w))) {
                 const pg = d.pageNumbers?.[i] || d.pageNumber || i + 1;
                 return { answer: `"${d.label || d.slot}" मध्ये संदर्भ सापडला (प.${pg}).`, pageHint: `प.${pg}`, docSlot: d.slot, extract: texts[i].slice(0, 220) };
+            }
+        }
+    }
+    for (const f of c.caseFiles || []) {
+        const pts = f.pageTexts || [];
+        for (let i = 0; i < (f.tags || []).length; i++) {
+            const low = `${f.tags[i] || ""} ${pts[i] || ""}`.toLowerCase();
+            if (words.some((w) => low.includes(w))) {
+                return { answer: `"${f.tags[i] || f.fileName}" मध्ये संदर्भ सापडला (प.${i + 1}).`, pageHint: `प.${i + 1}`, extract: (pts[i] || "").slice(0, 220) };
             }
         }
     }

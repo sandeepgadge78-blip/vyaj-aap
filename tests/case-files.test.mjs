@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {analyse,documentGroups,matchCases,reviewedCase,readIndex,storeFile,restoreFile,hash} from '../src/features/case-intake.js';
+import {analyse,documentGroups,matchCases,reviewedCase,refillFromExistingFile,readIndex,storeFile,restoreFile,hash} from '../src/features/case-intake.js';
 const cnr='ABCD000000012025', row={cnr,status:'closed',borrowerName:'Example',claimAmount:500};
 test('CNR matches closed matter',()=>assert.equal(matchCases([row],analyse([cnr])).exact,true));
 test('name match is a candidate only',()=>assert.ok(!matchCases([row],analyse(['Versus\nExample'])).exact));
@@ -109,4 +109,42 @@ test('photo restoration uses validated image media and the same checksum guard',
   const record={sha256:await hash(await img.arrayBuffer()),mime:'image/jpeg',pageSubDocIds:ids};
   assert.equal((await restoreFile(record,id=>map.get(id))).type,'image/jpeg');
   assert.equal((await restoreFile({...record,mime:'text/html'},id=>map.get(id))).type,'application/pdf');
+});
+
+test('multi-page bundle fills courtFeePaid, GRN, loanDate, noticeRpadNo, legalMeta and borrowerId',()=>{
+  const pages=[
+    'INDEX PARTICULARS PAGE NO.\n1. Plaint 2-2',
+    'MHCC010012342026\nSUMMARY SUIT NO. 142 OF 2026\nPlaintiff\nVersus\nRamesh Patil\nDefendant\nGrand total Rs. 2,50,000/-\nPromissory note dated 10th Jan 2024\nDemand notice dated 05/02/2026\nOffice address at BMC Dadar Office Mumbai 400014.',
+    'CHALLAN MTR Form GRN: MH001234567890\nCourt Fees Stamps Rs. 8,450\nBank CIN 1234567890123456',
+    'Vakalatnama\nI do hereby appoint Adv. Suresh Kulkarni\nAdvocate Mobile No. 9820112233\nConsignment tracking RM123456789IN'
+  ];
+  const r=analyse(pages);
+  assert.equal(r.fields.borrowerName,'Ramesh Patil');
+  assert.equal(r.fields.courtName,'City Civil & Sessions Court, Mumbai');
+  assert.equal(r.fields.claimAmount,'250000');
+  assert.equal(r.fields.challan,'8450');
+  assert.equal(r.fields.challanGrn,'MH001234567890');
+  assert.equal(r.fields.loanDate,'2024-01-10');
+  assert.equal(r.fields.noticeDate,'2026-02-05');
+  assert.equal(r.fields.trackingNo,'RM123456789IN');
+  assert.equal(r.fields.advocateName,'Suresh Kulkarni');
+  assert.equal(r.fields.advocateMobile,'9820112233');
+  const saved=reviewedCase({id:'c1',borrowerName:'Ramesh Patil',status:'active'},r.fields,{sha256:'h1',tags:r.tags,pageTexts:r.pageTexts},true,[{id:'b99',name:'Ramesh Patil',mobile:'9999888877'}]);
+  assert.equal(saved.courtFeePaid,8450);
+  assert.equal(saved.challanGrn,'MH001234567890');
+  assert.equal(saved.loanDate,'2024-01-10');
+  assert.equal(saved.noticeRpadNo,'RM123456789IN');
+  assert.equal(saved.advocateMobile,'9820112233');
+  assert.equal(saved.borrowerId,'b99');
+  assert.equal(saved.legalMeta.challanCin,'1234567890123456');
+});
+test('refillFromExistingFile updates tags and fills only empty fields without duplicating file',()=>{
+  const existing={id:'c2',borrowerName:'Demo',claimAmount:50000,status:'active',caseFiles:[{sha256:'same',fileName:'a.pdf',pageSubDocIds:['p1'],fields:{},source:{},tags:['Review'],uploadedAt:'2026-01-01'}]};
+  const updated=refillFromExistingFile(existing,{claimAmount:'99999',challan:'3200',challanGrn:'MH9999888877'},{sha256:'same',fileName:'a.pdf',pageSubDocIds:[],fields:{challan:'3200'},source:{challan:1},tags:['Court fee challan'],pageTexts:['Challan Rs 3200'],uploadedAt:'2026-12-20'},true);
+  assert.equal(updated.caseFiles.length,1);
+  assert.deepEqual(updated.caseFiles[0].pageSubDocIds,['p1']);
+  assert.deepEqual(updated.caseFiles[0].tags,['Court fee challan']);
+  assert.equal(updated.claimAmount,50000);
+  assert.equal(updated.courtFeePaid,3200);
+  assert.equal(updated.challanGrn,'MH9999888877');
 });

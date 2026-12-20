@@ -1,4 +1,5 @@
 import type { CourtCase } from "../data/cases-repo.js";
+import type { Borrower } from "../types/domain.js";
 import { toPaise, paiseToRupees } from "../core/ledger-v16.js";
 type Fields = Record<string,string>;
 type Attachment = NonNullable<CourtCase["caseFiles"]>[number];
@@ -8,19 +9,67 @@ export type IndexedFile=Attachment & {
   mime?:string; inferred?:number[]; roles?:Role[]; titles?:Record<string,string>; starts?:number[];
   edits?:Record<string,{title:string;role:Role}>;
   events?:Array<{page:number;kind:string;facts:Fields}>;
+  pageTexts?:string[];
 };
 const standard:Fields={
  "Plaint":"plaint","Prayer":"plaint","Verification":"auto_plaint_body","Promissory note":"promissory_note",
  "Form 10":"form10","Court fee challan":"court_fee_challan","Demand notice":"demand_notice",
- "Bailiff report":"summons","Show cause":"show_cause","Written statement":"ws","Execution":"darkhast",
+ "Bailiff report":"summons","Summons":"summons","Show cause":"show_cause","Written statement":"ws","Execution":"darkhast",
  "Order":"roznama_order","Roznama":"roznama_order","Salary slip":"auto_salary_slip","ID proof":"auto_id_cards",
  "Index":"auto_index","Filing form":"auto_filing_form","Scrutiny":"auto_scrutiny","Vakalatnama":"auto_vakalatnama",
  "Address memo":"auto_memo_addr","List of documents":"auto_doc_list","Power of attorney":"auto_poa",
  "Licence":"auto_license","Cash book":"auto_handwritten_ledger","Ledger":"auto_handwritten_ledger",
- "Postal tracking":"auto_postal_track","Claim statement":"auto_particulars","Affidavit":"auto_affidavit",
+ "Postal tracking":"auto_postal_track","Postal receipt":"auto_postal_track","Claim statement":"auto_particulars","Affidavit":"auto_affidavit",
  "Plaint cover":"auto_docket","Cheque":"cheque_copy","Cheque return memo":"cheque_return_memo",
- "Garnishee order":"garnishee","Section 138 complaint":"complaint_138"
+ "Garnishee order":"garnishee","Section 138 complaint":"complaint_138","Judgment":"judgment","Decree":"decree","Settlement":"settlement"
 };
+export function tagToSlot(tag:string):string{
+  return standard[tag]||tag.toLowerCase().replace(/ /g,"_");
+}
+const CNR_COURT_PREFIX:Record<string,string>={
+  MHCC:"City Civil & Sessions Court, Mumbai",MHMM:"Metropolitan Magistrate Court, Mumbai",
+  MHSC:"Small Causes Court, Mumbai",MHHC:"Bombay High Court",
+  MHTH:"District & Sessions Court, Thane",MHPL:"District & Sessions Court, Palghar",
+  MHPU:"District & Sessions Court, Pune",MHNG:"District & Sessions Court, Nagpur",
+  MHNS:"District & Sessions Court, Nashik",MHAU:"District & Sessions Court, Aurangabad",
+  MHRG:"District & Sessions Court, Raigad",MHKO:"District & Sessions Court, Kolhapur"
+};
+const MONTHS:Record<string,string>={
+  jan:"01",january:"01",feb:"02",february:"02",mar:"03",march:"03",apr:"04",april:"04",
+  may:"05",jun:"06",june:"06",jul:"07",july:"07",aug:"08",august:"08",sep:"09",sept:"09",september:"09",
+  oct:"10",october:"10",nov:"11",november:"11",dec:"12",december:"12"
+};
+function flexIso(raw?:string):string{
+  if(!raw)return "";
+  const clean=raw.replace(/\b(\d{1,2})(?:st|nd|rd|th)\b/gi,"$1").replace(/,/g," ").replace(/\s+/g," ").trim();
+  const num=/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/.exec(clean);
+  if(num)return iso(`${num[1]}/${num[2]}/${num[3]}`);
+  const txt=/^(\d{1,2})\s+([A-Za-z]{3,9})\s+(\d{4})$/.exec(clean);
+  if(txt){
+    const mm=MONTHS[txt[2].toLowerCase()];
+    if(mm)return iso(`${txt[1]}/${mm}/${txt[3]}`);
+  }
+  return "";
+}
+function wordsToRupees(text:string):number{
+  const m=text.match(/(?:rupees|rs\.?)\s+([a-z\s-]+?)(?:\s+only|\.|,|\n|$)/i);
+  if(!m||!m[1])return 0;
+  const small:Record<string,number>={
+    zero:0,one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9,
+    ten:10,eleven:11,twelve:12,thirteen:13,fourteen:14,fifteen:15,sixteen:16,seventeen:17,eighteen:18,nineteen:19,
+    twenty:20,thirty:30,forty:40,fifty:50,sixty:60,seventy:70,eighty:80,ninety:90
+  };
+  let total=0,cur=0;
+  for(const w of m[1].toLowerCase().replace(/[^a-z\s]/g," ").split(/\s+/).filter(Boolean)){
+    if(w==="and")continue;
+    if(w in small)cur+=small[w];
+    else if(w==="hundred")cur=(cur||1)*100;
+    else if(w==="thousand"){total+=(cur||1)*1000;cur=0}
+    else if(w==="lakh"||w==="lakhs"||w==="lac"||w==="lacs"){total+=(cur||1)*100000;cur=0}
+    else if(w==="crore"||w==="crores"){total+=(cur||1)*10000000;cur=0}
+  }
+  return total+cur;
+}
 function paperRole(tag:string,text="",fields:Fields={}):Role{
   if(["Judgment","Order","Decree","Summons","Show cause","Warrant","Attachment","Bailiff report","Roznama","Scrutiny","Garnishee order"].includes(tag))return "Court";
   const header=text.slice(0,900);
@@ -65,7 +114,7 @@ export function documentGroups(file:IndexedFile){
     }
     const edit=file.edits?.[n];
     const title=edit?.title||file.titles?.[n]||(tag==="Review"?"Other document · "+n:tag);
-    groups.push({start:n,end:n,tag,slot:standard[tag]||tag.toLowerCase().replace(/ /g,"_"),title,role:edit?.role||role,suggested:guesses.has(n)||!!file.titles?.[n]});
+    groups.push({start:n,end:n,tag,slot:tagToSlot(tag),title,role:edit?.role||role,suggested:guesses.has(n)||!!file.titles?.[n]});
   }
   return groups;
 }
@@ -182,7 +231,8 @@ export function analyse(input:string[],layouts:ScanLayout[]=[]){
   const first=pages[0],flat=pages.map(p=>p.replace(/\s+/g,' ').trim());
   const ids=flat.map(p=>Array.from(p.toUpperCase().matchAll(/\b([A-Z]{4}[\s-]?\d{2}[\s-]?\d{6}[\s-]?\d{4})\b/g),m=>cnrKey(m[1])));
   const cnrs=[...new Set(ids.flat())];
-  const tags=flat.map(s=>headings.find(([,re])=>re.test(s.slice(0,780)))?.[0]||'Review');
+  // Wider 1400-char heading window handles tall court stamps and headers.
+  const tags=flat.map(s=>headings.find(([,re])=>re.test(s.slice(0,1400)))?.[0]||'Review');
   for(const [i,page] of pages.entries()){
     if(tags[i]!=="Review")continue;
     const heading=page.split(/\r?\n/,16).map(x=>x.trim().replace(/\s+/g," ")).find(x=>
@@ -239,13 +289,19 @@ export function analyse(input:string[],layouts:ScanLayout[]=[]){
   }
   const inferred=suggestScans(tags,flat,layouts);
   const fields:Fields={},source:Record<string,number>={},conflicts=new Set<string>();
+  const normVal=(k:string,v:string)=>["courtName","advocateName","borrowerName","plaintiff"].includes(k)?v.replace(/\s+/g," ").replace(/\./g,"").trim().toLowerCase():v.trim();
   function add(k:string,v:string|undefined,i=0){
     if (!v?.trim()||conflicts.has(k))return;
-    if (fields[k] && fields[k]!==v.trim()) { conflicts.add(k);delete fields[k];delete source[k];return; }
-    if(!fields[k]){fields[k]=v.trim();source[k]=i+1}
+    const clean=v.trim();
+    if (fields[k] && normVal(k,fields[k])!==normVal(k,clean)) { conflicts.add(k);delete fields[k];delete source[k];return; }
+    if(!fields[k]){fields[k]=clean;source[k]=i+1}
+  }
+  function addIfEmpty(k:string,v:string|undefined,i=0){
+    if(!v?.trim()||fields[k]||conflicts.has(k))return;
+    fields[k]=v.trim();source[k]=i+1;
   }
   if(cnrs.length===1)add('cnr',cnrs[0],ids.findIndex(a=>a.includes(cnrs[0])));
-  add('borrowerName',first.match(/(?:^|\n)\s*(?:Versus|V\/s\.?|Vs\.?)\s*\n\s*(?:Mr[s]?\.?\s+)?([^\n\]]{3,100})/i)?.[1]?.replace(/\s+Defendant.*$/i,''));
+  add('borrowerName',first.match(/(?:^|\n)\s*(?:Versus|V\/s\.?|Vs\.?)\s*\n\s*(?:Mr[s]?\.?\s+)?([^\n\]]{3,100})/i)?.[1]?.replace(/\s+(?:Defendant|Respondent|Accused|of\s*Mumbai|an\s*adult).*$/i,''));
   add('plaintiff',first.match(/(?:^|\n)\s*(?:Mrs?\.?\s+|SUMMARY CIVIL SUIT NO\..{1,50}\n)([^\n\]]{3,95})/i)?.[1]);
   add('courtName',first.match(/(?:^|\n)\s*IN THE ([^\n]{3,95}\bCOURT\b[^\n]{0,55}(?:\n(?:FOR GREATER |AT |(?<=AT\n))[^\n]{2,48})?)/i)?.[1]?.replace(/\s+/g,' '));
   const suit=flat[0].match(/(?:summary|sum) (?:civil )?suit no\.?\s*(\d+)\s*(?:of|\/)\s*(\d{4})/i);
@@ -274,7 +330,13 @@ export function analyse(input:string[],layouts:ScanLayout[]=[]){
     // Keep document-specific metadata at its source. No accounting entries are created.
     for(const line of pages[pageIndex].split(/\r?\n/)){
       const pair=line.match(/^\s*(document title|certificate no\.?|registration no\.?|filing no\.?|order date|date of judgment|date of decision|order no\.?|decree no\.?|execution no\.?|bailiff name|process server|receipt no\.?|exhibit no\.?|cheque no\.?|return reason|licen[cs]e no\.?|employer|salary month|advocate for defendant|advocate for respondent|आदेश दिनांक|दस्तऐवज क्रमांक|बेलीफचे नाव|पावती क्रमांक)\s*[:：]\s*(.{1,120})$/i);
-      if(pair)facts[pair[1].toLowerCase()]=pair[2].trim();
+      if(pair){
+        const pk=pair[1].toLowerCase(),pv=pair[2].trim();
+        facts[pk]=pv;
+        if(pk==="advocate for defendant"||pk==="advocate for respondent")addIfEmpty("oppositeAdvocate",pv,pageIndex);
+        if(pk==="employer")addIfEmpty("garnisheeEmployer",pv,pageIndex);
+        if(pk.startsWith("licen"))addIfEmpty("licenseNo",pv.replace(/\s+/g,"").toUpperCase(),pageIndex);
+      }
     }
     if(Object.keys(facts).length)events.push({page:pageIndex+1,kind:tags[pageIndex],facts});
   }
@@ -308,8 +370,107 @@ export function analyse(input:string[],layouts:ScanLayout[]=[]){
     add('claimedPrincipal',amount(flat[0].match(/principal sum of Rs\.?\s*([\d,]+(?:\.\d{1,2})?)/i)?.[1]));
     add('claimedRate',flat[0].match(/rate of ([\d.]+)%/i)?.[1]);
   }
+  // Multi-page fallback extraction for real court bundles where page 1 is Index/Cover/Docket.
   for(const [i,s] of flat.entries()){
-    if(tags[i]==='Court fee challan')add('challan',amount(s.match(/Total Payment Details\s*\/?([\d,]+\.\d{2})/i)?.[1]),i);
+    if(i<15){
+      if(!fields.borrowerName){
+        const vs=pages[i].match(/(?:^|\n)\s*(?:Versus|V\/s\.?|Vs\.?)\s*(?:\n\s*(?:Plaintiff|Complainant|Petitioner|Applicant)\s*)?\n+\s*(?:1\)?\s*)?(?:Mr\.?|Mrs\.?|Ms\.?|Smt\.?|Shri\.?|M\/s\.?)?\s*([A-Z\u0900-\u097F][^\n\]]{2,85})/i)?.[1]
+          ?.replace(/\b(?:Defendant|Respondent|Accused|of\s*Mumbai|an\s*adult|Indian\s*Inhabitant)\b.*$/i,"").replace(/\s+/g," ").trim();
+        if(vs&&vs.length>=3&&!/^(ex[- ]?parte|absent|present)\b/i.test(vs))addIfEmpty("borrowerName",vs,i);
+      }
+      if(!fields.courtName){
+        const ct=pages[i].match(/(?:^|\n)\s*IN THE ([^\n]{3,95}\bCOURT\b[^\n]{0,55}(?:\n(?:FOR GREATER |AT )[^\n]{2,48})?)/i)?.[1]?.replace(/\s+/g," ");
+        if(ct)addIfEmpty("courtName",ct,i);
+      }
+      if(!fields.caseNo){
+        const cn=s.match(/\b((?:SUMMARY\s+SUIT|S\.?C\.?C\.?|R\.?C\.?C\.?|R\.?C\.?S\.?|SPL\.?\s*C\.?S\.?|C\.?C\.?|CRI\.?\s*M\.?A\.?|DARKHAST|EXECUTION)\s*(?:NO\.?)?\s*[0-9]{1,6}\s*(?:OF|\/)\s*\d{4})\b/i)?.[1];
+        if(cn)addIfEmpty("caseNo",cn.replace(/\s+/g," "),i);
+      }
+    }
+    if(!fields.claimAmount&&!conflicts.has("claimAmount")&&["Prayer","Plaint","Claim statement","Section 138 complaint","Execution"].includes(tags[i])){
+      const cm=s.match(/Grand\s*total[^\d]{0,25}(?:Rs\.?|₹)?\s*([\d,]+(?:\.\d{1,2})?)/i)
+        ||s.match(/(?:principal\s*sum\s*of|sum\s*of\s*(?:to\s*)?|claim\s*amount[^\d]{0,30})(?:Rs\.?|₹)\s*([\d,]+(?:\.\d{1,2})?)/i);
+      const n=cm?.[1]?Number(cm[1].replace(/,/g,"")):0;
+      if(n>=1000)addIfEmpty("claimAmount",cm![1].replace(/,/g,""),i);
+      else{
+        const w=wordsToRupees(s);
+        if(w>=1000)addIfEmpty("claimAmount",String(w),i);
+      }
+    }
+    if(!fields.claimedRate&&["Prayer","Plaint","Claim statement"].includes(tags[i])){
+      const rm=s.match(/(?:interest[\s\S]{0,45}?(?:@|at\s*(?:the\s*)?rate\s*(?:of\s*)?))(\d{1,2}(?:\.\d{1,2})?)\s*%/i);
+      if(rm?.[1]&&Number(rm[1])>0&&Number(rm[1])<=36)addIfEmpty("claimedRate",rm[1],i);
+    }
+    if(tags[i]==='Court fee challan'||/challan|court\s*fees?\s*stamps?/i.test(s)){
+      const cf=s.match(/Total Payment Details\s*\/?([\d,]+\.\d{2})/i)
+        ||s.match(/Court\s*Fees?\s*Stamps?[^\d]{0,20}(?:Rs\.?|₹)?\s*([1-9][\d,]{1,7}(?:\.\d{1,2})?)/i)
+        ||s.match(/paid\s*(?:Rs\.?|₹)\s*([1-9][\d,]{1,7})(?:\s*\/-)?[\s\S]{0,20}court\s*fee/i);
+      if(cf?.[1]){const fn=Number(cf[1].replace(/,/g,""));if(fn>=50&&fn<=500000)addIfEmpty("challan",cf[1].replace(/,/g,""),i)}
+      const grn=s.match(/\bGRN\s*[:#-]?\s*([A-Z0-9]{10,25})\b/i)?.[1];
+      if(grn)addIfEmpty("challanGrn",grn.toUpperCase(),i);
+      const cin=s.match(/Bank\s*CIN[\s\S]{0,30}?(\d{16,24})/i)?.[1];
+      if(cin)addIfEmpty("challanCin",cin,i);
+      const bank=s.match(/Payment\s*Details\s+([A-Z][A-Z ]{4,35}BANK[A-Z ]{0,20})/i)?.[1];
+      if(bank)addIfEmpty("challanBank",bank.replace(/\s+/g," "),i);
+      const cdt=s.match(/Date\s+(\d{2}\/\d{2}\/\d{4})[-\s]+\d{2}[:\s]?\d{2}/i)?.[1];
+      if(cdt)addIfEmpty("challanDate",iso(cdt),i);
+    }
+    if(!fields.loanDate){
+      const pn=s.match(/promissory\s*note[\s\S]{0,55}?dated\s*([0-9]{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]{3,9}[,.]?\s*\d{4}|\d{1,2}[./-]\d{1,2}[./-]\d{4})/i)?.[1];
+      const dt=flexIso(pn);
+      if(dt)addIfEmpty("loanDate",dt,i);
+    }
+    if(!fields.noticeDate){
+      const nd=s.match(/(?:notice\s*of\s*demand\s*dated|demand\s*notice\s*dated)[\s:-]*([0-9]{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]{3,9}[,.]?\s*\d{4}|\d{1,2}[./-]\d{1,2}[./-]\d{4})/i)?.[1];
+      const dt=flexIso(nd);
+      if(dt)addIfEmpty("noticeDate",dt,i);
+    }
+    if(!fields.chequeBounceDate){
+      const cb=s.match(/(?:return\s*memo|dishonour(?:ed)?|bounce(?:d)?)[\s\S]{0,35}?(?:dated|dt\.?|on)\s*[:.-]?\s*([0-9]{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]{3,9}[,.]?\s*\d{4}|\d{1,2}[./-]\d{1,2}[./-]\d{4})/i)?.[1];
+      const dt=flexIso(cb);
+      if(dt)addIfEmpty("chequeBounceDate",dt,i);
+    }
+    if(!fields.trackingNo){
+      const tr=s.match(/\b([A-Z]{2}\d{9}IN)\b/)?.[1];
+      if(tr)addIfEmpty("trackingNo",tr,i);
+    }
+    if(!fields.advocateName){
+      const am=pages[i].match(/(?:do\s*hereby\s*appoint\s*(?:Mr\.?|Adv\.?)\s*([A-Z][a-z]+(?:[ \t]+[A-Z][a-z]+){1,2})|Advocates?\s*registered\s*address\s*\n+\s*(?:Mr\.?|Adv\.?)\s*([A-Z][a-z]+(?:[ \t]+[A-Z][a-z]+){1,2}))/i);
+      const av=am?.[1]||am?.[2];
+      if(av)addIfEmpty("advocateName",av,i);
+    }
+    if(!fields.advocateMobile){
+      const mob=s.match(/Advocate[\s\S]{0,180}?Mob(?:ile)?\.?\s*(?:No\.?)?[:\s.-]*(?:\+91[\s-]?)?([6-9]\d{4}\s*\d{5})/i)?.[1];
+      if(mob)addIfEmpty("advocateMobile",mob.replace(/\s+/g,""),i);
+    }
+    if(!fields.advocateBarReg){
+      const bar=s.match(/Reg\.?\s*No\.?\s*[:#-]?\s*([A-Z]{2,5}\/\d{2,6}\/\d{4})/i)?.[1];
+      if(bar)addIfEmpty("advocateBarReg",bar.toUpperCase(),i);
+    }
+    if(!fields.advocateEmail&&["Vakalatnama","Address memo"].includes(tags[i])){
+      const em=s.match(/([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/)?.[1];
+      if(em)addIfEmpty("advocateEmail",em.toLowerCase(),i);
+    }
+    if(!fields.defendantResidenceAddr){
+      const ra=s.match(/residence\s*address\s*at\s+([^.]{10,130})/i)?.[1];
+      if(ra)addIfEmpty("defendantResidenceAddr",ra.slice(0,140),i);
+    }
+    if(!fields.defendantOfficeAddr){
+      const oa=s.match(/of[frt][il]ce\s*address\s*at\s+([^.]{10,130})/i)?.[1];
+      if(oa){addIfEmpty("defendantOfficeAddr",oa.slice(0,140),i);addIfEmpty("garnisheeEmployer",oa.slice(0,90),i)}
+    }
+    if(!fields.defendantEmpId){
+      const eid=s.match(/(?:Emp(?:loyee)?\s*Id|Id\.?\s*No\.?)\s*[:#-]?\s*([A-Z]{2,8}\d[A-Z0-9]{2,12})\b/i)?.[1];
+      if(eid)addIfEmpty("defendantEmpId",eid.toUpperCase(),i);
+    }
+    if(!fields.constitutedAttorney){
+      const ca=s.match(/constituted\s*attorney\s+(?:Mr\.?|Mrs\.?|Ms\.?|Shri\.?)?\s*([A-Z][A-Za-z. ]{4,42}?)(?:\s+of\s+Mumbai|\s+Plaintiff|\s+Versus)/i)?.[1];
+      if(ca)addIfEmpty("constitutedAttorney",ca,i);
+    }
+    if(tags[i]==="Salary slip"&&!fields.garnisheeNetSalary){
+      const ns=s.match(/(?:net\s*(?:pay|salary|payable)|take\s*home)[^\d]{0,20}(?:rs\.?|₹)?\s*([\d,]+(?:\.\d{1,2})?)/i)?.[1];
+      if(ns){const nv=Number(ns.replace(/,/g,""));if(nv>0)addIfEmpty("garnisheeNetSalary",ns.replace(/,/g,""),i)}
+    }
     if(['Judgment','Order','Decree'].includes(tags[0]) && /\bORDER\b/.test(s) && /shall pay/i.test(s)){
       const order=s.slice(s.lastIndexOf('ORDER'));
       add('award',amount(order.match(/shall pay the amount of Rs\.?\s*([\d,]+(?:\.\d{1,2})?)/i)?.[1]),i);
@@ -318,7 +479,12 @@ export function analyse(input:string[],layouts:ScanLayout[]=[]){
       add('courtInterestPct',rate?.[1],i);add('courtInterestStartDate',iso(rate?.[2]),i);
     }
   }
-  return {...describePages(tags,pages,fields),fields,source,tags,inferred,cnrs,events,conflicts:[...conflicts]};
+  if(!fields.courtName&&fields.cnr){
+    const decoded=CNR_COURT_PREFIX[fields.cnr.slice(0,4)];
+    if(decoded)addIfEmpty("courtName",decoded,source.cnr?source.cnr-1:0);
+  }
+  const pageTexts=flat.map(t=>t.slice(0,320));
+  return {...describePages(tags,pages,fields),fields,source,tags,inferred,cnrs,events,pageTexts,conflicts:[...conflicts]};
 }
 export function matchCases(cases:CourtCase[],{fields,cnrs}:ReturnType<typeof analyse>){
   if(cnrs.length>1)return {blocked:true,candidates:[]};
@@ -356,18 +522,17 @@ export async function restoreFile(record:Attachment,read:(id:string)=>Promise<st
   if(await hash(await blob.arrayBuffer())!==record.sha256)throw Error('PDF checksum mismatch');
   return blob;
 }
-export function reviewedCase(c:CourtCase, fields:Fields,record:Attachment,apply:boolean){
+function validateReviewedFields(c:CourtCase,fields:Fields){
   if(!compatible(c,fields))throw Error('CNR conflict');
   if(fields.cnr&&!/^[A-Z0-9]{16}$/.test(fields.cnr))throw Error("Invalid CNR");
   for(const [k,v] of Object.entries(fields)){
     if((k.endsWith("Date")||["registered","decided","issued","service","hearing","replyBy"].includes(k))&&
       (!/^\d{4}-\d\d-\d\d$/.test(v)||iso(v.split("-").reverse().join("/"))!==v))throw Error("Check date "+k);
-    if(["claimAmount","claimedPrincipal","award","decreePrincipal","challan","courtInterestPct","claimedRate"].includes(k)&&!/^\d{1,12}(?:\.\d{1,2})?$/.test(v))throw Error("Review "+k);
+    if(["claimAmount","claimedPrincipal","award","decreePrincipal","challan","courtInterestPct","claimedRate","garnisheeNetSalary"].includes(k)&&!/^\d{1,12}(?:\.\d{1,2})?$/.test(v))throw Error("Review "+k);
   }
-  if(c.caseFiles?.some(x=>x.sha256===record.sha256))throw Error('Already filed');
-  const next={...c,caseFiles:[...(c.caseFiles||[]),record]};
-  if(!apply)return next;
-  for(const key of ['cnr','caseNo','filingDate','claimAmount','decreePrincipal','courtInterestPct','courtInterestStartDate','courtName','judgeName','advocateName','decreeDate','noticeDate','challanGrn'] as const){
+}
+function applyEmptyFields(next:CourtCase,fields:Fields,borrowers?:Borrower[]){
+  for(const key of ['cnr','caseNo','filingDate','claimAmount','decreePrincipal','courtInterestPct','courtInterestStartDate','courtName','judgeName','advocateName','advocateMobile','oppositeAdvocate','decreeDate','noticeDate','challanGrn','loanDate','chequeBounceDate','garnisheeEmployer'] as const){
     if(!fields[key]||next[key])continue;
     let value:string|number=fields[key];
     if(['claimAmount','decreePrincipal','courtInterestPct'].includes(key)){
@@ -377,9 +542,65 @@ export function reviewedCase(c:CourtCase, fields:Fields,record:Attachment,apply:
     }
     Object.assign(next,{[key]:value});
   }
-  if(fields.plaintiff&&!c.legalMeta?.plaintiffName)next.legalMeta={...next.legalMeta,plaintiffName:fields.plaintiff};
-  if(fields.hearing && c.status==="active" && !c.nextHearingDate)next.nextHearingDate=fields.hearing;
+  if(fields.challan&&!next.courtFeePaid){
+    const fee=paiseToRupees(toPaise(fields.challan));
+    if(fee>0)next.courtFeePaid=fee;
+  }
+  if(fields.garnisheeNetSalary&&!next.garnisheeNetSalary){
+    const sal=paiseToRupees(toPaise(fields.garnisheeNetSalary));
+    if(sal>0)next.garnisheeNetSalary=sal;
+  }
+  if(fields.trackingNo&&!next.noticeRpadNo)next.noticeRpadNo=fields.trackingNo;
+  if(fields.serviceResult&&!next.summonsStatus)next.summonsStatus=fields.serviceResult;
+  const metaUpdates:Record<string,unknown>={...(next.legalMeta||{})};
+  let metaChanged=false;
+  const setMeta=(mk:string,val:unknown)=>{if(val!==undefined&&val!==""&&!metaUpdates[mk]){metaUpdates[mk]=val;metaChanged=true}};
+  setMeta("plaintiffName",fields.plaintiff);
+  setMeta("constitutedAttorney",fields.constitutedAttorney);
+  setMeta("defendantResidenceAddr",fields.defendantResidenceAddr);
+  setMeta("defendantOfficeAddr",fields.defendantOfficeAddr);
+  setMeta("defendantEmpId",fields.defendantEmpId);
+  setMeta("licenseNo",fields.licenseNo);
+  setMeta("advocateBarReg",fields.advocateBarReg);
+  setMeta("advocateEmail",fields.advocateEmail);
+  setMeta("challanCin",fields.challanCin);
+  setMeta("challanBank",fields.challanBank);
+  setMeta("challanDate",fields.challanDate);
+  setMeta("noticeRpadOffice",fields.trackingNo);
+  if(fields.claimedRate){
+    const cr=Number(fields.claimedRate);
+    if(Number.isFinite(cr)&&cr>0&&cr<=36)setMeta("claimedInterestPct",cr);
+  }
+  if(metaChanged)next.legalMeta=metaUpdates as CourtCase["legalMeta"];
+  if(fields.hearing && next.status==="active" && !next.nextHearingDate)next.nextHearingDate=fields.hearing;
+  if(!next.borrowerId&&borrowers?.length&&next.borrowerName){
+    const nk=nameKey(next.borrowerName);
+    const hits=borrowers.filter(b=>nameKey(b.name)===nk);
+    if(hits.length===1){
+      next.borrowerId=hits[0].id;
+      if(!next.mobile&&hits[0].mobile)next.mobile=hits[0].mobile;
+    }
+  }
   return next;
+}
+export function reviewedCase(c:CourtCase, fields:Fields,record:Attachment,apply:boolean,borrowers?:Borrower[]){
+  validateReviewedFields(c,fields);
+  if(c.caseFiles?.some(x=>x.sha256===record.sha256))throw Error('Already filed');
+  const next:CourtCase={...c,caseFiles:[...(c.caseFiles||[]),record]};
+  if(!apply)return next;
+  return applyEmptyFields(next,fields,borrowers);
+}
+// Re-scan an already-filed PDF to populate newly extracted tags/pageTexts and fill empty case fields safely.
+export function refillFromExistingFile(c:CourtCase,fields:Fields,record:IndexedFile,apply:boolean,borrowers?:Borrower[]){
+  validateReviewedFields(c,fields);
+  const files=[...(c.caseFiles||[])];
+  const idx=files.findIndex(x=>x.sha256===record.sha256);
+  if(idx<0)throw Error('Original file not found');
+  const prev=files[idx] as IndexedFile;
+  files[idx]={...prev,...record,pageSubDocIds:prev.pageSubDocIds,uploadedAt:prev.uploadedAt};
+  const next:CourtCase={...c,caseFiles:files};
+  if(!apply)return next;
+  return applyEmptyFields(next,fields,borrowers);
 }
 export function readIndex(doc:{version:number;sha256:string;groups:{from:number;to:number;slot:string}[]},sha256:string,count:number){
   if(doc?.version!==1||doc.sha256!==sha256||!Array.isArray(doc.groups)||doc.groups.length>count)throw Error('Index does not match this PDF');

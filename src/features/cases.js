@@ -1228,7 +1228,7 @@ async function launchFiles(selected, initial, view) {
                 await module.showGroup({ selected, record, group, check, read: (id, key) => loadCourtCaseDocBlob(uid, id, key) });
             return;
         }
-        module.openFiles({ selected, initial, cases: casesCache, check,
+        module.openFiles({ selected, initial, cases: casesCache, borrowers: getState().borrowers || [], check,
             ocr: async () => (await import("./ocr-scanner.js")).loadTesseractOnDemand(),
             create: (borrowerName, caseType, cnr, hash) => {
                 const draft = buildCaseUpsertPlan([], { borrowerName, caseType, cnr }).mergedCase;
@@ -1851,7 +1851,8 @@ function importedRows(c, items = importsFor(c)) {
         const label = maskSensitiveCaseView ? g.tag : g.title;
         const filename = maskSensitiveCaseView ? "File " + (index + 1) : record.fileName;
         const description = maskSensitiveCaseView ? [] : [...new Set(facts)];
-        const search = [label, g.tag, g.role, filename, range, ...description].join(" ").toLowerCase();
+        const ocrSlice = (record.pageTexts || []).slice(g.start - 1, g.end).join(" ");
+        const search = [label, g.tag, g.role, filename, range, ocrSlice, ...description].join(" ").toLowerCase();
         return `<div data-stop-open="1" data-cdoc-item="${esc(search)}" class="meta-box" style="padding:9px;overflow-wrap:anywhere;font-size:.75rem">
       <strong>${esc(label)}</strong> · ${esc(g.role)} · प. ${range}
       ${g.suggested ? '<span class="badge partial">Suggested</span>' : ""}
