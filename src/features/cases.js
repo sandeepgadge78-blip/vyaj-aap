@@ -1,9 +1,10 @@
 // व्याज Infinity X - स्वतंत्र न्यायालयीन केसेस प्रणाली (Full-Screen Court Cases OS — Phase 1)
 import { getState, isDemoSandboxActive } from "../core/store.js";
 import { formatPaiseInr, getIstTodayIso, paiseToRupees, toPaise } from "../core/ledger-v16.js";
-import { CASE_TYPE_LABELS, CASE_STAGES, listCourtCases, saveCourtCase, deleteCourtCase, diffDaysFromToday, computeNi138Deadlines, parseUploadedCaseFile, parseRawCaseText, buildCaseUpsertPlan, computeCasesPortfolioTotals, loadEcourtsLiveConfig, saveEcourtsLiveConfig, testEcourtsLiveProxy, syncSingleCaseLiveFromEcourts, computeCourtInterestPaise, computeMaharashtraSec43RefundPaise, parseAdvancedCourtPdfFile, COURT_DOC_SLOTS, saveCourtCaseDocBlob, loadCourtCaseDocBlob, discardStagedPages, computeDarkhastAlert, computeCpcSec60AttachablePaise, isCompleteCaseNo, sanitizeJudgeName, computeCaseSha256, buildCaseEvidenceChecks, answerCasePdfQuestion, computeCaseInterestTillDatePaise, normPartyName, findDuplicateActiveCaseGroups, pickMasterAndSecondaryCase, mergeCourtCasePair } from "../data/cases-repo.js";
+import { CASE_TYPE_LABELS, CASE_STAGES, recoverableExpenses, listCourtCases, saveCourtCase, deleteCourtCase, diffDaysFromToday, computeNi138Deadlines, parseUploadedCaseFile, parseRawCaseText, buildCaseUpsertPlan, computeCasesPortfolioTotals, loadEcourtsLiveConfig, saveEcourtsLiveConfig, testEcourtsLiveProxy, syncSingleCaseLiveFromEcourts, computeCourtInterestPaise, computeMaharashtraSec43RefundPaise, parseAdvancedCourtPdfFile, COURT_DOC_SLOTS, saveCourtCaseDocBlob, loadCourtCaseDocBlob, discardStagedPages, computeDarkhastAlert, computeCpcSec60AttachablePaise, isCompleteCaseNo, sanitizeJudgeName, computeCaseSha256, buildCaseEvidenceChecks, answerCasePdfQuestion, computeCaseInterestTillDatePaise, findDuplicateActiveCaseGroups, setDuplicateLink, mergeCourtCasePair } from "../data/cases-repo.js";
 import { esc, fmtDateShort, cleanMobile, showToast, triggerCall, openWhatsApp, openModal, closeModal, openConfirmDialog, printPureWhiteA4 } from "../ui/dom-utils.js";
 let casesCache = [];
+let linkedCopies = [];
 let casesSearch = "";
 let casesFilter = "all";
 let activeOsTab = "cases";
@@ -328,7 +329,7 @@ function openCaseFormModal(existing) {
       <div class="field-group"><label for="cfNotice">नोटीस तारीख (NI 138)</label><input type="date" id="cfNotice" value="${esc(existing?.noticeDate || "")}" /></div>
     </div>
     <div class="grid-2">
-      <div class="field-group"><label for="cfFiling">दाखल तारीख</label><input type="date" id="cfFiling" value="${esc(existing?.filingDate || getIstTodayIso(0))}" /></div>
+      <div class="field-group"><label for="cfFiling">दाखल तारीख</label><input type="date" id="cfFiling" value="${esc(existing?.filingDate || "")}" /></div>
       <div class="field-group"><label for="cfStatus">केस स्थिती</label>
         <select id="cfStatus">
           <option value="active" ${(existing?.status || "active") === "active" ? "selected" : ""}>सक्रिय (चालू)</option>
@@ -376,9 +377,14 @@ function openCaseFormModal(existing) {
                 const now = new Date().toISOString();
                 const stageVal = val("cfStage") || CASE_STAGES[0];
                 const statusVal = (val("cfStatus") === "closed" || /निकाली/i.test(stageVal)) ? "closed" : "active";
+                const cnr = val("cfCnr").replace(/[\s-]/g, "").toUpperCase();
+                if (cnr && casesCache.some(x => x.id !== existing?.id && x.cnr === cnr)) {
+                    showToast("CNR already exists", "err");
+                    return;
+                }
                 const record = {
                     ...existing,
-                    id: formId,
+                    id: existing?.id || (val("cfCnr") ? "cnr_" + val("cfCnr").replace(/[\s-]/g, "").toUpperCase() : formId),
                     borrowerId: val("cfBorrowerSel") || undefined,
                     borrowerName: name,
                     mobile: cleanMobile(val("cfMob")) || undefined,
@@ -389,7 +395,7 @@ function openCaseFormModal(existing) {
                     judgeName: val("cfJudge") || undefined,
                     advocateName: val("cfAdvName") || undefined,
                     advocateMobile: cleanMobile(val("cfAdvMob")) || undefined,
-                    filingDate: val("cfFiling") || getIstTodayIso(0),
+                    filingDate: val("cfFiling"),
                     chequeBounceDate: val("cfBounce") || undefined,
                     noticeDate: val("cfNotice") || undefined,
                     claimAmount: Number(val("cfClaim")) || 0,
@@ -483,13 +489,20 @@ function openCaseMoneyModal(c) {
     <div class="grid-2">
       <div class="field-group"><label for="cmKind">प्रकार</label>
         <select id="cmKind">
-          <option value="expense">वकील / कोर्ट खर्च</option>
+          <option value="expense">केस खर्च</option>
           <option value="recovery">कोर्ट / तडजोड वसुली जमा</option>
         </select>
       </div>
       <div class="field-group"><label for="cmAmt">रक्कम (₹)</label><input type="number" id="cmAmt" placeholder="2000" /></div>
     </div>
     <div class="grid-2">
+      <div id="cmCosts">
+        <label>खर्च प्रकार<select id="cmCat"><option>Bailiff visit</option><option>Process fee</option><option>Advocate</option><option>Court fee</option><option>Postal</option><option>Travel</option><option>Certified copy</option><option>Execution</option><option selected>Other</option></select></label>
+        <label id="cmVisit" hidden>भेट निकाल<select id="cmResult"><option>Pending</option><option>Served</option><option>Not found</option><option>Refused</option><option>Revisit</option><option>Other</option></select></label>
+        <label>Report / Receipt PDF<select id="cmProof"><option value="">Optional</option>${(c.caseFiles || []).map(f => `<option value="${esc(f.sha256)}">${esc(f.fileName)}</option>`).join("")}</select></label>
+        <label>पावती / रिपोर्ट क्र.<input id="cmReceipt" maxlength="90"></label>
+        <small>हा खर्च आपोआप थकबाकीत जोडला जाणार नाही.</small>
+      </div>
       <div class="field-group"><label for="cmDate">दिनांक</label><input type="date" id="cmDate" value="${esc(getIstTodayIso(0))}" /></div>
       <div class="field-group"><label for="cmNote">तपशील</label><input type="text" id="cmNote" placeholder="वकील फी / स्टॅम्प / कोर्ट जमा" /></div>
     </div>
@@ -503,7 +516,17 @@ function openCaseMoneyModal(c) {
                 return;
             card.querySelector("#cmCloseBtn")?.addEventListener("click", () => closeModal("caseMoneyModal"));
             card.querySelector("#cmCancelBtn")?.addEventListener("click", () => closeModal("caseMoneyModal"));
-            card.querySelector("#cmSaveBtn")?.addEventListener("click", async () => {
+            const costField = (id) => card.querySelector(id).value.trim();
+            card.querySelector("#cmKind")?.addEventListener("change", () => {
+                card.querySelector("#cmCosts")?.toggleAttribute("hidden", costField("#cmKind") === "recovery");
+            });
+            card.querySelector("#cmCat")?.addEventListener("change", () => {
+                card.querySelector("#cmVisit")?.toggleAttribute("hidden", costField("#cmCat") !== "Bailiff visit");
+            });
+            const saveCost = card.querySelector("#cmSaveBtn");
+            saveCost?.addEventListener("click", async () => {
+                if (saveCost.disabled)
+                    return;
                 const kind = (card.querySelector("#cmKind")?.value === "recovery" ? "recovery" : "expense");
                 const raw = card.querySelector("#cmAmt")?.value || "";
                 if (!/^\d{1,12}(?:\.\d{1,2})?$/.test(raw)) {
@@ -511,16 +534,35 @@ function openCaseMoneyModal(c) {
                     return;
                 }
                 const amount = paiseToRupees(toPaise(raw));
-                if (!Number.isFinite(amount) || amount <= 0) {
+                if (!Number.isFinite(amount) || amount < 0 || (amount === 0 && !(kind === "expense" && costField("#cmCat") === "Bailiff visit"))) {
                     showToast("योग्य रक्कम टाका.", "err");
                     return;
                 }
                 const date = (card.querySelector("#cmDate")?.value || getIstTodayIso(0)).trim();
                 const note = (card.querySelector("#cmNote")?.value || "").trim();
-                const newLedger = [{ id: crypto.randomUUID(), date, kind, amount, note }, ...(c.ledgerEntries || [])];
-                const expensesTotal = paiseToRupees(newLedger.filter((x) => x.kind === "expense").reduce((a, b) => a + toPaise(b.amount), 0n));
-                const recoveredTotal = paiseToRupees(newLedger.filter((x) => x.kind === "recovery").reduce((a, b) => a + toPaise(b.amount), 0n));
-                await saveCourtCase(uid, { ...c, ledgerEntries: newLedger, expensesTotal, recoveredTotal, updatedAt: new Date().toISOString() });
+                const category = kind === "expense" ? costField("#cmCat") : "";
+                const visitResult = category === "Bailiff visit" ? costField("#cmResult") : "";
+                const receiptRef = category ? costField("#cmReceipt") : "";
+                if (receiptRef && c.ledgerEntries.some(x => x.category === category && x.receiptRef?.toLowerCase() === receiptRef.toLowerCase())) {
+                    showToast("Duplicate receipt", "err");
+                    return;
+                }
+                const proof = category ? c.caseFiles?.find(f => f.sha256 === costField("#cmProof")) : undefined;
+                const detail = [category, visitResult, receiptRef, proof?.fileName, note].filter(Boolean).join(" · ");
+                const newLedger = [{ id: crypto.randomUUID(), date, kind, amount, note: detail, ...(category ? { category, visitResult, receiptRef, proofHash: proof?.sha256 || "", internalCost: true } : {}) }, ...(c.ledgerEntries || [])];
+                saveCost.disabled = true;
+                try {
+                    const expensesTotal = paiseToRupees(toPaise(c.expensesTotal || 0) + (kind === "expense" ? toPaise(raw) : 0n));
+                    const recoveredTotal = paiseToRupees(toPaise(c.recoveredTotal || 0) + (kind === "recovery" ? toPaise(raw) : 0n));
+                    await saveCourtCase(uid, { ...c, ledgerEntries: newLedger, expensesTotal, recoveredTotal, updatedAt: new Date().toISOString() });
+                }
+                catch (e) {
+                    showToast(e instanceof Error ? e.message : "Save failed", "err");
+                    return;
+                }
+                finally {
+                    saveCost.disabled = false;
+                }
                 closeModal("caseMoneyModal");
                 showToast(kind === "recovery" ? "✅ वसुली नोंदवली गेली." : "✅ केस खर्च नोंदवला गेला.", "ok");
                 await refreshWorkspace();
@@ -1148,6 +1190,53 @@ async function buildMultiPagePdfBlob(dataUrls) {
     pushStr(`trailer\n<< /Size ${totalObjs + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF`);
     return new Blob(parts, { type: "application/pdf" });
 }
+function planImport(working, draft) {
+    const plan = buildCaseUpsertPlan(working, draft);
+    const choices = plan.candidateMatches || [];
+    if (!choices.length || !draft.cnr)
+        return plan;
+    const list = choices.map((c, i) => [i + 1, c.borrowerName, c.caseNo, c.courtName, c.filingDate].filter(Boolean).join(" · ")).join("\n");
+    const answer = window.prompt([draft.borrowerName, draft.cnr, draft.caseNo, list, "Existing case number from list, or 0 for a separate case"].join("\n"));
+    if (answer === "0")
+        return plan;
+    const chosen = choices[Number(answer) - 1];
+    if (!chosen || chosen.cnr)
+        throw new Error("Review cancelled");
+    const linked = buildCaseUpsertPlan([{ ...chosen, cnr: draft.cnr }], draft);
+    linked.existingCase = chosen;
+    linked.changes.unshift("CNR linked: " + draft.cnr);
+    return linked;
+}
+async function launchFiles(selected, initial) {
+    const owner = getState().user;
+    if (!owner || !workspaceUid)
+        return;
+    const uid = workspaceUid;
+    const check = () => {
+        if (document.getElementById("appShell")?.classList.contains("hidden") || getState().user !== owner || owner.uid !== uid || workspaceUid !== uid || isDemoSandboxActive())
+            throw new Error("Session changed");
+    };
+    try {
+        const path = "../case-files/panel.mjs";
+        const module = await import(path);
+        check();
+        module.openFiles({ selected, initial, cases: casesCache, check,
+            ocr: async () => (await import("./ocr-scanner.js")).loadTesseractOnDemand(),
+            create: (borrowerName, caseType, cnr, hash) => {
+                const draft = buildCaseUpsertPlan([], { borrowerName, caseType, cnr }).mergedCase;
+                if (!cnr)
+                    draft.id = "file_" + hash;
+                return draft;
+            },
+            write: (id, key, data) => saveCourtCaseDocBlob(uid, id, key, data, "application/octet-stream"),
+            read: (id, key) => loadCourtCaseDocBlob(uid, id, key),
+            discard: (id, ids) => discardStagedPages(uid, id, ids),
+            save: (item) => saveCourtCase(uid, item), refresh: refreshWorkspace });
+    }
+    catch (e) {
+        showToast(e instanceof Error ? e.message : "Files unavailable", "err");
+    }
+}
 function openSmartLegalPdfModal() {
     const uid = getState().user?.uid;
     if (!uid)
@@ -1163,6 +1252,7 @@ function openSmartLegalPdfModal() {
     </div>
     <div class="field-group">
       <label for="spFile">१. फाईल निवडा (PDF / Camera / Gallery / myCases.txt)</label>
+      <label><input type="checkbox" id="legacyPdf"> Legacy PDF analysis (manual review)</label>
       <input type="file" id="spFile" accept=".pdf,.txt,.csv,.json,.html,.htm,application/pdf,text/plain,application/json,text/csv" />
       <input type="file" id="spCamFile" accept="image/*" capture="environment" class="hidden" />
       <input type="file" id="spGalFile" accept="image/*" class="hidden" />
@@ -1183,17 +1273,28 @@ function openSmartLegalPdfModal() {
             const resEl = card.querySelector("#spResult");
             const saveBtn = card.querySelector("#spSaveBtn");
             const runScan = async () => {
+                plans = [];
+                saveBtn?.classList.add("hidden");
                 const f = fileEl?.files?.[0];
                 if (!f || !resEl || !saveBtn) {
                     showToast("कृपया आधी फाईल निवडा.", "err");
+                    return;
+                }
+                if (/\.pdf$/i.test(f.name) && !card.querySelector("#legacyPdf")?.checked) {
+                    closeModal("smartLegalPdfModal");
+                    await launchFiles(undefined, f);
                     return;
                 }
                 srcName = f.name;
                 resEl.innerHTML = `<div class="muted" style="text-align:center; padding:12px;">⏳ PDF मधील सर्व पाने व कागदपत्रे स्कॅन होत आहेत...</div>`;
                 lastAnalysis = await parseAdvancedCourtPdfFile(f, borrowers);
                 const working = [...casesCache];
+                const planned = new Set();
                 plans = lastAnalysis.drafts.map((d) => {
-                    const pl = buildCaseUpsertPlan(working, d);
+                    const pl = planImport(working, d);
+                    if (planned.has(pl.mergedCase.id))
+                        throw new Error("Repeated case in batch");
+                    planned.add(pl.mergedCase.id);
                     if (lastAnalysis?.courtInterestPct && !pl.mergedCase.courtInterestPct) {
                         pl.mergedCase.courtInterestPct = lastAnalysis.courtInterestPct;
                         pl.changes.push(`कोर्ट व्याज: ${lastAnalysis.courtInterestPct}%`);
@@ -1201,21 +1302,6 @@ function openSmartLegalPdfModal() {
                     if (lastAnalysis?.courtFeePaid && lastAnalysis.courtFeePaid !== pl.mergedCase.courtFeePaid) {
                         pl.mergedCase.courtFeePaid = lastAnalysis.courtFeePaid;
                         pl.changes.push(`कोर्ट फी चलन: ₹${lastAnalysis.courtFeePaid.toLocaleString("en-IN")}`);
-                    }
-                    if (lastAnalysis?.courtFeePaid && lastAnalysis.courtFeePaid > 0) {
-                        const entries = [...(pl.mergedCase.ledgerEntries || [])];
-                        const hasFeeExp = entries.some((e) => e.kind === "expense" && (/कोर्ट\s*फी|challan|grn/i.test(e.note || "") || Math.abs(e.amount - lastAnalysis.courtFeePaid) < 1));
-                        if (!hasFeeExp) {
-                            entries.unshift({
-                                date: lastAnalysis.legalMeta?.challanDate || getIstTodayIso(0),
-                                kind: "expense",
-                                amount: lastAnalysis.courtFeePaid,
-                                note: `कोर्ट फी चलन${lastAnalysis.challanGrn ? ` (${lastAnalysis.challanGrn})` : ""}`
-                            });
-                            pl.mergedCase.ledgerEntries = entries;
-                            pl.mergedCase.expensesTotal = entries.filter((e) => e.kind === "expense").reduce((a, b) => a + Number(b.amount || 0), 0);
-                            pl.changes.push(`खर्चात चलन जोडले: ₹${lastAnalysis.courtFeePaid.toLocaleString("en-IN")}`);
-                        }
                     }
                     if (lastAnalysis?.challanGrn && !pl.mergedCase.challanGrn) {
                         pl.mergedCase.challanGrn = lastAnalysis.challanGrn;
@@ -1256,15 +1342,7 @@ function openSmartLegalPdfModal() {
                 const docsHtml = lastAnalysis.extractedDocs.length ? `<div class="meta-box" style="margin-bottom:7px; border-left:3px solid var(--ok); font-size:0.72rem;"><div style="font-weight:800; margin-bottom:5px;">📂 सर्व ${totalExtractedPages} पाने सुरक्षित (${lastAnalysis.extractedDocs.length} विभाग • ० पाने मिस) — गरज असल्यास विभाग बदला:</div>${lastAnalysis.extractedDocs.map((ed, i) => { const pc = ed.pageCount || 1; const rng = ed.endPageNumber && ed.endPageNumber > ed.pageNumber ? `प.${ed.pageNumber}–${ed.endPageNumber} (${pc}p)` : `प.${ed.pageNumber}`; const hasStd = COURT_DOC_SLOTS.some((s) => s.key === ed.slot); return `<div style="display:flex; align-items:center; gap:5px; margin-bottom:4px; flex-wrap:wrap;"><input type="checkbox" class="sp-doc-chk" data-doc-idx="${i}" checked /><select class="sp-doc-slot" data-doc-idx="${i}" style="flex:1; min-width:165px; font-size:0.69rem; padding:3px 5px;">${!hasStd ? `<option value="${esc(ed.slot)}" selected>${esc(ed.label)}</option>` : ""}${COURT_DOC_SLOTS.map((s) => `<option value="${esc(s.key)}" ${s.key === ed.slot ? "selected" : ""}>${esc(s.label)}</option>`).join("")}</select><span class="muted" style="font-size:0.66rem; white-space:nowrap;">${rng}</span></div>`; }).join("")}</div>` : "";
                 const salHtml = lastAnalysis.netSalaryInr && lastAnalysis.attachableSalaryPaise !== undefined ? `<div class="meta-box" style="margin-bottom:7px; border-left:3px solid var(--ok); font-size:0.73rem;">💼 <strong>CPC Sec 60 पगार जप्ती:</strong> निव्वळ ${esc(formatPaiseInr(toPaise(lastAnalysis.netSalaryInr)))} → जप्ती पात्र: <strong class="ok">${esc(formatPaiseInr(lastAnalysis.attachableSalaryPaise))}/महिना</strong></div>` : "";
                 const p0 = plans[0];
-                const p0Norm = p0 ? normPartyName(p0.mergedCase.borrowerName) : "";
-                const sameNameActives = p0Norm ? casesCache.filter((ec) => ec.status === "active" && normPartyName(ec.borrowerName) === p0Norm) : [];
-                const grnDup = p0 && lastAnalysis?.challanGrn
-                    ? (casesCache.find((ec) => ec.challanGrn && ec.challanGrn.toUpperCase() === lastAnalysis.challanGrn.toUpperCase()) || p0.existingCase || (sameNameActives.length === 1 ? sameNameActives[0] : undefined))
-                    : (p0?.existingCase || (sameNameActives.length === 1 ? sameNameActives[0] : undefined));
-                if (p0 && grnDup && !p0.existingCase) {
-                    p0.existingCase = grnDup;
-                    p0.action = "update";
-                }
+                const grnDup = p0?.existingCase;
                 const reviewHtml = plans.length === 1 && p0 ? `
           ${grnDup ? `<div class="meta-box" style="margin-bottom:6px; border-left:3px solid var(--err); background:rgba(239,68,68,0.1); font-size:0.71rem;"><strong class="err">🚨 डुप्लिकेट केस अलर्ट:</strong> हीच केस (${esc(grnDup.borrowerName)} • ₹${Number(grnDup.claimAmount || 0).toLocaleString("en-IN")}${grnDup.challanGrn ? ` • GRN: ${esc(grnDup.challanGrn)}` : ""}) अ‍ॅपमध्ये आधीच आहे! डुप्लिकेट टाळण्यासाठी खाली <strong>जुन्या केसला लिंक/अपडेट</strong> निवडले आहे.</div>` : ""}
           <div class="meta-box" style="margin-bottom:7px; padding:8px; border-left:3px solid var(--warn); font-size:0.71rem;">
@@ -1339,8 +1417,8 @@ function openSmartLegalPdfModal() {
             };
             camEl?.addEventListener("change", () => { void handleImgCapture(camEl); });
             galEl?.addEventListener("change", () => { void handleImgCapture(galEl); });
-            fileEl?.addEventListener("change", () => { void runScan(); });
-            card.querySelector("#spScanBtn")?.addEventListener("click", () => { void runScan(); });
+            fileEl?.addEventListener("change", () => { void runScan().catch(e => showToast(e.message, "err")); });
+            card.querySelector("#spScanBtn")?.addEventListener("click", () => { void runScan().catch(e => showToast(e.message, "err")); });
             saveBtn?.addEventListener("click", async () => {
                 if (!plans.length)
                     return;
@@ -1372,6 +1450,8 @@ function openSmartLegalPdfModal() {
                                 const linkId = mode.slice(5);
                                 const ex = casesCache.find((x) => x.id === linkId);
                                 if (ex) {
+                                    if (ex.cnr && rvCnr && ex.cnr.toUpperCase() !== rvCnr)
+                                        throw new Error("CNR conflict");
                                     const baseMerged = mergeCourtCasePair(ex, target);
                                     target = {
                                         ...baseMerged,
@@ -1391,7 +1471,9 @@ function openSmartLegalPdfModal() {
                                 }
                             }
                             else {
-                                target.id = crypto.randomUUID();
+                                if (rvCnr && casesCache.some(c => c.cnr?.toUpperCase() === rvCnr))
+                                    throw new Error("CNR already exists");
+                                target.id = rvCnr ? "cnr_" + rvCnr.replace(/[\s-]/g, "") : crypto.randomUUID();
                                 if (rvName)
                                     target.borrowerName = rvName;
                                 if (rvClaim > 0)
@@ -2188,6 +2270,8 @@ function bindSmartUploadBox(root, prefix, onApplied) {
         applyBtn.classList.remove("hidden");
     };
     const runAnalyze = async () => {
+        currentPlans = [];
+        applyBtn?.classList.add("hidden");
         if (!previewEl)
             return;
         previewEl.innerHTML = `<div class="muted" style="text-align:center; padding:12px;">⏳ फाईल वाचत आहे व जुन्या केसेसशी जुळवत आहे...</div>`;
@@ -2195,6 +2279,10 @@ function bindSmartUploadBox(root, prefix, onApplied) {
         let warning;
         const f = fileEl?.files?.[0];
         if (f) {
+            if (/\.pdf$/i.test(f.name)) {
+                await launchFiles(undefined, f);
+                return;
+            }
             const res = await parseUploadedCaseFile(f, borrowers);
             drafts = res.drafts;
             warning = res.warning;
@@ -2208,8 +2296,12 @@ function bindSmartUploadBox(root, prefix, onApplied) {
             return;
         }
         const workingList = [...casesCache];
+        const planned = new Set();
         currentPlans = drafts.map((d) => {
-            const plan = buildCaseUpsertPlan(workingList, d);
+            const plan = planImport(workingList, d);
+            if (planned.has(plan.mergedCase.id))
+                throw new Error("Repeated case in batch");
+            planned.add(plan.mergedCase.id);
             const idx = workingList.findIndex((x) => x.id === plan.mergedCase.id);
             if (idx >= 0)
                 workingList[idx] = plan.mergedCase;
@@ -2219,8 +2311,8 @@ function bindSmartUploadBox(root, prefix, onApplied) {
         });
         renderPlans(warning);
     };
-    fileEl?.addEventListener("change", () => { void runAnalyze(); });
-    root.querySelector(`#${prefix}AnalyzeBtn`)?.addEventListener("click", () => { void runAnalyze(); });
+    fileEl?.addEventListener("change", () => { void runAnalyze().catch(e => showToast(e.message, "err")); });
+    root.querySelector(`#${prefix}AnalyzeBtn`)?.addEventListener("click", () => { void runAnalyze().catch(e => showToast(e.message, "err")); });
     applyBtn?.addEventListener("click", async () => {
         if (!currentPlans.length)
             return;
@@ -2247,11 +2339,20 @@ function renderCaseDetailViewHtml(c) {
     const mob = cleanMobile(c.mobile);
     const advMob = cleanMobile(c.advocateMobile);
     const vcUrl = extractVcUrl(c);
-    const netP = toPaise(c.claimAmount) + toPaise(c.expensesTotal) - toPaise(c.recoveredTotal);
+    const netP = toPaise(c.claimAmount) + recoverableExpenses(c) - toPaise(c.recoveredTotal);
     const ni = c.caseType === "ni138" && (c.chequeBounceDate || c.noticeDate)
         ? computeNi138Deadlines(c.chequeBounceDate, c.noticeDate) : null;
     const hearings = c.hearings || [];
     const ledger = c.ledgerEntries || [];
+    const breakdown = new Map();
+    for (const entry of ledger) {
+        if (entry.kind !== "expense")
+            continue;
+        const key = entry.category || "Earlier entries";
+        breakdown.set(key, (breakdown.get(key) || 0n) + toPaise(entry.amount));
+    }
+    const linked = casesCache.filter(x => x.id === c.parentCaseId || x.parentCaseId === c.id);
+    const visits = ledger.filter(x => x.kind === "expense" && x.category === "Bailiff visit");
     return `
     <div class="row-between" style="margin-bottom:8px; gap:6px;">
       <button type="button" class="sm" id="cdBackListBtn">← सर्व केसेस</button>
@@ -2309,12 +2410,17 @@ function renderCaseDetailViewHtml(c) {
     <div class="meta-box" style="padding:9px 10px; margin-bottom:8px;">
       <div class="row-between" style="margin-bottom:6px;">
         <strong style="font-size:0.82rem;">💰 वकील / कोर्ट खर्च व वसुली (${ledger.length})</strong>
+        ${linked.map(x => `<button type="button" class="sm" data-open-related="${esc(x.id)}">Linked · ${esc(x.caseNo || x.cnr || x.borrowerName)}</button>`).join("")}
+        <button type="button" class="primary sm" id="cdFiles">Case Files + PDF</button>
         <button type="button" class="teal xs" id="cdAddMoneyBtn">➕ खर्च / वसुली</button>
       </div>
+      <details><summary>Expense breakdown</summary>${Array.from(breakdown, ([key, value]) => esc(key) + " · " + esc(formatPaiseInr(value))).join("<br>")}</details>
+      <div>Bailiff visits · ${visits.length} · ${esc(formatPaiseInr(visits.reduce((sum, x) => sum + toPaise(x.amount), 0n)))} | एकूण खर्च · ${esc(formatPaiseInr(toPaise(c.expensesTotal)))}</div>
       ${ledger.length
         ? ledger.map((l) => `<div class="row-between" style="padding:5px 0; border-top:1px solid var(--border); font-size:0.73rem;"><span>${esc(fmtDateShort(l.date))} • ${l.kind === "recovery" ? "🟢 वसुली" : "🟠 खर्च"} ${l.note ? `(${esc(l.note)})` : ""}</span><strong class="${l.kind === "recovery" ? "ok" : "warn-text"}">${esc(formatPaiseInr(toPaise(l.amount)))}</strong></div>`).join("")
         : `<div class="muted" style="font-size:0.72rem;">अजून खर्च किंवा वसुली नोंद नाही.</div>`}
     </div>
+    ${linkedCopies.filter(x => x.duplicateOf === c.id).map(x => `<div class="meta-box">Linked original · ${esc(x.borrowerName)} · ${esc(x.caseNo || x.id)}<button data-copy-open="${esc(x.id)}">View</button><button data-copy-undo="${esc(x.id)}">Undo</button></div>`).join("")}
     ${renderCaseProPanelsHtml(c)}
     ${c.notes ? `<div class="meta-box" style="padding:8px 10px; font-size:0.74rem;"><strong>📝 टिप:</strong><div class="muted" style="margin-top:3px; white-space:pre-wrap;">${esc(c.notes)}</div></div>` : ""}
   `;
@@ -2322,7 +2428,7 @@ function renderCaseDetailViewHtml(c) {
 // VYAJ_CASES_BORROWER_CARD_UI_A
 function sendCaseWhatsAppBrief(c) {
     const ci = computeCourtInterestPaise(c.decreePrincipal || c.claimAmount || 0, c.courtInterestPct || 0, c.courtInterestStartDate);
-    const grossRec = ci.totalPaise + toPaise(c.expensesTotal || 0);
+    const grossRec = ci.totalPaise + recoverableExpenses(c);
     const recP = toPaise(c.recoveredTotal || 0);
     const netRec = grossRec > recP ? grossRec - recP : 0n;
     const msg = [
@@ -2428,7 +2534,7 @@ function openInterestTillDateModal(c) {
                 const e = String(card.querySelector("#ctdTill")?.value || "");
                 const w = Boolean(card.querySelector("#ctdWaive")?.checked);
                 const res = computeCaseInterestTillDatePaise(p, r, s, e, w);
-                const expP = toPaise(c.expensesTotal || 0);
+                const expP = recoverableExpenses(c);
                 const recP = toPaise(c.recoveredTotal || 0);
                 const netP = res.totalPaise + expP > recP ? res.totalPaise + expP - recP : 0n;
                 if (out)
@@ -2535,7 +2641,7 @@ function renderExpandedCasePaneHtml(c, tab) {
     const advPendP = advAgreeP > advPaidP ? advAgreeP - advPaidP : 0n;
     const recP = toPaise(c.recoveredTotal || 0);
     const expP = toPaise(c.expensesTotal || 0);
-    const grossP = ci.totalPaise + expP;
+    const grossP = ci.totalPaise + recoverableExpenses(c);
     const netRecP = grossP > recP ? grossP - recP : 0n;
     const vcUrl = extractVcUrl(c);
     if (tab === "summary") {
@@ -2784,7 +2890,7 @@ function renderCasesTabHtml() {
             const vcUrl = extractVcUrl(c);
             const callNum = cleanMobile(c.mobile) || cleanMobile(c.advocateMobile);
             const ci = computeCourtInterestPaise(c.decreePrincipal || c.claimAmount || 0, c.courtInterestPct || 0, c.courtInterestStartDate);
-            const grossP = ci.totalPaise + toPaise(c.expensesTotal || 0);
+            const grossP = ci.totalPaise + recoverableExpenses(c);
             const recP = toPaise(c.recoveredTotal || 0);
             const netP = grossP > recP ? grossP - recP : 0n;
             const prioBadge = c.priority === "urgent"
@@ -2864,7 +2970,8 @@ function renderCasesTabHtml() {
     </div>
     <div class="grid-2" style="gap:6px; margin-bottom:8px;">
       <button type="button" class="primary sm" id="ccTopNewBtn">➕ नवीन केस</button>
-      <button type="button" class="success sm" id="ccTopSmartPdfBtn">📥 Smart PDF Import</button>
+      <button type="button" class="primary sm" id="ccFiles">Case Files + PDF</button>
+        <button type="button" class="success sm" id="ccTopSmartPdfBtn">📥 Smart PDF Import</button>
     </div>
     <input type="text" id="ccSearchInp" class="search-input" value="${esc(casesSearch)}" placeholder="नाव, CNR, केस क्र., कोर्ट, जज किंवा वकील शोधा..." />
     <div class="pill-strip" style="margin-bottom:8px;">
@@ -2880,8 +2987,8 @@ function renderCasesTabHtml() {
         if (!dupGroups.length)
             return "";
         return `<div class="meta-box" style="margin-bottom:8px; border-left:3px solid var(--warn); background:rgba(245,158,11,0.1); font-size:0.72rem;">
-        <div style="font-weight:800; margin-bottom:4px;">🔗 ${dupGroups.length} डुप्लिकेट केस आढळल्या (eCourts + Plaint वेगळ्या झाल्या आहेत)</div>
-        ${dupGroups.map((g, gi) => `<div class="row-between" style="gap:6px; margin-top:4px; align-items:center;"><span>• <strong>${esc(g[0].borrowerName)}</strong> (${g.length} कार्ड्स)</span><button type="button" class="primary xs" data-dup-merge="${gi}">🔗 एकत्र करा</button></div>`).join("")}
+        <div style="font-weight:800; margin-bottom:4px;">🔗 ${dupGroups.length} संभाव्य जुळण्या • तपासा</div>
+        ${dupGroups.map((g, gi) => `<div class="row-between" style="gap:6px; margin-top:4px; align-items:center;"><span>• <strong>${esc(g[0].borrowerName)}</strong> (${g.length} कार्ड्स)</span><button type="button" class="primary xs" data-dup-merge="${gi}">🔗 तपासा</button></div>`).join("")}
       </div>`;
     })()}
     <div>${cardsHtml}</div>
@@ -2945,6 +3052,7 @@ function closeCourtCasesWorkspace() {
         el.remove();
     workspaceUid = "";
     casesCache = [];
+    linkedCopies = [];
     selectedCaseId = null;
 }
 async function refreshWorkspace() {
@@ -2955,7 +3063,8 @@ async function refreshWorkspace() {
     const cases = await listCourtCases(uid);
     if (owner !== getState().user || workspaceUid !== uid || isDemoSandboxActive())
         return;
-    casesCache = cases;
+    linkedCopies = cases.filter((x) => x.duplicateOf);
+    casesCache = cases.filter((x) => !x.duplicateOf);
     renderWorkspaceDom();
 }
 function renderWorkspaceDom() {
@@ -3059,9 +3168,27 @@ function renderWorkspaceDom() {
                 }
             }
         });
+        shell.querySelectorAll("[data-copy-open]").forEach(b => b.addEventListener("click", () => {
+            const copy = linkedCopies.find(x => x.id === b.getAttribute("data-copy-open"));
+            if (copy)
+                printSingleCasePdf(copy);
+        }));
+        shell.querySelectorAll("[data-copy-undo]").forEach(b => b.addEventListener("click", async () => {
+            const copy = linkedCopies.find(x => x.id === b.getAttribute("data-copy-undo"));
+            if (copy && confirm("Restore separate case?"))
+                try {
+                    await setDuplicateLink(workspaceUid, selectedCase, copy, true);
+                    await refreshWorkspace();
+                }
+                catch (e) {
+                    showToast(e instanceof Error ? e.message : "Undo failed", "err");
+                }
+        }));
         shell.querySelector("#cdEditBtn")?.addEventListener("click", () => openCaseFormModal(selectedCase));
         shell.querySelector("#cdPdfBtn")?.addEventListener("click", () => printSingleCasePdf(selectedCase));
         shell.querySelector("#cdAddHearBtn")?.addEventListener("click", () => openAddHearingModal(selectedCase));
+        shell.querySelectorAll("[data-open-related]").forEach(b => b.addEventListener("click", () => { selectedCaseId = b.getAttribute("data-open-related"); renderWorkspaceDom(); }));
+        shell.querySelector("#cdFiles")?.addEventListener("click", () => void launchFiles(selectedCase));
         shell.querySelector("#cdAddMoneyBtn")?.addEventListener("click", () => openCaseMoneyModal(selectedCase));
         shell.querySelector("#cdCallBtn")?.addEventListener("click", () => triggerCall(selectedCase.mobile));
         shell.querySelector("#cdWaAdvBtn")?.addEventListener("click", () => {
@@ -3080,6 +3207,7 @@ function renderWorkspaceDom() {
     }
     if (activeOsTab === "cases") {
         shell.querySelector("#ccTopNewBtn")?.addEventListener("click", () => openCaseFormModal());
+        shell.querySelector("#ccFiles")?.addEventListener("click", () => void launchFiles());
         shell.querySelector("#ccTopSmartPdfBtn")?.addEventListener("click", () => openSmartLegalPdfModal());
         const sInp = shell.querySelector("#ccSearchInp");
         sInp?.addEventListener("input", () => {
@@ -3104,50 +3232,18 @@ function renderWorkspaceDom() {
                 const grp = findDuplicateActiveCaseGroups(casesCache)[gi];
                 if (!grp || grp.length < 2)
                     return;
-                const ok = await openConfirmDialog({
-                    title: "डुप्लिकेट केस एकत्र करा",
-                    message: `"${grp[0].borrowerName}" ची ${grp.length} कार्ड्स एकत्र करून १ केस बनवायची का? सर्व अपलोड कागदपत्रे, CNR, पुढची तारीख आणि दावा रक्कम १००% सुरक्षित राहील.`,
-                    confirmText: "🔗 एकत्र करा"
-                });
-                if (!ok)
+                const choice = window.prompt("Keep which case? Enter 1 or 2. Other file stays linked and can be restored.\\n" + grp.map((x, i) => [i + 1, x.borrowerName, x.cnr, x.caseNo, x.filingDate, x.status, x.claimAmount].join(" · ")).join("\\n"));
+                if (choice !== "1" && choice !== "2")
+                    return;
+                const primary = grp[Number(choice) - 1], copy = grp[2 - Number(choice)];
+                if (!await openConfirmDialog({ title: "Link duplicate", message: "Keep " + (primary.cnr || primary.caseNo || primary.borrowerName) + " and exclude the other record from totals?", confirmText: "Link" }))
                     return;
                 try {
-                    let master = grp[0];
-                    const toDelete = [];
-                    for (let i = 1; i < grp.length; i++) {
-                        const [m, s] = pickMasterAndSecondaryCase(master, grp[i]);
-                        const merged = mergeCourtCasePair(m, s);
-                        const mSlots = new Set((merged.courtDocs || []).map((d) => d.slot));
-                        for (const sDoc of s.courtDocs || []) {
-                            if (mSlots.has(sDoc.slot))
-                                continue;
-                            const sIds = sDoc.pageSubDocIds?.length ? sDoc.pageSubDocIds : (sDoc.subDocId ? [sDoc.subDocId] : []);
-                            const newIds = [];
-                            for (const oldId of sIds) {
-                                try {
-                                    const dataUrl = await loadCourtCaseDocBlob(workspaceUid, s.id, oldId);
-                                    const nid = `mg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-                                    await saveCourtCaseDocBlob(workspaceUid, m.id, nid, dataUrl, sDoc.mimeType || "image/jpeg");
-                                    newIds.push(nid);
-                                }
-                                catch { /* skip missing blob */ }
-                            }
-                            if (newIds.length || sDoc.dataUrl) {
-                                merged.courtDocs = [...(merged.courtDocs || []), { ...sDoc, subDocId: newIds[0] || sDoc.subDocId, pageSubDocIds: newIds.length ? newIds : sDoc.pageSubDocIds }];
-                                mSlots.add(sDoc.slot);
-                            }
-                        }
-                        master = merged;
-                        toDelete.push(s);
-                    }
-                    await saveCourtCase(workspaceUid, master);
-                    for (const d of toDelete)
-                        await deleteCourtCase(workspaceUid, d);
-                    showToast(`✅ "${master.borrowerName}" एकत्र झाली! सर्व कागदपत्रे व तारखा सुरक्षित आहेत.`, "ok", 4500);
+                    await setDuplicateLink(workspaceUid, primary, copy);
                     await refreshWorkspace();
                 }
-                catch (err) {
-                    showToast(err instanceof Error ? err.message : "मर्ज त्रुटी", "err", 4000);
+                catch (e) {
+                    showToast(e instanceof Error ? e.message : "Link failed", "err");
                 }
             });
         });
