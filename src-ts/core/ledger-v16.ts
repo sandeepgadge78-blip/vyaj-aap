@@ -48,10 +48,12 @@ function scaledDecimal(raw: string, places: number): bigint {
 }
 
 export function toPaise(val: unknown): bigint {
+  if (typeof val === "number" && Number.isSafeInteger(val)) return BigInt(val) * 100n;
   return typeof val === "bigint" ? val : scaledDecimal(String(val ?? "").replace(/[,₹\s]/g, ""), 2);
 }
 
 export function rateToScaled(rateVal: unknown): bigint {
+  if (typeof rateVal === "number" && Number.isSafeInteger(rateVal)) return BigInt(rateVal) * 10000n;
   return typeof rateVal === "bigint" ? rateVal : scaledDecimal(String(rateVal ?? "").replace(/[%\s,]/g, ""), 4);
 }
 

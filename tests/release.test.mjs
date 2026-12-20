@@ -42,7 +42,7 @@ test("worker fails incomplete installs, waits for old tabs, preserves unrelated 
   const cache = { put: async (key, res) => assets.set(key, res), match: async (key) => assets.get(key) };
   const caches = {
     open: async () => cache,
-    keys: async () => ['vyaj-infinity-cache-v3-5-2', 'vyaj-infinity-cache-v3-5-3-r5', 'vyaj-infinity-cache-v3-5-3-r6', 'vyaj-infinity-cache-v3-5-3-r7', 'vyaj-infinity-cache-v3-5-3-r8', 'vyaj-infinity-cache-v3-5-3-r9', 'vyaj-infinity-cache-v3-5-3-r10', 'vyaj-infinity-cache-v3-5-3-r11', 'vyaj-infinity-cache-v3-5-3-r12', 'vyaj-infinity-cache-v3-5-3-r13', 'vyaj-infinity-cache-v3-5-3-r14', 'vyaj-infinity-cache-v3-5-3-r15', 'vyaj-infinity-cache-v3-5-3-r16', 'vyaj-infinity-cache-v3-5-3-r17', 'vyaj-infinity-cache-v3-5-3-r18', 'vyaj-infinity-cache-v3-5-3-r19', 'vyaj-infinity-cache-v3-5-3-r20', 'vyaj-infinity-cache-v3-5-3-r21', 'vyaj-infinity-cache-v3-5-3-r22', 'vyaj-infinity-cache-v3-5-3-r23', 'vyaj-infinity-cache-v3-5-3-r24', 'vyaj-infinity-cache-v3-5-3-r25', 'vyaj-infinity-cache-v3-5-3-r26', 'vyaj-infinity-cache-v3-5-3-r27', 'vyaj-infinity-cache-v3-5-3-r28', 'vyaj-infinity-cache-v3-5-3-r29', 'vyaj-infinity-cache-v3-5-3-r30', 'vyaj-infinity-cache-v3-5-3-r31', 'vyaj-infinity-cache-v3-5-3-r32', 'vyaj-infinity-cache-v3-5-3-r33', 'vyaj-infinity-cache-v3-5-3-r34', 'vyaj-infinity-cache-v3-5-3-r35', 'vyaj-infinity-cache-v3-5-3-r36-case-files', 'vyaj-infinity-cache-v3-5-3-r37-case-review', 'vyaj-infinity-cache-v3-5-3-r38-case-documents', 'vyaj-infinity-cache-v3-5-3-r39-smart-pdf-v2', 'other-app'],
+    keys: async () => ['vyaj-infinity-cache-v3-5-2', 'vyaj-infinity-cache-v3-5-3-r5', 'vyaj-infinity-cache-v3-5-3-r6', 'vyaj-infinity-cache-v3-5-3-r7', 'vyaj-infinity-cache-v3-5-3-r8', 'vyaj-infinity-cache-v3-5-3-r9', 'vyaj-infinity-cache-v3-5-3-r10', 'vyaj-infinity-cache-v3-5-3-r11', 'vyaj-infinity-cache-v3-5-3-r12', 'vyaj-infinity-cache-v3-5-3-r13', 'vyaj-infinity-cache-v3-5-3-r14', 'vyaj-infinity-cache-v3-5-3-r15', 'vyaj-infinity-cache-v3-5-3-r16', 'vyaj-infinity-cache-v3-5-3-r17', 'vyaj-infinity-cache-v3-5-3-r18', 'vyaj-infinity-cache-v3-5-3-r19', 'vyaj-infinity-cache-v3-5-3-r20', 'vyaj-infinity-cache-v3-5-3-r21', 'vyaj-infinity-cache-v3-5-3-r22', 'vyaj-infinity-cache-v3-5-3-r23', 'vyaj-infinity-cache-v3-5-3-r24', 'vyaj-infinity-cache-v3-5-3-r25', 'vyaj-infinity-cache-v3-5-3-r26', 'vyaj-infinity-cache-v3-5-3-r27', 'vyaj-infinity-cache-v3-5-3-r28', 'vyaj-infinity-cache-v3-5-3-r29', 'vyaj-infinity-cache-v3-5-3-r30', 'vyaj-infinity-cache-v3-5-3-r31', 'vyaj-infinity-cache-v3-5-3-r32', 'vyaj-infinity-cache-v3-5-3-r33', 'vyaj-infinity-cache-v3-5-3-r34', 'vyaj-infinity-cache-v3-5-3-r35', 'vyaj-infinity-cache-v3-5-3-r36-case-files', 'vyaj-infinity-cache-v3-5-3-r37-case-review', 'vyaj-infinity-cache-v3-5-3-r38-case-documents', 'vyaj-infinity-cache-v3-5-3-r39-smart-pdf-v2', 'vyaj-infinity-cache-v3-5-3-r40-case-review', 'other-app'],
     delete: async (name) => deleted.push(name),
   };
   const self = {
@@ -78,7 +78,7 @@ test("worker fails incomplete installs, waits for old tabs, preserves unrelated 
   missing = false;
   await fire("install");
   await fire("activate");
-  assert.deepEqual(deleted, ['vyaj-infinity-cache-v3-5-2', 'vyaj-infinity-cache-v3-5-3-r5', 'vyaj-infinity-cache-v3-5-3-r6', 'vyaj-infinity-cache-v3-5-3-r7', 'vyaj-infinity-cache-v3-5-3-r8', 'vyaj-infinity-cache-v3-5-3-r9', 'vyaj-infinity-cache-v3-5-3-r10', 'vyaj-infinity-cache-v3-5-3-r11', 'vyaj-infinity-cache-v3-5-3-r12', 'vyaj-infinity-cache-v3-5-3-r13', 'vyaj-infinity-cache-v3-5-3-r14', 'vyaj-infinity-cache-v3-5-3-r15', 'vyaj-infinity-cache-v3-5-3-r16', 'vyaj-infinity-cache-v3-5-3-r17', 'vyaj-infinity-cache-v3-5-3-r18', 'vyaj-infinity-cache-v3-5-3-r19', 'vyaj-infinity-cache-v3-5-3-r20', 'vyaj-infinity-cache-v3-5-3-r21', 'vyaj-infinity-cache-v3-5-3-r22', 'vyaj-infinity-cache-v3-5-3-r23', 'vyaj-infinity-cache-v3-5-3-r24', 'vyaj-infinity-cache-v3-5-3-r25', 'vyaj-infinity-cache-v3-5-3-r26', 'vyaj-infinity-cache-v3-5-3-r27', 'vyaj-infinity-cache-v3-5-3-r28', 'vyaj-infinity-cache-v3-5-3-r29', 'vyaj-infinity-cache-v3-5-3-r30', 'vyaj-infinity-cache-v3-5-3-r31', 'vyaj-infinity-cache-v3-5-3-r32', 'vyaj-infinity-cache-v3-5-3-r33', 'vyaj-infinity-cache-v3-5-3-r34', 'vyaj-infinity-cache-v3-5-3-r35', 'vyaj-infinity-cache-v3-5-3-r36-case-files', 'vyaj-infinity-cache-v3-5-3-r37-case-review', 'vyaj-infinity-cache-v3-5-3-r38-case-documents']);
+  assert.deepEqual(deleted, ['vyaj-infinity-cache-v3-5-2', 'vyaj-infinity-cache-v3-5-3-r5', 'vyaj-infinity-cache-v3-5-3-r6', 'vyaj-infinity-cache-v3-5-3-r7', 'vyaj-infinity-cache-v3-5-3-r8', 'vyaj-infinity-cache-v3-5-3-r9', 'vyaj-infinity-cache-v3-5-3-r10', 'vyaj-infinity-cache-v3-5-3-r11', 'vyaj-infinity-cache-v3-5-3-r12', 'vyaj-infinity-cache-v3-5-3-r13', 'vyaj-infinity-cache-v3-5-3-r14', 'vyaj-infinity-cache-v3-5-3-r15', 'vyaj-infinity-cache-v3-5-3-r16', 'vyaj-infinity-cache-v3-5-3-r17', 'vyaj-infinity-cache-v3-5-3-r18', 'vyaj-infinity-cache-v3-5-3-r19', 'vyaj-infinity-cache-v3-5-3-r20', 'vyaj-infinity-cache-v3-5-3-r21', 'vyaj-infinity-cache-v3-5-3-r22', 'vyaj-infinity-cache-v3-5-3-r23', 'vyaj-infinity-cache-v3-5-3-r24', 'vyaj-infinity-cache-v3-5-3-r25', 'vyaj-infinity-cache-v3-5-3-r26', 'vyaj-infinity-cache-v3-5-3-r27', 'vyaj-infinity-cache-v3-5-3-r28', 'vyaj-infinity-cache-v3-5-3-r29', 'vyaj-infinity-cache-v3-5-3-r30', 'vyaj-infinity-cache-v3-5-3-r31', 'vyaj-infinity-cache-v3-5-3-r32', 'vyaj-infinity-cache-v3-5-3-r33', 'vyaj-infinity-cache-v3-5-3-r34', 'vyaj-infinity-cache-v3-5-3-r35', 'vyaj-infinity-cache-v3-5-3-r36-case-files', 'vyaj-infinity-cache-v3-5-3-r37-case-review', 'vyaj-infinity-cache-v3-5-3-r38-case-documents', 'vyaj-infinity-cache-v3-5-3-r39-smart-pdf-v2']);
   offline = true;
   for (const path of [
     "index.html",
@@ -128,4 +128,29 @@ test("cases audit phase 1-6 safety: no false merge, no dummy filing/hearing, Big
   assert.equal(calc.interestPaise, 5220000n);
   const qa = repo.answerCasePdfQuestion(plan.mergedCase, "Pudhil hearing?");
   assert.ok(qa.answer.includes("माहिती उपलब्ध नाही"));
+});
+
+test('case balances use award, stop date and identical interest rounding',async()=>{
+ const r=await import('../src/data/cases-repo.js');
+ const args=[280000,18,'2025-06-09','2025-06-12'];
+ assert.deepEqual(r.computeCourtInterestPaise(...args),r.computeCaseInterestTillDatePaise(...args));
+ const balance=r.caseBalance({courtAward:299331,decreePrincipal:280000,courtInterestPct:18,courtInterestStartDate:args[2],courtInterestStopDate:args[3]},'2025-07-20');
+ assert.equal(balance.interestPaise,41425n);
+ assert.equal(balance.pendingPaise,29974525n);
+ assert.equal(r.caseBalance({courtAward:0,claimAmount:9999}).pendingPaise,0n);
+});
+test('linked execution does not repeat claim and excess is isolated',async()=>{
+ const {computeCasesPortfolioTotals}=await import('../src/data/cases-repo.js');
+ const totals=computeCasesPortfolioTotals([{id:'E',parentCaseId:'A',claimAmount:10000,recoveredTotal:12000},{id:'A',claimAmount:10000},{id:'B',claimAmount:5000}]);
+ assert.deepEqual([totals.claimPaise,totals.excessPaise,totals.netPendingPaise],[1500000n,200000n,500000n]);
+});
+
+test('integer money and rate fast paths match decimal strings and preserve paise',async()=>{
+  const {toPaise,rateToScaled}=await import('../src/core/ledger-v16.js');
+  for(const x of [0,-1,1,2.555,3000,-500000,Number.MAX_SAFE_INTEGER,Number.MIN_SAFE_INTEGER]){
+    assert.equal(toPaise(x),toPaise(String(x)));
+    assert.equal(rateToScaled(x),rateToScaled(String(x)));
+  }
+  assert.equal(toPaise(333n),333n);
+  assert.equal(rateToScaled(500n),500n);
 });

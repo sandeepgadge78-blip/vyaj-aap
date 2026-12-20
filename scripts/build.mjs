@@ -31,15 +31,20 @@ for (const dir of ["css", "src", ".well-known"]) {
   });
 }
 
-// Drop indentation before statements in the shipped Cases modules only.
+// Compact statement indentation and standalone developer notes in Cases modules.
 // Use source positions so multiline templates, comments and line numbers survive.
-for (const file of ["src/features/cases.js", "src/features/case-intake.js"]) {
+for (const file of ["src/features/cases.js", "src/features/case-intake.js", "src/data/cases-repo.js", "src/case-files/panel.mjs", "src/case-files/reader.mjs"]) {
   const path = join(dest, file);
   const source = await readFile(path, "utf8");
   const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest);
   const lines = source.split("\n");
   function compact(node) {
     if (ts.isStatement(node)) {
+      for (const comment of ts.getLeadingCommentRanges(source, node.pos) || []) {
+        if (comment.kind !== ts.SyntaxKind.SingleLineCommentTrivia) continue;
+        const pos = tree.getLineAndCharacterOfPosition(comment.pos);
+        if (/^\s*\/\/\s/.test(lines[pos.line]) && !/copyright|license/i.test(lines[pos.line])) lines[pos.line] = "";
+      }
       const { line, character } = tree.getLineAndCharacterOfPosition(node.getStart(tree));
       if (character && /^ +$/.test(lines[line].slice(0, character))) lines[line] = lines[line].slice(character);
     }

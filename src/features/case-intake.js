@@ -1,5 +1,5 @@
 import { toPaise, paiseToRupees } from "../core/ledger-v16.js";
-export const roles = ["Plaintiff", "Defendant", "Court", "Other", "Review"];
+export const roles = ["Plaintiff", "Defendant", "Court", "Advocate", "Government", "Employer", "Third party", "Other", "Review"];
 const standard = {
     "Plaint": "plaint", "Prayer": "plaint", "Verification": "auto_plaint_body", "Promissory note": "promissory_note",
     "Form 10": "form10", "Court fee challan": "court_fee_challan", "Demand notice": "demand_notice",
@@ -78,6 +78,12 @@ function wordsToRupees(text) {
 function paperRole(tag, text = "", fields = {}) {
     if (["Judgment", "Order", "Decree", "Summons", "Show cause", "Warrant", "Attachment", "Bailiff report", "Roznama", "Scrutiny", "Garnishee order"].includes(tag))
         return "Court";
+    if (["Recovery order", "Withdrawal order", "Property attachment"].includes(tag))
+        return "Court";
+    if (tag === "Employer letter")
+        return "Employer";
+    if (tag === "Advocate bill")
+        return "Advocate";
     const header = text.slice(0, 900);
     const plaintiff = /\b(?:on behalf of|filed by|for the|affidavit of) (?:the )?(?:plaintiff|petitioner|applicant)\b|(?<!प्रति)वादीतर्फे/i.test(header);
     const defendant = /\b(?:on behalf of|filed by|for the|affidavit of) (?:the )?(?:defendant|respondent)\b|प्रतिवादीतर्फे/i.test(header);
@@ -101,7 +107,7 @@ function describePages(tags, pages, fields) {
     const titles = {}, starts = [];
     const pageRoles = tags.map((tag, i) => {
         const head = pages[i].split("\n").map(x => x.trim()).find(x => x.length >= 4 && x.length <= 75) || "";
-        if (tag === "Review" && /^(?:[\p{L}\p{M} -]{2,50} (?:certificate|application|report|receipt|agreement|statement|पत्र|प्रमाणपत्र)|(?:certificate|application) (?:of|for) [\p{L}\p{M} -]{3,45})$/iu.test(head))
+        if (tag === "Review" && /^(?:[\p{L}\p{M} -]{2,50} (?:certificate|application|report|receipt|agreement|statement|letter|memo|order|पत्र|प्रमाणपत्र)|(?:certificate|application) (?:of|for) [\p{L}\p{M} -]{3,45})$/iu.test(head))
             titles[i + 1] = head;
         if (i && tag === tags[i - 1] && (titles[i + 1] || /^(?:summons|show cause notice|notice|receipt|warrant|order|bailiff report) (?:no\.?|number)\s*[:#-]?\s*[A-Z0-9]/i.test(head)))
             starts.push(i + 1);
@@ -122,19 +128,26 @@ export function documentGroups(file) {
     for (const [i, tag] of file.tags.entries()) {
         const n = i + 1, last = groups.at(-1);
         const role = file.roles?.[i] || paperRole(tag);
-        if (last && last.tag === tag && !breaks.has(n) && !file.edits?.[n] && (!file.titles?.[n]) &&
+        if (last && last.tag === tag && !breaks.has(n) && !file.edits?.[n] && !file.categories?.[n] && (!file.titles?.[n]) &&
             (role === "Review" || role === file.roles?.[last.start - 1] || (!file.roles && role === paperRole(tag))) && tag !== "ID proof" && tag !== "Review") {
             last.end = n;
             last.suggested ||= guesses.has(n);
             continue;
         }
         const edit = file.edits?.[n];
-        const title = edit?.title || file.titles?.[n] || (tag === "Review" ? "Other document · " + n : tag);
+        const title = edit?.title || file.categories?.[n] || file.titles?.[n] || (tag === "Review" ? "Other document · " + n : tag);
         groups.push({ start: n, end: n, tag, slot: tagToSlot(tag), title, role: edit?.role || role, suggested: guesses.has(n) || !!file.titles?.[n] });
     }
     return groups;
 }
 const headings = [
+    ['Employer letter', /^(?:employer (?:salary |employment )?(?:confirmation |verification )?letter|salary certificate|वेतन प्रमाणपत्र)/i],
+    ['Advocate bill', /^(?:advocate(?:'s)? (?:fee[s]? )?(?:bill|invoice|receipt)|वकील फी पावती)/i],
+    ['Recovery order', /^(?:recovery order|वसुली आदेश)/i],
+    ['Property attachment', /^(?:property attachment|attachment of (?:immovable )?property|मालमत्ता जप्ती)/i],
+    ['Withdrawal order', /^(?:withdrawal order|order for withdrawal|रक्कम काढण्याचा आदेश)/i],
+    ['Court deposit receipt', /^(?:court deposit receipt|कोर्ट जमा पावती)/i],
+    ['Loan agreement', /^(?:loan agreement|कर्ज करार)/i],
     ['Cheque return memo', /^(?:cheque return memo|return memo|चेक परतावा)/i],
     ['Cheque', /^(?:cheque (?:copy|no\.)|धनादेश प्रत)/i],
     ['Section 138 complaint', /^complaint (?:under|u\/?s).{0,16}138/i],
@@ -334,6 +347,13 @@ export function analyse(input, layouts = []) {
         }
     }
     const inferred = suggestScans(tags, flat, layouts);
+    for (let i = 1; i < tags.length; i++) {
+        if (tags[i] === "Review" && (tags[i - 1] === "Plaint" || (tags[i - 1] === "Claim statement" && tags[i - 2] === "Plaint")) && flat[i].length > 150 &&
+            /\b(?:plaintiff|defendant)\b/i.test(flat[i]) && /\b(?:claim in suit|plaintiff therefore pray|cause of action|this suit|executed at)\b/i.test(flat[i])) {
+            tags[i] = "Plaint";
+            inferred.push(i + 1);
+        }
+    }
     const fields = {}, source = {}, conflicts = new Set();
     const normVal = (k, v) => ["courtName", "advocateName", "borrowerName", "plaintiff"].includes(k) ? v.replace(/\s+/g, " ").replace(/\./g, "").trim().toLowerCase() : v.trim();
     function add(k, v, i = 0) {
@@ -360,7 +380,13 @@ export function analyse(input, layouts = []) {
     if (cnrs.length === 1)
         add('cnr', cnrs[0], ids.findIndex(a => a.includes(cnrs[0])));
     add('borrowerName', first.match(/(?:^|\n)\s*(?:Versus|V\/s\.?|Vs\.?)\s*\n\s*(?:Mr[s]?\.?\s+)?([^\n\]]{3,100})/i)?.[1]?.replace(/\s+(?:Defendant|Respondent|Accused|of\s*Mumbai|an\s*adult).*$/i, ''));
-    add('plaintiff', first.match(/(?:^|\n)\s*(?:Mrs?\.?\s+|SUMMARY CIVIL SUIT NO\..{1,50}\n)([^\n\]]{3,95})/i)?.[1]);
+    const beforeVs = first.split(/^\s*(?:versus|v\/?s\.?|विरुद्ध)\s*$/im);
+    if (beforeVs.length > 1) {
+        const prefix = beforeVs[0];
+        const name = prefix.match(/^\s*(?:Mrs?\.?|Ms\.?|Smt\.?|Shri\.?)\s+([^\n\]]{3,95})/im)?.[1]
+            || prefix.match(/summary (?:civil )?suit no\.?[^\n]*\n\s*([\p{L}\p{M} .'-]{3,95})[ \t]*(?:\]|\n\s*age\s*:)/iu)?.[1];
+        add('plaintiff', name?.replace(/\s+(?:plaintiff|petitioner)\s*$/i, "").trim());
+    }
     add('courtName', first.match(/(?:^|\n)\s*IN THE ([^\n]{3,95}\bCOURT\b[^\n]{0,55}(?:\n(?:FOR GREATER |AT |(?<=AT\n))[^\n]{2,48})?)/i)?.[1]?.replace(/\s+/g, ' '));
     const suit = flat[0].match(/(?:summary|sum) (?:civil )?suit no\.?\s*(\d+)\s*(?:of|\/)\s*(\d{4})/i);
     if (suit)
@@ -411,6 +437,9 @@ export function analyse(input, layouts = []) {
     }
     for (const [i, page] of pages.entries()) {
         for (const line of page.split(/\r?\n/)) {
+            const party = line.trim().match(/^(वादी|प्रतिवादी|अर्जदार|आरोपी)\s+([\p{L}\p{M}.' ]{3,85})$/u);
+            if (party && !/^(?:यांनी|यांचे|हजर|गैरहजर|तर्फे|विरुद्ध|क्रमांक)/.test(party[2]) && /विरुद्ध/.test(pages[i]))
+                add(["वादी", "अर्जदार"].includes(party[1]) ? "plaintiff" : "borrowerName", party[2], i);
             for (const [k, re] of [
                 ['borrowerName', /^(?:defendant|respondent|accused|प्रतिवादी|आरोपी)\s*[:\-]\s*(.{2,110})$/i],
                 ['plaintiff', /^(?:plaintiff|petitioner|वादी|अर्जदार)\s*[:\-]\s*(.{2,110})$/i],
@@ -419,7 +448,7 @@ export function analyse(input, layouts = []) {
                 ['judgeName', /^(?:judge|coram|न्यायाधीश)\s*[:\-]\s*(.{3,80})$/i],
                 ['advocateName', /^(?:advocate for plaintiff|advocate name)\s*[:\-]\s*(.{3,80})$/i],
                 ['filingDate', /^(?:filing date|date of filing|दाखल दिनांक)\s*[:\-]\s*(\d\d?[./-]\d\d?[./-]\d{4})$/i],
-                ['hearing', /^(?:next hearing date|पुढील तारीख)\s*[:\-]\s*(\d\d?[./-]\d\d?[./-]\d{4})$/i],
+                ['hearing', /^(?:next hearing date|पुढील तारीख|पुढील सुनावणी(?: दिनांक| तारीख)?)\s*[:\-]?\s*(\d\d?[./-]\d\d?[./-]\d{4})$/i],
                 ['noticeDate', /^(?:notice date|नोटीस दिनांक)\s*[:\-]\s*(\d\d?[./-]\d\d?[./-]\d{4})$/i],
                 ['decreeDate', /^date of decree\s*[:\-]\s*(\d\d?[./-]\d\d?[./-]\d{4})$/i],
                 ['claimAmount', /^(?:suit amount|claim amount|दावा रक्कम)\s*[:\-]\s*(?:₹|Rs\.?|INR)?\s*([\d,]+(?:\.\d{1,2})?)$/i],
@@ -588,8 +617,18 @@ export function analyse(input, layouts = []) {
         if (decoded)
             addIfEmpty("courtName", decoded, source.cnr ? source.cnr - 1 : 0);
     }
+    if (fields.plaintiff && nameKey(fields.plaintiff) === nameKey(fields.borrowerName)) {
+        delete fields.plaintiff;
+        delete source.plaintiff;
+        conflicts.add("plaintiff");
+    }
+    if (fields.caseNo)
+        fields.caseNo = canonicalSuit(fields.caseNo);
     const pageTexts = flat.map(t => t.slice(0, 320));
     return { ...describePages(tags, pages, fields), fields, source, tags, inferred, cnrs, events, pageTexts, conflicts: [...conflicts] };
+}
+export function canonicalSuit(no) {
+    return no.trim().replace(/^sum(?:mary)?\s+(?:civil\s+)?suit\s*(?:no\.?)?\s*(\d+)\s*(?:of|\/)\s*(\d{4})$/i, "$1/$2").replace(/\s*\/\s*/g, "/");
 }
 export function matchCases(cases, { fields, cnrs }) {
     if (cnrs.length > 1)
@@ -598,23 +637,31 @@ export function matchCases(cases, { fields, cnrs }) {
     if (exact.length)
         return { blocked: exact.length > 1, candidates: exact, exact: exact.length === 1 };
     const candidates = cases.filter(c => compatible(c, fields) && nameKey(fields.borrowerName) && nameKey(c.borrowerName) === nameKey(fields.borrowerName));
-    const same = candidates.filter(c => fields.caseNo && c.caseNo?.replace(/\s/g, "") === fields.caseNo.replace(/\s/g, ""));
-    const [one] = candidates;
-    const suggested = same.length === 1 ? same[0] : candidates.length === 1 && (!fields.caseNo || !one.caseNo) && one.caseType !== "execution" ? one : undefined;
+    const same = candidates.filter(c => fields.caseNo && canonicalSuit(c.caseNo || "").toUpperCase() === canonicalSuit(fields.caseNo).toUpperCase() && (!fields.courtName || !c.courtName || nameKey(c.courtName) === nameKey(fields.courtName)));
+    const suggested = same.length === 1 ? same[0] : undefined;
     return { candidates, suggested };
 }
 export function compatible(c, f) { return !c.cnr || !f.cnr || cnrKey(c.cnr) === cnrKey(f.cnr); }
 export const hash = async (data) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data)), x => x.toString(16).padStart(2, '0')).join('');
 export async function storeFile(file, write, staged) {
     const chunk = 450000;
-    for (let offset = 0; offset < file.size; offset += chunk) {
-        const id = crypto.randomUUID(), bytes = new Uint8Array(await file.slice(offset, offset + chunk).arrayBuffer());
-        let s = '';
-        for (let i = 0; i < bytes.length; i += 8192)
-            s += String.fromCharCode(...bytes.subarray(i, i + 8192));
-        staged.push(id);
-        if (!await write(id, 'data:application/octet-stream;base64,' + btoa(s)))
-            throw Error('Upload failed');
+    for (let base = 0; base < file.size; base += 3 * chunk) {
+        const work = [];
+        for (let offset = base; offset < file.size && offset < base + 3 * chunk; offset += chunk) {
+            const id = crypto.randomUUID();
+            staged.push(id);
+            work.push((async () => {
+                const bytes = new Uint8Array(await file.slice(offset, offset + chunk).arrayBuffer());
+                let s = "";
+                for (let i = 0; i < bytes.length; i += 8192)
+                    s += String.fromCharCode(...bytes.subarray(i, i + 8192));
+                if (!await write(id, "data:application/octet-stream;base64," + btoa(s)))
+                    throw Error("Upload failed");
+            })());
+        }
+        const results = await Promise.allSettled(work);
+        if (results.some(x => x.status === "rejected"))
+            throw Error("Upload failed");
     }
 }
 export async function restoreFile(record, read) {
@@ -634,6 +681,8 @@ export async function restoreFile(record, read) {
     return blob;
 }
 function validateReviewedFields(c, fields) {
+    if (fields.plaintiff && nameKey(fields.plaintiff) === nameKey(fields.borrowerName || c.borrowerName))
+        throw Error("Check opposing parties");
     if (!compatible(c, fields))
         throw Error('CNR conflict');
     if (fields.cnr && !/^[A-Z0-9]{16}$/.test(fields.cnr))
@@ -648,7 +697,7 @@ function validateReviewedFields(c, fields) {
 }
 function applyEmptyFields(next, fields, borrowers) {
     for (const key of ['cnr', 'caseNo', 'filingDate', 'claimAmount', 'decreePrincipal', 'courtInterestPct', 'courtInterestStartDate', 'courtName', 'judgeName', 'advocateName', 'advocateMobile', 'oppositeAdvocate', 'decreeDate', 'noticeDate', 'challanGrn', 'loanDate', 'chequeBounceDate', 'garnisheeEmployer']) {
-        if (!fields[key] || next[key])
+        if (!fields[key] || (next[key] != null && next[key] !== ""))
             continue;
         let value = fields[key];
         if (['claimAmount', 'decreePrincipal', 'courtInterestPct'].includes(key)) {
@@ -660,12 +709,14 @@ function applyEmptyFields(next, fields, borrowers) {
         }
         Object.assign(next, { [key]: value });
     }
-    if (fields.challan && !next.courtFeePaid) {
+    if (fields.award && next.courtAward == null)
+        next.courtAward = paiseToRupees(toPaise(fields.award));
+    if (fields.challan && next.courtFeePaid == null) {
         const fee = paiseToRupees(toPaise(fields.challan));
         if (fee > 0)
             next.courtFeePaid = fee;
     }
-    if (fields.garnisheeNetSalary && !next.garnisheeNetSalary) {
+    if (fields.garnisheeNetSalary && next.garnisheeNetSalary == null) {
         const sal = paiseToRupees(toPaise(fields.garnisheeNetSalary));
         if (sal > 0)
             next.garnisheeNetSalary = sal;
@@ -676,7 +727,7 @@ function applyEmptyFields(next, fields, borrowers) {
         next.summonsStatus = fields.serviceResult;
     const metaUpdates = { ...(next.legalMeta || {}) };
     let metaChanged = false;
-    const setMeta = (mk, val) => { if (val !== undefined && val !== "" && !metaUpdates[mk]) {
+    const setMeta = (mk, val) => { if (val !== undefined && val !== "" && metaUpdates[mk] == null) {
         metaUpdates[mk] = val;
         metaChanged = true;
     } };
@@ -691,7 +742,6 @@ function applyEmptyFields(next, fields, borrowers) {
     setMeta("challanCin", fields.challanCin);
     setMeta("challanBank", fields.challanBank);
     setMeta("challanDate", fields.challanDate);
-    setMeta("noticeRpadOffice", fields.trackingNo);
     if (fields.claimedRate) {
         const cr = Number(fields.claimedRate);
         if (Number.isFinite(cr) && cr > 0 && cr <= 36)
@@ -729,7 +779,35 @@ export function refillFromExistingFile(c, fields, record, apply, borrowers) {
     if (idx < 0)
         throw Error('Original file not found');
     const prev = files[idx];
-    files[idx] = { ...prev, ...record, pageSubDocIds: prev.pageSubDocIds, uploadedAt: prev.uploadedAt };
+    if (prev.tags.length !== record.tags.length)
+        throw Error("Page count changed");
+    const tags = [...record.tags], roles = [...(record.roles || tags.map(t => paperRole(t)))];
+    const manualPages = [...new Set([...(prev.manualPages || []), ...(record.manualPages || [])])];
+    for (const [i, tag] of prev.tags.entries()) {
+        if (prev.verified || (!record.manualPages?.includes(i + 1) && (prev.manualPages?.includes(i + 1) || tags[i] === "Review"))) {
+            tags[i] = tag;
+            roles[i] = prev.roles?.[i] ?? paperRole(tag);
+        }
+    }
+    fields = { ...fields };
+    const keep = prev.verified ? Object.keys(prev.fields) : prev.manualFields || [];
+    const merged = { ...prev.fields, ...record.fields }, source = { ...prev.source, ...record.source };
+    for (const k of keep) {
+        if (prev.fields[k])
+            merged[k] = prev.fields[k];
+        else
+            delete merged[k];
+        if (prev.source[k])
+            source[k] = prev.source[k];
+        else
+            delete source[k];
+        delete fields[k];
+    }
+    files[idx] = { ...prev, ...record, tags, roles, manualPages, fields: merged, source,
+        events: (record.events || prev.events || []).map(e => ({ ...e, kind: tags[e.page - 1] })),
+        manualFields: [...new Set([...keep, ...(record.manualFields || [])])],
+        categories: { ...prev.categories, ...record.categories }, titles: { ...record.titles, ...prev.titles }, verified: !!prev.verified, fileName: prev.fileName,
+        pageSubDocIds: prev.pageSubDocIds, uploadedAt: prev.uploadedAt };
     const next = { ...c, caseFiles: files };
     if (!apply)
         return next;
