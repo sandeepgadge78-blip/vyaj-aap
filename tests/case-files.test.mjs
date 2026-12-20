@@ -31,3 +31,46 @@ test('two service attempts keep independent evidence',()=>{
 test('conflicting claims do not fill a balance',()=>assert.equal(analyse(['Claim amount: 250','Claim amount: 500']).fields.claimAmount,undefined));
 test('invalid edited dates are rejected',()=>assert.throws(()=>reviewedCase(row,{filingDate:'2025-02-29'},{},true)));
 test('execution and decree are distinct',()=>assert.deepEqual(analyse(['Execution application no. 41/2025','Final decree','Warrant of attachment']).tags,['Execution','Decree','Warrant']));
+test('printed index fills ranges without replacing another document',()=>{
+ const r=analyse(['INDEX PARTICULARS PAGE NO.\n1. Ledger 2-3\n2. Plaint 4-5','', '', 'Summons to appear','']);
+ assert.deepEqual(r.tags,['Index','Ledger','Ledger','Summons','Review']);
+});
+test('continuations stop at the next independent heading',()=>{
+ const r=analyse(['Power of attorney','I act on my behalf','Summons to appear','my client','Legal notice','Receipt of this notice','Verification']);
+ assert.deepEqual(r.tags,['Power of attorney','Power of attorney','Summons','Review','Demand notice','Demand notice','Verification']);
+});
+test('same name needs disambiguation unless the suit number agrees',()=>{
+ const a={...row,caseNo:'10/2025'},b={...row,caseNo:'20/2025'};
+ assert.equal(matchCases([a,b],analyse(['Defendant: Example'])).suggested,undefined);
+ assert.equal(matchCases([a,b],analyse(['Defendant: Example\nCase No. 20/2025'])).suggested,b);
+ assert.equal(matchCases([a],analyse(['Defendant: Example\nCase No. 20/2025'])).suggested,undefined);
+});
+test('preserve uncertain pages and fill only empty fields',()=>{
+ const r=analyse(['IN THE CITY CIVIL COURT\nCase No. 12/2025\nClaim amount: 950','']);
+ const saved=reviewedCase(row,r.fields,{tags:r.tags,sha256:'x'},true);
+ assert.equal(saved.courtName,'CITY CIVIL COURT');assert.equal(saved.caseNo,'12/2025');
+ assert.equal(saved.claimAmount,500);assert.equal(saved.caseFiles[0].tags[1],'Review');
+});
+test('scan suggestions fill unknown categories only and never supply case facts',()=>{
+ const card={ink:.08,height:.2,width:.42,vertical:.3,dark:.02};
+ const pages=['Salary slip','', 'Demand notice','Judgment'];
+ const raw=analyse(pages);
+ const scanned=analyse(pages,[,card,,{...card,pay:true}]);
+ assert.deepEqual(scanned.tags,['Salary slip','ID proof','Demand notice','Judgment']);
+ assert.deepEqual(scanned.inferred,[2]);
+ assert.deepEqual(scanned.fields,raw.fields);
+ assert.equal(analyse([''],[card]).tags[0],'Review');
+});
+test('returned mail needs a receipt, envelope shape and tracking evidence',()=>{
+ const pages=['Postal receipt','','Track consignment · Item returned'];
+ const layouts=[,{height:.96,width:.62,ink:.56}];
+ assert.equal(analyse(pages,layouts).tags[1],'Returned envelope');
+ assert.equal(analyse(pages.slice(0,2),layouts).tags[1],'Review');
+ assert.equal(analyse([...pages.slice(0,2),'Track consignment: Delivered'],layouts).tags[1],'Review');
+});
+test('only infer account sheets with matching index sequence and boundaries',()=>{
+ const pages=['INDEX PARTICULARS PAGE NO. License copy, cash book and ledger','Form 10','Licence','','','Permanent account number card'];
+ const layouts=[,,{licence:true},{ink:.75,dark:.08},{ink:.15}];
+ assert.deepEqual(analyse(pages,layouts).tags.slice(2),['Licence','Cash book','Ledger','ID proof']);
+ assert.deepEqual(analyse(pages.slice(0,-1),layouts).tags.slice(3),['Review','Review']);
+});
