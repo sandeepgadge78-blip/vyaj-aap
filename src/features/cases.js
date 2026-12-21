@@ -3159,6 +3159,11 @@ function closeCourtCasesWorkspace() {
     casesCache = [];
     linkedCopies = [];
     selectedCaseId = null;
+    expandedCaseId = null;
+    expandedCaseTab = "summary";
+    showMoreCaseTabs = false;
+    savedCasesScrollY = 0;
+    maskSensitiveCaseView = false;
 }
 async function refreshWorkspace() {
     if (!workspaceUid)
@@ -3172,8 +3177,11 @@ async function refreshWorkspace() {
     casesCache = cases.filter((x) => !x.duplicateOf);
     renderWorkspaceDom();
 }
-function renderWorkspaceDom() {
+function renderWorkspaceDom(resetScroll = false, anchorCardId, anchorTop) {
     let shell = document.getElementById("courtCasesWorkspace");
+    const prevBody = shell?.querySelector(".cases-os-body");
+    const prevBodyScroll = prevBody ? prevBody.scrollTop : 0;
+    const prevWinScroll = window.scrollY;
     if (!shell) {
         shell = document.createElement("div");
         shell.id = "courtCasesWorkspace";
@@ -3224,18 +3232,43 @@ function renderWorkspaceDom() {
     ` : ""}
     <div class="cases-os-body">${bodyHtml}</div>
   `;
+    const nextBody = shell.querySelector(".cases-os-body");
+    if (nextBody) {
+        if (resetScroll) {
+            nextBody.scrollTop = 0;
+            window.scrollTo(0, 0);
+        }
+        else if (anchorCardId && typeof anchorTop === "number") {
+            const cardEl = shell.querySelector(`[data-c-toggle="${CSS.escape(anchorCardId)}"]`);
+            if (cardEl) {
+                const delta = cardEl.getBoundingClientRect().top - anchorTop;
+                nextBody.scrollTop = Math.max(0, prevBodyScroll + delta);
+            }
+            else {
+                nextBody.scrollTop = prevBodyScroll;
+            }
+        }
+        else {
+            nextBody.scrollTop = prevBodyScroll;
+            if (prevWinScroll > 0)
+                window.scrollTo(0, prevWinScroll);
+        }
+    }
     shell.querySelector("#cosExitBtn")?.addEventListener("click", closeCourtCasesWorkspace);
     shell.querySelector("#cosNewBtn")?.addEventListener("click", () => openCaseFormModal());
     shell.querySelectorAll("[data-os-tab]").forEach((btn) => {
         btn.addEventListener("click", () => {
             activeOsTab = (btn.getAttribute("data-os-tab") || "cases");
             selectedCaseId = null;
-            renderWorkspaceDom();
+            showMoreCaseTabs = false;
+            renderWorkspaceDom(true);
         });
     });
     const byId = (id) => casesCache.find((x) => x.id === id);
     if (selectedCase) {
-        shell.querySelector("#cdBackListBtn")?.addEventListener("click", () => { selectedCaseId = null; renderWorkspaceDom(); setTimeout(() => window.scrollTo(0, savedCasesScrollY), 20); });
+        shell.querySelector("#cdBackListBtn")?.addEventListener("click", () => { selectedCaseId = null; renderWorkspaceDom(false); const b = shell.querySelector(".cases-os-body"); if (b)
+            b.scrollTop = savedCasesScrollY; setTimeout(() => { const b2 = shell.querySelector(".cases-os-body"); if (b2)
+            b2.scrollTop = savedCasesScrollY; }, 20); });
         shell.querySelector("#cdLiveSyncBtn")?.addEventListener("click", async () => {
             const cfg = loadEcourtsLiveConfig();
             if (!cfg.proxyUrl) {
@@ -3377,8 +3410,9 @@ function renderWorkspaceDom() {
         cardEl.addEventListener("click", (ev) => {
             if (ev.target?.closest("[data-stop-open]"))
                 return;
+            savedCasesScrollY = shell.querySelector(".cases-os-body")?.scrollTop || window.scrollY;
             selectedCaseId = cardEl.getAttribute("data-c-open");
-            renderWorkspaceDom();
+            renderWorkspaceDom(true);
         });
     });
     shell.querySelectorAll("[data-c-hear]").forEach((btn) => btn.addEventListener("click", () => { const c = byId(btn.getAttribute("data-c-hear")); if (c)
@@ -3390,6 +3424,8 @@ function renderWorkspaceDom() {
             if (ev.target?.closest("[data-stop-open]"))
                 return;
             const cid = hdr.getAttribute("data-c-toggle");
+            const anchorTop = hdr.getBoundingClientRect().top;
+            showMoreCaseTabs = false;
             if (expandedCaseId === cid) {
                 expandedCaseId = null;
                 expandedCaseTab = "summary";
@@ -3398,13 +3434,25 @@ function renderWorkspaceDom() {
                 expandedCaseId = cid;
                 expandedCaseTab = "summary";
             }
-            renderWorkspaceDom();
+            renderWorkspaceDom(false, cid, anchorTop);
         });
     });
     shell.querySelectorAll("[data-ic-tab]").forEach((btn) => {
         btn.addEventListener("click", () => {
-            expandedCaseTab = (btn.getAttribute("data-ic-tab") || "summary");
-            renderWorkspaceDom();
+            const nextTab = (btn.getAttribute("data-ic-tab") || "summary");
+            if (["summary", "docs", "finance", "hearings"].includes(nextTab))
+                showMoreCaseTabs = false;
+            expandedCaseTab = nextTab;
+            renderWorkspaceDom(false);
+            if (expandedCaseId) {
+                const hdr = shell.querySelector(`[data-c-toggle="${CSS.escape(expandedCaseId)}"]`);
+                const body = shell.querySelector(".cases-os-body");
+                if (hdr && body) {
+                    const hRect = hdr.getBoundingClientRect(), bRect = body.getBoundingClientRect();
+                    if (hRect.top < bRect.top)
+                        body.scrollTop = Math.max(0, body.scrollTop + (hRect.top - bRect.top) - 6);
+                }
+            }
         });
     });
     shell.querySelectorAll("[data-ic-call]").forEach((btn) => btn.addEventListener("click", () => triggerCall(btn.getAttribute("data-ic-call"))));
@@ -3419,7 +3467,7 @@ function renderWorkspaceDom() {
     bindCourtVaultAndDarkhastEvents(shell);
     shell.querySelectorAll("[data-ic-docs]").forEach((btn) => btn.addEventListener("click", () => { const bid = btn.getAttribute("data-ic-docs"); if (bid)
         openBorrowerDocsBridge(bid); }));
-    shell.querySelectorAll("[data-ic-full]").forEach((btn) => btn.addEventListener("click", () => { savedCasesScrollY = window.scrollY; selectedCaseId = btn.getAttribute("data-ic-full"); renderWorkspaceDom(); }));
+    shell.querySelectorAll("[data-ic-full]").forEach((btn) => btn.addEventListener("click", () => { savedCasesScrollY = shell.querySelector(".cases-os-body")?.scrollTop || window.scrollY; selectedCaseId = btn.getAttribute("data-ic-full"); renderWorkspaceDom(true); }));
     shell.querySelectorAll("[data-ic-del]").forEach((btn) => btn.addEventListener("click", async () => {
         const c = byId(btn.getAttribute("data-ic-del"));
         if (!c)
@@ -3427,8 +3475,11 @@ function renderWorkspaceDom() {
         if (!await openConfirmDialog({ title: "केस डिलीट करा", message: `'${c.borrowerName}' ची केस कायमची डिलीट करायची का?`, confirmText: "डिलीट करा", danger: true }))
             return;
         await deleteCourtCase(workspaceUid, c);
-        if (expandedCaseId === c.id)
+        if (expandedCaseId === c.id) {
             expandedCaseId = null;
+            expandedCaseTab = "summary";
+            showMoreCaseTabs = false;
+        }
         showToast("🗑️ केस डिलीट झाली.", "ok");
         await refreshWorkspace();
     }));
