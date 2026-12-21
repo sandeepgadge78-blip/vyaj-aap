@@ -1,6 +1,6 @@
-// The PWA ships native ES modules. Package public files without backend or ledger data.
-import { mkdir, copyFile, cp, readFile, writeFile, access, rm } from "node:fs/promises";
-import ts from "typescript";
+// The PWA ships native ES modules, minified via esbuild for ultra-fast cold boot.
+import { mkdir, copyFile, cp, readFile, writeFile, access, rm, readdir } from "node:fs/promises";
+import { transform } from "esbuild";
 import { join } from "node:path";
 
 const dest = "dist";
@@ -12,44 +12,36 @@ await rm(dest, { recursive: true, force: true });
 await mkdir(dest, { recursive: true });
 
 const files = [
-  "index.html",
-  "privacy.html",
-  "manifest.json",
-  "icon.png",
-  "icon-192.png",
-  "icon-512.png",
-  "icon-512-maskable.png",
-  "sw.js",
-  "firebase-messaging-sw.js"
+  "index.html", "privacy.html", "manifest.json",
+  "icon.png", "icon-192.png", "icon-512.png", "icon-512-maskable.png",
+  "sw.js", "firebase-messaging-sw.js"
 ];
 for (const file of files) await copyFile(file, join(dest, file));
 
 for (const dir of ["css", "src", ".well-known"]) {
   await cp(dir, join(dest, dir), {
     recursive: true,
-    filter: (srcPath) => !srcPath.endsWith(`${dir.includes("/") ? "" : ""}package.json`) && !/[\\/]package\.json$/.test(srcPath)
+    filter: (srcPath) => !/[\\/]package\.json$/.test(srcPath)
   });
 }
 
-// Drop indentation before statements in the shipped Cases modules only.
-// Use source positions so multiline templates, comments and line numbers survive.
-for (const file of ["src/features/cases.js", "src/features/case-intake.js"]) {
-  const path = join(dest, file);
-  const source = await readFile(path, "utf8");
-  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest);
-  const lines = source.split("\n");
-  function compact(node) {
-    if (ts.isStatement(node)) {
-      const { line, character } = tree.getLineAndCharacterOfPosition(node.getStart(tree));
-      if (character && /^ +$/.test(lines[line].slice(0, character))) lines[line] = lines[line].slice(character);
+async function minifyDir(dir) {
+  const entries = await readdir(dir, { withFileTypes: true });
+  for (const e of entries) {
+    const full = join(dir, e.name);
+    if (e.isDirectory()) {
+      await minifyDir(full);
+    } else if (/\.(m?js|css)$/.test(e.name)) {
+      const code = await readFile(full, "utf8");
+      const loader = e.name.endsWith(".css") ? "css" : "js";
+      const out = await transform(code, { loader, minify: true, keepNames: true, target: "es2022" });
+      await writeFile(full, out.code, "utf8");
     }
-    ts.forEachChild(node, compact);
   }
-  compact(tree);
-  await writeFile(path, lines.join("\n"));
 }
+await minifyDir(join(dest, "src"));
+await minifyDir(join(dest, "css"));
 
-// Stamp icon URLs while preserving the exact service worker release.
 const rawManifest = JSON.parse(await readFile(join(dest, "manifest.json"), "utf8"));
 if (Array.isArray(rawManifest.icons)) {
   rawManifest.icons = rawManifest.icons.map((ic) => ({
@@ -66,13 +58,7 @@ if (!cacheTag || (cacheTag !== cacheBase && !cacheTag.startsWith(cacheBase + "-r
 }
 
 const coreMatch = worker.match(/const\s+CORE_ASSETS\s*=\s*\[([\s\S]*?)\];/);
-if (!coreMatch) {
-  throw new Error("Could not locate CORE_ASSETS block in sw.js");
-}
-for (const [, path] of coreMatch[1].matchAll(/["']\.\/([^"']+)["']/g)) {
-  await access(join(dest, path));
-}
-for (const icon of rawManifest.icons) {
-  await access(join(dest, String(icon.src).split("?")[0]));
-}
-console.log(`Static PWA packaged (dist/, v${appVersion}, cache=${cacheTag}). Precache assets & icons verified.`);
+if (!coreMatch) throw new Error("Could not locate CORE_ASSETS block in sw.js");
+for (const [, p] of coreMatch[1].matchAll(/["']\.\/([^"']+)["']/g)) await access(join(dest, p));
+for (const icon of rawManifest.icons) await access(join(dest, String(icon.src).split("?")[0]));
+console.log(`Static PWA packaged & esbuild-minified (dist/, v${appVersion}, cache=${cacheTag}).`);

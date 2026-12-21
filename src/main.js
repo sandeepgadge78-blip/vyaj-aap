@@ -13,23 +13,30 @@ import { runAutoMigrationIfNeeded, resetMigrationSession } from "./data/migratio
 import { initErrorMonitor, captureAppError, showCrashRecoveryBanner } from "./guardian/error-monitor.js";
 import { runWithErrorBoundary, runSystemSelfHealPass } from "./guardian/self-healer.js";
 import { initWasmEngine, warmupLedgerWorker } from "./core/wasm-engine.js";
-import { openFinancialAuditModal } from "./guardian/financial-audit.js";
+const openFinancialAuditModal = (...a) => { void import("./guardian/financial-audit.js").then(m => m.openFinancialAuditModal(...a)); };
 import { esc, showToast, openModal, closeModal, closeAllModals } from "./ui/dom-utils.js";
 import { svgIcon } from "./ui/icons.js";
 import { clearDashboardView, renderDashboard } from "./features/dashboard.js";
 import { clearBorrowerView, renderBorrowersSection, jumpToBorrowerCard, openAddBorrowerModal, openDrillListModal } from "./features/borrowers.js";
-import { openUdhaariModal } from "./features/udhaari.js";
-import { openMonthActivityModal } from "./features/month-activity.js";
-import { generateMasterMonthlyPdf, exportMonthlyExcelCsv } from "./features/pdf-reports.js";
-import { openInterestPreviewModal, openEmiModal, openCashbookModal, openSystemGuardianModal } from "./features/tools-suite.js";
-import { openAnalyticsProModal, openUniversalSearchModal } from "./features/analytics-pro.js";
+const openUdhaariModal = (...a) => { void import("./features/udhaari.js").then(m => m.openUdhaariModal(...a)); };
+const openMonthActivityModal = (...a) => { void import("./features/month-activity.js").then(m => m.openMonthActivityModal(...a)); };
+const generateMasterMonthlyPdf = (...a) => { void import("./features/pdf-reports.js").then(m => m.generateMasterMonthlyPdf(...a)); };
+const exportMonthlyExcelCsv = (...a) => { void import("./features/pdf-reports.js").then(m => m.exportMonthlyExcelCsv(...a)); };
+const openInterestPreviewModal = (...a) => { void import("./features/tools-suite.js").then(m => m.openInterestPreviewModal(...a)); };
+const openEmiModal = (...a) => { void import("./features/tools-suite.js").then(m => m.openEmiModal(...a)); };
+const openCashbookModal = (...a) => { void import("./features/tools-suite.js").then(m => m.openCashbookModal(...a)); };
+const openSystemGuardianModal = (onJump, ...a) => { void import("./features/tools-suite.js").then(m => m.openSystemGuardianModal(onJump, ...a)); };
+const openAnalyticsProModal = (...a) => { void import("./features/analytics-pro.js").then(m => m.openAnalyticsProModal(...a)); };
+const openUniversalSearchModal = (...a) => { void import("./features/analytics-pro.js").then(m => m.openUniversalSearchModal(...a)); };
 import { openCustomDashboardModal, openBusinessHealthModal, buildSmartNotifications, openSmartNotificationCenterModal, openMarathiVoiceModal } from "./features/smart-suite.js";
-import { openOcrScannerModal } from "./features/ocr-scanner.js";
+const openOcrScannerModal = (...a) => { void import("./features/ocr-scanner.js").then(m => m.openOcrScannerModal(...a)); };
 import { isPinEnabled, isUnlockedInSession, showPinOverlay, dismissPinOverlay, initSecurityWatcher, resetAutoLockTimer, secureSignOut, openProfileModal, openSettingsModal, openBackupVaultModal, openWeeklyEncryptedBackupPrompt, openRecycleAndAuditModal } from "./features/security-pin.js";
 import { initAutoPushScheduler, stopAutoPushScheduler, openRemindersModal } from "./features/reminders-fcm.js";
-import { openRecoveryQueueModal } from "./features/recovery-queue.js";
-import { openStatementParserModal } from "./features/statement-parser.js";
-import { openDailyLedger, openMonthStatement, openRestoreTrial } from "./features/ledger-controls.js";
+const openRecoveryQueueModal = (...a) => { void import("./features/recovery-queue.js").then(m => m.openRecoveryQueueModal(...a)); };
+const openStatementParserModal = (...a) => { void import("./features/statement-parser.js").then(m => m.openStatementParserModal(...a)); };
+const openDailyLedger = (...a) => { void import("./features/ledger-controls.js").then(m => m.openDailyLedger(...a)); };
+const openMonthStatement = (...a) => { void import("./features/ledger-controls.js").then(m => m.openMonthStatement(...a)); };
+const openRestoreTrial = (...a) => { void import("./features/ledger-controls.js").then(m => m.openRestoreTrial(...a)); };
 let wasLoggedOut = false;
 let quickCollectMode = "Cash";
 let quickCollectSearch = "";
@@ -1034,6 +1041,8 @@ function bootstrap() {
     else
         setTimeout(warm, 100);
     setInterval(() => {
+        if (typeof document !== "undefined" && document.hidden)
+            return;
         try {
             runSystemSelfHealPass();
             maintenanceDoneUid = "";
@@ -1051,10 +1060,21 @@ function bootstrap() {
         scheduleBackgroundMaintenance();
     });
     registerServiceWorkerSilent();
+    let renderRafId = 0;
+    let pendingFiltersOnly = true;
     subscribeStore((_state, filtersOnly) => {
-        renderAll(false, filtersOnly);
         if (!filtersOnly)
-            scheduleBackgroundMaintenance();
+            pendingFiltersOnly = false;
+        if (!renderRafId) {
+            renderRafId = requestAnimationFrame(() => {
+                renderRafId = 0;
+                const fo = pendingFiltersOnly;
+                pendingFiltersOnly = true;
+                renderAll(false, fo);
+                if (!fo)
+                    scheduleBackgroundMaintenance();
+            });
+        }
     });
     subscribeFeatureFlags(() => renderAll(true));
     const authScreen = document.getElementById("authScreen");

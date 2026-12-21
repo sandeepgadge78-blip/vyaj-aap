@@ -20,6 +20,11 @@ type CasesFilter = "all" | "active" | "upcoming7" | "awaiting" | "ni138" | "clos
 let casesCache: CourtCase[] = [];
 let linkedCopies:CourtCase[]=[];
 let casesSearch = "";
+let casesVisibleLimit = 40;
+let _dupCacheRef: CourtCase[] | null = null;
+let _dupCacheVal: CourtCase[][] = [];
+function getCachedDupGroups(): CourtCase[][] { if (_dupCacheRef !== casesCache) { _dupCacheRef = casesCache; _dupCacheVal = findDuplicateActiveCaseGroups(casesCache); } return _dupCacheVal; }
+let casesSearchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 let casesFilter: CasesFilter = "all";
 let casesSort: "date" | "claim" | "name" = "date";
 let activeOsTab: CasesOsTab = "cases";
@@ -2072,8 +2077,10 @@ const totals = computeCasesPortfolioTotals(casesCache);
 const awaitingCount = casesCache.filter(isAwaitingNextDate).length;
 const closedCount = casesCache.filter((c) => c.status !== "active").length;
 const filtered = getFilteredCases();
-const cardsHtml = filtered.length
-? filtered.map((c, idx) => {
+const visibleCases = filtered.slice(0, casesVisibleLimit);
+const remainingCases = Math.max(0, filtered.length - visibleCases.length);
+const cardsHtml = visibleCases.length
+? visibleCases.map((c, idx) => {
 const isOpen = expandedCaseId === c.id;
 const tab: CaseCardInnerTab = isOpen ? expandedCaseTab : "summary";
 const vcUrl = extractVcUrl(c);
@@ -2121,13 +2128,13 @@ return `
 ${casesSearch ? `<button type="button" id="ccSearchClr" class="cases-sort-inline" style="border-left:none!important;padding:0 6px!important">✕</button>` : ""}
 <button type="button" id="ccSortBtn" class="cases-sort-inline ${casesSort !== "date" ? "active" : ""}">⇅ ${casesSort === "date" ? "तारीख" : casesSort === "claim" ? "दावा" : "नाव"}</button></div><div class="cases-filter-strip"><button type="button" class="cases-f-pill ${casesFilter === "all" ? "active" : ""}" data-cf="all">सर्व <span class="cases-f-cnt">${casesCache.length}</span></button><button type="button" class="cases-f-pill ${casesFilter === "active" ? "active" : ""}" data-cf="active"><span class="cases-dot" style="background:#34d399"></span>चालू <span class="cases-f-cnt">${totals.activeCount}</span></button><button type="button" class="cases-f-pill ${casesFilter === "upcoming7" ? "active" : ""}" data-cf="upcoming7">७ दिवस <span class="cases-f-cnt">${totals.upcoming7Count}</span></button><button type="button" class="cases-f-pill ${casesFilter === "awaiting" ? "active" : ""}" data-cf="awaiting"><span class="cases-dot" style="background:#f87171"></span>प्रलंबित <span class="cases-f-cnt">${awaitingCount}</span></button><button type="button" class="cases-f-pill ${casesFilter === "ni138" ? "active" : ""}" data-cf="ni138">138 चेक</button><button type="button" class="cases-f-pill ${casesFilter === "closed" ? "active" : ""}" data-cf="closed">निकाली <span class="cases-f-cnt">${closedCount}</span></button></div></div>
 ${(() => {
-const dupGroups = findDuplicateActiveCaseGroups(casesCache);
+const dupGroups = getCachedDupGroups();
 if (!dupGroups.length) return "";
 return `<div class="meta-box" style="margin-bottom:8px;border-left:3px solid var(--warn);background:rgba(245,158,11,.1);font-size:.72rem"><div style="font-weight:800;margin-bottom:4px">🔗 ${dupGroups.length} संभाव्य जुळण्या • तपासा</div>
 ${dupGroups.map((g, gi) => `<div class="row-between" style="gap:6px;margin-top:4px;align-items:center"><span>• <strong>${esc(g[0].borrowerName)}</strong> (${g.length} कार्ड्स)</span><button type="button" class="primary xs" data-dup-merge="${gi}">🔗 तपासा</button></div>`).join("")}
 </div>`;
 })()}
-<div>${cardsHtml}</div>
+<div id="ccCardsHost">${cardsHtml}${remainingCases > 0 ? `<button type="button" id="ccLoadMoreBtn" class="btn-outline" style="width:100%;margin:10px 0 18px;padding:10px;font-weight:700">⬇ आणखी केसेस दाखवा (${remainingCases} बाकी)</button>` : ""}</div>
 `;
 }
 function renderCalendarTabHtml(): string {
@@ -2257,8 +2264,6 @@ shell.id = "courtCasesWorkspace";
 shell.className = "cases-os-shell";
 document.body.appendChild(shell);
 }
-const totals = computeCasesPortfolioTotals(casesCache);
-const awaitingCount = casesCache.filter(isAwaitingNextDate).length;
 const selectedCase = selectedCaseId ? casesCache.find((x) => x.id === selectedCaseId) || null : null;
 if (selectedCaseId && !selectedCase) selectedCaseId = null;
 let bodyHtml = "";
@@ -2366,12 +2371,21 @@ const sInp = shell.querySelector("#ccSearchInp") as HTMLInputElement | null;
 sInp?.addEventListener("input", () => {
 casesSearch = sInp.value;
 const pos = sInp.selectionStart || casesSearch.length;
+if (casesSearchDebounceTimer) clearTimeout(casesSearchDebounceTimer);
+casesSearchDebounceTimer = setTimeout(() => {
+casesSearchDebounceTimer = null;
 renderWorkspaceDom();
 const next = document.getElementById("ccSearchInp") as HTMLInputElement | null;
 if (next) { next.focus(); next.setSelectionRange(pos, pos); }
+}, 150);
+});
+shell.querySelector("#ccLoadMoreBtn")?.addEventListener("click", () => {
+casesVisibleLimit += 50;
+renderWorkspaceDom(false);
 });
 shell.querySelector("#ccSearchClr")?.addEventListener("click", () => {
 casesSearch = "";
+casesVisibleLimit = 40;
 renderWorkspaceDom(true);
 });
 shell.querySelector("#ccSortBtn")?.addEventListener("click", () => {

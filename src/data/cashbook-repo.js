@@ -7,6 +7,23 @@ import { withCircuitBreaker } from "../core/resilience.js";
 import { getIstTodayIso, parseStrictDate, toPaise, paiseToRupees } from "../core/ledger-v16.js";
 import { assertSafeFirestorePayload } from "../core/financial-validator.js";
 import { enqueueOfflineTx, registerOfflineHandler, createTxId } from "./offline-queue.js";
+let _cbWriteTimer = null;
+function scheduleCashbookCacheWrite(uid, entries) {
+    if (_cbWriteTimer)
+        clearTimeout(_cbWriteTimer);
+    _cbWriteTimer = setTimeout(() => {
+        _cbWriteTimer = null;
+        const run = () => { if (getState().user?.uid !== uid || isDemoSandboxActive())
+            return; try {
+            localStorage.setItem(CASHBOOK_KEY + ":" + uid, JSON.stringify(entries));
+        }
+        catch { } };
+        if (typeof globalThis.requestIdleCallback === "function")
+            globalThis.requestIdleCallback(run, { timeout: 1000 });
+        else
+            run();
+    }, 250);
+}
 const CASHBOOK_KEY = "vyaj_aap_cashbook_v1";
 const SETTINGS_KEY = "vyaj_aap_settings_v1";
 const PROFILE_KEY = "hishob_biz_profile";
@@ -20,6 +37,10 @@ function readCache(uid, key, fallback) {
     }
 }
 export function stopCashbookSync() {
+    if (_cbWriteTimer) {
+        clearTimeout(_cbWriteTimer);
+        _cbWriteTimer = null;
+    }
     unsubscribe?.();
     unsubscribe = null;
 }
@@ -51,10 +72,7 @@ export async function pullUserMetaAndCashbook(uid) {
         }
         const entries = Array.from(byId.values()).sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
         setState({ cashbook: entries });
-        try {
-            localStorage.setItem(CASHBOOK_KEY + ":" + uid, JSON.stringify(entries));
-        }
-        catch { }
+        scheduleCashbookCacheWrite(uid, entries);
     };
     stopCashbookSync();
     const unsubLegacy = paths.cashbook.onSnapshot({ includeMetadataChanges: true }, (snap) => {

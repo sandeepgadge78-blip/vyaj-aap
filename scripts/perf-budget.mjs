@@ -8,9 +8,11 @@ import path from "node:path";
 const ROOT = process.cwd();
 const BUDGETS = {
   maxWasmBytes: 80 * 1024,          // 80 KB max WASM binary
-  maxDistTotalBytes: 3072 * 1024,   // 2.5 MB max total PWA dist payload
+  maxDistTotalBytes: 2200 * 1024,   // 2.5 MB max total PWA dist payload
   maxWasmBatch1000Ms: 150,          // < 150 ms for 1,000 borrowers in Rust WASM
-  maxMemoizedReportMs: 5            // < 5 ms for memoized month report
+  maxMemoizedReportMs: 5,           // < 5 ms for memoized month report
+  maxMainJsBytes: 65 * 1024,        // <= 65 KB minified main.js boot entry
+  maxIconsTotalBytes: 180 * 1024    // <= 180 KB total PWA icons
 };
 
 function walkSize(dir) {
@@ -37,6 +39,8 @@ if (!fs.existsSync(distDir)) {
   process.exit(1);
 }
 const distBytes = walkSize(distDir);
+const mainJsBytes = fs.statSync(path.join(distDir, "src/main.js")).size;
+const iconsBytes = ["icon.png", "icon-192.png", "icon-512.png", "icon-512-maskable.png"].reduce((s, f) => s + fs.statSync(path.join(distDir, f)).size, 0);
 
 const rawBench = execFileSync(process.execPath, [path.join(ROOT, "scripts/benchmark.mjs")], {
   cwd: ROOT,
@@ -51,6 +55,12 @@ if (wasmBytes > BUDGETS.maxWasmBytes) {
 if (distBytes > BUDGETS.maxDistTotalBytes) {
   failures.push(`dist/ total size ${distBytes}B exceeds budget ${BUDGETS.maxDistTotalBytes}B`);
 }
+if (mainJsBytes > BUDGETS.maxMainJsBytes) {
+  failures.push(`dist/src/main.js ${mainJsBytes}B exceeds budget ${BUDGETS.maxMainJsBytes}B`);
+}
+if (iconsBytes > BUDGETS.maxIconsTotalBytes) {
+  failures.push(`Icons total ${iconsBytes}B exceeds budget ${BUDGETS.maxIconsTotalBytes}B`);
+}
 if (bench?.counts?.wasmEngine !== "rust-wasm" || bench?.counts?.wasmParityOk !== true) {
   failures.push(`Rust WASM parity check failed (engine=${bench?.counts?.wasmEngine}, parity=${bench?.counts?.wasmParityOk})`);
 }
@@ -64,6 +74,8 @@ if (Number(bench?.timingsMs?.getUnifiedMonthReport_memoized ?? Infinity) > BUDGE
 const summary = {
   wasmBytes,
   distBytes,
+  mainJsBytes,
+  iconsBytes,
   wasmBatch1000Ms: bench.timingsMs.computeBorrowerLedger_x1000_RustWASM,
   jsBatch1000Ms: bench.timingsMs.computeBorrowerLedger_x1000_JS,
   wasmSpeedupX: bench.timingsMs.wasmSpeedupX,

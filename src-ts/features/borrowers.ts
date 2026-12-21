@@ -187,10 +187,16 @@ export function renderBorrowersSection(containerEl: HTMLElement | null, forceRen
       openCardId = null;
       updateFilters({ search: searchInpEl.value });
     });
+    let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
     searchInpEl?.addEventListener("input", (ev) => {
       if (searchComposing || (ev as InputEvent).isComposing) return;
+      const val = (ev.target as HTMLInputElement).value;
       openCardId = null;
-      updateFilters({ search: (ev.target as HTMLInputElement).value });
+      if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
+      searchDebounceTimer = setTimeout(() => {
+        searchDebounceTimer = null;
+        updateFilters({ search: val });
+      }, 120);
     });
 
     containerEl.querySelector("#vyajFilterPills")?.addEventListener("click", (ev) => {

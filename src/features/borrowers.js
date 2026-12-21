@@ -147,11 +147,18 @@ export function renderBorrowersSection(containerEl, forceRender = false) {
             openCardId = null;
             updateFilters({ search: searchInpEl.value });
         });
+        let searchDebounceTimer = null;
         searchInpEl?.addEventListener("input", (ev) => {
             if (searchComposing || ev.isComposing)
                 return;
+            const val = ev.target.value;
             openCardId = null;
-            updateFilters({ search: ev.target.value });
+            if (searchDebounceTimer)
+                clearTimeout(searchDebounceTimer);
+            searchDebounceTimer = setTimeout(() => {
+                searchDebounceTimer = null;
+                updateFilters({ search: val });
+            }, 120);
         });
         containerEl.querySelector("#vyajFilterPills")?.addEventListener("click", (ev) => {
             const btn = ev.target?.closest("button");
