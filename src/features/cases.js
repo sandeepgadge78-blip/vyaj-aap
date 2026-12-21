@@ -7,6 +7,7 @@ let casesCache = [];
 let linkedCopies = [];
 let casesSearch = "";
 let casesFilter = "all";
+let casesSort = "date";
 let activeOsTab = "cases";
 let selectedCaseId = null;
 let showMoreCaseTabs = false;
@@ -87,6 +88,10 @@ function getFilteredCases() {
             return true;
         return `${c.borrowerName} ${c.mobile || ""} ${c.cnr || ""} ${c.caseNo || ""} ${c.courtName || ""} ${c.judgeName || ""} ${c.advocateName || ""} ${c.stage}`.toLowerCase().includes(q);
     });
+    if (casesSort === "claim")
+        return [...matched].sort((a, b) => (b.decreePrincipal || b.claimAmount || 0) - (a.decreePrincipal || a.claimAmount || 0));
+    if (casesSort === "name")
+        return [...matched].sort((a, b) => (a.borrowerName || "").localeCompare(b.borrowerName || ""));
     const act = sortActiveCases(matched.filter((c) => c.status === "active"));
     const cls = sortClosedCases(matched.filter((c) => c.status !== "active"));
     return [...act, ...cls];
@@ -3023,6 +3028,7 @@ function renderCasesTabHtml() {
                 ${prioBadge}
                 <span class="case-mini-pill">⚖️ ${esc(CASE_TYPE_LABELS[c.caseType] || c.caseType)}</span>
                 ${c.courtName ? `<span class="case-mini-pill">🏛️ ${esc(c.courtName.slice(0, 22))}</span>` : ""}
+                ${(() => { const dc = (c.courtDocs?.length || 0) + importsFor(c).length; return dc > 0 ? `<span class="case-mini-pill" style="color:#38bdf8;">📄 ${dc}</span>` : ""; })()}
                 ${c.borrowerId ? `<span class="case-mini-pill" style="color:var(--ok);">🤝 लिंक</span>` : ""}
                 ${vcUrl ? `<a href="${esc(vcUrl)}" target="_blank" rel="noopener" data-stop-open="1" class="case-mini-pill" style="color:#38bdf8; text-decoration:none; font-weight:800;">🎥 VC</a>` : ""}
               </div>
@@ -3061,6 +3067,10 @@ function renderCasesTabHtml() {
                   </div>
                 ` : ""}
                 <div class="case-inner-pane">${renderExpandedCasePaneHtml(c, tab)}</div>
+                <div style="margin-top:8px; padding-top:6px; border-top:1px solid var(--border); display:flex; justify-content:space-between; gap:6px;">
+                  <button type="button" class="xs" data-stop-open="1" data-c-collapse="${esc(c.id)}" style="flex:1;">▴ कार्ड बंद करा</button>
+                  <button type="button" class="xs" data-stop-open="1" data-c-top="1">⬆️ वर जा</button>
+                </div>
               </div>
             ` : ""}
           </div>
@@ -3078,14 +3088,20 @@ function renderCasesTabHtml() {
       <button type="button" class="primary sm" id="ccTopNewBtn">➕ नवीन केस</button>
       <button type="button" class="success sm" id="ccFiles">📥 Case PDF / Photo Import</button>
     </div>
-    <input type="text" id="ccSearchInp" class="search-input" value="${esc(casesSearch)}" placeholder="नाव, CNR, केस क्र., कोर्ट, जज किंवा वकील शोधा..." />
-    <div class="pill-strip" style="margin-bottom:8px;">
-      <button type="button" class="pill-btn ${casesFilter === "all" ? "active" : ""}" data-cf="all">सर्व (${casesCache.length})</button>
-      <button type="button" class="pill-btn ${casesFilter === "active" ? "active" : ""}" data-cf="active">चालू (${totals.activeCount})</button>
-      <button type="button" class="pill-btn ${casesFilter === "upcoming7" ? "active" : ""}" data-cf="upcoming7">७ दिवस (${totals.upcoming7Count})</button>
-      <button type="button" class="pill-btn ${casesFilter === "awaiting" ? "active" : ""}" data-cf="awaiting">⚠️ प्रलंबित (${awaitingCount})</button>
-      <button type="button" class="pill-btn ${casesFilter === "ni138" ? "active" : ""}" data-cf="ni138">138 चेक</button>
-      <button type="button" class="pill-btn ${casesFilter === "closed" ? "active" : ""}" data-cf="closed">निकाली (${closedCount})</button>
+    <div style="position:sticky; top:-10px; z-index:8; background:var(--bg); padding:6px 0 4px; margin-bottom:6px; border-bottom:1px solid rgba(148,163,184,0.12);">
+      <div style="position:relative; display:flex; align-items:center; gap:5px; margin-bottom:6px;">
+        <input type="text" id="ccSearchInp" class="search-input" style="margin-bottom:0; flex:1; padding-right:${casesSearch ? "32px" : "10px"};" value="${esc(casesSearch)}" placeholder="नाव, CNR, केस क्र., कोर्ट, जज किंवा वकील शोधा..." />
+        ${casesSearch ? `<button type="button" id="ccSearchClr" class="xs" style="position:absolute; right:76px; padding:2px 7px; min-height:24px;">✕</button>` : ""}
+        <button type="button" id="ccSortBtn" class="pill-btn ${casesSort !== "date" ? "active" : ""}" style="white-space:nowrap; font-size:0.66rem; padding:6px 8px; min-height:34px;">${casesSort === "date" ? "📅 तारीख" : casesSort === "claim" ? "💰 दावा" : "🔤 नाव"}</button>
+      </div>
+      <div class="pill-strip" style="margin-bottom:0;">
+        <button type="button" class="pill-btn ${casesFilter === "all" ? "active" : ""}" data-cf="all">सर्व (${casesCache.length})</button>
+        <button type="button" class="pill-btn ${casesFilter === "active" ? "active" : ""}" data-cf="active">चालू (${totals.activeCount})</button>
+        <button type="button" class="pill-btn ${casesFilter === "upcoming7" ? "active" : ""}" data-cf="upcoming7">७ दिवस (${totals.upcoming7Count})</button>
+        <button type="button" class="pill-btn ${casesFilter === "awaiting" ? "active" : ""}" data-cf="awaiting">⚠️ प्रलंबित (${awaitingCount})</button>
+        <button type="button" class="pill-btn ${casesFilter === "ni138" ? "active" : ""}" data-cf="ni138">138 चेक</button>
+        <button type="button" class="pill-btn ${casesFilter === "closed" ? "active" : ""}" data-cf="closed">निकाली (${closedCount})</button>
+      </div>
     </div>
     ${(() => {
         const dupGroups = findDuplicateActiveCaseGroups(casesCache);
@@ -3164,6 +3180,7 @@ function closeCourtCasesWorkspace() {
     showMoreCaseTabs = false;
     savedCasesScrollY = 0;
     maskSensitiveCaseView = false;
+    casesSort = "date";
 }
 async function refreshWorkspace() {
     if (!workspaceUid)
@@ -3239,13 +3256,14 @@ function renderWorkspaceDom(resetScroll = false, anchorCardId, anchorTop) {
             window.scrollTo(0, 0);
         }
         else if (anchorCardId && typeof anchorTop === "number") {
+            nextBody.scrollTop = prevBodyScroll;
             const cardEl = shell.querySelector(`[data-c-toggle="${CSS.escape(anchorCardId)}"]`);
             if (cardEl) {
                 const delta = cardEl.getBoundingClientRect().top - anchorTop;
-                nextBody.scrollTop = Math.max(0, prevBodyScroll + delta);
-            }
-            else {
-                nextBody.scrollTop = prevBodyScroll;
+                nextBody.scrollTop = Math.max(0, nextBody.scrollTop + delta);
+                const r = cardEl.getBoundingClientRect(), bTop = nextBody.getBoundingClientRect().top + 86;
+                if (r.top < bTop)
+                    nextBody.scrollTop = Math.max(0, nextBody.scrollTop + (r.top - bTop));
             }
         }
         else {
@@ -3358,10 +3376,18 @@ function renderWorkspaceDom(resetScroll = false, anchorCardId, anchorTop) {
                 next.setSelectionRange(pos, pos);
             }
         });
+        shell.querySelector("#ccSearchClr")?.addEventListener("click", () => {
+            casesSearch = "";
+            renderWorkspaceDom(true);
+        });
+        shell.querySelector("#ccSortBtn")?.addEventListener("click", () => {
+            casesSort = casesSort === "date" ? "claim" : casesSort === "claim" ? "name" : "date";
+            renderWorkspaceDom(true);
+        });
         shell.querySelectorAll("[data-cf]").forEach((btn) => {
             btn.addEventListener("click", () => {
                 casesFilter = (btn.getAttribute("data-cf") || "all");
-                renderWorkspaceDom();
+                renderWorkspaceDom(true);
             });
         });
         shell.querySelectorAll("[data-dup-merge]").forEach((btn) => {
@@ -3449,10 +3475,34 @@ function renderWorkspaceDom(resetScroll = false, anchorCardId, anchorTop) {
                 const body = shell.querySelector(".cases-os-body");
                 if (hdr && body) {
                     const hRect = hdr.getBoundingClientRect(), bRect = body.getBoundingClientRect();
-                    if (hRect.top < bRect.top)
-                        body.scrollTop = Math.max(0, body.scrollTop + (hRect.top - bRect.top) - 6);
+                    if (hRect.top < bRect.top + 86)
+                        body.scrollTop = Math.max(0, body.scrollTop + (hRect.top - (bRect.top + 92)));
                 }
             }
+        });
+    });
+    shell.querySelectorAll("[data-c-collapse]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+            const cid = btn.getAttribute("data-c-collapse");
+            expandedCaseId = null;
+            expandedCaseTab = "summary";
+            showMoreCaseTabs = false;
+            renderWorkspaceDom(false);
+            if (cid) {
+                const hdr = shell.querySelector(`[data-c-toggle="${CSS.escape(cid)}"]`);
+                const body = shell.querySelector(".cases-os-body");
+                if (hdr && body) {
+                    const hRect = hdr.getBoundingClientRect(), bTop = body.getBoundingClientRect().top + 92;
+                    body.scrollTop = Math.max(0, body.scrollTop + (hRect.top - bTop));
+                }
+            }
+        });
+    });
+    shell.querySelectorAll("[data-c-top]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+            const body = shell.querySelector(".cases-os-body");
+            if (body)
+                body.scrollTo({ top: 0, behavior: "smooth" });
         });
     });
     shell.querySelectorAll("[data-ic-call]").forEach((btn) => btn.addEventListener("click", () => triggerCall(btn.getAttribute("data-ic-call"))));
