@@ -2785,18 +2785,19 @@ function renderCasesTabHtml(): string {
                 </div>
               </div>
 
-              <div class="row" style="gap:4px; margin-top:4px; flex-wrap:wrap;">
+              ${c.caseNo || c.cnr ? `<div class="case-docket-sub">${esc([c.caseNo, c.cnr].filter(Boolean).join(" • "))}</div>` : ""}
+              <div class="case-pills-row">
                 ${prioBadge}
                 <span class="case-mini-pill">⚖️ ${esc(CASE_TYPE_LABELS[c.caseType] || c.caseType)}</span>
-                ${c.courtName ? `<span class="case-mini-pill">🏛️ ${esc(c.courtName.slice(0, 22))}</span>` : ""}
-                ${(() => { const dc = (c.courtDocs?.length || 0) + importsFor(c).length; return dc > 0 ? `<span class="case-mini-pill" style="color:#38bdf8;">📄 ${dc}</span>` : ""; })()}
-                ${c.borrowerId ? `<span class="case-mini-pill" style="color:var(--ok);">🤝 लिंक</span>` : ""}
-                ${vcUrl ? `<a href="${esc(vcUrl)}" target="_blank" rel="noopener" data-stop-open="1" class="case-mini-pill" style="color:#38bdf8; text-decoration:none; font-weight:800;">🎥 VC</a>` : ""}
+                ${c.courtName ? `<span class="case-mini-pill">🏛️ ${esc(c.courtName.slice(0, 24))}</span>` : ""}
+                ${(() => { const dc = (c.courtDocs?.length || 0) + importsFor(c).length; return dc > 0 ? `<span class="case-mini-pill" style="color:#38bdf8; border-color:rgba(56,189,248,0.35);">📄 ${dc}</span>` : ""; })()}
+                ${c.borrowerId ? `<span class="case-mini-pill" style="color:#4ade80; border-color:rgba(74,222,128,0.3);">🤝 लिंक</span>` : ""}
+                ${vcUrl ? `<a href="${esc(vcUrl)}" target="_blank" rel="noopener" data-stop-open="1" class="case-mini-pill" style="color:#38bdf8; border-color:rgba(56,189,248,0.4); text-decoration:none; font-weight:800;">🎥 VC</a>` : ""}
               </div>
 
               <div class="case-kpi-3">
                 <div><div class="muted">दावा / डिक्री</div><strong class="gold-text">${esc(formatPaiseInr(toPaise(c.decreePrincipal || c.claimAmount || 0)))}</strong></div>
-                <div><div class="muted">कोर्ट व्याज</div><strong>${c.courtInterestPct ? `${esc(c.courtInterestPct)}%` : esc(c.stage.slice(0, 12))}</strong></div>
+                <div><div class="muted">${c.courtInterestPct ? "कोर्ट व्याज" : "सध्याची स्टेज"}</div><strong title="${esc(c.stage)}">${c.courtInterestPct ? `${esc(c.courtInterestPct)}% p.a.` : esc(c.stage || "-")}</strong></div>
                 <div><div class="muted">एकूण बाकी</div><strong class="err">${esc(formatPaiseInr(netP))}</strong></div>
               </div>
 
@@ -2840,23 +2841,23 @@ function renderCasesTabHtml(): string {
     : `<div class="muted" style="text-align:center; padding:24px;">या फिल्टरमध्ये कोणतीही केस नाही. वरच्या <strong>➕ नवीन</strong> किंवा <strong>🔄 अपलोड/Sync</strong> टॅबमधून केसेस जोडा.</div>`;
 
   return `
-    <div style="display:grid; grid-template-columns:repeat(4,1fr); gap:5px; margin-bottom:8px; text-align:center;">
-      <div class="meta-box" style="padding:6px 4px;"><div class="muted" style="font-size:0.62rem;">चालू केसेस</div><strong class="ok" style="font-size:0.88rem;">${totals.activeCount}</strong></div>
-      <div class="meta-box" style="padding:6px 4px;"><div class="muted" style="font-size:0.62rem;">निकाली</div><strong style="font-size:0.88rem;">${closedCount}</strong></div>
-      <div class="meta-box" style="padding:6px 4px;"><div class="muted" style="font-size:0.62rem;">एकूण दावा</div><strong class="gold-text" style="font-size:0.78rem;">${esc(formatPaiseInr(totals.claimPaise))}</strong></div>
-      <div class="meta-box" style="padding:6px 4px;"><div class="muted" style="font-size:0.62rem;">एकूण वसुली</div><strong class="ok" style="font-size:0.78rem;">${esc(formatPaiseInr(totals.recoveredPaise))}</strong></div>
+    <div class="cases-kpi-grid">
+      <div class="cases-kpi-tile k-active"><div class="muted" style="font-size:0.6rem;">चालू केसेस</div><strong class="ok" style="font-size:0.9rem;">${totals.activeCount}</strong></div>
+      <div class="cases-kpi-tile k-closed"><div class="muted" style="font-size:0.6rem;">निकाली</div><strong style="font-size:0.9rem;">${closedCount}</strong></div>
+      <div class="cases-kpi-tile k-claim"><div class="muted" style="font-size:0.6rem;">एकूण दावा</div><strong class="gold-text" style="font-size:0.78rem;">${esc(formatPaiseInr(totals.claimPaise))}</strong></div>
+      <div class="cases-kpi-tile k-rec"><div class="muted" style="font-size:0.6rem;">एकूण वसुली</div><strong class="ok" style="font-size:0.78rem;">${esc(formatPaiseInr(totals.recoveredPaise))}</strong></div>
     </div>
-    <div class="grid-2" style="gap:6px; margin-bottom:8px;">
-      <button type="button" class="primary sm" id="ccTopNewBtn">➕ नवीन केस</button>
-      <button type="button" class="success sm" id="ccFiles">📥 Case PDF / Photo Import</button>
+    <div style="display:flex; gap:6px; margin-bottom:8px;">
+      <button type="button" class="success sm" id="ccFiles" style="flex:1;">📥 Smart PDF / Photo Import</button>
+      <button type="button" class="primary sm" id="ccQuickCauseBtn" style="flex:0 0 auto; width:auto; padding:8px 12px;">📅 कॉज लिस्ट</button>
     </div>
-    <div style="position:sticky; top:-10px; z-index:8; background:var(--bg); padding:6px 0 4px; margin-bottom:6px; border-bottom:1px solid rgba(148,163,184,0.12);">
-      <div style="position:relative; display:flex; align-items:center; gap:5px; margin-bottom:6px;">
-        <input type="text" id="ccSearchInp" class="search-input" style="margin-bottom:0; flex:1; padding-right:${casesSearch ? "32px" : "10px"};" value="${esc(casesSearch)}" placeholder="नाव, CNR, केस क्र., कोर्ट, जज किंवा वकील शोधा..." />
-        ${casesSearch ? `<button type="button" id="ccSearchClr" class="xs" style="position:absolute; right:76px; padding:2px 7px; min-height:24px;">✕</button>` : ""}
-        <button type="button" id="ccSortBtn" class="pill-btn ${casesSort !== "date" ? "active" : ""}" style="white-space:nowrap; font-size:0.66rem; padding:6px 8px; min-height:34px;">${casesSort === "date" ? "📅 तारीख" : casesSort === "claim" ? "💰 दावा" : "🔤 नाव"}</button>
+    <div class="cases-sticky-bar">
+      <div class="cases-search-row">
+        <input type="text" id="ccSearchInp" class="search-input" value="${esc(casesSearch)}" placeholder="🔍 नाव, CNR, केस क्र., कोर्ट किंवा वकील शोधा..." />
+        ${casesSearch ? `<button type="button" id="ccSearchClr" class="cases-sort-btn" style="padding:7px 9px !important;">✕</button>` : ""}
+        <button type="button" id="ccSortBtn" class="cases-sort-btn ${casesSort !== "date" ? "active" : ""}">${casesSort === "date" ? "📅 तारीख" : casesSort === "claim" ? "💰 दावा" : "🔤 नाव"}</button>
       </div>
-      <div class="pill-strip" style="margin-bottom:0;">
+      <div class="cases-filter-strip">
         <button type="button" class="pill-btn ${casesFilter === "all" ? "active" : ""}" data-cf="all">सर्व (${casesCache.length})</button>
         <button type="button" class="pill-btn ${casesFilter === "active" ? "active" : ""}" data-cf="active">चालू (${totals.activeCount})</button>
         <button type="button" class="pill-btn ${casesFilter === "upcoming7" ? "active" : ""}" data-cf="upcoming7">७ दिवस (${totals.upcoming7Count})</button>
@@ -3090,6 +3091,7 @@ function renderWorkspaceDom(resetScroll = false, anchorCardId?: string | null, a
   if (activeOsTab === "cases") {
     shell.querySelector("#ccTopNewBtn")?.addEventListener("click", () => openCaseFormModal());
     shell.querySelector("#ccFiles")?.addEventListener("click", () => void launchFiles());
+    shell.querySelector("#ccQuickCauseBtn")?.addEventListener("click", () => { activeOsTab = "calendar"; selectedCaseId = null; renderWorkspaceDom(true); });
     shell.querySelector("#ccTopSmartPdfBtn")?.addEventListener("click", () => openSmartLegalPdfModal());
     const sInp = shell.querySelector("#ccSearchInp") as HTMLInputElement | null;
     sInp?.addEventListener("input", () => {
