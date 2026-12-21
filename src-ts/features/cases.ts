@@ -76,7 +76,30 @@ if (da !== db) return db.localeCompare(da);
 return a.borrowerName.localeCompare(b.borrowerName);
 });
 }
+const _caseSearchIdx = new WeakMap<CourtCase, string>();
+function getCaseSearchHaystack(c: CourtCase): string {
+let s = _caseSearchIdx.get(c);
+if (s === undefined) {
+s = `${c.borrowerName || ""} ${c.mobile || ""} ${c.cnr || ""} ${c.caseNo || ""} ${c.legalMeta?.licenseNo || ""} ${c.courtName || ""} ${c.stage || ""} ${c.advocateName || ""}`.toLowerCase();
+_caseSearchIdx.set(c, s);
+}
+return s;
+}
+let _filtRef: CourtCase[] | null = null;
+let _filtKey = "";
+let _filtOut: CourtCase[] = [];
+let _totRef: CourtCase[] | null = null;
+let _totOut: ReturnType<typeof computeCasesPortfolioTotals> | null = null;
+function getCachedPortfolioTotals() {
+if (_totRef !== casesCache || !_totOut) {
+_totRef = casesCache;
+_totOut = computeCasesPortfolioTotals(casesCache);
+}
+return _totOut;
+}
 function getFilteredCases(): CourtCase[] {
+const key = `${casesFilter}|${casesSort}|${casesSearch}`;
+if (_filtRef === casesCache && _filtKey === key) return _filtOut;
 const q = casesSearch.trim().toLowerCase();
 const matched = casesCache.filter((c) => {
 if (casesFilter === "active" && c.status !== "active") return false;
@@ -89,13 +112,20 @@ const d = diffDaysFromToday(c.nextHearingDate || "");
 if (d === null || d < 0 || d > 7) return false;
 }
 if (!q) return true;
-return `${c.borrowerName} ${c.mobile || ""} ${c.cnr || ""} ${c.caseNo || ""} ${c.legalMeta?.licenseNo || ""} ${c.courtName || ""} ${c.judgeName || ""} ${c.advocateName || ""} ${c.stage}`.toLowerCase().includes(q);
+return getCaseSearchHaystack(c).includes(q);
 });
-if (casesSort === "claim") return [...matched].sort((a, b) => (b.decreePrincipal || b.claimAmount || 0) - (a.decreePrincipal || a.claimAmount || 0));
-if (casesSort === "name") return [...matched].sort((a, b) => (a.borrowerName || "").localeCompare(b.borrowerName || ""));
+let out: CourtCase[];
+if (casesSort === "claim") out = [...matched].sort((a, b) => (b.decreePrincipal || b.claimAmount || 0) - (a.decreePrincipal || a.claimAmount || 0));
+else if (casesSort === "name") out = [...matched].sort((a, b) => (a.borrowerName || "").localeCompare(b.borrowerName || ""));
+else {
 const act = sortActiveCases(matched.filter((c) => c.status === "active"));
 const cls = sortClosedCases(matched.filter((c) => c.status !== "active"));
-return [...act, ...cls];
+out = [...act, ...cls];
+}
+_filtRef = casesCache;
+_filtKey = key;
+_filtOut = out;
+return out;
 }
 function buildPdfRowsHtml(rows: CourtCase[], isClosedSection: boolean): string {
 return rows.map((c, idx) => `
@@ -2073,7 +2103,7 @@ ${renderCourtDocSlotsHtml(c)}
 `;
 }
 function renderCasesTabHtml(): string {
-const totals = computeCasesPortfolioTotals(casesCache);
+const totals = getCachedPortfolioTotals();
 const awaitingCount = casesCache.filter(isAwaitingNextDate).length;
 const closedCount = casesCache.filter((c) => c.status !== "active").length;
 const filtered = getFilteredCases();

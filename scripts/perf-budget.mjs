@@ -12,7 +12,9 @@ const BUDGETS = {
   maxWasmBatch1000Ms: 150,          // < 150 ms for 1,000 borrowers in Rust WASM
   maxMemoizedReportMs: 5,           // < 5 ms for memoized month report
   maxMainJsBytes: 65 * 1024,        // <= 65 KB minified main.js boot entry
-  maxIconsTotalBytes: 180 * 1024    // <= 180 KB total PWA icons
+  maxIconsTotalBytes: 180 * 1024,   // <= 180 KB total PWA icons
+  maxBootStaticImports: 22,         // <= 22 static imports in main.ts
+  maxSingleJsBytes: 240 * 1024      // <= 240 KB max single minified JS
 };
 
 function walkSize(dir) {
@@ -41,6 +43,10 @@ if (!fs.existsSync(distDir)) {
 const distBytes = walkSize(distDir);
 const mainJsBytes = fs.statSync(path.join(distDir, "src/main.js")).size;
 const iconsBytes = ["icon.png", "icon-192.png", "icon-512.png", "icon-512-maskable.png"].reduce((s, f) => s + fs.statSync(path.join(distDir, f)).size, 0);
+const mainSrc = fs.readFileSync(path.join(ROOT, "src-ts/main.ts"), "utf8");
+const bootStaticImports = (mainSrc.match(/^import\s+/gm) || []).length;
+let maxSingleJsBytes = 0;
+(function scanMax(d) { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const f = path.join(d, e.name); if (e.isDirectory()) scanMax(f); else if (/\.m?js$/.test(e.name)) maxSingleJsBytes = Math.max(maxSingleJsBytes, fs.statSync(f).size); } })(path.join(distDir, "src"));
 
 const rawBench = execFileSync(process.execPath, [path.join(ROOT, "scripts/benchmark.mjs")], {
   cwd: ROOT,
@@ -61,6 +67,12 @@ if (mainJsBytes > BUDGETS.maxMainJsBytes) {
 if (iconsBytes > BUDGETS.maxIconsTotalBytes) {
   failures.push(`Icons total ${iconsBytes}B exceeds budget ${BUDGETS.maxIconsTotalBytes}B`);
 }
+if (bootStaticImports > BUDGETS.maxBootStaticImports) {
+  failures.push(`main.ts static imports ${bootStaticImports} exceeds budget ${BUDGETS.maxBootStaticImports}`);
+}
+if (maxSingleJsBytes > BUDGETS.maxSingleJsBytes) {
+  failures.push(`Largest minified JS ${maxSingleJsBytes}B exceeds budget ${BUDGETS.maxSingleJsBytes}B`);
+}
 if (bench?.counts?.wasmEngine !== "rust-wasm" || bench?.counts?.wasmParityOk !== true) {
   failures.push(`Rust WASM parity check failed (engine=${bench?.counts?.wasmEngine}, parity=${bench?.counts?.wasmParityOk})`);
 }
@@ -76,6 +88,8 @@ const summary = {
   distBytes,
   mainJsBytes,
   iconsBytes,
+  bootStaticImports,
+  maxSingleJsBytes,
   wasmBatch1000Ms: bench.timingsMs.computeBorrowerLedger_x1000_RustWASM,
   jsBatch1000Ms: bench.timingsMs.computeBorrowerLedger_x1000_JS,
   wasmSpeedupX: bench.timingsMs.wasmSpeedupX,
