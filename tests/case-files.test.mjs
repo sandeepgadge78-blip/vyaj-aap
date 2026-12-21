@@ -187,3 +187,94 @@ test('overwrite mode replaces wrong case details and fills hearings + court fee 
   assert.equal(rescan.ledgerEntries.length,1);
   assert.equal(rescan.hearings.length,3);
 });
+test('r42 precision: skips plaintiff role line, fixes Rs.I OCR typo, splits POA/Affidavit cleanly before Challan', () => {
+  const realBundle = [
+    'IN THE MUMBAY CITY CIVIL COURT\nFOR GREATER MUMBAI MAZGAON\nSUMMARY SUIT NO. OF 2026\n+ Mrs. Radhabai Sandeep Gadge\nThrough her constituted attorney\nMr. Sandeep Saybu Gadge\nVersus\nplaintiff\nMr. Premnath Ananda Jadhav Defendant\nGIST OF PRAYER\nDecree the defendant to pay the sum of to Rs.I,97,000/- with interest at rate of 18% per annum.',
+    'IN THE MUMBAY CITY CIVIL COURT\nI  N   D   E   X\nSr.NO. PARTICULARS PAGE NO.\n1. Gist\n2. Index\n3. Filing Form\n4. Scrutiny Form\n5. Rozanam\n6. Plaint\n7. Vakalatanama',
+    'IN THE MUMBAY CITY CIVIL COURT\nSUMMARY SUIT NO. OF 2026\nMrs. Radhabai Sandeep Gadge of Mumbai an adult Indian Inhabitant Plaintiff\nVersus\nMr. Premnath Ananda Jadhav Defendant',
+    '5. The said notice of demand has been duly served and annexed a/w. two postal receipt hereto as Exhi-C.',
+    '9. Plaintiff values the claim at Rs.I,97,000/- and has paid Rs.8,460/- court fee accordingly on promissory note dated 26/05/2026.',
+    'LIST OF ORIGINAL DOCUMENTS RHLIED BY THE PLAINTIFF\n1. The power of attorney of the C.A.\n2. Promissory Note for Rs.I,97,000/-',
+    'TO ALL TO WHOM THESE PRESENTS SHALL COME, I, SMT. RADHABAI SANDEEP GADGE (License No. Mumbai 2/Ward-L/2026/0066)',
+    '-5- IN WITNESS WHEREOF I SMT. RADHABAI SANDEEP GADGE have put my hand and seal. EXECUTANT.',
+    'Affidavit in support of plaint on dishonored promissory note for Rs.I,97,000/- dated 26th May, 2026.',
+    'I do hereby state on solemn affirmation that whatever stated in the foregoing paragraphs of affidavit are true and correct as per my knowledge.',
+    'CHALLAN MTR Form Number-6 GRN MH013012016202627M Date 29/10/2026-22:33:17 Court Fees Stamps 8460.00 Total 8,460.00 Payment Details STATE BANK OF INDIA Bank CIN CPAHLIUEK3',
+    'IN THE MUMBAY CITY CIVIL COURT\nSUMM SUIT NO. OF 2026\nMrs. Radhabai Gadge Plaintiff\nVersus\nMr. Premnath Jadhav Defendant\nPLAINT'
+  ];
+  const r = analyse(realBundle);
+  assert.equal(r.fields.borrowerName, 'Premnath Ananda Jadhav');
+  assert.equal(r.fields.claimAmount, '197000');
+  assert.equal(r.fields.challan, '8460');
+  assert.equal(r.fields.challanGrn, 'MH013012016202627M');
+  assert.equal(r.fields.challanCin, 'CPAHLIUEK3');
+  assert.equal(r.fields.challanBank, 'STATE BANK OF INDIA');
+  assert.equal(r.fields.licenseNo, 'MUMBAI 2/WARD-L/2026/0066');
+  assert.equal(r.tags[1], 'Index');
+  assert.equal(r.tags[3], 'Plaint');
+  assert.equal(r.tags[5], 'List of documents');
+  assert.equal(r.tags[6], 'Power of attorney');
+  assert.equal(r.tags[7], 'Power of attorney');
+  assert.equal(r.tags[8], 'Affidavit');
+  assert.equal(r.tags[9], 'Affidavit');
+  assert.equal(r.tags[10], 'Court fee challan');
+  assert.equal(r.tags[11], 'Plaint cover');
+});
+
+test('universal parser handles eCourts Judgment, Execution/Garnishee (Order XXI Rule 46/48), Bank Passbook & Postal Tracking', () => {
+  const jPages = [
+    'Judgment ..1.. Sum Civil Suit No.278/2025\nMHCC010035692025\nPresented on : 03/03/2025\nRegistered on : 09/06/2025\nDecided on : 24/09/2026\nExhibit : 15\nIN THE BOMBAY CITY CIVIL COURT, GREATER MUMBAI AT MAZGAON\nSUMMARY CIVIL SUIT NO. 278 OF 2025\nRadhabai Sandip Gadge Plaintiff\nVersus\nAmit Bhagirath Shelke Defendant\nLd. Adv. Balbheem Patil for plaintiff\nCORAM : HHJ P. B. LOKHANDE (C.R.No.82)',
+    'Judgment ..2.. Sum Civil Suit No.278/2025\nDefendant on 12.04.2024 executed demand promissory note. On 08.11.2024 plaintiff issued notice. Writ of summons was served upon the Defendant on 28.07.2025.',
+    'Judgment ..3.. Sum Civil Suit No.278/2025\nORDER\nDefendant shall pay the amount of Rs.2,99,331/- with interest at the rate of 18% p.a. from 09.06.2025 on outstanding principal balance amount of Rs.2,80,000/-.'
+  ];
+  const jRes = analyse(jPages);
+  assert.equal(jRes.tags.every(x => x === 'Judgment'), true);
+  assert.equal(jRes.fields.cnr, 'MHCC010035692025');
+  assert.equal(jRes.fields.borrowerName, 'Amit Bhagirath Shelke');
+  assert.equal(jRes.fields.advocateName, 'Balbheem Patil');
+  assert.equal(jRes.fields.loanDate, '2024-04-12');
+  assert.equal(jRes.fields.noticeDate, '2024-11-08');
+  assert.equal(jRes.fields.service, '2025-07-28');
+  assert.equal(jRes.fields.award, '299331');
+  assert.equal(jRes.fields.decreePrincipal, '280000');
+  assert.equal(jRes.fields.courtInterestPct, '18');
+  const applied = reviewedCase(
+    { id: 'c_j1', borrowerName: 'Amit Bhagirath Shelke', status: 'active' },
+    jRes.fields,
+    { name: 'j.pdf', sha256: 'sha_j1', pages: 3, tags: jRes.tags, pageSubDocIds: [] },
+    true,
+    [],
+    true
+  );
+  assert.equal(applied.claimAmount, 299331);
+  assert.equal(applied.decreeDate, '2026-09-24');
+  assert.equal(applied.courtInterestPct, 18);
+
+  const ePages = [
+    'IN THE BOMBAY CITY CIVIL COURT AT BOMBAY\nEXECUTION APPLICATION NO. 209 OF 2021\nIN\nSUMMARY SUIT NO. 1258 OF 2019\nMrs. Radhabai Sandeep Gadge J |\nVersus\nMr. Sudhakar Sitaram Kasare\nHaving his office address at Mantralaya Square Meal and Canteen, Employee Name : (CABSSKM6602)\nATTACHMENT OF DEBT NOT SECURED BY THE NEGOTIABLE INSTRUMENTS UNDER ORDER XXI RULE 46 OF THE CODE OF CIVIL PROCEDURE 1908\nAmount of decree inclusive of Cost Rs.2,11,624.79.\nFurther simple int. at the rate of 12% per annum upon the sum of Rs.2,07,100/- from the date of filing of the suit i.e. 28/11/2019.\nexecution of the decree dated 03rd March, 2021',
+    'NOW THIS IS TO COMMAND YOU to prohibit defendant from recovering debt.',
+    'IN THE BOMBAY CITY CIVIL COURT AT BOMBAY\nEXECUTION APPLICATION NO. 209 OF 2021\nIN\nSUMMARY SUIT NO. 1258 OF 2019\nORDER TO ATTACH SALARY OF THE DEFENDANT UNDER ORDER XXI RULE 48 OF CODE OF CIVIL PROCEDURE 1908',
+    'withhold the said sum in monthly installments of 1/3rd his salary and remit to THE SHERIFF OF MUMBAI'
+  ];
+  const eRes = analyse(ePages);
+  assert.deepEqual(eRes.tags, ['Attachment', 'Attachment', 'Garnishee order', 'Garnishee order']);
+  assert.equal(eRes.fields.plaintiff, 'Radhabai Sandeep Gadge');
+  assert.equal(eRes.fields.borrowerName, 'Sudhakar Sitaram Kasare');
+  assert.equal(eRes.fields.defendantEmpId, 'CABSSKM6602');
+  assert.equal(eRes.fields.award, '211624.79');
+  assert.equal(eRes.fields.decreePrincipal, '207100');
+  assert.equal(eRes.fields.courtInterestPct, '12');
+  assert.equal(eRes.fields.courtInterestStartDate, '2019-11-28');
+  assert.equal(eRes.fields.decreeDate, '2021-03-03');
+
+  const bPages = [
+    'IMPORTANT 1. Constituents are requested to note that all moneys remitted to the Bank should either be sent by Registered Post or handed over to the Cash Department.',
+    'SB CLOSING BALANCE CKYC NO: 20098652947693 S.B. A/C No 117310110031599 Withdrawals Deposits Balances',
+    'Bassein Road S.O RM014796037IN P.Mode: Cash www.indiapost.gov.in Base Amt: 32.00',
+    'Department of Posts Government of India Ministry of Communications Booked Dispatched Delivered Destination Generated through India post website',
+    '08/08/2025 Article Booked Bassein Road S.O Item Bagged Item Dispatched Item Delivered'
+  ];
+  const bRes = analyse(bPages);
+  assert.deepEqual(bRes.tags, ['Bank statement', 'Bank statement', 'Postal receipt', 'Postal tracking', 'Postal tracking']);
+  assert.equal(bRes.fields.trackingNo, 'RM014796037IN');
+});

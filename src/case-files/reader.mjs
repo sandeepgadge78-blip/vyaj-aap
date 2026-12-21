@@ -1,4 +1,3 @@
-// PDF bytes never leave the browser. Only static, versioned resources are fetched.
 const base='https://cdn.jsdelivr.net/npm/pdfjs-dist@5.6.205/build/';
 const mainHash='sha384-sfVIUNurWp6s9lXJDrPCvC2JDtjF871M0ER6b5/miQp0vmd0DMcYNG9T/P3JWHSk';
 const workerHash='sha384-r+v7valyP+Zngo8+Z4PXjhQQPVmnAGB76tYU0BRrtcyH5ueek2POzl/YQtvRmVBB';
@@ -22,7 +21,6 @@ export function bounded(promise,ms){
   let timer;
   return Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Document processing timed out')),ms)})]).finally(()=>clearTimeout(timer));
 }
-// Only coarse page geometry leaves this step. Never derive case values from shapes.
 function scanLayout(canvas){
   const thumb=document.createElement("canvas");
   thumb.width=120;thumb.height=160;
@@ -43,7 +41,6 @@ function scanLayout(canvas){
   return {ink,dark:dark/(108*148),height:rows.filter(x=>x>=16).length/148,
     width:columns.filter(x=>x>=22).length/108,vertical:Math.max(...columns)/148};
 }
-// Grayscale + contrast stretch + 10px white margin for faint court scans & green ledger paper.
 function preprocessForOcr(src){
   const pad=10,w=src.width,h=src.height;
   const out=document.createElement("canvas");
@@ -67,13 +64,24 @@ function releaseCanvas(c){
   const ctx=c.getContext?.("2d");
   c.width=1;c.height=1;ctx?.clearRect(0,0,1,1);
 }
+function countRealWords(s){
+  let real=0;
+  for(const t of s.trim().split(/\s+/)){
+    const w=t.replace(/^[^A-Za-z0-9\u0900-\u097f]+|[^A-Za-z0-9\u0900-\u097f]+$/g,'');
+    if(!w)continue;
+    if(/^[\u0900-\u097f]{2,}$/.test(w)||(/^(?:[A-Z]{2,}|[A-Z]?[a-z]{2,})$/.test(w)&&/[aeiouyAEIOUY]/.test(w))||/^\d+(?:[.,/-]\d+)*$/.test(w))real++;
+  }
+  return real;
+}
 function isNoisyOrLegacyFont(s){
-  const words=s.match(/[\p{L}\p{M}]{3,}/gu)||[];
-  if(words.length<5||words.join('').length<s.length*0.24)return true;
-  if(s.length>100&&words.join('').length<s.length*0.5&&!/\b[A-Za-z]{5,}\b(?=.*\b(?:the|of|for|and|on|to|in)\b)|[\u0900-\u097f]{4}/i.test(s))return true;
-  // Detect pre-Unicode Devanagari fonts (Kruti Dev / Shivaji / Shree-Dev) that extract as ASCII symbol gibberish.
-  const weird=(s.match(/[~`^|\\{}[\]<>@#$%*_+=;]/g)||[]).length;
-  if(s.length>80&&weird/s.length>0.07&&!/[\u0900-\u097f]{4}/.test(s)&&!/\b(?:plaintiff|defendant|court|suit|order|notice|challan|affidavit)\b/i.test(s))return true;
+  const clean=s.trim();
+  if(clean.length<30)return true;
+  const tokens=clean.split(/\s+/);
+  if(tokens.length<8)return true;
+  const real=countRealWords(clean);
+  if(real<8||real/tokens.length<0.45)return true;
+  const weird=(clean.match(/[~`^|\\{}[\]<>@#$%*_+=;]/g)||[]).length;
+  if(clean.length>80&&weird/clean.length>0.07&&!/[\u0900-\u097f]{4}/.test(clean)&&!/\b(?:plaintiff|defendant|court|suit|order|notice|challan|affidavit)\b/i.test(clean))return true;
   return false;
 }
 export async function readPages(file,progress=()=>{},recognize,signal,onMiss,layouts,preview){
@@ -143,19 +151,33 @@ export async function readPages(file,progress=()=>{},recognize,signal,onMiss,lay
               try{ocr=await bounded(recognize(),90000)}
               catch(initErr){signal?.throwIfAborted();if(!onMiss)throw initErr;offline=true;onMiss();continue}
             }
+            const runOcr=async(rotDelta)=>{
+              if(rotDelta){
+                const rotated=page.getViewport({scale:viewport.scale,rotation:(view.rotation+rotDelta)%360});
+                canvas.width=Math.ceil(rotated.width);canvas.height=Math.ceil(rotated.height);
+                await bounded(page.render({canvas,viewport:rotated}).promise,45000);
+              }
+              releaseCanvas(proc);
+              proc=preprocessForOcr(canvas);
+              const {data}=await bounded(ocr.recognize(proc),35000);
+              const t=(data?.text||"").trim(),c=Number(data?.confidence||0),rw=countRealWords(t);
+              return {txt:t,conf:c,rw,score:rw*Math.max(20,c)};
+            };
             const sideways=shape.vertical>.78&&shape.height<.35&&shape.ink<.25;
-            if(sideways){
-              const rotated=page.getViewport({scale:viewport.scale,rotation:(view.rotation+90)%360});
-              canvas.width=Math.ceil(rotated.width);canvas.height=Math.ceil(rotated.height);
-              await bounded(page.render({canvas,viewport:rotated}).promise,45000);
+            let best=await runOcr(sideways?90:0);
+            if(best.conf<48||best.rw<6){
+              for(const delta of sideways?[0,270]:[90,270]){
+                signal?.throwIfAborted();
+                const alt=await runOcr(delta);
+                if(alt.score>best.score)best=alt;
+                if(best.conf>=58&&best.rw>=12)break;
+              }
             }
-            proc=preprocessForOcr(canvas);
-            const {data}=await bounded(ocr.recognize(proc),35000);
-            const txt=(data?.text||"").trim();
+            const txt=best.txt;
             if(/salary month|pay commission|basic pay|gross pay|net salary|वेतन पत्रक/i.test(txt))shape.pay=true;
-            if(/सावकारी|अनुज्ञप्ती|money lending licen[cs]e/i.test(txt))shape.licence=true;
+            if(/सावकारी|अनुज्ञप्ती|money lending licen[cs]e|form\s*no\.?\s*3/i.test(txt))shape.licence=true;
             if(/आधार|aadhaar|year of birth|identification authority|ओळखपत्र/i.test(txt))shape.identity=true;
-            if(txt && (data.confidence>=30 || /[\u0900-\u097f]{3}|[A-Za-z]{4}/.test(txt))){
+            if(txt && (best.conf>=30 || best.rw>=5 || /[\u0900-\u097f]{3}|[A-Za-z]{4}/.test(txt))){
               const existing=pages[n-1];
               pages[n-1]=(existing&&!isNoisyOrLegacyFont(existing)?existing+"\n"+txt:txt).replace(/[ \t]+/g,' ').trim();
             }else onMiss?.();
