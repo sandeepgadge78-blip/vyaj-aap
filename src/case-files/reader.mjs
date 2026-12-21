@@ -2,12 +2,12 @@
 const base='https://cdn.jsdelivr.net/npm/pdfjs-dist@5.6.205/build/';
 const mainHash='sha384-sfVIUNurWp6s9lXJDrPCvC2JDtjF871M0ER6b5/miQp0vmd0DMcYNG9T/P3JWHSk';
 const workerHash='sha384-r+v7valyP+Zngo8+Z4PXjhQQPVmnAGB76tYU0BRrtcyH5ueek2POzl/YQtvRmVBB';
-let loading;
+let loading,cachedWorkerUrl;
 async function load(){
   if(!loading)loading=new Promise((resolve,reject)=>{
     const script=document.createElement('script');
     const fail=()=>{script.remove();clearTimeout(timer);loading=null;reject(Error('PDF reader unavailable. Check connection.'))};
-    const timer=setTimeout(fail,30000);
+    const timer=setTimeout(fail,60000);
     script.type='module';script.crossOrigin='anonymous';script.integrity=mainHash;
     script.src=base+'pdf.min.mjs';
     script.onload=()=>{
@@ -78,9 +78,13 @@ function isNoisyOrLegacyFont(s){
 }
 export async function readPages(file,progress=()=>{},recognize,signal,onMiss,layouts,preview){
   if(!file.size||file.size>32*1024*1024)throw Error('Choose a PDF up to 32 MB');
-  const [lib,response]=await Promise.all([load(),fetch(base+'pdf.worker.min.mjs',{integrity:workerHash,credentials:'omit',signal:AbortSignal.timeout(30000)})]);
-  if(!response.ok)throw Error('PDF worker unavailable');
-  const url=URL.createObjectURL(new Blob([await response.arrayBuffer()],{type:'text/javascript'}));
+  const lib=await load();
+  if(!cachedWorkerUrl){
+    const response=await fetch(base+'pdf.worker.min.mjs',{integrity:workerHash,credentials:'omit',signal:AbortSignal.timeout(60000)});
+    if(!response.ok)throw Error('PDF worker unavailable');
+    cachedWorkerUrl=URL.createObjectURL(new Blob([await response.arrayBuffer()],{type:'text/javascript'}));
+  }
+  const url=cachedWorkerUrl;
   let port,worker,task,ocr,offline=false;
   try{
     signal?.throwIfAborted();
@@ -88,7 +92,7 @@ export async function readPages(file,progress=()=>{},recognize,signal,onMiss,lay
     worker=lib.PDFWorker.create({port});
     // stopAtErrors:false allows recovery on minor xref/font quirks common in Indian court & scanner PDFs.
     task=lib.getDocument({worker,data:new Uint8Array(await file.arrayBuffer()),isEvalSupported:false,useWasm:false,enableXfa:false,stopAtErrors:false,maxImageSize:16000000});
-    const pdf=await bounded(task.promise,30000);
+    const pdf=await bounded(task.promise,60000);
     if(pdf.numPages>220)throw Error('Split files larger than 220 pages');
     if(preview)return await preview(pdf);
     const pages=new Array(pdf.numPages).fill("");
@@ -96,20 +100,25 @@ export async function readPages(file,progress=()=>{},recognize,signal,onMiss,lay
     // Phase 1: Ultra-fast digital text pass across all pages first.
     for(let n=1;n<=pdf.numPages;n++){
       signal?.throwIfAborted(); progress(n,pdf.numPages,'PDF');
-      const page=await bounded(pdf.getPage(n),15000);
+      let page=null;
       try{
-        const content=await bounded(page.getTextContent({normalizeWhitespace:true}),15000);
+        page=await bounded(pdf.getPage(n),25000);
+        const content=await bounded(page.getTextContent({normalizeWhitespace:true}),25000);
         let s='',last;
         for(const item of content.items){
           if(!item.str)continue;
           const [,,,,x,y]=item.transform;
           if(last)s+=Math.abs(last.y-y)>Math.max(4,item.height*.48)?'\n':x-last.end>item.height*.18?' ':'';
           s+=item.str;last={y,end:x+item.width};
-          if(s.length>80000)throw Error('Large text layer. Split the document.');
+          if(s.length>80000)break;
         }
         pages[n-1]=s.replace(/[ \t]+/g,' ').trim();
         if(recognize && isNoisyOrLegacyFont(pages[n-1]))ocrQueue.push(n);
-      }finally{page.cleanup()}
+      }catch{
+        signal?.throwIfAborted();
+        if(recognize)ocrQueue.push(n);
+        onMiss?.();
+      }finally{page?.cleanup()}
     }
     // Phase 2: Targeted OCR only on scanned/noisy/legacy-font pages with preprocessing & per-page resilience.
     if(ocrQueue.length && recognize){
@@ -118,46 +127,44 @@ export async function readPages(file,progress=()=>{},recognize,signal,onMiss,lay
         signal?.throwIfAborted();
         done++;
         progress(done,ocrQueue.length,'OCR');
-        const page=await bounded(pdf.getPage(n),15000);
         const canvas=document.createElement('canvas');
-        let proc=null;
+        let page=null,proc=null;
         try{
+          page=await bounded(pdf.getPage(n),25000);
           const view=page.getViewport({scale:1});
-          const targetPx=pdf.numPages>25?1450:1900;
-          const viewport=page.getViewport({scale:Math.min(2.5,targetPx/Math.max(view.width,view.height))});
+          const targetPx=pdf.numPages>35?1200:pdf.numPages>20?1400:1850;
+          const viewport=page.getViewport({scale:Math.min(2.2,targetPx/Math.max(view.width,view.height))});
           canvas.width=Math.ceil(viewport.width);canvas.height=Math.ceil(viewport.height);
-          await bounded(page.render({canvas,viewport}).promise,30000);
+          await bounded(page.render({canvas,viewport}).promise,45000);
           const shape=scanLayout(canvas);
           if(layouts)layouts[n-1]=shape;
           if(!offline){
             if(!ocr){
-              try{ocr=await bounded(recognize(),60000)}
+              try{ocr=await bounded(recognize(),90000)}
               catch(initErr){signal?.throwIfAborted();if(!onMiss)throw initErr;offline=true;onMiss();continue}
             }
             const sideways=shape.vertical>.78&&shape.height<.35&&shape.ink<.25;
             if(sideways){
               const rotated=page.getViewport({scale:viewport.scale,rotation:(view.rotation+90)%360});
               canvas.width=Math.ceil(rotated.width);canvas.height=Math.ceil(rotated.height);
-              await bounded(page.render({canvas,viewport:rotated}).promise,30000);
+              await bounded(page.render({canvas,viewport:rotated}).promise,45000);
             }
             proc=preprocessForOcr(canvas);
-            try{
-              const {data}=await bounded(ocr.recognize(proc),45000);
-              const txt=(data?.text||"").trim();
-              if(/salary month|pay commission|basic pay|gross pay|net salary|वेतन पत्रक/i.test(txt))shape.pay=true;
-              if(/सावकारी|अनुज्ञप्ती|money lending licen[cs]e/i.test(txt))shape.licence=true;
-              if(/आधार|aadhaar|year of birth|identification authority|ओळखपत्र/i.test(txt))shape.identity=true;
-              if(txt && (data.confidence>=30 || /[\u0900-\u097f]{3}|[A-Za-z]{4}/.test(txt))){
-                const existing=pages[n-1];
-                pages[n-1]=(existing&&!isNoisyOrLegacyFont(existing)?existing+"\n"+txt:txt).replace(/[ \t]+/g,' ').trim();
-              }else onMiss?.();
-            }catch{
-              signal?.throwIfAborted();
-              onMiss?.();
-            }
+            const {data}=await bounded(ocr.recognize(proc),35000);
+            const txt=(data?.text||"").trim();
+            if(/salary month|pay commission|basic pay|gross pay|net salary|वेतन पत्रक/i.test(txt))shape.pay=true;
+            if(/सावकारी|अनुज्ञप्ती|money lending licen[cs]e/i.test(txt))shape.licence=true;
+            if(/आधार|aadhaar|year of birth|identification authority|ओळखपत्र/i.test(txt))shape.identity=true;
+            if(txt && (data.confidence>=30 || /[\u0900-\u097f]{3}|[A-Za-z]{4}/.test(txt))){
+              const existing=pages[n-1];
+              pages[n-1]=(existing&&!isNoisyOrLegacyFont(existing)?existing+"\n"+txt:txt).replace(/[ \t]+/g,' ').trim();
+            }else onMiss?.();
           }
+        }catch{
+          signal?.throwIfAborted();
+          onMiss?.();
         }finally{
-          releaseCanvas(proc);releaseCanvas(canvas);page.cleanup();
+          releaseCanvas(proc);releaseCanvas(canvas);page?.cleanup();
         }
       }
     }
@@ -165,6 +172,6 @@ export async function readPages(file,progress=()=>{},recognize,signal,onMiss,lay
   }finally{
     await ocr?.terminate().catch(()=>{});
     if(task)await bounded(task.destroy(),3000).catch(()=>{});
-    worker?.destroy();port?.terminate();URL.revokeObjectURL(url);
+    worker?.destroy();port?.terminate();
   }
 }

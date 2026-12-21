@@ -1234,7 +1234,7 @@ async function launchFiles(selected, initial, view) {
             write: (id, key, data) => saveCourtCaseDocBlob(uid, id, key, data, "application/octet-stream"),
             read: (id, key) => loadCourtCaseDocBlob(uid, id, key),
             discard: (id, ids) => discardStagedPages(uid, id, ids),
-            save: (item) => saveCourtCase(uid, item), refresh: async (id, existing = false) => {
+            save: (item) => saveCourtCase(uid, item), removeFile: async (item, sha) => { await saveCourtCase(uid, { ...item, caseFiles: (item.caseFiles || []).filter(f => f.sha256 !== sha), updatedAt: new Date().toISOString() }, { allowFileRemoval: true }); }, refresh: async (id, existing = false) => {
                 check();
                 selectedCaseId = null;
                 activeOsTab = "cases";
@@ -2515,7 +2515,7 @@ function renderCaseDetailViewHtml(c) {
       <div class="row-between" style="margin-bottom:6px;">
         <strong style="font-size:0.82rem;">💰 वकील / कोर्ट खर्च व वसुली (${ledger.length})</strong>
         ${linked.map(x => `<button type="button" class="sm" data-open-related="${esc(x.id)}">Linked · ${esc(x.caseNo || x.cnr || x.borrowerName)}</button>`).join("")}
-        <button type="button" class="primary sm" id="cdFiles">Case Files + PDF / Photo</button>
+        <button type="button" class="primary sm" id="cdFiles">📥 Case PDF / Photo Import</button>
         <button type="button" class="teal xs" id="cdAddMoneyBtn">➕ खर्च / वसुली</button>
       </div>
       <details><summary>Expense breakdown</summary>${Array.from(breakdown, ([key, value]) => esc(key) + " · " + esc(formatPaiseInr(value))).join("<br>")}</details>
@@ -3076,8 +3076,7 @@ function renderCasesTabHtml() {
     </div>
     <div class="grid-2" style="gap:6px; margin-bottom:8px;">
       <button type="button" class="primary sm" id="ccTopNewBtn">➕ नवीन केस</button>
-      <button type="button" class="primary sm" id="ccFiles">Case Files + PDF / Photo</button>
-        <button type="button" class="success sm" id="ccTopSmartPdfBtn">📥 Smart PDF Import</button>
+      <button type="button" class="success sm" id="ccFiles">📥 Case PDF / Photo Import</button>
     </div>
     <input type="text" id="ccSearchInp" class="search-input" value="${esc(casesSearch)}" placeholder="नाव, CNR, केस क्र., कोर्ट, जज किंवा वकील शोधा..." />
     <div class="pill-strip" style="margin-bottom:8px;">

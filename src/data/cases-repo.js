@@ -129,7 +129,7 @@ export async function listCourtCases(uid) {
         ? (a.status === "active" ? -1 : 1)
         : (a.nextHearingDate || "9999-12-31").localeCompare(b.nextHearingDate || "9999-12-31"));
 }
-export async function saveCourtCase(uid, item) {
+export async function saveCourtCase(uid, item, opts) {
     const col = caseCollection(uid);
     const ref = item.id ? col.doc(segment(item.id)) : col.doc();
     const now = new Date().toISOString();
@@ -164,8 +164,12 @@ export async function saveCourtCase(uid, item) {
             if (!parent.exists || parent.data().caseType === "execution" || parent.data().duplicateOf)
                 throw new Error("Invalid original case");
         }
-        if ((prior.caseFiles || []).some((f) => !clean.caseFiles?.some(x => x.sha256 === f.sha256)))
+        const removedFiles = (prior.caseFiles || []).filter((f) => !clean.caseFiles?.some(x => x.sha256 === f.sha256));
+        if (removedFiles.length && !opts?.allowFileRemoval)
             throw new Error("Missing original PDF");
+        for (const rf of removedFiles)
+            for (const sid of rf.pageSubDocIds || [])
+                tx.delete(ref.collection("docs").doc(sid));
         const old = attachmentIds(snap.data()?.courtDocs);
         for (const id of old)
             if (!keep.has(id))

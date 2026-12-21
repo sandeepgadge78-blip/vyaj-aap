@@ -97,7 +97,8 @@ export function openFiles(api){
       if(existing){
         status.textContent="आधीच अपलोड आहे · "+[existing.borrowerName,existing.caseNo,existing.cnr].filter(Boolean).join(" · ");
         button(result,"📂 सेव्ह केलेली कागदपत्रे उघडा",async()=>{check();root.close();await api.refresh(existing.id,true)});
-        button(result,"🔄 पुन्हा स्कॅन करून रिकामे तपशील भरा",async()=>{await processFile(file,existing)});
+        button(result,"🔄 पुन्हा स्कॅन करून सर्व तपशील व पाने अपडेट करा",async()=>{await processFile(file,existing)});
+        if(api.removeFile)button(result,"🗑️ ही चुकीची PDF हटवा",async()=>{if(!confirm("ही PDF कायमची हटवायची का?"))return;await api.removeFile(existing,sha256);root.close();await api.refresh(existing.id,true)});
         return;
       }
       const {readPages}=await import('./reader.mjs');
@@ -307,8 +308,8 @@ export async function showGroup(api){
     const pdf=await restoreFile(record,id=>{check();controller.signal.throwIfAborted();return api.read(c.id,id)});
     check();if(!dialog.open)return;
     url=URL.createObjectURL(pdf);
-    const link=el("a","Download original · "+record.fileName,dialog);
-    link.href=url;link.download=record.fileName;
+    const link=el("a","⬇️ मूळ PDF डाउनलोड करा · "+record.fileName,dialog);
+    link.href=url;link.download=record.fileName;link.style.cssText="display:block;margin:6px 0 8px;word-break:break-word";
     if(pdf.type!=="application/pdf"){
       const image=el("img","",dialog);image.style.width="100%";image.src=url;status.textContent="Verified original";return;
     }
@@ -316,7 +317,15 @@ export async function showGroup(api){
     await readPages(pdf,undefined,undefined,controller.signal,undefined,undefined,async doc=>{
       check();controller.signal.throwIfAborted();
       let at=g.start;
-      const prev=el("button","← Previous",dialog),next=el("button","Next →",dialog);
+      const total=g.end-g.start+1;
+      const nav=el("div","",dialog);nav.style.cssText="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0";
+      const prev=el("button","← मागील",nav),next=el("button","पुढील →",nav);
+      let jump=null;
+      if(total>1){
+        jump=el("select","",nav);jump.style.cssText="min-height:40px;padding:4px 8px";
+        for(let p=g.start;p<=g.end;p++)option(jump,"पान "+(p-g.start+1)+" / "+total+" (PDF #"+p+")",String(p));
+        jump.onchange=()=>draw(Number(jump.value)).catch(e=>{status.textContent=e.message});
+      }
       prev.onclick=()=>draw(at-1).catch(e=>{status.textContent=e.message});
       next.onclick=()=>draw(at+1).catch(e=>{status.textContent=e.message});
       const canvas=el("canvas","",dialog);canvas.style.cssText="width:100%;display:block;margin:8px auto";
@@ -330,7 +339,8 @@ export async function showGroup(api){
           const viewport=page.getViewport({scale:Math.min(2.5,1900/Math.max(view.width,view.height))});
           canvas.width=Math.ceil(viewport.width);canvas.height=Math.ceil(viewport.height);
           await page.render({canvas,viewport}).promise;
-          check();at=n;status.textContent="Page "+n+" · "+g.start+"–"+g.end+" · SHA-256 OK";
+          check();at=n;if(jump)jump.value=String(n);
+          status.textContent="पान "+(n-g.start+1)+" / "+total+" (PDF पृ. "+g.start+"–"+g.end+") · SHA-256 OK";
         }finally{page.cleanup();prev.disabled=at<=g.start;next.disabled=at>=g.end}
       }
       await draw(at);

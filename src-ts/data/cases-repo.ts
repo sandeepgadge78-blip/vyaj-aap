@@ -249,7 +249,7 @@ export async function listCourtCases(uid: string): Promise<CourtCase[]> {
     : (a.nextHearingDate || "9999-12-31").localeCompare(b.nextHearingDate || "9999-12-31"));
 }
 
-export async function saveCourtCase(uid: string, item: CourtCase): Promise<CourtCase> {
+export async function saveCourtCase(uid: string, item: CourtCase, opts?: { allowFileRemoval?: boolean }): Promise<CourtCase> {
   const col = caseCollection(uid);
   const ref = item.id ? col.doc(segment(item.id)) : col.doc();
   const now = new Date().toISOString();
@@ -277,7 +277,9 @@ export async function saveCourtCase(uid: string, item: CourtCase): Promise<Court
       const parent=await tx.get(col.doc(segment(clean.parentCaseId)));
       if(!parent.exists||parent.data().caseType==="execution"||parent.data().duplicateOf)throw new Error("Invalid original case");
     }
-    if((prior.caseFiles||[]).some((f:{sha256:string})=>!clean.caseFiles?.some(x=>x.sha256===f.sha256)))throw new Error("Missing original PDF");
+    const removedFiles=(prior.caseFiles||[]).filter((f:{sha256:string})=>!clean.caseFiles?.some(x=>x.sha256===f.sha256));
+    if(removedFiles.length&&!opts?.allowFileRemoval)throw new Error("Missing original PDF");
+    for(const rf of removedFiles)for(const sid of rf.pageSubDocIds||[])tx.delete(ref.collection("docs").doc(sid));
     const old = attachmentIds(snap.data()?.courtDocs);
     for (const id of old) if (!keep.has(id)) tx.delete(ref.collection("docs").doc(id));
     // Full replacement also clears optional fields explicitly removed by the editor.
