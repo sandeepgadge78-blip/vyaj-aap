@@ -1,4 +1,4 @@
-// Statutory Books: Cash Book (Form 8), Ledger Book (Form 9), Balance Book (Form 13), Form No. 10 (Rule 18)
+// Statutory Books (Cases Only + Manual): Cash Book (Form 8), Ledger Book (Form 9), Balance Book (Form 13), Form No. 10 (Rule 18)
 import { getState } from "../core/store.js";
 import type { CourtCase } from "../data/cases-repo.js";
 import { esc, openModal, closeModal, showToast, printPureWhiteA4 } from "../ui/dom-utils.js";
@@ -7,7 +7,7 @@ type BookTab = "cash" | "ledger" | "balance" | "form10";
 type ColorMode = "color" | "bw";
 
 export interface BookCustomerRow {
-  id: string; source: "borrower" | "case" | "manual";
+  id: string; source: "case" | "manual";
   name: string; address: string; mobile: string; loanDate: string;
   amount: number; ratePa: number; repayDate: string; repayPrincipal: number; repayInterest: number;
   cashBookPageOut: string; cashBookPageIn: string; ledgerFolio: string; formNo: string;
@@ -19,8 +19,11 @@ export interface BookCustomerRow {
 interface Cfg { lenderName: string; lenderAddress: string; licenseNo: string; openingBalance: number; startPageNo: number; }
 
 const K_CFG = "vyaj_books_cfg_v1", K_OVR = "vyaj_books_ovr_v1", K_MAN = "vyaj_books_man_v1";
+const BOOKS_CSS = `@media print{#statutoryBooksWorkspace,#courtCasesWorkspace{display:none!important;visibility:hidden!important}}#statutoryBooksWorkspace{position:fixed!important;inset:0!important;z-index:66!important;background:#0a0c10!important;color:#f1f5f9!important;display:flex!important;flex-direction:column!important;overflow:hidden!important;font-family:sans-serif!important}#statutoryBooksWorkspace .bh{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:8px 11px;background:#0d111a;border-bottom:1px solid rgba(255,255,255,.09)}#statutoryBooksWorkspace .bt{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;padding:6px 9px;background:#0b0f17;border-bottom:1px solid rgba(255,255,255,.07)}#statutoryBooksWorkspace .btt{padding:6px 3px;border-radius:9px;border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.04);color:#94a3b8;font-size:.66rem;font-weight:800;min-height:32px!important;margin:0!important}#statutoryBooksWorkspace .btt.a{background:rgba(96,165,250,.2);color:#93c5fd;border-color:rgba(96,165,250,.45)}#statutoryBooksWorkspace .bb{flex:1;overflow-y:auto;padding:9px 10px 26px;max-width:760px;width:100%;margin:0 auto;box-sizing:border-box}#statutoryBooksWorkspace .bc{background:#161b26;border:1px solid rgba(255,255,255,.09);border-radius:12px;padding:8px 9px;margin-bottom:7px}#statutoryBooksWorkspace .br{display:flex;align-items:center;gap:7px;padding:7px 8px;border-radius:10px;background:#121722;border:1px solid rgba(255,255,255,.08);margin-bottom:5px;contain:layout style paint}#statutoryBooksWorkspace .br.s{border-color:rgba(52,211,153,.45);background:rgba(16,185,129,.09)}#statutoryBooksWorkspace .bk{width:18px!important;height:18px!important;min-height:18px!important;accent-color:#10b981;margin:0!important;flex:0 0 18px!important}#statutoryBooksWorkspace .bn{padding:4px 9px!important;min-height:27px!important;margin:0!important;border-radius:999px!important;font-size:.67rem!important;font-weight:700!important;width:auto!important;flex:0 0 auto!important}`;
+
 let tab: BookTab = "balance", mode: ColorMode = "color", qStr = "", dFrom = "", dTo = "", initSel = false;
-let selIds = new Set<string>(), casesRef: CourtCase[] = [];
+let selIds = new Set<string>(), casesRef: CourtCase[] = [], rowsCache: BookCustomerRow[] | null = null;
+let searchTimer: number | null = null;
 
 const jGet = <T>(k: string, fb: T): T => { try { const r = localStorage.getItem(k); return r ? JSON.parse(r) as T : fb; } catch { return fb; } };
 const jSet = (k: string, v: unknown) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
@@ -40,38 +43,44 @@ function getCfg(): Cfg {
   };
 }
 
-function getAllRows(): BookCustomerRow[] {
-  const st = getState() as any, brs: any[] = Array.isArray(st?.borrowers) ? st.borrowers.filter((b: any) => !b.isDeleted) : [];
+function getAllRows(force = false): BookCustomerRow[] {
+  if (rowsCache && !force) return rowsCache;
+  const st = getState() as any;
+  const brMap = new Map<string, any>();
+  if (Array.isArray(st?.borrowers)) for (const b of st.borrowers) if (b?.id && !b.isDeleted) brMap.set(String(b.id), b);
   const ovr = jGet<Record<string, Partial<BookCustomerRow>>>(K_OVR, {}), mans = jGet<BookCustomerRow[]>(K_MAN, []), cfg = getCfg();
-  const rows: BookCustomerRow[] = [], used = new Set<string>();
+  const rows: BookCustomerRow[] = [];
   let seq = 1;
-  const mk = (id: string, source: "borrower" | "case", name: string, address: string, mobile: string, loanDate: string, amount: number, rp: number, repayDate: string, repayPrincipal: number, repayInterest: number, caseNo?: string): BookCustomerRow => {
+  // ONLY Court Cases (enriched with linked borrower info if linked) + Manual Books entries
+  for (const c of casesRef) {
+    const b = c.borrowerId ? brMap.get(String(c.borrowerId)) : null;
+    const lm = c.legalMeta;
+    const reds: any[] = Array.isArray(b?.principalReductions) ? b.principalReductions : [];
+    const rP = Number(c.recoveredTotal || 0) || reds.reduce((s, r) => s + Number(r?.amount || 0), 0);
+    const rI = (Array.isArray(b?.paymentHistory) ? b.paymentHistory : []).reduce((s: number, p: any) => s + Number(p?.interestPaid || p?.amount || 0), 0);
     const f = String(seq), pg = String(cfg.startPageNo + Math.floor((seq - 1) / 8)); seq++;
-    return {
-      id, source, name, address, mobile, loanDate, amount, ratePa: rp, repayDate, repayPrincipal, repayInterest,
-      cashBookPageOut: pg, cashBookPageIn: repayPrincipal > 0 ? String(Number(pg) + 1) : "", ledgerFolio: f, formNo: f,
+    const id = `c_${c.id}`;
+    rows.push({
+      id, source: "case",
+      name: c.borrowerName || String(b?.name || ""),
+      address: String(lm?.defendantResidenceAddr || lm?.defendantOfficeAddr || b?.note || ""),
+      mobile: c.mobile || String(b?.mobile || ""),
+      loanDate: String(c.loanDate || b?.loanDate || c.filingDate || ""),
+      amount: Number(c.decreePrincipal || c.claimAmount || b?.originalPrincipal || b?.principal || 0),
+      ratePa: Number(c.courtInterestPct || lm?.claimedInterestPct || (b ? ratePa(b.rate, b.ratePeriod) : 12)),
+      repayDate: (reds.length ? String(reds[reds.length - 1]?.date || "") : "") || (c.recoveredTotal ? String(c.updatedAt || "").slice(0, 10) : ""),
+      repayPrincipal: rP, repayInterest: rI,
+      cashBookPageOut: pg, cashBookPageIn: rP > 0 ? String(Number(pg) + 1) : "", ledgerFolio: f, formNo: f,
       businessType: "Non-Agriculture", loanType: "Un-Secured", maturityDate: "", securityDetails: "Nil (Un-Secured)",
       promissoryNoteNo: `PN/${f}`, documentsParticulars: "Demand Promissory Note & Form No. 10", billOfExchangeNo: "-",
-      specialCondition: "Repayable on demand", otherInfo: caseNo ? `Case: ${caseNo}` : "",
+      specialCondition: "Repayable on demand", otherInfo: c.caseNo ? `Case: ${c.caseNo}` : "",
       ...(ovr[id] || {}),
-    };
-  };
-  for (const b of brs) {
-    used.add(String(b.id));
-    const lc = casesRef.find((c) => c.borrowerId === b.id), lm = lc?.legalMeta;
-    const reds: any[] = Array.isArray(b.principalReductions) ? b.principalReductions : [];
-    const rP = reds.reduce((s, r) => s + Number(r?.amount || 0), 0) || Number(lc?.recoveredTotal || 0);
-    const rI = (Array.isArray(b.paymentHistory) ? b.paymentHistory : []).reduce((s: number, p: any) => s + Number(p?.interestPaid || p?.amount || 0), 0);
-    rows.push(mk(`b_${b.id}`, "borrower", String(b.name || lc?.borrowerName || ""), String(lm?.defendantResidenceAddr || lm?.defendantOfficeAddr || b.note || ""), String(b.mobile || lc?.mobile || ""), String(lc?.loanDate || b.loanDate || (b.startYm ? `${b.startYm}-01` : "")), Number(b.originalPrincipal || b.v17OpeningPrincipal || b.principal || lc?.claimAmount || 0), ratePa(lc?.courtInterestPct || b.rate, b.ratePeriod), (reds.length ? String(reds[reds.length - 1]?.date || "") : "") || String(b.settlement?.date || ""), rP, rI, lc?.caseNo));
-  }
-  for (const c of casesRef) {
-    if (c.borrowerId && used.has(c.borrowerId)) continue;
-    const lm = c.legalMeta;
-    rows.push(mk(`c_${c.id}`, "case", c.borrowerName || "", String(lm?.defendantResidenceAddr || lm?.defendantOfficeAddr || ""), c.mobile || "", String(c.loanDate || c.filingDate || ""), Number(c.decreePrincipal || c.claimAmount || 0), Number(c.courtInterestPct || lm?.claimedInterestPct || 12), c.recoveredTotal ? String(c.updatedAt || "").slice(0, 10) : "", Number(c.recoveredTotal || 0), 0, c.caseNo));
+    });
   }
   for (const m of mans) rows.push({ ...m, ...(ovr[m.id] || {}) });
   rows.sort((a, b) => (a.loanDate || "9999-99-99").localeCompare(b.loanDate || "9999-99-99") || a.name.localeCompare(b.name));
   if (!initSel && rows.length) { rows.forEach((r) => selIds.add(r.id)); initSel = true; }
+  rowsCache = rows;
   return rows;
 }
 
@@ -91,7 +100,7 @@ function dailyBalance(sel: BookCustomerRow[], ob: number) {
 }
 
 function printBook(t: BookTab, sel: BookCustomerRow[]): void {
-  if (!sel.length) { showToast("कृपया किमान १ ग्राहक निवडा.", "err"); return; }
+  if (!sel.length) { showToast("कृपया किमान १ केस निवडा.", "err"); return; }
   const cfg = getCfg(), col = mode === "color", ex = "-webkit-print-color-adjust:exact;print-color-adjust:exact;";
   if (t === "balance") {
     const ds = dailyBalance(sel, cfg.openingBalance), [obR, obP] = rsP(cfg.openingBalance), lc = col ? "#b4534a" : "#000", ic = col ? "#1e3a8a" : "#000";
@@ -142,23 +151,33 @@ function openEditor(row: BookCustomerRow | null, onDone: () => void): void {
         const u: BookCustomerRow = { ...r, name: g("brName"), address: g("brAddr"), loanDate: g("brLD"), amount: Number(g("brAmt")) || 0, ratePa: Number(g("brRt")) || 12, repayPrincipal: Number(g("brRP")) || 0, repayDate: g("brRD"), cashBookPageOut: g("brPO"), cashBookPageIn: g("brPI"), ledgerFolio: g("brFo"), formNo: g("brFn"), businessType: g("brBz") === "Agriculture" ? "Agriculture" : "Non-Agriculture", loanType: g("brLt") === "Secured" ? "Secured" : "Un-Secured", promissoryNoteNo: g("brPn"), maturityDate: g("brMt"), securityDetails: g("brSc"), documentsParticulars: g("brDc"), billOfExchangeNo: g("brBe"), specialCondition: g("brCn") };
         if (isNew) { const ms = jGet<BookCustomerRow[]>(K_MAN, []); ms.push(u); jSet(K_MAN, ms); selIds.add(u.id); }
         else { const ov = jGet<Record<string, Partial<BookCustomerRow>>>(K_OVR, {}); ov[u.id] = u; jSet(K_OVR, ov); }
-        closeModal("bookRowEditModal"); showToast("वहीची नोंद सेव्ह झाली", "ok"); onDone();
+        rowsCache = null; closeModal("bookRowEditModal"); showToast("वहीची नोंद सेव्ह झाली", "ok"); onDone();
       });
     },
   });
 }
 
 function renderBooks(): void {
+  if (!document.getElementById("books-pro-css")) { const st = document.createElement("style"); st.id = "books-pro-css"; st.textContent = BOOKS_CSS; document.head.appendChild(st); }
   let sh = document.getElementById("statutoryBooksWorkspace");
+  const prevScroll = (sh?.querySelector(".bb") as HTMLElement | null)?.scrollTop || 0;
   if (!sh) { sh = document.createElement("div"); sh.id = "statutoryBooksWorkspace"; document.body.appendChild(sh); }
   const cfg = getCfg(), all = getAllRows(), ql = qStr.trim().toLowerCase();
   const vis = all.filter((r) => (!dFrom || !r.loanDate || r.loanDate >= dFrom) && (!dTo || !r.loanDate || r.loanDate <= dTo) && (!ql || `${r.name} ${r.loanDate} ${r.promissoryNoteNo} ${r.ledgerFolio}`.toLowerCase().includes(ql)));
   const sel = vis.filter((r) => selIds.has(r.id));
   const ds = dailyBalance(sel, cfg.openingBalance), inv = ds.length ? ds[ds.length - 1].bal : cfg.openingBalance;
   const tAdv = sel.reduce((s, r) => s + (Number(r.amount) || 0), 0), tRep = sel.reduce((s, r) => s + (Number(r.repayPrincipal) || 0), 0);
-  sh.innerHTML = `<style>#statutoryBooksWorkspace{position:fixed!important;inset:0!important;z-index:66!important;background:#0a0c10!important;color:#f1f5f9!important;display:flex!important;flex-direction:column!important;overflow:hidden!important;font-family:sans-serif!important}#statutoryBooksWorkspace .bh{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:8px 11px;background:#0d111a;border-bottom:1px solid rgba(255,255,255,.09)}#statutoryBooksWorkspace .bt{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;padding:6px 9px;background:#0b0f17;border-bottom:1px solid rgba(255,255,255,.07)}#statutoryBooksWorkspace .btt{padding:6px 3px;border-radius:9px;border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.04);color:#94a3b8;font-size:.66rem;font-weight:800;min-height:32px!important;margin:0!important}#statutoryBooksWorkspace .btt.a{background:rgba(96,165,250,.2);color:#93c5fd;border-color:rgba(96,165,250,.45)}#statutoryBooksWorkspace .bb{flex:1;overflow-y:auto;padding:9px 10px 26px;max-width:760px;width:100%;margin:0 auto;box-sizing:border-box}#statutoryBooksWorkspace .bc{background:rgba(22,27,38,.95);border:1px solid rgba(255,255,255,.09);border-radius:12px;padding:8px 9px;margin-bottom:7px}#statutoryBooksWorkspace .br{display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:10px;background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.08);margin-bottom:5px}#statutoryBooksWorkspace .br.s{border-color:rgba(52,211,153,.45);background:rgba(16,185,129,.08)}#statutoryBooksWorkspace .bk{width:17px!important;height:17px!important;min-height:17px!important;accent-color:#10b981;margin:0!important;flex:0 0 17px!important}#statutoryBooksWorkspace .bn{padding:4px 9px!important;min-height:27px!important;margin:0!important;border-radius:999px!important;font-size:.68rem!important;font-weight:700!important;width:auto!important;flex:0 0 auto!important}</style><div class="bh"><button type="button" class="bn" id="bkX" style="background:rgba(255,255,255,.08);color:#fff;border:1px solid rgba(255,255,255,.14)">‹ मागे</button><strong style="font-size:.9rem">📚 वैधानिक वह्या</strong><div style="display:flex;gap:4px"><button type="button" class="bn" id="bkC" style="background:${mode === "color" ? "#db2777" : "rgba(255,255,255,.07)"};color:#fff;border:1px solid rgba(255,255,255,.16)">🎨 Color</button><button type="button" class="bn" id="bkB" style="background:${mode === "bw" ? "#f8fafc" : "rgba(255,255,255,.07)"};color:${mode === "bw" ? "#0a0c10" : "#cbd5e1"};border:1px solid rgba(255,255,255,.16)">⬛ B&W</button></div></div><div class="bt"><button type="button" class="btt ${tab === "cash" ? "a" : ""}" data-bt="cash">📒 Cash</button><button type="button" class="btt ${tab === "ledger" ? "a" : ""}" data-bt="ledger">📖 Ledger</button><button type="button" class="btt ${tab === "balance" ? "a" : ""}" data-bt="balance">⚖️ Balance</button><button type="button" class="btt ${tab === "form10" ? "a" : ""}" data-bt="form10">📄 Form 10</button></div><div class="bb"><details class="bc"><summary style="cursor:pointer;font-size:.74rem;font-weight:700;color:#93c5fd">⚙️ सावकार प्रोफाइल, परवाना क्र. व मागील शिल्लक (${esc(cfg.licenseNo || "सेट करा")})</summary><div class="grid-2" style="margin-top:6px"><div class="field-group"><label style="font-size:.66rem">Money-lender नाव</label><input id="bkLN" value="${esc(cfg.lenderName)}" /></div><div class="field-group"><label style="font-size:.66rem">परवाना क्र.</label><input id="bkLC" value="${esc(cfg.licenseNo)}" /></div></div><div class="field-group"><label style="font-size:.66rem">पत्ता</label><input id="bkLA" value="${esc(cfg.lenderAddress)}" /></div><div class="grid-2"><div class="field-group"><label style="font-size:.66rem">मागील शिल्लक (₹)</label><input type="number" id="bkOB" value="${cfg.openingBalance}" /></div><div class="field-group"><label style="font-size:.66rem">सुरुवातीचे मेलपान</label><input type="number" id="bkSP" value="${cfg.startPageNo}" /></div></div><button type="button" class="success xs" id="bkSC" style="width:100%">💾 प्रोफाइल सेव्ह करा</button></details><div class="bc" style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap"><div style="font-size:.72rem">निवडले: <b style="color:#34d399">${sel.length}/${vis.length}</b><div style="font-size:.65rem;color:#94a3b8;margin-top:2px">उधार: <b style="color:#fff">₹${inr(tAdv)}</b> • जमा: <b style="color:#34d399">₹${inr(tRep)}</b> • बाकी: <b style="color:#60a5fa">₹${inr(inv)}</b></div></div><div style="display:flex;gap:5px"><button type="button" class="bn" id="bkAdd" style="background:rgba(59,130,246,.18);color:#93c5fd;border:1px solid rgba(96,165,250,.4)">➕ मॅन्युअल</button><button type="button" class="bn" id="bkPr" style="background:linear-gradient(135deg,#10b981,#059669);color:#fff;border:none">🖨️ PDF (${sel.length})</button></div></div><div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;margin-bottom:5px"><input type="date" id="bkDF" value="${esc(dFrom)}" style="margin:0;padding:4px 7px;border-radius:9px;background:#141821;border:1px solid rgba(255,255,255,.12);color:#cbd5e1;font-size:.68rem" /><input type="date" id="bkDT" value="${esc(dTo)}" style="margin:0;padding:4px 7px;border-radius:9px;background:#141821;border:1px solid rgba(255,255,255,.12);color:#cbd5e1;font-size:.68rem" /></div><div style="display:flex;gap:5px;align-items:center;margin-bottom:7px"><input id="bkQ" value="${esc(qStr)}" placeholder="🔍 नाव, तारीख, खाते क्र. शोधा..." style="flex:1;min-width:0;margin:0;padding:6px 10px;border-radius:999px;background:#141821;border:1px solid rgba(255,255,255,.12);color:#fff;font-size:.73rem" /><button type="button" class="bn" id="bkAll" style="background:rgba(255,255,255,.08);color:#e2e8f0;border:1px solid rgba(255,255,255,.12)">सर्व</button><button type="button" class="bn" id="bkNon" style="background:rgba(255,255,255,.06);color:#94a3b8;border:1px solid rgba(255,255,255,.1)">काढा</button></div>
-${vis.length ? vis.map((r) => { const s = selIds.has(r.id); return `<div class="br ${s ? "s" : ""}"><input type="checkbox" class="bk" data-bkc="${esc(r.id)}" ${s ? "checked" : ""} /><div style="flex:1;min-width:0"><div style="font-size:.8rem;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(r.name)}</div><div style="font-size:.64rem;color:#94a3b8">📅 ${esc(dmy(r.loanDate) || "-")} • उधार: <b style="color:#fff">₹${inr(r.amount)}</b>${r.repayPrincipal ? ` • जमा: <b style="color:#34d399">₹${inr(r.repayPrincipal)}</b>` : ""} • पान: ${esc(r.cashBookPageOut || "1")}</div></div><button type="button" class="bn" data-bke="${esc(r.id)}" style="background:rgba(255,255,255,.07);color:#cbd5e1;border:1px solid rgba(255,255,255,.12)">✏️</button></div>`; }).join("") : `<div style="text-align:center;color:#94a3b8;padding:20px;font-size:.76rem">कोणतीही नोंद नाही. <b>➕ मॅन्युअल</b> ने जोडा.</div>`}
+  sh.innerHTML = `<div class="bh"><button type="button" class="bn" id="bkX" style="background:rgba(255,255,255,.08);color:#fff;border:1px solid rgba(255,255,255,.14)">‹ मागे</button><strong style="font-size:.9rem">📚 वैधानिक वह्या (केसेस)</strong><div style="display:flex;gap:4px"><button type="button" class="bn" id="bkC" style="background:${mode === "color" ? "#db2777" : "rgba(255,255,255,.07)"};color:#fff;border:1px solid rgba(255,255,255,.16)">🎨 Color</button><button type="button" class="bn" id="bkB" style="background:${mode === "bw" ? "#f8fafc" : "rgba(255,255,255,.07)"};color:${mode === "bw" ? "#0a0c10" : "#cbd5e1"};border:1px solid rgba(255,255,255,.16)">⬛ B&W</button></div></div>
+<div class="bt"><button type="button" class="btt ${tab === "cash" ? "a" : ""}" data-bt="cash">📒 Cash</button><button type="button" class="btt ${tab === "ledger" ? "a" : ""}" data-bt="ledger">📖 Ledger</button><button type="button" class="btt ${tab === "balance" ? "a" : ""}" data-bt="balance">⚖️ Balance</button><button type="button" class="btt ${tab === "form10" ? "a" : ""}" data-bt="form10">📄 Form 10</button></div>
+<div class="bb">
+<details class="bc"><summary style="cursor:pointer;font-size:.74rem;font-weight:700;color:#93c5fd">⚙️ सावकार प्रोफाइल, परवाना क्र. व मागील शिल्लक (${esc(cfg.licenseNo || "सेट करा")})</summary><div class="grid-2" style="margin-top:6px"><div class="field-group"><label style="font-size:.66rem">Money-lender नाव</label><input id="bkLN" value="${esc(cfg.lenderName)}" /></div><div class="field-group"><label style="font-size:.66rem">परवाना क्र.</label><input id="bkLC" value="${esc(cfg.licenseNo)}" /></div></div><div class="field-group"><label style="font-size:.66rem">पत्ता</label><input id="bkLA" value="${esc(cfg.lenderAddress)}" /></div><div class="grid-2"><div class="field-group"><label style="font-size:.66rem">मागील शिल्लक (₹)</label><input type="number" id="bkOB" value="${cfg.openingBalance}" /></div><div class="field-group"><label style="font-size:.66rem">सुरुवातीचे मेलपान</label><input type="number" id="bkSP" value="${cfg.startPageNo}" /></div></div><button type="button" class="success xs" id="bkSC" style="width:100%">💾 प्रोफाइल सेव्ह करा</button></details>
+<div class="bc" style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap"><div style="font-size:.72rem">निवडलेले: <b style="color:#34d399">${sel.length}/${vis.length}</b><div style="font-size:.65rem;color:#94a3b8;margin-top:2px">उधार: <b style="color:#fff">₹${inr(tAdv)}</b> • जमा: <b style="color:#34d399">₹${inr(tRep)}</b> • बाकी: <b style="color:#60a5fa">₹${inr(inv)}</b></div></div><div style="display:flex;gap:5px"><button type="button" class="bn" id="bkAdd" style="background:rgba(59,130,246,.18);color:#93c5fd;border:1px solid rgba(96,165,250,.4)">➕ मॅन्युअल</button><button type="button" class="bn" id="bkPr" style="background:linear-gradient(135deg,#10b981,#059669);color:#fff;border:none">🖨️ PDF (${sel.length})</button></div></div>
+<div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;margin-bottom:5px"><input type="date" id="bkDF" value="${esc(dFrom)}" style="margin:0;padding:4px 7px;border-radius:9px;background:#141821;border:1px solid rgba(255,255,255,.12);color:#cbd5e1;font-size:.68rem" /><input type="date" id="bkDT" value="${esc(dTo)}" style="margin:0;padding:4px 7px;border-radius:9px;background:#141821;border:1px solid rgba(255,255,255,.12);color:#cbd5e1;font-size:.68rem" /></div>
+<div style="display:flex;gap:5px;align-items:center;margin-bottom:7px"><input id="bkQ" value="${esc(qStr)}" placeholder="🔍 केस नाव, तारीख, खाते क्र. शोधा..." style="flex:1;min-width:0;margin:0;padding:6px 10px;border-radius:999px;background:#141821;border:1px solid rgba(255,255,255,.12);color:#fff;font-size:.73rem" /><button type="button" class="bn" id="bkAll" style="background:rgba(255,255,255,.08);color:#e2e8f0;border:1px solid rgba(255,255,255,.12)">सर्व</button><button type="button" class="bn" id="bkNon" style="background:rgba(255,255,255,.06);color:#94a3b8;border:1px solid rgba(255,255,255,.1)">काढा</button></div>
+${vis.length ? vis.map((r) => { const s = selIds.has(r.id); return `<div class="br ${s ? "s" : ""}"><input type="checkbox" class="bk" data-bkc="${esc(r.id)}" ${s ? "checked" : ""} /><div style="flex:1;min-width:0"><div style="font-size:.8rem;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(r.name)}</div><div style="font-size:.63rem;color:#94a3b8">📅 ${esc(dmy(r.loanDate) || "-")} • उधार: <b style="color:#fff">₹${inr(r.amount)}</b>${r.repayPrincipal ? ` • जमा: <b style="color:#34d399">₹${inr(r.repayPrincipal)}</b>` : ""} • पान:${esc(r.cashBookPageOut || "1")}</div></div><button type="button" class="bn" data-bkp="${esc(r.id)}" style="background:rgba(16,185,129,.16);color:#34d399;border:1px solid rgba(52,211,153,.4)">📄 PDF</button><button type="button" class="bn" data-bke="${esc(r.id)}" style="background:rgba(255,255,255,.07);color:#cbd5e1;border:1px solid rgba(255,255,255,.12)">✏️</button></div>`; }).join("") : `<div style="text-align:center;color:#94a3b8;padding:20px;font-size:.76rem">कोणतीही केस नोंद नाही. <b>➕ मॅन्युअल</b> ने जोडा.</div>`}
 </div>`;
+  const bb = sh.querySelector(".bb") as HTMLElement | null;
+  if (bb && prevScroll > 0) bb.scrollTop = prevScroll;
   sh.querySelector("#bkX")?.addEventListener("click", () => sh?.remove());
   sh.querySelector("#bkC")?.addEventListener("click", () => { mode = "color"; renderBooks(); });
   sh.querySelector("#bkB")?.addEventListener("click", () => { mode = "bw"; renderBooks(); });
@@ -166,7 +185,7 @@ ${vis.length ? vis.map((r) => { const s = selIds.has(r.id); return `<div class="
   sh.querySelector("#bkSC")?.addEventListener("click", () => {
     const g = (id: string) => ((sh?.querySelector(`#${id}`) as HTMLInputElement)?.value || "").trim();
     jSet(K_CFG, { lenderName: g("bkLN"), lenderAddress: g("bkLA"), licenseNo: g("bkLC").toUpperCase(), openingBalance: Number(g("bkOB")) || 0, startPageNo: Math.max(1, Number(g("bkSP")) || 1) });
-    showToast("प्रोफाइल सेव्ह झाले", "ok"); renderBooks();
+    rowsCache = null; showToast("प्रोफाइल सेव्ह झाले", "ok"); renderBooks();
   });
   sh.querySelector("#bkAdd")?.addEventListener("click", () => openEditor(null, renderBooks));
   sh.querySelector("#bkPr")?.addEventListener("click", () => printBook(tab, sel));
@@ -175,11 +194,16 @@ ${vis.length ? vis.map((r) => { const s = selIds.has(r.id); return `<div class="
   sh.querySelector("#bkDF")?.addEventListener("change", (e) => { dFrom = (e.target as HTMLInputElement).value; renderBooks(); });
   sh.querySelector("#bkDT")?.addEventListener("change", (e) => { dTo = (e.target as HTMLInputElement).value; renderBooks(); });
   const qi = sh.querySelector("#bkQ") as HTMLInputElement | null;
-  qi?.addEventListener("input", () => { qStr = qi.value; renderBooks(); const el = document.querySelector("#bkQ") as HTMLInputElement | null; if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } });
+  qi?.addEventListener("input", () => {
+    qStr = qi.value;
+    if (searchTimer) window.clearTimeout(searchTimer);
+    searchTimer = window.setTimeout(() => { renderBooks(); const el = document.querySelector("#bkQ") as HTMLInputElement | null; if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }, 120);
+  });
   sh.querySelectorAll("[data-bkc]").forEach((c) => c.addEventListener("change", () => { const id = c.getAttribute("data-bkc") || ""; if ((c as HTMLInputElement).checked) selIds.add(id); else selIds.delete(id); renderBooks(); }));
+  sh.querySelectorAll("[data-bkp]").forEach((b) => b.addEventListener("click", () => { const f = all.find((x) => x.id === b.getAttribute("data-bkp")); if (f) printBook(tab, [f]); }));
   sh.querySelectorAll("[data-bke]").forEach((b) => b.addEventListener("click", () => { const f = all.find((x) => x.id === b.getAttribute("data-bke")); if (f) openEditor(f, renderBooks); }));
 }
 
 export function openStatutoryBooksWorkspace(cases: CourtCase[] = [], initialTab: BookTab = "balance"): void {
-  casesRef = cases; tab = initialTab; renderBooks();
+  casesRef = cases; rowsCache = null; tab = initialTab; renderBooks();
 }
