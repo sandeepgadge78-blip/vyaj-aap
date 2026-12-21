@@ -73,15 +73,17 @@ function countRealWords(s){
   }
   return real;
 }
+const GOOD_DOC_KW=/\b(?:plaintiff|defendant|court|suit|order|notice|challan|grn|affidavit|promissory|vakalat|plaint|form\s*(?:no\.?)?\s*10|bank|balance|aadhaar|indiapost|department\s+of\s+posts|decree|execution|salary|licen[cs]e|tracking|delivered|booked|verification|particulars|index)\b/i;
 function isNoisyOrLegacyFont(s){
   const clean=s.trim();
   if(clean.length<30)return true;
   const tokens=clean.split(/\s+/);
   if(tokens.length<8)return true;
   const real=countRealWords(clean);
-  if(real<8||real/tokens.length<0.45)return true;
+  if(real>=12&&clean.length>=120&&GOOD_DOC_KW.test(clean))return false;
+  if(real<8||real/tokens.length<0.38)return true;
   const weird=(clean.match(/[~`^|\\{}[\]<>@#$%*_+=;]/g)||[]).length;
-  if(clean.length>80&&weird/clean.length>0.07&&!/[\u0900-\u097f]{4}/.test(clean)&&!/\b(?:plaintiff|defendant|court|suit|order|notice|challan|affidavit)\b/i.test(clean))return true;
+  if(clean.length>80&&weird/clean.length>0.07&&!/[\u0900-\u097f]{4}/.test(clean)&&!GOOD_DOC_KW.test(clean))return true;
   return false;
 }
 export async function readPages(file,progress=()=>{},recognize,signal,onMiss,layouts,preview){
@@ -128,49 +130,56 @@ export async function readPages(file,progress=()=>{},recognize,signal,onMiss,lay
         onMiss?.();
       }finally{page?.cleanup()}
     }
-    // Phase 2: Targeted OCR only on scanned/noisy/legacy-font pages with preprocessing & per-page resilience.
+    // Phase 2: Fast prioritized OCR on critical scanned/noisy pages with blank-skip & mobile time budget.
     if(ocrQueue.length && recognize){
+      const digitalHeavy=pdf.numPages>20&&ocrQueue.length<pdf.numPages*0.65;
+      const priority=(n)=>n<=5?0:n>=pdf.numPages-3?1:2;
+      const ordered=digitalHeavy?[...ocrQueue].sort((a,b)=>priority(a)-priority(b)||a-b).slice(0,8):ocrQueue;
+      const ocrStart=Date.now(),ocrBudgetMs=digitalHeavy?38000:120000;
       let done=0;
-      for(const n of ocrQueue){
+      for(const n of ordered){
         signal?.throwIfAborted();
+        if(done>0&&Date.now()-ocrStart>ocrBudgetMs){onMiss?.();break;}
         done++;
-        progress(done,ocrQueue.length,'OCR');
+        progress(done,ordered.length,'OCR');
         const canvas=document.createElement('canvas');
         let page=null,proc=null;
         try{
-          page=await bounded(pdf.getPage(n),25000);
+          page=await bounded(pdf.getPage(n),20000);
           const view=page.getViewport({scale:1});
-          const targetPx=pdf.numPages>35?1200:pdf.numPages>20?1400:1850;
-          const viewport=page.getViewport({scale:Math.min(2.2,targetPx/Math.max(view.width,view.height))});
+          const targetPx=pdf.numPages>20?1050:pdf.numPages>10?1250:1550;
+          const viewport=page.getViewport({scale:Math.min(1.8,targetPx/Math.max(view.width,view.height))});
           canvas.width=Math.ceil(viewport.width);canvas.height=Math.ceil(viewport.height);
-          await bounded(page.render({canvas,viewport}).promise,45000);
+          await bounded(page.render({canvas,viewport}).promise,30000);
           const shape=scanLayout(canvas);
           if(layouts)layouts[n-1]=shape;
+          if(shape.ink<0.015)continue;
           if(!offline){
             if(!ocr){
-              try{ocr=await bounded(recognize(),90000)}
+              try{ocr=await bounded(recognize(),60000)}
               catch(initErr){signal?.throwIfAborted();if(!onMiss)throw initErr;offline=true;onMiss();continue}
             }
             const runOcr=async(rotDelta)=>{
               if(rotDelta){
                 const rotated=page.getViewport({scale:viewport.scale,rotation:(view.rotation+rotDelta)%360});
                 canvas.width=Math.ceil(rotated.width);canvas.height=Math.ceil(rotated.height);
-                await bounded(page.render({canvas,viewport:rotated}).promise,45000);
+                await bounded(page.render({canvas,viewport:rotated}).promise,30000);
               }
               releaseCanvas(proc);
               proc=preprocessForOcr(canvas);
-              const {data}=await bounded(ocr.recognize(proc),35000);
+              const {data}=await bounded(ocr.recognize(proc),22000);
               const t=(data?.text||"").trim(),c=Number(data?.confidence||0),rw=countRealWords(t);
               return {txt:t,conf:c,rw,score:rw*Math.max(20,c)};
             };
             const sideways=shape.vertical>.78&&shape.height<.35&&shape.ink<.25;
+            const denseForm=shape.ink>=0.055&&shape.width>=0.48&&shape.height>=0.48;
             let best=await runOcr(sideways?90:0);
-            if(best.conf<48||best.rw<6){
+            if((sideways||denseForm)&&best.rw<5&&Date.now()-ocrStart<ocrBudgetMs-8000){
               for(const delta of sideways?[0,270]:[90,270]){
                 signal?.throwIfAborted();
                 const alt=await runOcr(delta);
                 if(alt.score>best.score)best=alt;
-                if(best.conf>=58&&best.rw>=12)break;
+                if(best.rw>=8)break;
               }
             }
             const txt=best.txt;

@@ -125,7 +125,7 @@ export function openFiles(api){
         }catch{pages=[""];missed=true}finally{image.close();await worker?.terminate().catch(()=>{})}
       }else pages=await readPages(file,(n,total,phase="PDF")=>{check();status.textContent=phase+" · "+n+" / "+total},api.ocr?async()=>{
         const tess=await api.ocr();
-        check();return tess.createWorker("mar+eng");
+        check();return tess.createWorker("eng");
       }:undefined,controller.signal,()=>{missed=true},layouts);
       if(!root.open)return;
       check();
