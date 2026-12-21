@@ -145,39 +145,49 @@ function printAllCasesListPdf(list: CourtCase[], mode: "both" | "active" | "clos
   const activeSectionHtml = (mode === "both" || mode === "active") && activeList.length
     ? `
       <h3 style="margin:10px 0 5px; font-size:14px; color:#0f766e; border-bottom:2px solid #0f766e; padding-bottom:3px;">🟢 विभाग १: चालू / सक्रिय केसेस (${activeList.length} केसेस — पुढच्या तारखेनुसार क्रमाने)</h3>
-      <table style="width:100%; border-collapse:collapse; font-size:11px; margin-bottom:12px;">
+      <table style="width:100%; border-collapse:collapse; font-size:10px; margin-bottom:10px; table-layout:auto;">
         ${tableHeader("पुढची तारीख")}
-        <tbody>${buildPdfRowsHtml(activeList, false)}</tbody>
-        <tfoot>
-          <tr style="background:#f0fdfa; font-weight:800;">
-            <td colspan="6" style="padding:6px; border:1px solid #cbd5e1; text-align:right;">चालू केसेस एकूण (${activeList.length}) — निव्वळ बाकी: ${esc(formatPaiseInr(actTotals.netPendingPaise))}</td>
-            <td style="padding:6px; border:1px solid #cbd5e1; text-align:right; white-space:nowrap;">${esc(formatPaiseInr(actTotals.claimPaise))}</td>
+        <tbody>
+          ${buildPdfRowsHtml(activeList, false)}
+          <tr style="background:#f0fdfa; font-weight:800; break-inside:avoid;">
+            <td colspan="6" style="padding:5px 6px; border:1px solid #cbd5e1; text-align:right;">चालू केसेस एकूण (${activeList.length}) — निव्वळ बाकी: ${esc(formatPaiseInr(actTotals.netPendingPaise))}</td>
+            <td style="padding:5px 6px; border:1px solid #cbd5e1; text-align:right; white-space:nowrap;">${esc(formatPaiseInr(actTotals.claimPaise))}</td>
           </tr>
-        </tfoot>
+        </tbody>
       </table>
     ` : "";
 
   const closedSectionHtml = (mode === "both" || mode === "closed") && closedList.length
     ? `
       <h3 style="margin:14px 0 5px; font-size:14px; color:#334155; border-bottom:2px solid #475569; padding-bottom:3px;">⚖️ विभाग ${mode === "both" ? "२" : "१"}: निकाली / Judgment झालेल्या केसेस (${closedList.length} केसेस)</h3>
-      <table style="width:100%; border-collapse:collapse; font-size:11px; margin-bottom:10px;">
+      <table style="width:100%; border-collapse:collapse; font-size:10px; margin-bottom:10px; table-layout:auto;">
         ${tableHeader("निकाल तारीख")}
-        <tbody>${buildPdfRowsHtml(closedList, true)}</tbody>
-        <tfoot>
-          <tr style="background:#f8fafc; font-weight:800;">
-            <td colspan="6" style="padding:6px; border:1px solid #cbd5e1; text-align:right;">निकाली केसेस एकूण (${closedList.length}) — वसुली: ${esc(formatPaiseInr(clsTotals.recoveredPaise))}</td>
-            <td style="padding:6px; border:1px solid #cbd5e1; text-align:right; white-space:nowrap;">${esc(formatPaiseInr(clsTotals.claimPaise))}</td>
+        <tbody>
+          ${buildPdfRowsHtml(closedList, true)}
+          <tr style="background:#f8fafc; font-weight:800; break-inside:avoid;">
+            <td colspan="6" style="padding:5px 6px; border:1px solid #cbd5e1; text-align:right;">निकाली केसेस एकूण (${closedList.length}) — वसुली: ${esc(formatPaiseInr(clsTotals.recoveredPaise))}</td>
+            <td style="padding:5px 6px; border:1px solid #cbd5e1; text-align:right; white-space:nowrap;">${esc(formatPaiseInr(clsTotals.claimPaise))}</td>
           </tr>
-        </tfoot>
+        </tbody>
       </table>
     ` : "";
 
+  const countLabel = mode === "active"
+    ? `फक्त चालू केसेस: <strong>${activeList.length}</strong>`
+    : mode === "closed"
+      ? `फक्त निकाली केसेस: <strong>${closedList.length}</strong>`
+      : `एकूण: <strong>${totals.totalCount}</strong> (चालू: <strong>${activeList.length}</strong> • निकाली: <strong>${closedList.length}</strong>)`;
   printPureWhiteA4(`
-    <style>@page { size: A4 landscape; margin: 10mm; }</style>
-    <div style="font-family:sans-serif; padding:8px; color:#0f172a;">
-      <h2 style="margin:0 0 3px; font-size:18px;">${esc(biz)} — संपूर्ण न्यायालयीन केसेस रजिस्टर (Court Cases Register)</h2>
-      <div style="font-size:12px; color:#475569; margin-bottom:10px;">
-        प्रिंट दिनांक: ${esc(todayStr)} • एकूण: <strong>${totals.totalCount}</strong> (चालू: <strong>${activeList.length}</strong> • निकाली: <strong>${closedList.length}</strong>) • एकूण दावा: <strong>${esc(formatPaiseInr(totals.claimPaise))}</strong> • खर्च: <strong>${esc(formatPaiseInr(totals.expensesPaise))}</strong> • वसुली: <strong>${esc(formatPaiseInr(totals.recoveredPaise))}</strong>
+    <style>
+      @page { size: A4 portrait; margin: 8mm; }
+      table { width: 100%; border-collapse: collapse; }
+      thead { display: table-header-group; }
+      tr { break-inside: avoid; page-break-inside: avoid; }
+    </style>
+    <div style="font-family:sans-serif; padding:4px; color:#0f172a;">
+      <h2 style="margin:0 0 3px; font-size:15px;">${esc(biz)} — संपूर्ण न्यायालयीन केसेस रजिस्टर (Court Cases Register)</h2>
+      <div style="font-size:10.5px; color:#475569; margin-bottom:8px;">
+        प्रिंट दिनांक: ${esc(todayStr)} • ${countLabel} • एकूण दावा: <strong>${esc(formatPaiseInr(totals.claimPaise))}</strong> • खर्च: <strong>${esc(formatPaiseInr(totals.expensesPaise))}</strong> • वसुली: <strong>${esc(formatPaiseInr(totals.recoveredPaise))}</strong>
       </div>
       ${activeSectionHtml}
       ${closedSectionHtml}
