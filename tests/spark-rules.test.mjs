@@ -535,3 +535,22 @@ test("Indexed PDF and bailiff visit survive an app backup and restore",async()=>
   assert.equal(saved.ledgerEntries[0].proofHash,attachment.sha256);
   assert.equal(await (await restoreFile(saved.caseFiles[0],key=>r.loadCourtCaseDocBlob(uid,id,key))).text(),await file.text());
 });
+
+test("case pagination reads every page once and preserves global ordering", async () => {
+  const repo = await import("../src/data/cases-repo.js");
+  await env.withSecurityRulesDisabled(async ctx => {
+    const db = ctx.firestore();
+    const batch = db.batch();
+    for (let i = 0; i < 129; i++) {
+      batch.set(db.doc(`users/${uid}/courtCases/c${i}`), {
+        borrowerName: "Sample", caseRevision: 1, status: "active",
+        nextHearingDate: i === 99 ? "2027-01-01" : "2027-03-01"
+      });
+    }
+    await batch.commit();
+  });
+  const rows = await repo.listCourtCases(uid);
+  assert.equal(rows.length, 129);
+  assert.equal(new Set(rows.map(x => x.id)).size, 129);
+  assert.equal(rows[0].id, "c99");
+});

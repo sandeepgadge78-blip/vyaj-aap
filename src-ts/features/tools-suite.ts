@@ -17,7 +17,7 @@ import { inspectPortfolioAtDate } from "../guardian/time-machine.js";
 import { captureVersionBaseline, compareWithBaseline } from "../guardian/version-compare.js";
 import { runAllFinancialSelfTests } from "../guardian/self-tests.js";
 import {
-  getErrorLogs, clearErrorLogs, buildErrorReportText, triggerSafeRecovery
+  getErrorLogs, clearErrorLogs, buildErrorReportText, triggerSafeRecovery, featureTimings, getPerfTelemetrySnapshot
 } from "../guardian/error-monitor.js";
 import { runSystemSelfHealPass, buildSanitizedDiagnosticReport } from "../guardian/self-healer.js";
 import { initWasmEngine } from "../core/wasm-engine.js";
@@ -579,6 +579,7 @@ export function openSystemGuardianModal(onJumpBorrower?: (id?: string) => void, 
         <div style="max-height:42vh; overflow-y:auto;">${logItemsHtml}</div>
       `;
     } else if (guardianTab === "sysinfo") {
+      const perf = getPerfTelemetrySnapshot();
       const renderMs = performance.getEntriesByName("vyaj-list-render", "measure").at(-1)?.duration;
       // सर्व तांत्रिक माहिती (BigInt Engine, Schema, Cache, Storage, Offline Queue) फक्त इथेच
       const pendingTx = uid ? await getPendingTxList(uid) : [];
@@ -621,6 +622,9 @@ export function openSystemGuardianModal(onJumpBorrower?: (id?: string) => void, 
             <tbody>
               <tr><td><strong>आवृत्ती (Version)</strong></td><td>Enterprise 360 (TypeScript + Rust WASM)</td></tr>
               <tr><td><strong>गणित इंजिन</strong></td><td>${healSnap.wasmEngine.ready ? "⚡ Rust WASM i128 (Active)" : "BigInt TS Fallback"} • Circuit: ${esc(healSnap.wasmEngine.circuitState)}</td></tr>
+              <tr><td>५० ms पेक्षा मोठी कामे</td><td>${perf.longTaskCount} · कमाल ${perf.maxTaskMs} ms</td></tr>
+              <tr><td>वैशिष्ट्य · वापर</td><td>शेवटचा / कमाल वेळ</td></tr>
+              ${featureTimings().map(t => `<tr><td>${esc(t.label)} × ${t.count}</td><td>${t.last} / ${t.max} ms</td></tr>`).join("")}
               <tr><td><strong>खाते यादी · शेवटचा render</strong></td><td>${renderMs === undefined ? "—" : renderMs.toFixed(1) + " ms"}</td></tr>
               <tr><td><strong>Web Worker</strong></td><td>${healSnap.workerEngine.active ? `🟢 Active (${esc(healSnap.workerEngine.engine)})` : healSnap.workerEngine.supported ? "🟡 Idle" : "TS Fallback"} • Circuit: ${esc(healSnap.workerEngine.circuitState)}</td></tr>
               <tr><td><strong>Self-Healing SLO (5m)</strong></td><td>${healSnap.slo.errorRatePct}% त्रुटी दर (${healSnap.slo.failedOps}/${healSnap.slo.totalOps}) • ${healSnap.slo.healthy ? "✅ Healthy" : "⚠️ Alert"}</td></tr>

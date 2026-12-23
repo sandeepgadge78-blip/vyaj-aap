@@ -1,3 +1,4 @@
+import { serializeBackup } from "../core/background.js";
 // व्याज Infinity X - PBKDF2 + AES-256-GCM + SHA-256 Encrypted Backup Vault, Chunked Cloud Backup, Full Cashbook/Profile Restore व True Rollback (src-ts/data/backup-vault.ts)
 
 import { protectedOperation, isServerManagedAccount } from "./trusted.js";
@@ -108,7 +109,7 @@ export async function encryptBackupPayload(obj: unknown, passkey: string) {
   if (!passkey || String(passkey).trim().length < 6) {
     throw new Error("सुरक्षिततेसाठी किमान ६ अक्षरांची Passkey टाका.");
   }
-  const plainText = JSON.stringify(obj);
+  const plainText = await serializeBackup(obj, false);
   const rawBytes = new TextEncoder().encode(plainText);
   const sha256 = await computeSha256Hex(plainText);
   const { bytes: packedBytes, encoding } = await compressPayloadBytes(rawBytes);
@@ -532,7 +533,7 @@ export async function checkImageDigest(payload: any): Promise<void> {
     return;
   }
   const { imageDigest, ...fields } = payload;
-  if ((await computeSha256Hex(stableJson(fields))) !== imageDigest) throw new Error("प्रत बदलली आहे. SHA-256 जुळत नाही.");
+  if ((await computeSha256Hex(await serializeBackup(fields))) !== imageDigest) throw new Error("प्रत बदलली आहे. SHA-256 जुळत नाही.");
 }
 
 async function snapshotKey(uid: string) {
@@ -563,7 +564,7 @@ async function sealSnapshot(uid: string, payload: any) {
   }
   const key = await snapshotKey(uid);
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const bytes = new TextEncoder().encode(JSON.stringify(payload));
+  const bytes = new TextEncoder().encode(await serializeBackup(payload, false));
   const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, bytes);
   const { ts, count, udhaariCount, cashbookCount, reason, partial } = payload;
   return { sealedLocal: true, ts, count, udhaariCount, cashbookCount, reason, partial, iv: uint8ToBase64(iv), data: uint8ToBase64(new Uint8Array(cipher)) };
@@ -612,8 +613,8 @@ async function saveGeneration(uid: string, payload: any) {
   const paths = getUserPaths(uid);
   const stampedPayload = payload?.imageDigest
     ? payload
-    : { ...payload, imageDigest: await computeSha256Hex(stableJson(payload)) };
-  const raw = stableJson(stampedPayload);
+    : { ...payload, imageDigest: await computeSha256Hex(await serializeBackup(payload)) };
+  const raw = await serializeBackup(stampedPayload);
   const sha256 = await computeSha256Hex(raw);
   const prefix = "copy_" + crypto.randomUUID() + "_";
   const parts: string[] = [];
@@ -625,6 +626,7 @@ async function saveGeneration(uid: string, payload: any) {
   }
   if (parts.length > 500 || new TextEncoder().encode(raw).byteLength > 64 * 1024 * 1024)
     throw new Error("Cloud मर्यादा ओलांडली. पूर्ण एन्क्रिप्टेड फाइल डाउनलोड करा.");
+  requireAccount(uid);
   for (let i = 0; i < parts.length; i++)
     await paths.cloudBackups.doc(prefix + i).set({ index: i, total: parts.length, data: parts[i] });
   const manifest = { isChunked: true, chunkPrefix: prefix, chunkCount: parts.length, sha256 };
@@ -671,7 +673,7 @@ export async function performLiveBackup(uid: string, { reason = "manual" }: { re
         for (const field of ["imageDigest", "reason", "ts", "count", "udhaariCount", "cashbookCount"]) {
           delete fields[field];
         }
-        if (stableJson(fields) === stableJson(image)) {
+        if (await serializeBackup(fields) === await serializeBackup(image)) {
           requireAccount(uid);
           localStorage.setItem(scopedKey(LAST_META_KEY, uid), JSON.stringify({ ts: previous.ts, checkedAt: ts, date: getIstTodayIso(), cloudOk: true, verified: true, count: image.borrowers.length, reason }));
           return { ok: true, cloudOk: true, localOk: false, unchanged: true, message: "बदल नाहीत. Cloud प्रत पडताळली." };
@@ -679,7 +681,8 @@ export async function performLiveBackup(uid: string, { reason = "manual" }: { re
       }
     }
     payload = { ...image, reason, ts, count: image.borrowers.length, udhaariCount: image.udhaari.length, cashbookCount: countCashbookEntries(image) };
-    payload.imageDigest = await computeSha256Hex(stableJson(payload));
+    payload.imageDigest = await computeSha256Hex(await serializeBackup(payload));
+    requireAccount(uid);
     try { await persistSnapshot(uid, payload); localOk = true; } catch {}
     if (online) {
       manifest = await saveGeneration(uid, payload);
@@ -1244,7 +1247,7 @@ export async function restoreFromPayload(
   if (!(await confirmChanges(ops.map((x) => x.label), payload))) throw new Error("रिस्टोर रद्द केला.");
   requireAccount(uid);
   const paths = getUserPaths(uid);
-  const jobId = await computeSha256Hex(stableJson(payload));
+  const jobId = await computeSha256Hex(await serializeBackup(payload));
   const recovery = paths.cloudBackups.doc("restore_" + jobId);
   let job = (await recovery.get({ source: "server" })).data();
   if (!job || job.completed) {

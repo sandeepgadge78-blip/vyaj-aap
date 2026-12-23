@@ -253,3 +253,15 @@ export function getPerfTelemetrySnapshot(): PerfTelemetrySnapshot {
   return { ...perfTelemetry };
 }
 
+
+// Keep a bounded summary in memory. Only fixed feature labels, never account data.
+const timings = new Map<string, { count: number; last: number; max: number }>();
+export function recordTiming(label: string, started: number): void {
+  const last = Math.round(performance.now() - started);
+  const prev = timings.get(label);
+  if (!prev && timings.size >= 40) timings.delete(timings.keys().next().value!);
+  timings.set(label, { count: (prev?.count || 0) + 1, last, max: Math.max(last, prev?.max || 0) });
+}
+export function featureTimings() {
+  return Array.from(timings, ([label, stats]) => ({ label, ...stats })).sort((a, b) => b.max - a.max);
+}

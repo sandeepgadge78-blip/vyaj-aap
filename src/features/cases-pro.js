@@ -300,9 +300,8 @@ export function openBulkMissingEditModal(uid, cases, onDone) {
         }
     });
 }
-export function openCasesProHub(uid, cases, onDone) {
+export function openCasesProHub(uid, cases, onDone, dupGroups = findDuplicateActiveCaseGroups(cases)) {
     let tab = "adv";
-    const dupGroups = findDuplicateActiveCaseGroups(cases);
     const render = () => {
         const advMap = new Map();
         for (const c of cases) {

@@ -216,3 +216,14 @@ const perfTelemetry = { longTaskCount: 0, maxTaskMs: 0, totalBlockingMs: 0, last
 export function getPerfTelemetrySnapshot() {
     return { ...perfTelemetry };
 }
+const timings = new Map();
+export function recordTiming(label, started) {
+    const last = Math.round(performance.now() - started);
+    const prev = timings.get(label);
+    if (!prev && timings.size >= 40)
+        timings.delete(timings.keys().next().value);
+    timings.set(label, { count: (prev?.count || 0) + 1, last, max: Math.max(last, prev?.max || 0) });
+}
+export function featureTimings() {
+    return Array.from(timings, ([label, stats]) => ({ label, ...stats })).sort((a, b) => b.max - a.max);
+}

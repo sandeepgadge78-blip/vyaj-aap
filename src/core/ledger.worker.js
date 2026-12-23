@@ -1,3 +1,4 @@
+import { computeBorrowerLedger } from "./ledger-v16.js";
 import { computeBorrowerLedgersBatchFast, initWasmEngine, sha256HexFast } from "./wasm-engine.js";
 if (typeof self !== "undefined" && typeof self.addEventListener === "function") {
     void initWasmEngine();
@@ -6,6 +7,11 @@ if (typeof self !== "undefined" && typeof self.addEventListener === "function") 
         if (!msg || !msg.reqId)
             return;
         try {
+            if (msg.type === "FULL_LEDGERS") {
+                const ledgers = (msg.borrowers || []).map(b => computeBorrowerLedger(b, msg.ym, { asOfIso: msg.asOfIso }));
+                self.postMessage({ reqId: msg.reqId, ok: true, ledgers });
+                return;
+            }
             if (msg.type === "PING") {
                 const ready = await initWasmEngine();
                 self.postMessage({ reqId: msg.reqId, ok: true, engine: ready ? "rust-wasm" : "ts-bigint" });

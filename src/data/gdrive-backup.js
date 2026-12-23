@@ -1,7 +1,8 @@
+import { serializeBackup } from "../core/background.js";
 import { auth } from "../core/firebase.js";
 import { getOrCreateNonExtractableQueueKey } from "./offline-queue.js";
 import { unsealZeroKnowledgeBackup, sealZeroKnowledgeBackup, uploadEncryptedBackupToGoogleDrive } from "./google-drive-vault.js";
-import { readAccountImage, requireAccount, stableJson } from "./account-image.js";
+import { readAccountImage, requireAccount } from "./account-image.js";
 import { encryptBackupPayload, decryptBackupPayload, computeSha256Hex } from "./backup-vault.js";
 import { getIstTodayIso } from "../core/ledger-v16.js";
 const DRIVE_API = "https://www.googleapis.com/drive/v3";
@@ -327,7 +328,8 @@ export async function weeklyDriveBackup(uid, setup) {
             const prior = await unsealZeroKnowledgeBackup(await previous.text(), pass);
             if (prior.ownerUid !== uid)
                 throw new Error("Drive खात्याची पडताळणी अयशस्वी.");
-            unchanged = stableJson(prior) === stableJson(image);
+            unchanged = await serializeBackup(prior) === await serializeBackup(image);
+            requireAccount(uid);
             if (!unchanged) {
                 const { envelopeJson } = await sealZeroKnowledgeBackup(image, pass);
                 requireAccount(uid);

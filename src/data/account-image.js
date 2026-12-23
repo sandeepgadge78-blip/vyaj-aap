@@ -1,3 +1,4 @@
+import { serializeBackup } from "../core/background.js";
 import { auth, Timestamp, FieldValue, getUserPaths } from "../core/firebase.js";
 import { getState, assertNotDemoSandbox, isDemoSandboxActive } from "../core/store.js";
 export function buildAuditPayload(uid, action, details, userEmail = "") {
@@ -31,13 +32,7 @@ export function requireAccount(uid) {
         throw new Error("खाते बदलले आहे किंवा Demo मोड चालू आहे. पुन्हा उघडा.");
     }
 }
-export function stableJson(value) {
-    return JSON.stringify(value, (_, item) => {
-        if (!item || typeof item !== "object" || Array.isArray(item))
-            return item;
-        return Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]]));
-    });
-}
+export { stableJson } from "../core/background.js";
 export function portable(value) {
     if (Array.isArray(value))
         return value.map(portable);
@@ -134,7 +129,7 @@ export async function readAccountImage(uid) {
         for (const doc of pages)
             courtDocuments.push({ caseId: row.id, doc });
     }
-    if (stableJson(courtCases) !== stableJson(await readSafeList("courtCases"))) {
+    if (await serializeBackup(courtCases) !== await serializeBackup(await readSafeList("courtCases"))) {
         throw new Error("केस बदलली आहे. पुन्हा बॅकअप घ्या.");
     }
     const documents = [];

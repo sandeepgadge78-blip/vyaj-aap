@@ -8,7 +8,7 @@ import {
 import { getLastBackupMeta, getWeeklyBackupReminderState } from "../data/backup-vault.js";
 import { collectMonthlyPayment } from "../data/borrowers-repo.js";
 import { maybeAutoPostCashbook } from "../data/cashbook-repo.js";
-import { computeCustomerRisk } from "./analytics-pro.js";
+import { computeCustomerRisk } from "../core/customer-risk.js";
 import {
   esc, cleanMobile, fmtDateShort, matchesSmartSearch, showToast,
   triggerCall, openWhatsApp, openModal, closeModal, buildRingSvg

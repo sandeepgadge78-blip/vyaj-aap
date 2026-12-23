@@ -3,7 +3,7 @@
 import type { Borrower, LedgerResult } from "../types/domain.js";
 import { getState, getUnifiedMonthReport } from "../core/store.js";
 import { formatRupeesInr, fmtYmMr, getIstTodayIso, parseStrictDate } from "../core/ledger-v16.js";
-import { computeCustomerRisk } from "./analytics-pro.js";
+import { computeCustomerRisk } from "../core/customer-risk.js";
 import { esc, cleanMobile, fmtDateShort, openWhatsApp, triggerCall, openModal, closeModal, showToast } from "../ui/dom-utils.js";
 import { svgIcon } from "../ui/icons.js";
 

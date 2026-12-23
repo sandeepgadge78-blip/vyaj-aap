@@ -1,11 +1,12 @@
 // व्याज Infinity X - Dedicated Financial Web Worker (UI Thread 60 FPS ठेवून बॅच गणना व Rust WASM) (src-ts/core/ledger.worker.ts)
 
+import { computeBorrowerLedger } from "./ledger-v16.js";
 import type { Borrower } from "../types/domain.js";
 import { computeBorrowerLedgersBatchFast, initWasmEngine, sha256HexFast } from "./wasm-engine.js";
 
 export interface WorkerBatchRequest {
   reqId: string;
-  type: "COMPUTE_BATCH" | "SHA256" | "PING";
+  type: "FULL_LEDGERS" | "COMPUTE_BATCH" | "SHA256" | "PING";
   borrowers?: Borrower[];
   ym?: string;
   asOfIso?: string;
@@ -41,6 +42,11 @@ if (typeof self !== "undefined" && typeof self.addEventListener === "function") 
     if (!msg || !msg.reqId) return;
 
     try {
+      if (msg.type === "FULL_LEDGERS") {
+        const ledgers = (msg.borrowers || []).map(b => computeBorrowerLedger(b, msg.ym, { asOfIso: msg.asOfIso }));
+        self.postMessage({ reqId: msg.reqId, ok: true, ledgers });
+        return;
+      }
       if (msg.type === "PING") {
         const ready = await initWasmEngine();
         self.postMessage({ reqId: msg.reqId, ok: true, engine: ready ? "rust-wasm" : "ts-bigint" } satisfies WorkerBatchResponse);

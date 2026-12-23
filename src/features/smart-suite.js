@@ -3,7 +3,7 @@ import { formatRupeesInr, fmtYmMr, getIstTodayIso, getIstCurrentYm, getIstParts,
 import { getLastBackupMeta, getWeeklyBackupReminderState } from "../data/backup-vault.js";
 import { collectMonthlyPayment } from "../data/borrowers-repo.js";
 import { maybeAutoPostCashbook } from "../data/cashbook-repo.js";
-import { computeCustomerRisk } from "./analytics-pro.js";
+import { computeCustomerRisk } from "../core/customer-risk.js";
 import { esc, cleanMobile, fmtDateShort, matchesSmartSearch, showToast, triggerCall, openWhatsApp, openModal, closeModal, buildRingSvg } from "../ui/dom-utils.js";
 import { svgIcon } from "../ui/icons.js";
 const CUSTOM_DASH_KEY = "vyaj_custom_dash_layout_v1";

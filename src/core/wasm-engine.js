@@ -674,3 +674,9 @@ export async function computeBorrowerLedgersBatchInWorker(borrowers, targetYm, o
     });
 }
 export { paiseToRupees };
+export async function fullLedgersInWorker(borrowers, ym, asOfIso) {
+    const { ledgers } = await callLedgerWorker({ type: "FULL_LEDGERS", borrowers, ym, asOfIso }, 2500);
+    if (ledgers.length !== borrowers.length)
+        throw new Error("Incomplete ledger batch");
+    return ledgers;
+}
