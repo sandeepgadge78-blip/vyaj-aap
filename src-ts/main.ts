@@ -161,14 +161,15 @@ function scheduleBackgroundMaintenance(): void {
       }
 
       if (getState().user?.uid !== owner || isDemoSandboxActive()) return;
-      void weeklyDriveBackup(owner).then(status => {
-        if (status === "connect" && getState().user?.uid === owner) showToast("साप्ताहिक बॅकअपसाठी Direct Drive पुन्हा जोडा.", "info");
-      }).catch(() => showToast("Drive प्रत तपासा. Backup Vault उघडा.", "err"));
       const bk = await maybeRunDailyAutoBackup(cur.user.uid) as { ran?: boolean; ok?: boolean; message?: string };
+      if (getState().user !== cur.user || isDemoSandboxActive() || (isPinEnabled() && !isUnlockedInSession())) return;
       if (bk.ran && bk.ok) {
         showToast(bk.message || "ऑटो बॅकअप पूर्ण!", "ok", 2600);
-        renderAll(true);
+        renderAll(false);
       }
+      await weeklyDriveBackup(owner).then(status => {
+        if (status === "connect" && getState().user?.uid === owner) showToast("साप्ताहिक बॅकअपसाठी Direct Drive पुन्हा जोडा.", "info");
+      }).catch(() => showToast("Drive प्रत तपासा. Backup Vault उघडा.", "err"));
       } catch (err) {
         captureAppError("BG_MAINTENANCE", err);
       }

@@ -1127,6 +1127,7 @@ function ocrEditDist(a: string, b: string): number {
   for (let i = 1; i <= a.length; i++) {
     const cur = [i];
     for (let j = 1; j <= b.length; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    if (cur.every(value => value > 2)) return 3;
     prev = cur;
   }
   return prev[b.length];
@@ -1135,12 +1136,20 @@ function cleanOcrPersonKey(raw: string): string {
   return normPartyName(String(raw || "").replace(/[lI1|][{<]/g, "k").replace(/[{}\[\]~`]/g, ""));
 }
 function isFuzzySameParty(aRaw: string, bRaw: string): boolean {
-  const a = cleanOcrPersonKey(aRaw), b = cleanOcrPersonKey(bRaw);
-  if (!a || !b || a === normPartyName("अज्ञात ग्राहक") || b === normPartyName("अज्ञात ग्राहक")) return false;
+  return samePartyKeys(partyKey(aRaw), partyKey(bRaw));
+}
+const unknownParty = normPartyName("अज्ञात ग्राहक");
+function partyKey(raw: string) {
+  const name = cleanOcrPersonKey(raw);
+  return { name, compact: name.replace(/\s+/g, ""), tokens: name.split(/\s+/).filter(t => t.length >= 2) };
+}
+function samePartyKeys(left: ReturnType<typeof partyKey>, right: ReturnType<typeof partyKey>): boolean {
+  const { name: a, compact: ac, tokens: ta } = left;
+  const { name: b, compact: bc, tokens: tb } = right;
+  if (!a || !b || a === unknownParty || b === unknownParty) return false;
   if (a === b) return true;
-  const ac = a.replace(/\s+/g, ""), bc = b.replace(/\s+/g, "");
   if (ac.length >= 10 && bc.length >= 10 && ocrEditDist(ac, bc) <= 2) return true;
-  const ta = a.split(/\s+/).filter(t => t.length >= 2), tb = b.split(/\s+/).filter(t => t.length >= 2);
+
   if (ta.length >= 2 && tb.length >= 2) {
     const firstOk = ta[0] === tb[0] || (ta[0].length >= 5 && tb[0].length >= 5 && ocrEditDist(ta[0], tb[0]) <= 2);
     const lastA = ta[ta.length - 1], lastB = tb[tb.length - 1];
@@ -1157,12 +1166,15 @@ function totalDocPagesCount(c: CourtCase): number {
 
 export function findDuplicateActiveCaseGroups(cases: CourtCase[]): CourtCase[][] {
   const groups: CourtCase[][]=[];
-  const seen: CourtCase[]=[];
+  type Candidate = { item: CourtCase; cnr?: string; number: string | null; party: ReturnType<typeof partyKey> };
+  const seen: Candidate[] = [];
+  const withoutCnr: Candidate[] = [];
   const byCnr = new Map<string,CourtCase[]>();
   const pairSeen = new Set<string>();
   for(const c of cases){
     if(c.duplicateOf)continue;
     const cnr=c.cnr?.replace(/[\s-]/g,"").toUpperCase();
+    const repeated = cnr && byCnr.has(cnr);
     if(cnr){
       const prior=byCnr.get(cnr)||[];
       if(prior.length){
@@ -1171,15 +1183,19 @@ export function findDuplicateActiveCaseGroups(cases: CourtCase[]): CourtCase[][]
       }
       prior.push(c);byCnr.set(cnr,prior);
     }
-    for(const other of seen){
-      if(!isFuzzySameParty(other.borrowerName,c.borrowerName))continue;
-      const oCnr=other.cnr?.replace(/[\s-]/g,"").toUpperCase();
-      if((oCnr&&cnr&&oCnr!==cnr)||other.caseType!==c.caseType||other.parentCaseId===c.id||c.parentCaseId===other.id)continue;
-      if(isCompleteCaseNo(c.caseNo)&&isCompleteCaseNo(other.caseNo)&&normStr(c.caseNo||"")!==normStr(other.caseNo||""))continue;
+    const current = { item: c, cnr, number: isCompleteCaseNo(c.caseNo) ? normStr(c.caseNo || "") : null, party: partyKey(c.borrowerName) };
+    // A new CNR can only match unnumbered records. Keep input order for review.
+    for (const candidate of cnr && !repeated ? withoutCnr : seen) {
+      const other = candidate.item;
+      if ((candidate.cnr && cnr && candidate.cnr !== cnr) || other.caseType !== c.caseType ||
+          other.parentCaseId === c.id || c.parentCaseId === other.id) continue;
+      if (current.number !== null && candidate.number !== null && current.number !== candidate.number) continue;
+      if (!samePartyKeys(candidate.party, current.party)) continue;
       const pk=[other.id,c.id].sort().join("|");
       if(!pairSeen.has(pk)){pairSeen.add(pk);groups.push([other,c]);}
     }
-    seen.push(c);
+    seen.push(current);
+    if (!cnr) withoutCnr.push(current);
   }
   return groups;
 }

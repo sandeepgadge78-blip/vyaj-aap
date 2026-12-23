@@ -1351,7 +1351,13 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
             showToast("⚠️ YYYY-MM स्वरूपात योग्य महिना टाका.", "err");
     });
     containerEl.querySelector("#dashPdfBtn")?.addEventListener("click", () => actions.onOpenPdf?.());
-    containerEl.querySelector("#dashCasesBtn")?.addEventListener("click", async () => {
+    containerEl.querySelector("#dashCasesBtn")?.addEventListener("click", async (event) => {
+        const button = event.currentTarget;
+        if (button.disabled)
+            return;
+        button.disabled = true;
+        button.setAttribute("aria-busy", "true");
+        const timer = setTimeout(() => showToast("केस लोड होत आहेत…", "info"), 150);
         const owner = getState().user;
         try {
             const cases = await import("./cases.js");
@@ -1360,6 +1366,11 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
         }
         catch (err) {
             showToast(err instanceof Error ? err.message : "केस उघडता आली नाही.", "err");
+        }
+        finally {
+            clearTimeout(timer);
+            button.disabled = false;
+            button.removeAttribute("aria-busy");
         }
     });
     containerEl.querySelector("#dashExcelBtn")?.addEventListener("click", () => actions.onExportExcel?.());

@@ -109,10 +109,11 @@ export interface IstParts {
   ym: Ym;
 }
 
+let istFormatter: Intl.DateTimeFormat | undefined;
 export function getIstParts(dateObj?: Date): IstParts {
   const d = dateObj instanceof Date ? dateObj : new Date();
   try {
-    const fmt = new Intl.DateTimeFormat("en-GB", {
+    const fmt = istFormatter ??= new Intl.DateTimeFormat("en-GB", {
       timeZone: "Asia/Kolkata",
       year: "numeric", month: "2-digit", day: "2-digit",
       hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false
@@ -317,19 +318,20 @@ export function resolveTermsForMonth(b: Borrower | null | undefined, ym: string)
   const terms = Array.isArray(b?.v16Terms) ? b.v16Terms : [];
   if (!terms.length || !targetYm) return base;
 
-  const sorted = terms
-    .filter((t) => t && t.effectiveYm)
-    .map((t) => ({ ...t, effectiveYm: String(t.effectiveYm).trim().slice(0, 7) }))
-    .sort((a, c) => compareYm(a.effectiveYm, c.effectiveYm));
-
-  let matched: (typeof sorted)[number] | null = null;
-  for (const t of sorted) {
-    if (compareYm(t.effectiveYm, targetYm) <= 0) matched = t;
-    else break;
+  // Stable sort previously chose the last entry on equal effective months.
+  let matched: (typeof terms)[number] | undefined;
+  let matchedYm = "";
+  for (const term of terms) {
+    if (!term?.effectiveYm) continue;
+    const month = String(term.effectiveYm).trim().slice(0, 7);
+    if (compareYm(month, targetYm) <= 0 && (!matched || compareYm(month, matchedYm) >= 0)) {
+      matched = term;
+      matchedYm = month;
+    }
   }
   if (!matched) return { ...base, principalPaise: getOpeningPrincipalPaise(b), hasMatchedTerm: true };
   return {
-    effectiveYm: matched.effectiveYm,
+    effectiveYm: matchedYm,
     flatPrincipalPaise: matched.flatPrincipal == null ? getOpeningPrincipalPaise(b) : toPaise(matched.flatPrincipal),
     principalPaise: matched.principal !== undefined ? toPaise(matched.principal) : base.principalPaise,
     rate: matched.rate !== undefined ? Number(matched.rate) : base.rate,

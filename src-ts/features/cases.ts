@@ -2124,6 +2124,12 @@ const el = document.getElementById("courtCasesWorkspace");
 if (el) el.remove();
 workspaceUid = "";
 casesCache = []; linkedCopies=[];
+_dupCacheRef = _filtRef = _totRef = null;
+_dupCacheVal = []; _filtOut = []; _totOut = null;
+_filtKey = casesSearch = "";
+casesVisibleLimit = 40;
+if (casesSearchDebounceTimer) clearTimeout(casesSearchDebounceTimer);
+casesSearchDebounceTimer = null;
 selectedCaseId = null;
 expandedCaseId = null;
 expandedCaseTab = "summary";
@@ -2260,10 +2266,13 @@ shell.querySelector("#ccTopSmartPdfBtn")?.addEventListener("click", () => openSm
 const sInp = shell.querySelector("#ccSearchInp") as HTMLInputElement | null;
 sInp?.addEventListener("input", () => {
 casesSearch = sInp.value;
-const pos = sInp.selectionStart || casesSearch.length;
+casesVisibleLimit = 40;
+const uid = workspaceUid;
+const pos = sInp.selectionStart ?? casesSearch.length;
 if (casesSearchDebounceTimer) clearTimeout(casesSearchDebounceTimer);
 casesSearchDebounceTimer = setTimeout(() => {
 casesSearchDebounceTimer = null;
+if (!sInp.isConnected || uid !== getState().user?.uid || uid !== workspaceUid) return;
 renderWorkspaceDom();
 const next = document.getElementById("ccSearchInp") as HTMLInputElement | null;
 if (next) { next.focus(); next.setSelectionRange(pos, pos); }
