@@ -651,8 +651,16 @@ export function initSecurityWatcher() {
     if (watcherBound)
         return;
     watcherBound = true;
+    let lastActivityReset = 0;
+    const onUserActivity = () => {
+        const now = Date.now();
+        if (now - lastActivityReset < 2000)
+            return;
+        lastActivityReset = now;
+        resetAutoLockTimer();
+    };
     ["click", "touchstart", "keydown", "scroll"].forEach((evt) => {
-        window.addEventListener(evt, resetAutoLockTimer, { passive: true });
+        window.addEventListener(evt, onUserActivity, { passive: true });
     });
     document.addEventListener("visibilitychange", () => {
         if (document.visibilityState === "visible") {

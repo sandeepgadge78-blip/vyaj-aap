@@ -455,6 +455,17 @@ function getOfflineEntityKey(item: PendingTxItem): string {
 }
 
 export async function syncPendingQueue(uid: string): Promise<{ synced: number; failed: number }> {
+  const navLocks = typeof navigator !== "undefined" ? (navigator as unknown as { locks?: { request?: <T>(name: string, opts: { ifAvailable?: boolean }, cb: (lock: unknown) => Promise<T>) => Promise<T> } }).locks : undefined;
+  if (navLocks?.request && uid) {
+    return navLocks.request(`vyaj_offline_sync_${uid}`, { ifAvailable: true }, async (lock) => {
+      if (!lock) return { synced: 0, failed: 0 };
+      return runSyncPendingQueueInternal(uid);
+    });
+  }
+  return runSyncPendingQueueInternal(uid);
+}
+
+async function runSyncPendingQueueInternal(uid: string): Promise<{ synced: number; failed: number }> {
   if (!uid || !navigator.onLine || !syncAllowed(uid) || syncRunning || isDemoSandboxActive()) return { synced: 0, failed: 0 };
   syncRunning = true;
   let synced = 0;
@@ -535,11 +546,17 @@ export async function syncPendingQueue(uid: string): Promise<{ synced: number; f
   return { synced, failed };
 }
 
+let offlineWatcherBound = false;
+let offlineGetUidFn: () => string | null | undefined = () => null;
+
 export function initOfflineQueueWatcher(getUidFn: () => string | null | undefined): void {
-  syncAllowed = (uid) => getUidFn() === uid;
+  offlineGetUidFn = typeof getUidFn === "function" ? getUidFn : () => null;
+  syncAllowed = (uid) => offlineGetUidFn() === uid;
+  if (offlineWatcherBound || typeof window === "undefined") return;
+  offlineWatcherBound = true;
   window.addEventListener("online", () => {
     updateUi({ isOnline: true });
-    const uid = typeof getUidFn === "function" ? getUidFn() : null;
+    const uid = offlineGetUidFn();
     if (uid) setTimeout(() => void syncPendingQueue(uid), 1200);
   });
   window.addEventListener("offline", () => {

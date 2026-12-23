@@ -395,6 +395,17 @@ function getOfflineEntityKey(item) {
     return typeof raw === "string" ? raw.trim() : "";
 }
 export async function syncPendingQueue(uid) {
+    const navLocks = typeof navigator !== "undefined" ? navigator.locks : undefined;
+    if (navLocks?.request && uid) {
+        return navLocks.request(`vyaj_offline_sync_${uid}`, { ifAvailable: true }, async (lock) => {
+            if (!lock)
+                return { synced: 0, failed: 0 };
+            return runSyncPendingQueueInternal(uid);
+        });
+    }
+    return runSyncPendingQueueInternal(uid);
+}
+async function runSyncPendingQueueInternal(uid) {
     if (!uid || !navigator.onLine || !syncAllowed(uid) || syncRunning || isDemoSandboxActive())
         return { synced: 0, failed: 0 };
     syncRunning = true;
@@ -474,11 +485,17 @@ export async function syncPendingQueue(uid) {
     }
     return { synced, failed };
 }
+let offlineWatcherBound = false;
+let offlineGetUidFn = () => null;
 export function initOfflineQueueWatcher(getUidFn) {
-    syncAllowed = (uid) => getUidFn() === uid;
+    offlineGetUidFn = typeof getUidFn === "function" ? getUidFn : () => null;
+    syncAllowed = (uid) => offlineGetUidFn() === uid;
+    if (offlineWatcherBound || typeof window === "undefined")
+        return;
+    offlineWatcherBound = true;
     window.addEventListener("online", () => {
         updateUi({ isOnline: true });
-        const uid = typeof getUidFn === "function" ? getUidFn() : null;
+        const uid = offlineGetUidFn();
         if (uid)
             setTimeout(() => void syncPendingQueue(uid), 1200);
     });

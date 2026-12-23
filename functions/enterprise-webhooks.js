@@ -103,7 +103,15 @@ exports.paymentWebhook = onRequest({ timeoutSeconds: 60, maxInstances: 10 }, asy
   }
 
   const sig = req.headers["x-razorpay-signature"] || req.headers["x-webhook-signature"] || "";
-  const webhookTs = String(req.headers["x-webhook-timestamp"] || "");
+  const webhookTs = String(req.headers["x-webhook-timestamp"] || "").trim();
+  if (webhookTs) {
+    const tsNum = Number(webhookTs);
+    const tsMs = tsNum > 1e12 ? tsNum : tsNum * 1000;
+    if (!Number.isFinite(tsMs) || Math.abs(Date.now() - tsMs) > 300_000) {
+      res.status(401).json({ error: "Stale or replayed webhook timestamp" });
+      return;
+    }
+  }
   const rawBody = req.rawBody ? req.rawBody.toString("utf8") : JSON.stringify(req.body || {});
   if (!verifyHmacSignature(rawBody, sig, secret, webhookTs)) {
     res.status(401).json({ error: "Invalid webhook signature" });
