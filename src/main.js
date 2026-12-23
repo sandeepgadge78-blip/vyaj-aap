@@ -132,34 +132,42 @@ function scheduleBackgroundMaintenance() {
     if (maintenanceTimer)
         return;
     const owner = st.user.uid;
-    maintenanceTimer = setTimeout(async () => {
+    maintenanceTimer = setTimeout(() => {
         maintenanceTimer = null;
-        try {
-            const cur = getState();
-            if (!navigator.onLine || (isPinEnabled() && !isUnlockedInSession()) || !cur.user || cur.user.uid !== owner || isDemoSandboxActive())
+        const runIdleMaint = async () => {
+            if (typeof document !== "undefined" && document.hidden)
                 return;
-            maintenanceDoneUid = cur.user.uid;
-            if (cur.borrowers.length) {
-                const mig = await runAutoMigrationIfNeeded(cur.user.uid, cur.borrowers, cur.user.email);
-                if (mig.ran && mig.migratedCount > 0) {
-                    showToast(`${mig.migratedCount} खाती नवीन सुरक्षित स्वरूपात अपग्रेड झाली.`, "ok", 2800);
+            try {
+                const cur = getState();
+                if (!navigator.onLine || (isPinEnabled() && !isUnlockedInSession()) || !cur.user || cur.user.uid !== owner || isDemoSandboxActive())
+                    return;
+                maintenanceDoneUid = cur.user.uid;
+                if (cur.borrowers.length) {
+                    const mig = await runAutoMigrationIfNeeded(cur.user.uid, cur.borrowers, cur.user.email);
+                    if (mig.ran && mig.migratedCount > 0) {
+                        showToast(`${mig.migratedCount} खाती नवीन सुरक्षित स्वरूपात अपग्रेड झाली.`, "ok", 2800);
+                    }
+                }
+                if (getState().user?.uid !== owner || isDemoSandboxActive())
+                    return;
+                void weeklyDriveBackup(owner).then(status => {
+                    if (status === "connect" && getState().user?.uid === owner)
+                        showToast("साप्ताहिक बॅकअपसाठी Direct Drive पुन्हा जोडा.", "info");
+                }).catch(() => showToast("Drive प्रत तपासा. Backup Vault उघडा.", "err"));
+                const bk = await maybeRunDailyAutoBackup(cur.user.uid);
+                if (bk.ran && bk.ok) {
+                    showToast(bk.message || "ऑटो बॅकअप पूर्ण!", "ok", 2600);
+                    renderAll(true);
                 }
             }
-            if (getState().user?.uid !== owner || isDemoSandboxActive())
-                return;
-            void weeklyDriveBackup(owner).then(status => {
-                if (status === "connect" && getState().user?.uid === owner)
-                    showToast("साप्ताहिक बॅकअपसाठी Direct Drive पुन्हा जोडा.", "info");
-            }).catch(() => showToast("Drive प्रत तपासा. Backup Vault उघडा.", "err"));
-            const bk = await maybeRunDailyAutoBackup(cur.user.uid);
-            if (bk.ran && bk.ok) {
-                showToast(bk.message || "ऑटो बॅकअप पूर्ण!", "ok", 2600);
-                renderAll(true);
+            catch (err) {
+                captureAppError("BG_MAINTENANCE", err);
             }
-        }
-        catch (err) {
-            captureAppError("BG_MAINTENANCE", err);
-        }
+        };
+        if (window.requestIdleCallback)
+            window.requestIdleCallback(() => { void runIdleMaint(); }, { timeout: 6000 });
+        else
+            void runIdleMaint();
     }, 2400);
 }
 async function runFeatureGuarded(sectionId, fn) {

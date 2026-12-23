@@ -144,9 +144,11 @@ function scheduleBackgroundMaintenance(): void {
   if (maintenanceTimer) return;
 
   const owner = st.user.uid;
-  maintenanceTimer = setTimeout(async () => {
+  maintenanceTimer = setTimeout(() => {
     maintenanceTimer = null;
-    try {
+    const runIdleMaint = async () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      try {
       const cur = getState();
       if (!navigator.onLine || (isPinEnabled() && !isUnlockedInSession()) || !cur.user || cur.user.uid !== owner || isDemoSandboxActive()) return;
       maintenanceDoneUid = cur.user.uid;
@@ -167,9 +169,12 @@ function scheduleBackgroundMaintenance(): void {
         showToast(bk.message || "ऑटो बॅकअप पूर्ण!", "ok", 2600);
         renderAll(true);
       }
-    } catch (err) {
-      captureAppError("BG_MAINTENANCE", err);
-    }
+      } catch (err) {
+        captureAppError("BG_MAINTENANCE", err);
+      }
+    };
+    if (window.requestIdleCallback) window.requestIdleCallback(() => { void runIdleMaint(); }, { timeout: 6000 });
+    else void runIdleMaint();
   }, 2400);
 }
 

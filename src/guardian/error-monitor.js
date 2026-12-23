@@ -193,4 +193,26 @@ export function initErrorMonitor() {
         }
         captureAppError("PROMISE_ERROR", reason || "Unhandled Promise Rejection");
     });
+    try {
+        if (typeof PerformanceObserver !== "undefined") {
+            const po = new PerformanceObserver((list) => {
+                for (const entry of list.getEntries()) {
+                    const dur = Math.round(entry.duration || 0);
+                    if (dur > 50) {
+                        perfTelemetry.longTaskCount += 1;
+                        perfTelemetry.totalBlockingMs += dur - 50;
+                        if (dur > perfTelemetry.maxTaskMs)
+                            perfTelemetry.maxTaskMs = dur;
+                        perfTelemetry.lastTaskAt = new Date().toISOString();
+                    }
+                }
+            });
+            po.observe({ type: "longtask", buffered: true });
+        }
+    }
+    catch { }
+}
+const perfTelemetry = { longTaskCount: 0, maxTaskMs: 0, totalBlockingMs: 0, lastTaskAt: "" };
+export function getPerfTelemetrySnapshot() {
+    return { ...perfTelemetry };
 }

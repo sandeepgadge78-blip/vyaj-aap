@@ -109,25 +109,50 @@ function normalizeCaseRecord(raw, id) {
         delete out[k]; });
     return out;
 }
-export async function listCourtCases(uid) {
-    const snap = await caseCollection(uid).get();
-    caseCollection(uid);
-    if (snap.metadata?.fromCache)
-        throw new Error("ऑफलाइन आहे. अद्ययावत केससाठी इंटरनेट जोडा.");
-    try {
-        localStorage.removeItem("vyaj_court_cases_v1_" + uid);
+const CASES_LIST_TTL_MS = 45_000;
+let casesSessionCache = null;
+let casesInFlight = null;
+export function invalidateCourtCasesCache(uid) {
+    if (!uid || casesSessionCache?.uid === uid)
+        casesSessionCache = null;
+}
+export async function listCourtCases(uid, opts) {
+    const now = Date.now();
+    if (!opts?.forceRefresh && casesSessionCache && casesSessionCache.uid === uid && now - casesSessionCache.ts < CASES_LIST_TTL_MS) {
+        return casesSessionCache.list;
     }
-    catch { }
-    const list = snap.docs.map((d) => {
-        const raw = d.data();
-        const item = normalizeCaseRecord({ ...raw, id: d.id }, d.id);
-        if (!raw.caseRevision)
-            item.legacyBase = stableJson(raw);
-        return item;
-    });
-    return list.sort((a, b) => a.status !== b.status
-        ? (a.status === "active" ? -1 : 1)
-        : (a.nextHearingDate || "9999-12-31").localeCompare(b.nextHearingDate || "9999-12-31"));
+    if (!opts?.forceRefresh && casesInFlight && casesInFlight.uid === uid) {
+        return casesInFlight.promise;
+    }
+    const run = (async () => {
+        const snap = await caseCollection(uid).get();
+        caseCollection(uid);
+        if (snap.metadata?.fromCache)
+            throw new Error("ऑफलाइन आहे. अद्ययावत केससाठी इंटरनेट जोडा.");
+        try {
+            localStorage.removeItem("vyaj_court_cases_v1_" + uid);
+        }
+        catch { }
+        const list = snap.docs.map((d) => {
+            const raw = d.data();
+            const item = normalizeCaseRecord({ ...raw, id: d.id }, d.id);
+            if (!raw.caseRevision)
+                item.legacyBase = stableJson(raw);
+            return item;
+        }).sort((a, b) => a.status !== b.status
+            ? (a.status === "active" ? -1 : 1)
+            : (a.nextHearingDate || "9999-12-31").localeCompare(b.nextHearingDate || "9999-12-31"));
+        casesSessionCache = { uid, ts: Date.now(), list };
+        return list;
+    })();
+    casesInFlight = { uid, promise: run };
+    try {
+        return await run;
+    }
+    finally {
+        if (casesInFlight?.promise === run)
+            casesInFlight = null;
+    }
 }
 export async function saveCourtCase(uid, item, opts) {
     const col = caseCollection(uid);
@@ -179,6 +204,7 @@ export async function saveCourtCase(uid, item, opts) {
         writeAtomicAuditLog(tx, uid, snap.exists ? "CASE_UPDATED" : "CASE_CREATED", ref.id + " v" + clean.caseRevision, "", clean.caseAuditId);
     });
     caseCollection(uid);
+    invalidateCourtCasesCache(uid);
     return clean;
 }
 export async function deleteCourtCase(uid, item) {
