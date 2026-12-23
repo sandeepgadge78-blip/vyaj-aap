@@ -1236,6 +1236,59 @@ export function recoverableExpenses(c: CourtCase) {
   return total > costs ? total - costs : 0n;
 }
 
+export const DEFAULT_ADVOCATE_FEE = 6000;
+const K_DUP_VERIFIED = "vyaj_cases_dup_verified_v1";
+export function getVerifiedDupSet(): Set<string> {
+  try { return new Set(JSON.parse(localStorage.getItem(K_DUP_VERIFIED) || "[]") as string[]); } catch { return new Set(); }
+}
+export function markDupGroupVerified(group: CourtCase[]): void {
+  const s = getVerifiedDupSet();
+  s.add(group.map((x) => x.id).sort().join("|"));
+  try { localStorage.setItem(K_DUP_VERIFIED, JSON.stringify([...s])); } catch { /* ignore */ }
+}
+export function isCaseClosedOrWithdrawn(c: CourtCase): boolean {
+  return c.status !== "active" || /withdraw|मागे|तडजोड बंद|disposed|closed|dismissed/i.test(c.stage || "");
+}
+export function isCaseWithdrawn(c: CourtCase): boolean {
+  return /withdraw|मागे/i.test(c.stage || "") || /withdraw|मागे/i.test(c.settlementMode || "");
+}
+export function getCaseRecoveryAmt(c: CourtCase): number {
+  return Number(c.recoveredTotal || 0) || (isCaseClosedOrWithdrawn(c) && Number(c.settlementAmount || 0) > 0 ? Number(c.settlementAmount) : 0);
+}
+export function getEffectivePrincipal(c: CourtCase): number {
+  if (Number(c.decreePrincipal || 0) > 0) return Number(c.decreePrincipal);
+  if (Number(c.claimAmount || 0) > 0) return Number(c.claimAmount);
+  for (const f of c.caseFiles || []) {
+    const fl = (f.fields || {}) as Record<string, unknown>;
+    const raw = fl.claimAmount || fl.principal || fl.amount || "";
+    const n = Number(String(raw).replace(/[^\d.]/g, ""));
+    if (n > 0) return n;
+  }
+  return 0;
+}
+export function getCaseFees(c: CourtCase): { adv: number; bSum: number; bDec: number; otherExp: number; totalExp: number } {
+  const lm = (c.legalMeta || {}) as Record<string, unknown>;
+  const adv = typeof c.advocateFeeAgreed === "number" ? c.advocateFeeAgreed : DEFAULT_ADVOCATE_FEE;
+  const bSum = Number(lm.bailiffSummonsFee || 0);
+  const bDec = Number(lm.bailiffDecreeFee || 0);
+  const otherExp = Number(c.expensesTotal || 0);
+  return { adv, bSum, bDec, otherExp, totalExp: adv + bSum + bDec + otherExp };
+}
+export function getMissingCaseFields(c: CourtCase): string[] {
+  if (isCaseClosedOrWithdrawn(c)) return [];
+  const miss: string[] = [];
+  if (!getEffectivePrincipal(c)) miss.push("दावा रक्कम");
+  if (!c.caseNo && !c.cnr) miss.push("केस क्र./CNR");
+  if (!c.courtName) miss.push("कोर्ट नाव");
+  if (!c.nextHearingDate) miss.push("पुढील तारीख");
+  if (!c.advocateName) miss.push("वकील नाव");
+  if (!c.mobile) miss.push("मोबाईल");
+  return miss;
+}
+export function getPdfSummaryFields(c: CourtCase): string[] {
+  return (c.caseFiles || []).flatMap((f) => Object.entries(f.fields || {}).filter(([, v]) => v).map(([k, v]) => `${k}: ${v}`)).slice(0, 8);
+}
+
 export function computeCasesPortfolioTotals(cases: CourtCase[]): {
   totalCount: number;
   activeCount: number;
@@ -1252,15 +1305,16 @@ export function computeCasesPortfolioTotals(cases: CourtCase[]): {
   let costsDue = 0n;
   let recoveredPaise = 0n;
   for (const c of cases) {
-    if (c.status === "active") {
+    const isClosedOrWdr = isCaseClosedOrWithdrawn(c);
+    if (!isClosedOrWdr) {
       activeCount++;
       const d = diffDaysFromToday(c.nextHearingDate || "");
       if (d !== null && d >= 0 && d <= 7) upcoming7Count++;
+      claimPaise += toPaise(getEffectivePrincipal(c));
+      costsDue += recoverableExpenses(c);
     }
-    claimPaise += toPaise(c.claimAmount || 0);
     expensesPaise += toPaise(c.expensesTotal || 0);
-    costsDue += recoverableExpenses(c);
-    recoveredPaise += toPaise(c.recoveredTotal || 0);
+    recoveredPaise += toPaise(getCaseRecoveryAmt(c));
   }
   const gross = claimPaise + costsDue;
   const netPendingPaise = gross > recoveredPaise ? gross - recoveredPaise : 0n;
