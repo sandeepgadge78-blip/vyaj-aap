@@ -54,8 +54,8 @@ jobs:
           curl -fsSL --retry 3 https://storage.googleapis.com/firebase-preview-drop/emulator/cloud-firestore-emulator-v1.19.8.jar -o firestore.jar
           sha256sum -c <<'HASHES'
           9d43599ed6151199e8d604dc87fac51218e49e5f3a48519b1ae560bbe5e3382d  firestore.jar
-          d7e73ad203850588e0c95a2b4c026fa49aac4a9b357ca53e1d26d7badc8af816  firebase-app-compat.js
-          7517b9cf5b1a7b91c2397cd1fbdb990d2da159b209e500bda65194036e6c0bc0  firebase-firestore-compat.js
+          16fc846e94d74deed335af1fa0edef0b744f62cbcf6b797449e77de7ef161054  firebase-app-compat.js
+          435c1f0992c3d7ece244e7b13f2ff518ec7a788bae56bb57048c56f1e3223c8c  firebase-firestore-compat.js
           HASHES
           java -jar firestore.jar --host 127.0.0.1 --port 8788 --project_id demo-vyaj > emulator.log 2>&1 &
           emulator_pid=$!
