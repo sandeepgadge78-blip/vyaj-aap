@@ -238,6 +238,9 @@ with sync_playwright() as p:
           const t1=performance.now();
           inp.value='patil';
           inp.dispatchEvent(new Event('input',{bubbles:true}));
+          while (root.querySelectorAll('#vyajBorrowersList > *').length !== 100 && (performance.now() - t1) < 1500) {
+            await new Promise(r => setTimeout(r, 16));
+          }
           const searchMs=Math.round((performance.now()-t1)*100)/100;
           const filteredCards=root.querySelectorAll('#vyajBorrowersList > *').length;
           const mounted = [...root.querySelectorAll('#vyajBorrowersList article[data-card-id]')];
@@ -254,8 +257,10 @@ with sync_playwright() as p:
       const {toPaise,formatPaiseInr,formatRupeesInr}=await import('./src/core/ledger-v16.js');
       const row={id:'fee',name:'Test',rate:2,principal:10000,originalPrincipal:10000,
         startYm:'2024-01',interestDay:1,lateFeePerDay:1};
+      const flush=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
       store.setState({activeYm:'2024-02',borrowers:[row]});
       store.updateUi({hideAmounts:false});
+      await flush();
       const {summary:s}=store.getUnifiedMonthReport();
       if (!document.querySelector('.month-hero-sub') || document.querySelector('.overview-heading') ||
           !document.querySelector('#dashExcelBtn.success') || !document.querySelector('#dashTodaySummaryBtn.purple'))
@@ -268,8 +273,10 @@ with sync_playwright() as p:
       const parts=[...document.querySelectorAll('#dashCurPendTile .ring-txt,#dashPastPendTile .ring-txt')];
       if(parts.reduce((n,x)=>n+parseInt(x.textContent),0)!==100) throw Error('Incorrect pending split');
       store.updateUi({hideAmounts:true});
+      await flush();
       if (/₹[0-9]/.test(Array.from(document.querySelectorAll('.month-hero-card,#pendingInterestTotal,#pendingFeeSummary')).map(x=>x.textContent).join(' '))) throw Error('Privacy leak');
       store.updateUi({hideAmounts:false});
+      await flush();
     }""")
     page.evaluate("""async uid=>{
       const q=await import('./src/data/offline-queue.js'),ui=await import('./src/ui/dom-utils.js');
