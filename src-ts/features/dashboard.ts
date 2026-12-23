@@ -1,4 +1,3 @@
-import { recordTiming } from "../guardian/error-monitor.js";
 // व्याज Infinity X - Compact Enterprise 360 Dashboard (Lucide Vector Icons + Zero-Load Memoization + Custom Layout + Business Health Score + Dual-Ring Split + Day Summary) (src-ts/features/dashboard.ts)
 
 import type { AppState, Borrower, LedgerResult } from "../types/domain.js";
