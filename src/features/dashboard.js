@@ -1,4 +1,3 @@
-import { recordTiming } from "../guardian/error-monitor.js";
 import { getState, setState, getUnifiedMonthReport } from "../core/store.js";
 import { getOperatingMode, setOperatingMode, isFeatureEnabled } from "../core/feature-flags.js";
 import { formatRupeesInr, formatPaiseInr, divRoundHalfUp, fmtYmMr, getIstTodayIso, getIstParts, parseStrictDate, toPaise, paiseToRupees } from "../core/ledger-v16.js";
@@ -1352,29 +1351,8 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
             showToast("⚠️ YYYY-MM स्वरूपात योग्य महिना टाका.", "err");
     });
     containerEl.querySelector("#dashPdfBtn")?.addEventListener("click", () => actions.onOpenPdf?.());
-    containerEl.querySelector("#dashCasesBtn")?.addEventListener("click", async (event) => {
-        const started = performance.now();
-        const button = event.currentTarget;
-        if (button.disabled)
-            return;
-        button.disabled = true;
-        button.setAttribute("aria-busy", "true");
-        const timer = setTimeout(() => showToast("केस लोड होत आहेत…", "info"), 150);
-        const owner = getState().user;
-        try {
-            const cases = await import("./cases.js");
-            if (getState().user === owner)
-                await cases.openCourtCasesModal();
-        }
-        catch (err) {
-            showToast(err instanceof Error ? err.message : "केस उघडता आली नाही.", "err");
-        }
-        finally {
-            recordTiming("Cases", started);
-            clearTimeout(timer);
-            button.disabled = false;
-            button.removeAttribute("aria-busy");
-        }
+    containerEl.querySelector("#dashCasesBtn")?.addEventListener("click", () => {
+        window.open("https://vyaj-cases-pro.web.app", "_blank", "noopener,noreferrer");
     });
     containerEl.querySelector("#dashExcelBtn")?.addEventListener("click", () => actions.onExportExcel?.());
     containerEl.querySelector("#dashMonthActBtn")?.addEventListener("click", () => actions.onOpenMonthActivity?.());

@@ -1087,7 +1087,6 @@ function bootstrap() {
         const run = () => {
             if (document.hidden || !getState().user)
                 return;
-            void import("./features/cases.js").catch(() => { });
             void import("./features/books.js").catch(() => { });
             void import("./features/udhaari.js").catch(() => { });
         };

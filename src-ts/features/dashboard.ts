@@ -1408,24 +1408,8 @@ export function renderDashboard(containerEl: HTMLElement | null, actions: Dashbo
   });
 
   containerEl.querySelector("#dashPdfBtn")?.addEventListener("click", () => actions.onOpenPdf?.());
-  containerEl.querySelector("#dashCasesBtn")?.addEventListener("click", async (event) => {
-    const started = performance.now();
-    const button = event.currentTarget as HTMLButtonElement;
-    if (button.disabled) return;
-    button.disabled = true;
-    button.setAttribute("aria-busy", "true");
-    const timer = setTimeout(() => showToast("केस लोड होत आहेत…", "info"), 150);
-    const owner = getState().user;
-    try {
-      const cases = await import("./cases.js");
-      if (getState().user === owner) await cases.openCourtCasesModal();
-    } catch (err) { showToast(err instanceof Error ? err.message : "केस उघडता आली नाही.", "err"); }
-    finally {
-      recordTiming("Cases", started);
-      clearTimeout(timer);
-      button.disabled = false;
-      button.removeAttribute("aria-busy");
-    }
+  containerEl.querySelector("#dashCasesBtn")?.addEventListener("click", () => {
+    window.open("https://vyaj-cases-pro.web.app", "_blank", "noopener,noreferrer");
   });
   containerEl.querySelector("#dashExcelBtn")?.addEventListener("click", () => actions.onExportExcel?.());
   containerEl.querySelector("#dashMonthActBtn")?.addEventListener("click", () => actions.onOpenMonthActivity?.());

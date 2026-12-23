@@ -2,7 +2,7 @@
 import { getIstTodayIso, paiseToRupees, toPaise as toPaiseBig } from "../core/ledger-v16.js";
 import { getState } from "../core/store.js";
 import { syncBooksFundsToCloud, fetchBooksFundsFromCloud } from "../data/capital-repo.js";
-import type { CourtCase } from "../data/cases-repo.js";
+type CourtCase = Record<string, any>;
 import { esc, openModal, closeModal, showToast, printPureWhiteA4 } from "../ui/dom-utils.js";
 
 type BookTab = "cash" | "ledger" | "balance" | "form10";
