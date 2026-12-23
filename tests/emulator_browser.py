@@ -143,7 +143,7 @@ with sync_playwright() as p:
     for action,target in [('dailyLedger','#dailyLedger'),('statement','#monthStatement'),('trial','#restoreTrial')]:
         page.evaluate("document.querySelector('#menuOpenBtn').click()")
         page.locator(f'[data-dr="{action}"]').dispatch_event('click')
-        assert page.locator(target).is_visible()
+        page.locator(target).wait_for(state='visible', timeout=5000)
         if action=='dailyLedger':
             page.locator('[data-receipt]').first.dispatch_event('click')
             assert page.locator('#ledgerReceipt').is_visible()
