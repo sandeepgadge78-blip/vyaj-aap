@@ -981,11 +981,22 @@ export function buildCaseUpsertPlan(existingCases: CourtCase[], draft: ParsedCas
     if (match) matchReason = "CNR matched";
   }
   if (!match) {
+    const dToks = dName.split(/\s+/).filter(t => t.length >= 2);
     for (const c of existingCases) {
       const sameBorrower = Boolean(draft.borrowerId && c.borrowerId && c.borrowerId === draft.borrowerId);
-      const sameName = Boolean(dName && dName !== normPartyName("अज्ञात ग्राहक") && normPartyName(c.borrowerName) === dName);
+      const cName = normPartyName(c.borrowerName);
+      const cToks = cName.split(/\s+/).filter(t => t.length >= 2);
+      const sameName = Boolean(dName && dName !== normPartyName("अज्ञात ग्राहक") && (cName === dName || (dToks.length >= 2 && cToks.length >= 2 && dToks[0] === cToks[0] && dToks[dToks.length - 1] === cToks[cToks.length - 1])));
       if (dCnr && c.cnr) continue;
       if (sameBorrower || sameName || (validCaseNo && dNo === normStr(c.caseNo || ""))) candidateMatches.push(c);
+    }
+    if (candidateMatches.length === 1) {
+      const only = candidateMatches[0];
+      const cNo = normStr(only.caseNo || "");
+      if (!validCaseNo || !cNo || dNo === cNo) {
+        match = only;
+        matchReason = "Matched existing case (anti-duplicate)";
+      }
     }
   }
 

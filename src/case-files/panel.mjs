@@ -1,6 +1,6 @@
 import {analyse,matchCases,compatible,hash,storeFile,restoreFile,reviewedCase,refillFromExistingFile,slots,readIndex} from '../features/case-intake.js';
 const FIELD_LABELS={
-borrowerName:"प्रतिवादी नाव (Defendant)",cnr:"CNR क्र.",caseNo:"केस क्र.",courtName:"कोर्टाचे नाव",
+borrowerName:"प्रतिवादी नाव (Defendant)",mobile:"प्रतिवादी मोबाईल",cnr:"CNR क्र.",caseNo:"केस क्र.",courtName:"कोर्टाचे नाव",
 claimAmount:"दावा रक्कम (₹)",challan:"कोर्ट फी चलन (₹)",challanGrn:"GRN क्र.",loanDate:"कर्ज दिनांक",
 noticeDate:"नोटीस दिनांक",filingDate:"दाखल दिनांक",hearing:"पुढील सुनावणी",decreeDate:"हुकूमनामा दिनांक",
 chequeBounceDate:"चेक बाऊन्स दिनांक",advocateName:"वकील नाव",advocateMobile:"वकील मोबाईल",
@@ -123,7 +123,7 @@ canvas.width=1;canvas.height=1;
 }catch{pages=[""];missed=true}finally{image.close();await worker?.terminate().catch(()=>{})}
 }else pages=await readPages(file,(n,total,phase="PDF")=>{check();status.textContent=phase+" · "+n+" / "+total},api.ocr?async()=>{
 const tess=await api.ocr();
-check();return tess.createWorker("eng");
+check();return tess.createWorker("mar+eng");
 }:undefined,controller.signal,()=>{missed=true},layouts);
 if(!root.open)return;
 check();
@@ -143,7 +143,8 @@ if(compatible(c,data.fields))option(target,[c.borrowerName,c.caseNo,c.cnr,c.stat
 }
 if(!locked&&!match.exact)option(target,'✨ नवीन केस तयार करा (New Case)','+');
 if(suggestion)target.value=suggestion.id;
-else if(!locked&&!match.exact&&data.fields.borrowerName)target.value='+';
+else if(!locked&&!match.exact&&match.candidates.length===0&&data.fields.borrowerName)target.value='+';
+if(!locked&&!suggestion&&match.candidates.length>0){const w=el("p","⚠️ याच व्यक्तीची आधीची केस सापडली आहे! डुप्लिकेट टाळण्यासाठी वरून जुनी केस निवडा.",result);w.style.cssText="color:#f59e0b;font-weight:700;margin:6px 0";}
 const type=el('select','',result);
 for(const t of ['summary37','civil','execution','ni138','notice'])option(type,t,t);
 const joinedFirst=pages.slice(0,5).join("\n");
@@ -159,7 +160,7 @@ function showTarget(){
 type.hidden=target.value!=="+";
 const c=cases.find(x=>x.id===target.value);
 parent.hidden=(c?.caseType||type.value)!=="execution";
-parent.value=c?.parentCaseId||"";
+parent.value=c?.parentCaseId||(match.candidates.length===1&&match.candidates[0].caseType!=="execution"?match.candidates[0].id:"");
 const differences=Object.entries(data.fields).filter(([key,v])=>c?.[key]&&String(c[key])!==String(v));
 changes.textContent=differences.map(([k,v])=>(FIELD_LABELS[k]||k)+" · जुने "+c[k]+" / PDF "+v).join(" | ");
 }
@@ -167,7 +168,7 @@ type.onchange=target.onchange=showTarget;showTarget();
 el('h4','ऑटो-फिल तपशील (Auto-filled details)',result);
 if(data.conflicts.length)el("p","विसंगत मूल्ये वगळली · "+data.conflicts.join(", "),result);
 const editors=new Map();
-for(const k of new Set(["borrowerName","cnr","caseNo","courtName","claimAmount","challan","challanGrn","loanDate","noticeDate","filingDate","hearing","advocateName","advocateMobile","trackingNo",...Object.keys(data.fields)])){
+for(const k of new Set(["borrowerName","mobile","cnr","caseNo","courtName","claimAmount","decreePrincipal","courtInterestPct","courtInterestStartDate","decreeDate","challan","challanGrn","loanDate","noticeDate","filingDate","hearing","advocateName","advocateMobile","trackingNo",...Object.keys(data.fields)])){
 if(!["borrowerName","cnr","caseNo","courtName","claimAmount"].includes(k)&&!data.fields[k])continue;
 const cell=el("label",(FIELD_LABELS[k]||k)+(data.source[k]?" · प. "+data.source[k]:" · manual"),result);
 const field=el("input","",cell);field.value=data.fields[k]||"";field.maxLength=150;

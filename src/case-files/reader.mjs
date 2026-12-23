@@ -80,6 +80,8 @@ if(clean.length<30)return true;
 const tokens=clean.split(/\s+/);
 if(tokens.length<8)return true;
 const real=countRealWords(clean);
+const legacyGarble=(clean.match(/\bo:|:[a-z]{2,}|[a-z]N\b/g)||[]).length>=3;
+if(legacyGarble)return true;
 if(real>=12&&clean.length>=120&&GOOD_DOC_KW.test(clean))return false;
 if(real<8||real/tokens.length<0.38)return true;
 const weird=(clean.match(/[~`^|\\{}[\]<>@#$%*_+=;]/g)||[]).length;
@@ -131,8 +133,8 @@ onMiss?.();
 if(ocrQueue.length && recognize){
 const digitalHeavy=pdf.numPages>20&&ocrQueue.length<pdf.numPages*0.65;
 const priority=(n)=>n<=5?0:n>=pdf.numPages-3?1:2;
-const ordered=digitalHeavy?[...ocrQueue].sort((a,b)=>priority(a)-priority(b)||a-b).slice(0,8):ocrQueue;
-const ocrStart=Date.now(),ocrBudgetMs=digitalHeavy?38000:120000;
+const ordered=digitalHeavy?[...ocrQueue].sort((a,b)=>priority(a)-priority(b)||a-b).slice(0,20):ocrQueue;
+const ocrStart=Date.now(),ocrBudgetMs=digitalHeavy?75000:150000;
 let done=0;
 for(const n of ordered){
 signal?.throwIfAborted();

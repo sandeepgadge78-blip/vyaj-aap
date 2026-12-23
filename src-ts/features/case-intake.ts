@@ -234,7 +234,7 @@ if(s&&s.height>.8&&s.width>.4&&s.width<.9&&s.ink>.35&&s.ink<.82)suggest(j,"Retur
 return inferred.sort((a,b)=>a-b);
 }
 export function analyse(input:string[],layouts:ScanLayout[]=[]){
-const pages=input.map(p=>fixOcrMoney(p.normalize("NFC").replace(/[०-९]/g,d=>String(d.charCodeAt(0)-2406)).replace(/[\u200B-\u200D]/g,"")));
+const pages=input.map(p=>fixOcrMoney(p.normalize("NFC").replace(/[\u00AD\u2010-\u2015]/g,"-").replace(/[\u00A0\u202F]/g," ").replace(/[०-९]/g,d=>String(d.charCodeAt(0)-2406)).replace(/[\u200B-\u200D]/g,"")));
 if(!pages.length)throw Error('No pages');
 const first=pages[0],flat=pages.map(p=>p.replace(/\s+/g,' ').trim());
 const ids=flat.map(p=>Array.from(p.toUpperCase().matchAll(/\b([A-Z]{4}[\s-]?\d{2}[\s-]?\d{6}[\s-]?\d{4})\b/g),m=>cnrKey(m[1])));
@@ -316,11 +316,16 @@ tags[i]=a;
 }
 const inferred=suggestScans(tags,flat,layouts);
 const fields:Fields={},source:Record<string,number>={},conflicts=new Set<string>();
-const normVal=(k:string,v:string)=>["courtName","advocateName","borrowerName","plaintiff"].includes(k)?v.replace(/\s+/g," ").replace(/\./g,"").trim().toLowerCase():v.trim();
+const STRICT_CONFLICT=new Set(["cnr","claimAmount","serviceResult"]);
+const normVal=(k:string,v:string)=>["courtName","advocateName","borrowerName","plaintiff"].includes(k)?v.replace(/\s+/g," ").replace(/[.,]/g,"").trim().toLowerCase():v.trim();
 function add(k:string,v:string|undefined,i=0){
 if (!v?.trim()||conflicts.has(k))return;
 const clean=v.trim();
-if (fields[k] && normVal(k,fields[k])!==normVal(k,clean)) { conflicts.add(k);delete fields[k];delete source[k];return; }
+if (fields[k] && normVal(k,fields[k])!==normVal(k,clean)) {
+if (STRICT_CONFLICT.has(k)) { conflicts.add(k);delete fields[k];delete source[k];return; }
+if (k==="borrowerName" && clean.length>fields[k].length && normVal(k,clean).includes(normVal(k,fields[k]).split(" ")[0]||"")) { fields[k]=clean;source[k]=i+1; }
+return;
+}
 if(!fields[k]){fields[k]=clean;source[k]=i+1}
 }
 function addIfEmpty(k:string,v:string|undefined,i=0){
@@ -328,16 +333,18 @@ if(!v?.trim()||fields[k]||conflicts.has(k))return;
 fields[k]=v.trim();source[k]=i+1;
 }
 if(cnrs.length===1)add('cnr',cnrs[0],ids.findIndex(a=>a.includes(cnrs[0])));
-const cleanParty=(s?:string)=>s?.replace(/\s+(?:Defendant|Respondent|Accused|Plaintiff|Petitioner|Applicant|of\s*Mumbai|an\s*adult).*$/i,'').replace(/[|\/\\]+$/g,'').trim().replace(/\s+[A-Z]$/,'').replace(/\s+/g,' ').trim()||'';
-const p1Def=cleanParty(first.match(/(?:^|\n)\s*(?:Versus|V\/s\.?|Vs\.?)\s*(?:\n\s*(?:Plaintiff|Complainant|Petitioner|Applicant|Versus|Vs\.?)\s*)*\n+\s*(?:1\)?\s*)?(?:Mr[s]?\.?|Ms\.?|Smt\.?|Shri\.?)?\s*([^\n\]]{3,100})/i)?.[1]);
+const cleanParty=(s?:string)=>s?.replace(/(?:\s|\.{2,})+(?:Defendant|Respondent|Accused|Plaintiff|Petitioner|Applicant|of\s*Mumbai|an\s*adult|aged\s*about).*$/i,'').trim().replace(/[,.;:|\/\\]+$/g,'').trim().replace(/\s+[A-Z]$/,'').replace(/\s+/g,' ').trim()||'';
+const cleanCourt=(s?:string)=>s?.replace(/\bMUMBA\s+Y\b/gi,'MUMBAI').replace(/\s+/g,' ').trim()||'';
+const BAD_JUDGE=/^(?:his|her)\s+honour(?:\s+ad-?hoc)?\s+judge\.?$/i;
+const p1Def=cleanParty(first.match(/(?:^|\n)\s*[.\s]*(?:Versus|V\/s\.?|Vs\.?)[.\s]*(?:\n\s*(?:Plaintiff|Complainant|Petitioner|Applicant|Versus|Vs\.?)\s*)*\n+\s*(?:1\)?\s*)?(?:Mr[s]?\.?|Ms\.?|Smt\.?|Shri\.?)?\s*([^\n\]]{3,100})/i)?.[1]);
 if(p1Def&&!BAD_PARTY_ROLE.test(p1Def))add('borrowerName',p1Def);
 const p1Pl=cleanParty(first.match(/(?:^|\n)\s*[+•*-]?\s*(?:Mrs?\.?|Smt\.?|Shri\.?|SUMMARY CIVIL SUIT NO\..{1,50}\n)\s*([^\n\]]{3,95})/i)?.[1]);
 if(p1Pl&&!BAD_PARTY_ROLE.test(p1Pl))add('plaintiff',p1Pl);
-add('courtName',first.match(/(?:^|\n)\s*IN THE ([^\n]{3,95}\bCOURT\b[^\n]{0,55}(?:\n(?:FOR GREATER |AT |(?<=AT\n))[^\n]{2,48})?)/i)?.[1]?.replace(/\s+/g,' '));
-const suit=flat[0].match(/(?:summary|sum) (?:civil )?suit no\.?\s*(\d+)\s*(?:of|\/)\s*(\d{4})/i);
-if(suit)add('caseNo',suit[1]+'/'+suit[2]);
-for(const [k,label] of Object.entries({filingDate:'Presented on',registered:'Registered on',decided:'Decided on',hearing:'Next hearing date',service:'Date of service',issued:'Date of issue',returnDate:'Returnable on'})){
-add(k,iso(flat[0].match(new RegExp(label+'\\s*:?\\s*(\\d{2}[./-]\\d{2}[./-]\\d{4})','i'))?.[1]));
+add('courtName',cleanCourt(first.match(/(?:^|\n)\s*(?:IN THE |THE )([^\n]{3,95}\bCOURT\b[^\n]{0,55}(?:\n(?:FOR GREATER |AT |(?<=AT\n))[^\n]{2,48})?)/i)?.[1]));
+const suit=flat[0].match(/(?:summary|sum\.?)\s*(?:civil\s*)?suit\s*no\.?\s*(\d+)\s*(?:of|\/)\s*(\d{2,4})/i);
+if(suit)add('caseNo',suit[1]+'/'+(suit[2].length===2?'20'+suit[2]:suit[2]));
+for(const [k,label] of Object.entries({filingDate:'(?:Presented on|Filed on)',registered:'Registered on',decided:'Decided on',hearing:'Next hearing date',service:'Date of service',issued:'Date of issue',returnDate:'Returnable on'})){
+add(k,iso(flat[0].match(new RegExp(label+'\\s*:?\\s*(\\d{1,2}[./-]\\d{1,2}[./-]\\d{4})','i'))?.[1]));
 }
 const events:Array<{page:number;kind:string;facts:Fields}>=[];
 for(const [pageIndex,text] of flat.entries()){
@@ -389,6 +396,7 @@ for(const [k,re] of [
 ] as const){
 const value=line.trim().match(re)?.[1];
 if(k==="borrowerName"&&value&&BAD_PARTY_ROLE.test(value))continue;
+if(k==="judgeName"&&value&&BAD_JUDGE.test(value.trim()))continue;
 if(value)add(k,k.endsWith("Date")||k==="hearing"?iso(value):["claimAmount","award"].includes(k)?value.replace(/,/g,""):value,i);
 }
 }
@@ -402,22 +410,35 @@ add('claimedRate',flat[0].match(/rate of ([\d.]+)%/i)?.[1]);
 for(const [i,s] of flat.entries()){
 if(i<15){
 if(!fields.borrowerName){
-const vs=pages[i].match(/(?:^|\n)\s*(?:Versus|V\/s\.?|Vs\.?)\s*(?:\n\s*(?:Plaintiff|Complainant|Petitioner|Applicant)\s*)?\n+\s*(?:1\)?\s*)?(?:Mr\.?|Mrs\.?|Ms\.?|Smt\.?|Shri\.?|M\/s\.?)?\s*([A-Z\u0900-\u097F][^\n\]]{2,85})/i)?.[1]
-?.replace(/\b(?:Defendant|Respondent|Accused|of\s*Mumbai|an\s*adult|Indian\s*Inhabitant)\b.*$/i,"").replace(/\s+/g," ").trim();
+const vs=cleanParty(pages[i].match(/(?:^|\n)\s*[.\s]*(?:Versus|V\/s\.?|Vs\.?)[.\s]*(?:\n\s*(?:Plaintiff|Complainant|Petitioner|Applicant)\s*)?\n+\s*(?:1\)?\s*)?(?:Mr\.?|Mrs\.?|Ms\.?|Smt\.?|Shri\.?|M\/s\.?)?\s*([A-Z\u0900-\u097F][^\n\]]{2,85})/i)?.[1]);
 if(vs&&vs.length>=3&&!BAD_PARTY_ROLE.test(vs))addIfEmpty("borrowerName",vs,i);
 }
 if(!fields.courtName){
-const ct=pages[i].match(/(?:^|\n)\s*IN THE ([^\n]{3,95}\bCOURT\b[^\n]{0,55}(?:\n(?:FOR GREATER |AT )[^\n]{2,48})?)/i)?.[1]?.replace(/\s+/g," ");
+const ct=cleanCourt(pages[i].match(/(?:^|\n)\s*(?:IN THE |THE )([^\n]{3,95}\bCOURT\b[^\n]{0,55}(?:\n(?:FOR GREATER |AT )[^\n]{2,48})?)/i)?.[1]);
 if(ct)addIfEmpty("courtName",ct,i);
 }
+if(!fields.mobile){
+const defSec=/(?:Versus|V\/s\.?|Vs\.?)/i.test(pages[i])?pages[i].slice(pages[i].search(/(?:Versus|V\/s\.?|Vs\.?)/i)):(/\bDefendant\b/i.test(pages[i])&&!/\bAdvocate\b/i.test(pages[i])?pages[i]:"");
+const dm=defSec.match(/(?:M(?:ob(?:ile)?\.?\s*(?:No\.?)?|-?No\.?))[:\s.-]*(?:\+91[\s-]?)?([6-9]\d{4}\s*\d{5})/i)?.[1]?.replace(/\s+/g,"");
+if(dm&&dm!==fields.advocateMobile)addIfEmpty("mobile",dm,i);
+}
+if(!fields.judgeName){
+const jm=pages[i].match(/CORAM\s*:\s*(?:HIS|HER)\s+HONOUR[^\n]*\n+\s*([A-Z][^\n(]{3,55})/i)?.[1]
+||pages[i].match(/Na[mN]e\s+o[f:]\s+(?:the\s+)?Judge(?:\s*\([^)]*\))?\s*[:\-]?\s*\n?\s*([A-Za-z.\s]{4,55}?)(?:\n|C\.R\.|\(C\.R\.|Ad-?hoc)/i)?.[1]
+||pages[i].match(/\(([A-Z][A-Za-z.\s]{4,45})\)\s*\n\s*(?:Ad-?[Hh]oc\s+)?Judge/i)?.[1];
+const jClean=jm?.replace(/\s+/g," ").replace(/[.,]+$/,"").trim();
+if(jClean&&jClean.length>=4&&!BAD_JUDGE.test(jClean))addIfEmpty("judgeName",jClean,i);
+}
 if(!fields.caseNo){
-const cn=s.match(/\b((?:SUMMARY\s+SUIT|S\.?C\.?C\.?|R\.?C\.?C\.?|R\.?C\.?S\.?|SPL\.?\s*C\.?S\.?|C\.?C\.?|CRI\.?\s*M\.?A\.?|DARKHAST|EXECUTION)\s*(?:NO\.?)?\s*[0-9]{1,6}\s*(?:OF|\/)\s*\d{4})\b/i)?.[1];
+const exIn=s.match(/\b(EXECUTION\s+APP\w*\.?\s*(?:NO\.?)?\s*\d{1,6}\s*(?:OF|\/)\s*\d{4}\s+IN\s+(?:SUMMARY\s+)?SUIT\s*(?:NO\.?)?\s*\d{1,6}\s*(?:OF|\/)\s*\d{4})\b/i)?.[1];
+const cn=exIn||s.match(/\b((?:SUMMARY\s+SUIT|S\.?C\.?C\.?|R\.?C\.?C\.?|R\.?C\.?S\.?|SPL\.?\s*C\.?S\.?|C\.?C\.?|CRI\.?\s*M\.?A\.?|DARKHAST|EXECUTION)\s*(?:NO\.?)?\s*[0-9]{1,6}\s*(?:OF|\/)\s*\d{4})\b/i)?.[1];
 if(cn)addIfEmpty("caseNo",cn.replace(/\s+/g," "),i);
 }
 }
-if(!fields.claimAmount&&!conflicts.has("claimAmount")&&["Prayer","Plaint","Claim statement","Section 138 complaint","Execution"].includes(tags[i])){
-const cm=s.match(/Grand\s*total[^\d]{0,25}(?:Rs\.?|₹)?\s*([\d,]+(?:\.\d{1,2})?)/i)
-||s.match(/(?:principal\s*sum\s*of|sum\s*of\s*(?:to\s*)?|claim\s*amount[^\d]{0,30})(?:Rs\.?|₹)\s*([\d,]+(?:\.\d{1,2})?)/i);
+if(!fields.claimAmount&&!conflicts.has("claimAmount")){
+const cm=(["Prayer","Plaint","Claim statement","Section 138 complaint","Execution"].includes(tags[i])?(s.match(/Grand\s*total[^\d]{0,25}(?:Rs\.?|₹)?\s*([\d,]+(?:\.\d{1,2})?)/i)
+||s.match(/(?:principal\s*sum\s*of|sum\s*of\s*(?:to\s*)?|claim\s*amount[^\d]{0,30})(?:Rs\.?|₹)\s*([\d,]+(?:\.\d{1,2})?)/i)):null)
+||s.match(/(?:suit\s+for\s+recovery\s+o[f:]|suit\s+claim\s+o[f:])\s*(?:Rs\.?|₹)\s*([\d,]+(?:\.\d{1,2})?)/i);
 const n=cm?.[1]?Number(cm[1].replace(/,/g,"")):0;
 if(n>=1000)addIfEmpty("claimAmount",cm![1].replace(/,/g,""),i);
 else{
@@ -435,8 +456,8 @@ const cf=s.match(/Total Payment Details\s*\/?([\d,]+\.\d{2})/i)
 ||s.match(/paid\s*(?:Rs\.?|₹)\s*([1-9][\d,]{1,7})(?:\s*\/-)?[\s\S]{0,25}court\s*fee/i)
 ||(tags[i]==='Court fee challan'?s.match(/\bTotal\s*(?:Rs\.?|₹)?\s*([1-9][\d,]{1,7}\.\d{2})/i):null);
 if(cf?.[1]){const fn=Number(cf[1].replace(/,/g,""));if(fn>=50&&fn<=500000)addIfEmpty("challan",cf[1].replace(/,/g,""),i)}
-const grn=s.match(/\bGRN\s*[:#-]?\s*([A-Z0-9]{10,25})\b/i)?.[1];
-if(grn)addIfEmpty("challanGrn",grn.toUpperCase(),i);
+const grn=s.match(/\bGRN\s*[:#-]?\s*(MH[A-Z0-9]{10,24}|(?=\S*\d)[A-Z0-9]{10,25})\b/i)?.[1]||s.match(/\b(MH\d{12,20}[A-Z]?)\b/)?.[1];
+if(grn&&/\d/.test(grn))addIfEmpty("challanGrn",grn.toUpperCase(),i);
 const cin=s.match(/Bank\s*CIN[\s\S]{0,30}?([A-Z0-9]{8,24})/i)?.[1];
 if(cin&&/\d/.test(cin))addIfEmpty("challanCin",cin.toUpperCase(),i);
 const bank=s.match(/(?:Payment\s*Details|FOR USE IN RECEIVING BANK|Name\s+of\s+Bank(?:\s+Bank-Branch)?)[\s\S]{0,45}?([A-Z][A-Z ,]{2,32}\bBANK(?:\s+OF\s*,?\s*INDIA)?)/)?.[1];
@@ -445,14 +466,14 @@ const cdt=s.match(/[lI]?Date\s*[:.-]?\s*(\d{2}\/\d{2}\/\d{4})[-\s]+\d{2}[:\s]+\d
 if(cdt)addIfEmpty("challanDate",iso(cdt),i);
 }
 if(!fields.loanDate){
-const pn=s.match(/promissory\s*note[\s\S]{0,55}?dated\s*([0-9]{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]{3,9}[,.]?\s*\d{4}|\d{1,2}[./-]\d{1,2}[./-]\d{4})/i)?.[1]
-||s.match(/\bon\s+(\d{1,2}[./-]\d{1,2}[./-]\d{4})\s+executed\s+(?:a\s+)?(?:demand\s+)?promissory\s+note/i)?.[1];
+const pn=s.match(/promissory\s*note[^.\n]{0,55}?(?:dated|on)\s*[:.-]?\s*([0-9]{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]{3,9}[,.]?\s*\d{4}|\d{1,2}[./-]\d{1,2}[./-]\d{4})/i)?.[1]
+||s.match(/\bon\s+(\d{1,2}[./-]\d{1,2}[./-]\d{4})[^.\n]{0,55}?promissory\s+note/i)?.[1];
 const dt=flexIso(pn);
 if(dt)addIfEmpty("loanDate",dt,i);
 }
 if(!fields.noticeDate){
-const nd=s.match(/(?:notice\s*of\s*demand\s*dated|demand\s*notice\s*dated)[\s:-]*([0-9]{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]{3,9}[,.]?\s*\d{4}|\d{1,2}[./-]\d{1,2}[./-]\d{4})/i)?.[1]
-||s.match(/\bon\s+(\d{1,2}[./-]\d{1,2}[./-]\d{4})\s+plaintiff\s+issued\s+(?:a\s+)?(?:demand\s+|legal\s+)?notice/i)?.[1]
+const nd=s.match(/(?:(?:notice\s*of\s*demand|demand\s*notice|legal\s*notice)[\s\S]{0,30}?(?:dated|dt\.?))[\s:-]*([0-9]{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]{3,9}[,.]?\s*\d{4}|\d{1,2}[./-]\d{1,2}[./-]\d{4})/i)?.[1]
+||s.match(/\bon\s+(\d{1,2}[./-]\d{1,2}[./-]\d{4})[\s\S]{0,45}?(?:demand\s+|legal\s+)?notice/i)?.[1]
 ||(tags[i]==="Demand notice"?(s.match(/\b[lI]?Date\s*[:.-]\s*(\d{1,2}[./-]\d{1,2}[./-]\d{4})/i)?.[1]||s.match(/(\d{1,2}[./-]\d{1,2}[./-]\d{4})\s*[lI]?Date\s*:/i)?.[1]):undefined);
 const dt=flexIso(nd);
 if(dt)addIfEmpty("noticeDate",dt,i);
@@ -475,7 +496,7 @@ const tr=s.match(/\b([A-Z]{2}\d{9}IN)\b/)?.[1];
 if(tr)addIfEmpty("trackingNo",tr,i);
 }
 if(!fields.advocateName){
-const am=pages[i].match(/(?:do\s*hereby\s*appoint\s*(?:Mr\.?|Adv\.?)\s*([A-Z][a-z]+(?:[ \t]+[A-Z][a-z]+){1,2})|Advocates?\s*registered\s*address\s*\n+\s*(?:Mr\.?|Adv\.?)\s*([A-Z][a-z]+(?:[ \t]+[A-Z][a-z]+){1,2})|(?:^|\n)\s*(?:Mr\.?|Mrs\.?|Ms\.?|Adv\.?)\s+([A-Z][a-z]+(?:[ \t]+[A-Z][a-z]+){1,2})\s*\n+\s*Advocate\s+for\s+(?:the\s+)?plaintiff|Ld\.?\s*Adv\.?\s+([A-Z][a-z]+(?:[ \t]+[A-Z][a-z]+){1,2})\s+for\s+(?:the\s+)?plaintiff)/i);
+const am=pages[i].match(/(?:do\s*hereby\s*appoint\s*(?:Mr\.?|Adv\.?)\s*([A-Z][a-z]+(?:[ \t]+[A-Z][a-z]+){1,2})|Advocates?\s*registered\s*address\s*\n+\s*(?:Mr\.?|Adv\.?)\s*([A-Z][a-z]+(?:[ \t]+[A-Z][a-z]+){1,2})|(?:^|\n)\s*(?:Mr\.?|Mrs\.?|Ms\.?|Adv\.?)\s+([A-Z][a-z]+(?:[ \t]+[A-Z][a-z]+){1,2})(?:,\s*|\s*\n+\s*)Advocate\s+for\s+(?:the\s+)?plaintif|Ld\.?\s*Adv\.?\s+([A-Z][a-z]+(?:[ \t]+[A-Z][a-z]+){1,2})\s+for\s+(?:the\s+)?plaintif)/i);
 const av=am?.[1]||am?.[2]||am?.[3]||am?.[4];
 if(av)addIfEmpty("advocateName",av.replace(/\s+Advocate$/i,"").replace(/\s+/g," ").trim(),i);
 }
@@ -498,7 +519,7 @@ if(ra)addIfEmpty("defendantResidenceAddr",ra.replace(/\s+/g," ").trim().slice(0,
 }
 if(!fields.defendantOfficeAddr){
 const oa=s.match(/of[frt][il]ce\s*address\s*at\s+([^.]{10,130})/i)?.[1];
-if(oa){addIfEmpty("defendantOfficeAddr",oa.slice(0,140),i);addIfEmpty("garnisheeEmployer",oa.slice(0,90),i)}
+if(oa&&!looksGarbage(oa)){addIfEmpty("defendantOfficeAddr",oa.slice(0,140),i);addIfEmpty("garnisheeEmployer",oa.slice(0,90),i)}
 }
 if(!fields.defendantEmpId){
 const eid=s.match(/(?:Emp(?:loyee)?\s*Id|E\.?C\.?\s*No\.?|[!I]d\.?\s*No\.?|Employee\s*Name\s*:?\s*\()\s*[:#-]?\s*([A-Z]{2,8}\d[A-Z0-9]{2,12})\b/i)?.[1];
@@ -512,12 +533,18 @@ if(tags[i]==="Salary slip"&&!fields.garnisheeNetSalary){
 const ns=s.match(/(?:net\s*(?:pay|salary|payable)|take\s*home)[^\d]{0,20}(?:rs\.?|₹)?\s*([\d,]+(?:\.\d{1,2})?)/i)?.[1];
 if(ns){const nv=Number(ns.replace(/,/g,""));if(nv>0)addIfEmpty("garnisheeNetSalary",ns.replace(/,/g,""),i)}
 }
-if(['Judgment','Order','Decree'].includes(tags[0]) && /\bORDER\b/.test(s) && /shall pay/i.test(s)){
-const order=s.slice(s.lastIndexOf('ORDER'));
-add('award',amount(order.match(/shall pay the amount of Rs\.?\s*([\d,]+(?:\.\d{1,2})?)/i)?.[1]),i);
-add('decreePrincipal',amount(order.match(/principal (?:balance )?amount of Rs\.?\s*([\d,]+(?:\.\d{1,2})?)/i)?.[1]),i);
-const rate=order.match(/interest at the rate of (\d+(?:\.\d+)?)%\s*p\.a\. from (\d\d[./-]\d\d[./-]\d{4})/i);
-add('courtInterestPct',rate?.[1],i);add('courtInterestStartDate',iso(rate?.[2]),i);
+const ordMatch=/(?:\bO\s*R\s*D\s*E\s*R\b)/.exec(s);
+if(ordMatch && (['Judgment','Order','Decree'].includes(tags[i]) || /pass(?:ing)?\s+(?:the\s+)?following\s+order|:\s*O\s*R\s*D\s*E\s*R\s*:|\bORDER\b\s*1[.)]/i.test(s)) && /(?:shall|do)\s+pay/i.test(s.slice(ordMatch.index))){
+const order=s.slice(ordMatch.index);
+const aw=order.match(/(?:shall\s+pay(?:\s+to\s+the\s+plaintif+s?)?(?:\s+(?:the\s+|an\s+)?amount\s+o[f:])?|do\s+pay\s+(?:on\s+|an\s+|the\s+)?amount\s+o[f:])\s*(?:Rs\.?|₹)\s*([\d,]+(?:\.\d{1,2})?)/i)?.[1];
+if(aw)addIfEmpty('award',amount(aw),i);
+const dp=order.match(/principal\s+(?:balance\s+)?amount\s+o[f:]\s*(?:Rs\.?|₹)\s*([\d,]+(?:\.\d{1,2})?)/i)?.[1]||aw;
+if(dp)addIfEmpty('decreePrincipal',amount(dp),i);
+const rate=order.match(/interest\s+at\s+(?:the\s+)?rate\s+o[f:]\s*(\d+(?:\.\d+)?)%\s*(?:p\.?a\.?|per\s+annu[mN])/i);
+if(rate?.[1])addIfEmpty('courtInterestPct',rate[1],i);
+const startDt=order.match(/from\s+(?:the\s+date\s+o[f:]\s+(?:f?i?ling\s+o[f:]\s+)?(?:the\s+)?suit\s+i\.?e\.?\s*)?(\d{1,2}[./-]\d{1,2}[./-]\d{4})/i)?.[1];
+if(startDt)addIfEmpty('courtInterestStartDate',flexIso(startDt),i);
+else if(/(?:from|:roN)\s+the\s+date\s+o[f:]\s+(?:f?i?ling\s+o[f:]\s+)?(?:the\s+)?suit/i.test(order)&&fields.filingDate)addIfEmpty('courtInterestStartDate',fields.filingDate,i);
 }
 if(['Attachment','Garnishee order','Execution','Decree'].includes(tags[i])){
 if(!fields.award){
@@ -549,12 +576,36 @@ if(decoded)addIfEmpty("courtName",decoded,source.cnr?source.cnr-1:0);
 const pageTexts=flat.map(t=>t.slice(0,320));
 return {...describePages(tags,pages,fields),fields,source,tags,inferred,cnrs,events,pageTexts,conflicts:[...conflicts]};
 }
+const coreCaseNos=(x?:string):string[]=>{
+const out=new Set<string>();
+for(const m of String(x||"").matchAll(/(\d{1,6})\s*(?:of|\/)\s*(\d{2,4})/gi)){
+out.add(m[1]+"/"+(m[2].length===2?"20"+m[2]:m[2]));
+}
+return [...out];
+};
+const nameTokens=(x?:string)=>String(x||"").normalize("NFKC").toLowerCase().replace(/^(?:mr|mrs|ms|shri|smt|dr)\.?\s+/,"").replace(/[^\p{L}\p{M}\p{N}\s]/gu," ").split(/\s+/).filter(t=>t.length>=2);
+const samePerson=(a?:string,b?:string)=>{
+const ka=nameKey(a),kb=nameKey(b);
+if(!ka||!kb)return false;
+if(ka===kb)return true;
+const ta=nameTokens(a),tb=nameTokens(b);
+return ta.length>=2&&tb.length>=2&&ta[0]===tb[0]&&ta[ta.length-1]===tb[tb.length-1];
+};
 export function matchCases(cases:CourtCase[],{fields,cnrs}:ReturnType<typeof analyse>){
 if(cnrs.length>1)return {blocked:true,candidates:[]};
 const exact=fields.cnr?cases.filter(c=>cnrKey(c.cnr)===fields.cnr):[];
 if(exact.length)return {blocked:exact.length>1,candidates:exact,exact:exact.length===1};
-const candidates=cases.filter(c=>compatible(c,fields)&&nameKey(fields.borrowerName)&&nameKey(c.borrowerName)===nameKey(fields.borrowerName));
-const same=candidates.filter(c=>fields.caseNo&&c.caseNo?.replace(/\s/g,"")===fields.caseNo.replace(/\s/g,""));
+const fNos=coreCaseNos(fields.caseNo);
+const candidates=cases.filter(c=>{
+if(!compatible(c,fields))return false;
+if(samePerson(c.borrowerName,fields.borrowerName))return true;
+const cNos=coreCaseNos(c.caseNo);
+return fNos.length>0&&cNos.length>0&&fNos.some(n=>cNos.includes(n));
+});
+const same=candidates.filter(c=>{
+const cNos=coreCaseNos(c.caseNo);
+return fNos.length>0&&cNos.length>0&&fNos.some(n=>cNos.includes(n));
+});
 const [one]=candidates;
 const suggested=same.length===1?same[0]:candidates.length===1&&(!fields.caseNo||!one.caseNo)&&one.caseType!=="execution"?one:undefined;
 return {candidates,suggested};
@@ -596,7 +647,7 @@ if(["claimAmount","claimedPrincipal","award","decreePrincipal","challan","courtI
 }
 function applyFields(next:CourtCase,fields:Fields,borrowers?:Borrower[],sha?:string,overwrite=false){
 const canSet=(cur:unknown)=>overwrite||!cur||cur==="TBD"||cur==="-";
-for(const key of ['cnr','caseNo','filingDate','claimAmount','decreePrincipal','courtInterestPct','courtInterestStartDate','courtName','judgeName','advocateName','advocateMobile','oppositeAdvocate','decreeDate','noticeDate','challanGrn','loanDate','chequeBounceDate','garnisheeEmployer'] as const){
+for(const key of ['cnr','caseNo','mobile','filingDate','claimAmount','decreePrincipal','courtInterestPct','courtInterestStartDate','courtName','judgeName','advocateName','advocateMobile','oppositeAdvocate','decreeDate','noticeDate','challanGrn','loanDate','chequeBounceDate','garnisheeEmployer'] as const){
 if(!fields[key]||!canSet(next[key]))continue;
 let value:string|number=fields[key];
 if(['claimAmount','decreePrincipal','courtInterestPct'].includes(key)){
@@ -606,8 +657,11 @@ if(key==='courtInterestPct'&&value>100)throw Error('Review interest');
 }
 Object.assign(next,{[key]:value});
 }
-if(!fields.claimAmount&&fields.award&&canSet(next.claimAmount)&&/^\d{1,12}(?:\.\d{1,2})?$/.test(fields.award))next.claimAmount=paiseToRupees(toPaise(fields.award));
+const fbClaim=fields.award||fields.decreePrincipal||fields.claimedPrincipal;
+if(!fields.claimAmount&&fbClaim&&canSet(next.claimAmount)&&/^\d{1,12}(?:\.\d{1,2})?$/.test(fbClaim))next.claimAmount=paiseToRupees(toPaise(fbClaim));
+if(!fields.decreePrincipal&&fields.award&&canSet(next.decreePrincipal)&&/^\d{1,12}(?:\.\d{1,2})?$/.test(fields.award))next.decreePrincipal=paiseToRupees(toPaise(fields.award));
 if(!fields.decreeDate&&fields.decided&&canSet(next.decreeDate))next.decreeDate=fields.decided;
+if((fields.decreeDate||fields.decided)&&next.caseType!=="execution"&&next.status==="active"){next.status="closed";if(!next.stage||next.stage==="केस दाखल")next.stage="निकाली / डिक्री";}
 if(fields.borrowerName&&!BAD_PARTY_ROLE.test(fields.borrowerName)&&overwrite&&(!next.borrowerName||next.borrowerName.length<3||next.borrowerName!==fields.borrowerName))next.borrowerName=fields.borrowerName;
 if(fields.challan&&canSet(next.courtFeePaid)){
 const fee=paiseToRupees(toPaise(fields.challan));
