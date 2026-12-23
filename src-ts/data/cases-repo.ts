@@ -232,28 +232,16 @@ function normalizeCaseRecord(raw: Record<string, any>, id: string): CourtCase {
   return out as CourtCase;
 }
 
-const CASES_LIST_TTL_MS = 45_000;
-let casesSessionCache: { uid: string; ts: number; list: CourtCase[] } | null = null;
 let casesInFlight: { uid: string; promise: Promise<CourtCase[]> } | null = null;
 
-export function invalidateCourtCasesCache(uid?: string): void {
-  if (!uid || casesSessionCache?.uid === uid) casesSessionCache = null;
-}
-
-export async function listCourtCases(uid: string, opts?: { forceRefresh?: boolean }): Promise<CourtCase[]> {
-  const now = Date.now();
-  if (!opts?.forceRefresh && casesSessionCache && casesSessionCache.uid === uid && now - casesSessionCache.ts < CASES_LIST_TTL_MS) {
-    return casesSessionCache.list;
-  }
-  if (!opts?.forceRefresh && casesInFlight && casesInFlight.uid === uid) {
-    return casesInFlight.promise;
-  }
+export async function listCourtCases(uid: string): Promise<CourtCase[]> {
+  if (casesInFlight && casesInFlight.uid === uid) return casesInFlight.promise;
   const run = (async () => {
     const snap = await caseCollection(uid).get();
     caseCollection(uid);
     if (snap.metadata?.fromCache) throw new Error("ऑफलाइन आहे. अद्ययावत केससाठी इंटरनेट जोडा.");
     try { localStorage.removeItem("vyaj_court_cases_v1_" + uid); } catch { /* storage unavailable */ }
-    const list = snap.docs.map((d: any) => {
+    return snap.docs.map((d: any) => {
       const raw = d.data();
       const item = normalizeCaseRecord({ ...raw, id: d.id }, d.id);
       if (!raw.caseRevision) item.legacyBase = stableJson(raw);
@@ -261,8 +249,6 @@ export async function listCourtCases(uid: string, opts?: { forceRefresh?: boolea
     }).sort((a: CourtCase, b: CourtCase) => a.status !== b.status
       ? (a.status === "active" ? -1 : 1)
       : (a.nextHearingDate || "9999-12-31").localeCompare(b.nextHearingDate || "9999-12-31"));
-    casesSessionCache = { uid, ts: Date.now(), list };
-    return list;
   })();
   casesInFlight = { uid, promise: run };
   try { return await run; } finally { if (casesInFlight?.promise === run) casesInFlight = null; }
@@ -307,7 +293,6 @@ export async function saveCourtCase(uid: string, item: CourtCase, opts?: { allow
     writeAtomicAuditLog(tx, uid, snap.exists ? "CASE_UPDATED" : "CASE_CREATED", ref.id + " v" + clean.caseRevision, "", clean.caseAuditId);
   });
   caseCollection(uid);
-  invalidateCourtCasesCache(uid);
   return clean;
 }
 

@@ -109,21 +109,10 @@ function normalizeCaseRecord(raw, id) {
         delete out[k]; });
     return out;
 }
-const CASES_LIST_TTL_MS = 45_000;
-let casesSessionCache = null;
 let casesInFlight = null;
-export function invalidateCourtCasesCache(uid) {
-    if (!uid || casesSessionCache?.uid === uid)
-        casesSessionCache = null;
-}
-export async function listCourtCases(uid, opts) {
-    const now = Date.now();
-    if (!opts?.forceRefresh && casesSessionCache && casesSessionCache.uid === uid && now - casesSessionCache.ts < CASES_LIST_TTL_MS) {
-        return casesSessionCache.list;
-    }
-    if (!opts?.forceRefresh && casesInFlight && casesInFlight.uid === uid) {
+export async function listCourtCases(uid) {
+    if (casesInFlight && casesInFlight.uid === uid)
         return casesInFlight.promise;
-    }
     const run = (async () => {
         const snap = await caseCollection(uid).get();
         caseCollection(uid);
@@ -133,7 +122,7 @@ export async function listCourtCases(uid, opts) {
             localStorage.removeItem("vyaj_court_cases_v1_" + uid);
         }
         catch { }
-        const list = snap.docs.map((d) => {
+        return snap.docs.map((d) => {
             const raw = d.data();
             const item = normalizeCaseRecord({ ...raw, id: d.id }, d.id);
             if (!raw.caseRevision)
@@ -142,8 +131,6 @@ export async function listCourtCases(uid, opts) {
         }).sort((a, b) => a.status !== b.status
             ? (a.status === "active" ? -1 : 1)
             : (a.nextHearingDate || "9999-12-31").localeCompare(b.nextHearingDate || "9999-12-31"));
-        casesSessionCache = { uid, ts: Date.now(), list };
-        return list;
     })();
     casesInFlight = { uid, promise: run };
     try {
@@ -204,7 +191,6 @@ export async function saveCourtCase(uid, item, opts) {
         writeAtomicAuditLog(tx, uid, snap.exists ? "CASE_UPDATED" : "CASE_CREATED", ref.id + " v" + clean.caseRevision, "", clean.caseAuditId);
     });
     caseCollection(uid);
-    invalidateCourtCasesCache(uid);
     return clean;
 }
 export async function deleteCourtCase(uid, item) {
