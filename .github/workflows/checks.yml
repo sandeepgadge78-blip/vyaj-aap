@@ -49,7 +49,7 @@ jobs:
           mkdir -p "$VYAJ_TEST_SDK"
           cd "$VYAJ_TEST_SDK"
           for sdk in app firestore; do
-            curl -fsSLO --retry 3 "https://www.gstatic.com/firebasejs/13.4.0/firebase-${sdk}-compat.js"
+            curl -fsSLO --retry 3 "https://www.gstatic.com/firebasejs/11.10.0/firebase-${sdk}-compat.js"
           done
           curl -fsSL --retry 3 https://storage.googleapis.com/firebase-preview-drop/emulator/cloud-firestore-emulator-v1.19.8.jar -o firestore.jar
           sha256sum -c <<'HASHES'

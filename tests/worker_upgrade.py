@@ -37,7 +37,7 @@ with sync_playwright() as pw:
         url = route.request.url
         if url.startswith(origin + '/'):
             return route.continue_()
-        if url.startswith('https://www.gstatic.com/firebasejs/13.4.0/'):
+        if url.startswith('https://www.gstatic.com/firebasejs/11.10.0/'):
             asset = Path('node_modules/firebase') / url.split('/')[-1]
             return route.fulfill(body=asset.read_text(), headers={'Access-Control-Allow-Origin': '*'},
                                  content_type='application/javascript')
