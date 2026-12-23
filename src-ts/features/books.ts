@@ -1,10 +1,11 @@
 // Statutory Books Pro Max (r54): Cases Only, Multi-License Isolation, Per-License Profile/Folio, Bulk Assign, Audit Pack PDF, Expiry Alerts
 import { getState } from "../core/store.js";
+import { syncBooksFundsToCloud, fetchBooksFundsFromCloud } from "../data/capital-repo.js";
 import type { CourtCase } from "../data/cases-repo.js";
 import { esc, openModal, closeModal, showToast, printPureWhiteA4 } from "../ui/dom-utils.js";
 
 type BookTab = "cash" | "ledger" | "balance" | "form10";
-type PrintKind = BookTab | "audit";
+type PrintKind = BookTab | "audit" | "creditors" | "bsheet";
 type ColorMode = "color" | "bw";
 type FundKind = "capital" | "udhari" | "udhari_repay";
 type PayMode = "Bank" | "UPI" | "Cash" | "Cheque";
@@ -151,6 +152,73 @@ async function extractTextFromFileSmart(file: File, onStatus: (msg: string) => v
   return String(res?.data?.text || "");
 }
 
+
+let cloudSyncBusy = false, cloudSyncedOnce = false;
+const getActiveUid = (): string => String((getState() as any)?.user?.uid || (getState() as any)?.uid || "");
+
+async function pushFundsToCloud(): Promise<boolean> {
+  const uid = getActiveUid();
+  if (!uid || cloudSyncBusy) return false;
+  cloudSyncBusy = true;
+  try { return await syncBooksFundsToCloud(uid, jGet<BookFundRow[]>(K_FUND, [])); }
+  finally { cloudSyncBusy = false; }
+}
+
+async function pullFundsFromCloud(onUpdated?: () => void): Promise<number> {
+  const uid = getActiveUid();
+  if (!uid) return 0;
+  const entries = await fetchBooksFundsFromCloud(uid);
+  if (!entries.length) return 0;
+  const cloudRows: BookFundRow[] = entries.map((e) => ({
+    id: String(e.id || `f_${crypto.randomUUID().slice(0, 8)}`),
+    licenseNo: normLic(e.licenseNo || ""),
+    kind: (e.kind === "capital" || e.kind === "udhari_repay" ? e.kind : "udhari") as FundKind,
+    date: String(e.date || ""),
+    personName: String(e.personName || ""),
+    mode: (e.mode === "UPI" || e.mode === "Cash" || e.mode === "Cheque" ? e.mode : "Bank") as PayMode,
+    refNo: String(e.refNo || ""),
+    particulars: String(e.particulars || e.note || ""),
+    folio: String(e.folio || ""),
+    amount: Number(e.amount) || 0,
+  }));
+  const local = jGet<BookFundRow[]>(K_FUND, []), byId = new Map<string, BookFundRow>();
+  for (const c of cloudRows) byId.set(c.id, c);
+  for (const l of local) byId.set(l.id, l);
+  const merged = [...byId.values()];
+  if (merged.length !== local.length) { jSet(K_FUND, merged); onUpdated?.(); return merged.length - local.length; }
+  return 0;
+}
+
+function parseBulkStatementRows(raw: string): ParsedFundDoc[] {
+  const lines = String(raw || "").replace(/\r/g, "\n").split("\n").map((s) => s.trim()).filter((s) => s.length >= 12);
+  const out: ParsedFundDoc[] = [], seen = new Set<string>();
+  const dateRx = /\b(?:20\d{2}[-/.](?:0?[1-9]|1[0-2])[-/.](?:0?[1-9]|[12]\d|3[01])|(?:0?[1-9]|[12]\d|3[01])[-/.](?:0?[1-9]|1[0-2])[-/.](?:20\d{2}|\d{2})|(?:0?[1-9]|[12]\d|3[01])\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[,\s]+20\d{2})\b/i;
+  for (const ln of lines) {
+    if (!dateRx.test(ln)) continue;
+    if (/\b(opening\s+balance|closing\s+balance|statement\s+period|total\s+debit|total\s+credit|brought\s+forward)\b/i.test(ln)) continue;
+    const nums = [...ln.matchAll(/(?:₹|rs\.?|inr)?\s*([0-9]{1,3}(?:,[0-9]{2,3})+(?:\.\d{1,2})?|[0-9]{4,8}\.\d{2})\b/gi)]
+      .map((m) => Number(String(m[1]).replace(/,/g, "")))
+      .filter((v) => v >= 500 && v <= 500000000);
+    if (!nums.length) continue;
+    const amt = nums[0], dt = parseFundDateIso(ln);
+    let mode: PayMode = "Bank";
+    if (/\b(upi|gpay|phonepe|paytm|bhim)\b|@[a-z]{2,}/i.test(ln)) mode = "UPI";
+    else if (/\b(chq|cheque)\b|चेक/i.test(ln)) mode = "Cheque";
+    else if (/\b(cash|atm)\b|रोकड/i.test(ln)) mode = "Cash";
+    const refM = ln.match(/\b(\d{10,16})\b/) || ln.match(/(?:neft|rtgs|imps|upi)[/\-]([A-Z0-9]{6,20})/i);
+    const refNo = refM ? refM[1] : "";
+    const slashM = ln.match(/(?:neft|rtgs|imps|upi)[/\-][A-Z0-9]+[/\-]([A-Za-z][A-Za-z .]{2,32})/i);
+    const pName = slashM?.[1] ? slashM[1].trim() : (ln.replace(dateRx, "").replace(/\b\d[\d,]*\.\d{2}\b/g, "").replace(/\b\d{6,}\b/g, "").replace(/\b(cr|dr|neft|rtgs|imps|upi|by|to|transfer|inr|rs)\b/gi, " ").replace(/[^A-Za-z\u0900-\u097F .]/g, " ").replace(/\s+/g, " ").trim().slice(0, 34).trim() || "बँक व्यवहार");
+    const kind: FundKind = /\b(dr|debit|paid\s+to|withdrawal)\b/i.test(ln) && !/\b(cr|credit|received)\b/i.test(ln) ? "udhari_repay" : "udhari";
+    const sig = `${dt}|${amt}|${pName.slice(0, 12)}`;
+    if (seen.has(sig)) continue;
+    seen.add(sig);
+    out.push({ personName: pName, date: dt, amount: amt, mode, refNo, kind });
+    if (out.length >= 40) break;
+  }
+  return out;
+}
+
 function getExpiryAlerts(): Array<{ lic: string; days: number; exp: string }> {
 const out: Array<{ lic: string; days: number; exp: string }> = [], seen = new Set<string>();
 const lmap = jGet<Record<string, Partial<Cfg>>>(K_LCFG, {});
@@ -279,6 +347,74 @@ function buildLedgerHtml(sel: BookCustomerRow[], cfg: Cfg, activeLic: string, co
   }).join("")}</div>`;
 }
 
+function buildCreditorLedgerHtml(cfg: Cfg, activeLic: string, col: boolean): string {
+  const funds = getFundRows(activeLic).filter((f) => f.kind === "udhari" || f.kind === "udhari_repay");
+  const groups = new Map<string, { name: string; folio: string; rows: BookFundRow[] }>();
+  for (const f of funds) {
+    const key = (f.folio || f.personName || f.id).toUpperCase();
+    if (!groups.has(key)) groups.set(key, { name: f.personName || f.particulars || "व्यक्ती", folio: f.folio || "-", rows: [] });
+    groups.get(key)!.rows.push(f);
+  }
+  const bd = col ? "#7c2d12" : "#000", hdBg = col ? "#ffedd5" : "#eee";
+  let grandPayableP = 0;
+  const cards = [...groups.values()].map((g) => {
+    let balP = 0;
+    const trs = g.rows.map((r) => {
+      const p = toPaise(r.amount), isIn = r.kind === "udhari";
+      balP = isIn ? balP + p : Math.max(0, balP - p);
+      const [inR, inP] = isIn ? rsPFromPaise(p) : ["—", ""], [outR, outP] = !isIn ? rsPFromPaise(p) : ["—", ""], [bR, bP] = rsPFromPaise(balP);
+      return `<tr><td class="c">${esc(dmy(r.date) || "-")}</td><td>${esc(r.particulars || (isIn ? "व्यवसाय उधारी" : "परतफेड"))}</td><td class="c">${esc(r.mode || "Bank")}${r.refNo ? `<br/><small>${esc(r.refNo)}</small>` : ""}</td><td class="n">${isIn ? `${inR}.${inP}` : "—"}</td><td class="n">${!isIn ? `${outR}.${outP}` : "—"}</td><td class="n b">${bR}.${bP}</td></tr>`;
+    }).join("");
+    grandPayableP += balP;
+    const [fbR, fbP] = rsPFromPaise(balP);
+    return `<div class="ck"><div class="ch"><span><b>खाते पान: ${esc(g.folio)}</b> • ${esc(g.name)}</span><span><b>बाकी देणे: ₹${fbR}.${fbP}</b></span></div><table><thead><tr><th>तारीख</th><th>तपशील</th><th>माध्यम / Ref</th><th>घेतलेली उधारी (₹)</th><th>परतफेड (₹)</th><th>बाकी देणे (₹)</th></tr></thead><tbody>${trs}</tbody></table></div>`;
+  }).join("");
+  const [gpR, gpP] = rsPFromPaise(grandPayableP);
+  return `<style>.clg{font-family:Georgia,serif;color:#111}.clg h2{margin:0 0 2px;font-size:16px;text-align:center}.clg .sub{text-align:center;font-size:10.5px;margin-bottom:8px;color:#333}.clg .ck{border:1.5px solid ${bd};padding:8px;margin-bottom:10px;page-break-inside:avoid}.clg .ch{display:flex;justify-content:space-between;border-bottom:1px solid ${bd};padding-bottom:4px;margin-bottom:5px;font-size:11.5px}.clg th,.clg td{border:1px solid ${bd};padding:4px 5px;font-size:10px}.clg th{background:${hdBg};text-align:center}.clg .ft{margin-top:8px;padding:6px 8px;border:1.5px solid ${bd};background:${hdBg};font-size:12px;font-weight:700;display:flex;justify-content:space-between}</style><div class="clg"><h2>व्यवसाय उधारी खातेवही (CREDITOR LEDGER)</h2><div class="sub">सावकार: <b>${esc(cfg.lenderName || "-")}</b> • परवाना क्र.: <b>${esc(activeLic || "-")}</b> • एकूण सावकार/व्यक्ती: ${groups.size}</div>${cards || `<div class="c" style="padding:18px;border:1px dashed ${bd}">अद्याप व्यवसाय उधारी नोंद नाही.</div>`}<div class="ft"><span>एकूण व्यवसाय उधारी देणे बाकी (Total Creditors Payable)</span><span>₹${gpR}.${gpP}</span></div></div>`;
+}
+
+function buildBalanceSheetHtml(sel: BookCustomerRow[], cfg: Cfg, activeLic: string, col: boolean): string {
+  const funds = getFundRows(activeLic);
+  const capP = funds.filter((f) => f.kind === "capital").reduce((s, f) => s + toPaise(f.amount), 0);
+  const credMap = new Map<string, { label: string; paise: number }>();
+  for (const f of funds) {
+    if (f.kind !== "udhari" && f.kind !== "udhari_repay") continue;
+    const key = (f.folio || f.personName || f.id).toUpperCase();
+    const cur = credMap.get(key) || { label: `${f.personName || "उधारी"} (${f.folio || "-"})`, paise: 0 };
+    cur.paise = f.kind === "udhari" ? cur.paise + toPaise(f.amount) : Math.max(0, cur.paise - toPaise(f.amount));
+    credMap.set(key, cur);
+  }
+  const creditors = [...credMap.values()].filter((c) => c.paise > 0);
+  const udhNetP = creditors.reduce((s, c) => s + c.paise, 0);
+  const intEarnedP = sel.reduce((s, r) => s + toPaise(r.repayInterest), 0);
+  const loansRecP = toPaise(cfg.openingBalance) + sel.reduce((s, r) => s + Math.max(0, toPaise(r.amount) - toPaise(r.repayPrincipal)), 0);
+  const totalInP = capP + udhNetP + sel.reduce((s, r) => s + toPaise(r.repayPrincipal) + toPaise(r.repayInterest), 0);
+  const totalOutP = sel.reduce((s, r) => s + toPaise(r.amount), 0);
+  const closingCashP = Math.max(0, totalInP - totalOutP);
+  const extraCapP = Math.max(0, (loansRecP + closingCashP) - (capP + udhNetP + intEarnedP));
+  const totLiabP = capP + udhNetP + intEarnedP + extraCapP, totAssetP = loansRecP + closingCashP;
+  const ds = dailyBalance(sel, cfg.openingBalance), maxCapP = toPaise(Math.max(cfg.openingBalance, ...ds.map((d) => d.bal)));
+  const estFeeP = Math.min(5000000, Math.round(maxCapP * 0.01));
+  const fmt = (ps: number) => { const [r, p] = rsPFromPaise(ps); return `₹${r}.${p}`; };
+  const bd = col ? "#1e3a8a" : "#000", hdBg = col ? "#dbeafe" : "#eee";
+  const liabRows: Array<[string, string]> = [
+    ["स्वतःचे भांडवल (Own Capital)", fmt(capP)],
+    ...creditors.map((c): [string, string] => [`व्यवसाय उधारी — ${c.label}`, fmt(c.paise)]),
+    ...(intEarnedP > 0 ? [["वसूल व्याज उत्पन्न (Interest Earned)", fmt(intEarnedP)] as [string, string]] : []),
+    ...(extraCapP > 0 ? [["मागील शिल्लक / अतिरिक्त भांडवल समायोजन", fmt(extraCapP)] as [string, string]] : []),
+  ];
+  const assetRows: Array<[string, string]> = [
+    [`कर्जदारांकडे येणे बाकी मुद्दल (${sel.length} खाती)`, fmt(loansRecP)],
+    ["हातात / बँकेत शिल्लक रोकड (Closing Cash/Bank)", fmt(closingCashP)],
+  ];
+  const rc = Math.max(liabRows.length, assetRows.length, 4);
+  const body = Array.from({ length: rc }, (_, i) => {
+    const l = liabRows[i], a = assetRows[i];
+    return `<tr><td>${l ? esc(l[0]) : "&nbsp;"}</td><td class="n">${l ? l[1] : ""}</td><td class="dv">${a ? esc(a[0]) : ""}</td><td class="n">${a ? a[1] : ""}</td></tr>`;
+  }).join("");
+  return `<style>.bs{font-family:Georgia,serif;color:#111;border:1.5px solid ${bd};padding:10px;background:#fff}.bs h2{margin:0 0 2px;font-size:17px;text-align:center}.bs .sub{text-align:center;font-size:10.5px;margin-bottom:8px;color:#333}.bs th,.bs td{border:1px solid ${bd};padding:5px 6px;font-size:10.5px}.bs th{background:${hdBg};text-align:center}.bs .dv{border-left:2px solid ${bd}}.bs .tot td{background:${hdBg};font-weight:700;border-top:2px solid ${bd}}.bs .fee{margin-top:10px;padding:7px 9px;border:1px solid ${bd};background:${col ? "#eff6ff" : "#f5f5f5"};font-size:10.5px}</style><div class="bs"><h2>ताळेबंद (BALANCE SHEET)</h2><div class="sub">सावकार: <b>${esc(cfg.lenderName || "-")}</b> • परवाना क्र.: <b>${esc(activeLic || "-")}</b> • तारीख: ${esc(dmy(dTo || new Date().toISOString().slice(0, 10)))}</div><table><thead><tr><th style="width:36%">देयता बाजू (LIABILITIES)</th><th style="width:14%">रक्कम (₹)</th><th class="dv" style="width:36%">मालमत्ता बाजू (ASSETS)</th><th style="width:14%">रक्कम (₹)</th></tr></thead><tbody>${body}<tr class="tot"><td>एकूण देयता (Total Liabilities)</td><td class="n">${fmt(totLiabP)}</td><td class="dv">एकूण मालमत्ता (Total Assets)</td><td class="n">${fmt(totAssetP)}</td></tr></tbody></table><div class="fee"><b>📌 कलम १२ वार्षिक तपासणी फी अंदाज (Section 12 Inspection Fee):</b><br/>कमाल गुंतवलेले भांडवल (Form No. 13): <b>${fmt(maxCapP)}</b> • अंदाजित तपासणी फी (१%, कमाल ₹५०,०००): <b>${fmt(estFeeP)}</b> <small>(परवाना नूतनीकरणाच्या वेळी निबंधक कार्यालयाच्या अंतिम स्लॅबनुसार पडताळणी करावी)</small></div></div>`;
+}
+
 function openLicensePrintPicker(t: PrintKind, pool: BookCustomerRow[]): void {
 const gs = getLicGroups(pool);
 if (!gs.length) { showToast("प्रिंटसाठी केस नोंद नाही.", "err"); return; }
@@ -302,14 +438,16 @@ printBook(t, ch.length ? ch : rs, k === NO_LIC ? "" : k);
 }
 
 function printBook(t: PrintKind, sel: BookCustomerRow[], forcedLic?: string): void {
-if (!sel.length) { showToast("कृपया किमान १ केस निवडा.", "err"); return; }
+if (!sel.length && t !== "creditors") { showToast("कृपया किमान १ केस निवडा.", "err"); return; }
 if (new Set(sel.map(licKey)).size > 1) { openLicensePrintPicker(t, sel); return; }
 const activeLic = normLic(forcedLic ?? sel[0]?.licenseNo ?? "") || getBaseCfg().licenseNo;
 const cfg = getLicCfg(activeLic), col = mode === "color";
 if (t === "audit") {
-printPureWhiteA4(`<style>${P_LAND}</style><div class="pb">${buildCashHtml(sel, cfg, activeLic, col)}</div><div class="pb">${buildLedgerHtml(sel, cfg, activeLic, col)}</div>${buildBalanceHtml(sel, cfg, activeLic, col)}`);
+printPureWhiteA4(`<style>${P_LAND}</style><div class="pb">${buildCashHtml(sel, cfg, activeLic, col)}</div><div class="pb">${buildLedgerHtml(sel, cfg, activeLic, col)}</div><div class="pb">${buildBalanceHtml(sel, cfg, activeLic, col)}</div>${buildBalanceSheetHtml(sel, cfg, activeLic, col)}`);
 return;
 }
+if (t === "creditors") { printPureWhiteA4(`<style>${P_BASE}</style>${buildCreditorLedgerHtml(cfg, activeLic, col)}`); return; }
+if (t === "bsheet") { printPureWhiteA4(`<style>${P_BASE}</style>${buildBalanceSheetHtml(sel, cfg, activeLic, col)}`); return; }
 if (t === "balance") { printPureWhiteA4(`<style>${P_BASE}</style>${buildBalanceHtml(sel, cfg, activeLic, col)}`); return; }
 if (t === "cash") { printPureWhiteA4(`<style>${P_LAND}</style>${buildCashHtml(sel, cfg, activeLic, col)}`); return; }
 if (t === "ledger") { printPureWhiteA4(`<style>${P_LAND}</style>${buildLedgerHtml(sel, cfg, activeLic, col)}`); return; }
@@ -321,6 +459,7 @@ printPureWhiteA4(`<style>${P_BASE}.f{background:${bg};color:#161616;font-family:
 
 function openFundingModal(activeLic: string, onDone: () => void, autoOpenImport = false): void {
   const k = normLic(activeLic) || NO_LIC;
+  let bulkRows: ParsedFundDoc[] = [];
   const renderModal = (prefill?: Partial<ParsedFundDoc>, statusMsg = "") => {
     const all = jGet<BookFundRow[]>(K_FUND, []), list = all.filter((f) => licKey(f) === k).sort((a, b) => (a.date || "").localeCompare(b.date || ""));
     const capS = list.filter((f) => f.kind === "capital").reduce((s, f) => s + (Number(f.amount) || 0), 0);
@@ -336,14 +475,15 @@ function openFundingModal(activeLic: string, onDone: () => void, autoOpenImport 
       return `<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:6px 8px;border:1px solid rgba(255,255,255,.1);border-radius:8px;margin-bottom:5px;font-size:.71rem"><div style="min-width:0"><div style="font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(f.personName || f.particulars)}</div><div style="font-size:.62rem;color:#94a3b8">${esc(dmy(f.date) || "-")} • पान: ${esc(f.folio || "-")}${esc(mTag)}${esc(rTag)}</div></div><div style="display:flex;align-items:center;gap:6px;flex-shrink:0"><b style="color:${f.kind === "udhari_repay" ? "#f87171" : "#34d399"}">₹${inr(f.amount)}</b><button type="button" class="xs" data-fdel="${esc(f.id)}">✕</button></div></div>`;
     }).join("") : `<div style="font-size:.7rem;color:#94a3b8;margin-bottom:8px">अद्याप स्वतःचे भांडवल किंवा व्यवसाय उधारी नोंद नाही.</div>`;
 
-    openModal("bookFundModal", `<div class="row-between" style="margin-bottom:6px"><strong>💰 भांडवल व व्यवसाय उधारी (${esc(licLbl(k))})</strong><button type="button" class="xs" id="bfX">✕</button></div>
+    openModal("bookFundModal", `<div class="row-between" style="margin-bottom:6px"><strong>💰 भांडवल व उधारी (${esc(licLbl(k))}) <span style="font-size:.6rem;color:#38bdf8">${getActiveUid() ? "☁️ Cloud" : "📱 Local"}</span></strong><button type="button" class="xs" id="bfX">✕</button></div>
 <div style="font-size:.67rem;color:#94a3b8;margin-bottom:7px">भांडवल: <b style="color:#fff">₹${inr(capS)}</b> • व्यवसाय उधारी (निव्वळ): <b style="color:#34d399">₹${inr(udhNet)}</b> • एकूण निधी: <b style="color:#60a5fa">₹${inr(capS + udhNet)}</b></div>
 <div style="padding:7px 9px;border:1px dashed rgba(56,189,248,.5);border-radius:10px;background:rgba(56,189,248,.08);margin-bottom:8px;display:flex;align-items:center;justify-content:space-between;gap:8px"><div style="font-size:.68rem;color:#e0f2fe"><b>📷 Smart PDF / Photo Import</b><div id="bfSt" style="font-size:.62rem;color:#93c5fd;margin-top:2px">${esc(statusMsg || "बँक पावती, UPI स्क्रीनशॉट किंवा PDF निवडा — नाव, तारीख, रक्कम व माध्यम आपोआप भरेल")}</div></div><label class="bn ba" style="cursor:pointer;display:inline-flex;align-items:center">📂 फाईल<input type="file" id="bfFile" accept="image/*,application/pdf,.pdf" style="display:none" /></label></div>
+${bulkRows.length >= 2 ? `<div style="border:1px solid rgba(52,211,153,.45);border-radius:10px;padding:7px;background:rgba(16,185,129,.08);margin-bottom:8px"><div class="row-between" style="margin-bottom:5px;font-size:.7rem"><b style="color:#34d399">📑 बँक स्टेटमेंट बल्क यादी (${bulkRows.length} व्यवहार)</b><button type="button" class="xs" id="bfClrBlk">रद्द</button></div><div style="max-height:140px;overflow-y:auto">${bulkRows.map((br, idx) => `<label style="display:flex;align-items:center;gap:6px;padding:4px 3px;border-bottom:1px solid rgba(255,255,255,.07);font-size:.66rem"><input type="checkbox" data-bidx="${idx}" checked style="width:15px;height:15px;margin:0" /><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>${esc(br.personName)}</b> • ${esc(dmy(br.date))} • ${br.mode}</span><b style="color:${br.kind === "udhari_repay" ? "#f87171" : "#34d399"}">₹${inr(br.amount)}</b></label>`).join("")}</div><button type="button" class="success xs" id="bfImpAll" style="width:100%;margin-top:6px">✅ निवडलेले सर्व रोकड वहीत जोडा</button></div>` : ""}
 <div style="max-height:135px;overflow-y:auto;margin-bottom:8px">${items}</div>
 <div class="grid-2"><div class="field-group"><label>प्रकार</label><select id="bfK"><option value="udhari" ${defKind === "udhari" ? "selected" : ""}>व्यवसाय उधारी (आलेली)</option><option value="capital" ${defKind === "capital" ? "selected" : ""}>स्वतःचे भांडवल</option><option value="udhari_repay" ${defKind === "udhari_repay" ? "selected" : ""}>व्यवसाय उधारी परतफेड</option></select></div><div class="field-group"><label>तारीख</label><input type="date" id="bfD" value="${esc(prefill?.date || new Date().toISOString().slice(0, 10))}" /></div></div>
 <div class="grid-2"><div class="field-group"><label>व्यक्तीचे नाव / स्रोत</label><input id="bfN" placeholder="उदा. अजय शर्मा / स्वतःचे भांडवल" value="${esc(prefill?.personName || "")}" /></div><div class="field-group"><label>रक्कम (₹)</label><input type="number" id="bfA" placeholder="150000" value="${prefill?.amount ? String(prefill.amount) : ""}" /></div></div>
 <div class="grid-3"><div class="field-group"><label>माध्यम (Mode)</label><select id="bfM"><option value="Bank" ${defMode === "Bank" ? "selected" : ""}>बँक (NEFT/RTGS)</option><option value="UPI" ${defMode === "UPI" ? "selected" : ""}>UPI</option><option value="Cash" ${defMode === "Cash" ? "selected" : ""}>रोकड (Cash)</option><option value="Cheque" ${defMode === "Cheque" ? "selected" : ""}>चेक (Cheque)</option></select></div><div class="field-group"><label>UTR / चेक क्र.</label><input id="bfR" placeholder="ऐच्छिक" value="${esc(prefill?.refNo || "")}" /></div><div class="field-group"><label>खाते पान</label><input id="bfF" value="${esc(defFolio)}" /></div></div>
-<div class="row" style="gap:8px;margin-top:8px"><button type="button" class="success" style="flex:1" id="bfAdd">➕ रोकड वहीत जोडा</button><button type="button" id="bfOk">बंद करा</button></div>`, {
+<div class="row" style="gap:8px;margin-top:8px"><button type="button" class="success" style="flex:1" id="bfAdd">➕ जोडा</button><button type="button" class="ba" id="bfCredPdf">📋 उधारी PDF</button><button type="button" id="bfOk">बंद</button></div>`, {
       onAfterRender: (card) => {
         if (!card) return;
         const g = (id: string) => ((card.querySelector(`#${id}`) as HTMLInputElement | HTMLSelectElement)?.value || "").trim();
@@ -367,6 +507,13 @@ function openFundingModal(activeLic: string, onDone: () => void, autoOpenImport 
           const setSt = (m: string) => { if (stEl) stEl.textContent = m; };
           try {
             const rawText = await extractTextFromFileSmart(f, setSt);
+            const multi = parseBulkStatementRows(rawText);
+            if (multi.length >= 2) {
+              bulkRows = multi;
+              renderModal(undefined, `✅ स्टेटमेंटमधून ${multi.length} व्यवहार ओळखले — टिक तपासून 'निवडलेले सर्व जोडा' दाबा.`);
+              return;
+            }
+            bulkRows = [];
             const parsed = parseFundingReceiptText(rawText);
             const okMsg = parsed.amount > 0
               ? `✅ ओळखले: ₹${inr(parsed.amount)} • ${parsed.mode}${parsed.personName ? ` • ${parsed.personName}` : ""}${parsed.refNo ? ` • Ref:${parsed.refNo}` : ""} (तपासून जोडा)`
@@ -378,10 +525,29 @@ function openFundingModal(activeLic: string, onDone: () => void, autoOpenImport 
         });
         on(card.querySelector("#bfX"), () => { closeModal("bookFundModal"); onDone(); });
         on(card.querySelector("#bfOk"), () => { closeModal("bookFundModal"); onDone(); });
+        on(card.querySelector("#bfClrBlk"), () => { bulkRows = []; renderModal(); });
+        on(card.querySelector("#bfImpAll"), () => {
+          const idxs = [...card.querySelectorAll("[data-bidx]:checked")].map((el) => Number(el.getAttribute("data-bidx")));
+          if (!idxs.length) { showToast("किमान १ व्यवहार निवडा.", "err"); return; }
+          const cur = jGet<BookFundRow[]>(K_FUND, []);
+          let cIdx = new Set(cur.filter((f) => licKey(f) === k && f.kind !== "capital").map((f) => (f.personName || f.folio || f.id).toLowerCase())).size;
+          for (const i of idxs) {
+            const br = bulkRows[i];
+            if (!br || br.amount <= 0) continue;
+            const prev = cur.find((x) => licKey(x) === k && (x.personName || "").toLowerCase() === br.personName.toLowerCase() && x.folio);
+            const fl = prev?.folio || `C-${String(++cIdx).padStart(2, "0")}`;
+            const modeTxt = `${MODE_LBL[br.mode]}${br.refNo ? ` • ${br.refNo}` : ""}`;
+            const part = br.kind === "udhari_repay" ? `व्यवसाय उधारी परतफेड - ${br.personName} (${modeTxt})` : `व्यवसाय उधारी - ${br.personName} (${modeTxt})`;
+            cur.push({ id: `f_${crypto.randomUUID().slice(0, 8)}`, licenseNo: k === NO_LIC ? "" : k, kind: br.kind, date: br.date, personName: br.personName, mode: br.mode, refNo: br.refNo, particulars: part, folio: fl, amount: br.amount });
+          }
+          jSet(K_FUND, cur); bulkRows = []; void pushFundsToCloud();
+          showToast(`${idxs.length} व्यवहार रोकड वहीत जोडले व सिंक सुरू`, "ok"); renderModal();
+        });
+        on(card.querySelector("#bfCredPdf"), () => { closeModal("bookFundModal"); printBook("creditors", [], k === NO_LIC ? "" : k); });
         card.querySelectorAll("[data-fdel]").forEach((b) => b.addEventListener("click", () => {
           const id = b.getAttribute("data-fdel") || "";
           jSet(K_FUND, jGet<BookFundRow[]>(K_FUND, []).filter((x) => x.id !== id));
-          renderModal();
+          void pushFundsToCloud(); renderModal();
         }));
         on(card.querySelector("#bfAdd"), () => {
           const amt = Number(g("bfA")) || 0, pName = g("bfN"), kind = (g("bfK") || "udhari") as FundKind, pMode = (g("bfM") || "Bank") as PayMode, refNo = g("bfR");
@@ -390,7 +556,7 @@ function openFundingModal(activeLic: string, onDone: () => void, autoOpenImport 
           const part = kind === "capital" ? `स्वतःचे भांडवल - ${pName} (${modeTxt})` : kind === "udhari" ? `व्यवसाय उधारी - ${pName} (${modeTxt})` : `व्यवसाय उधारी परतफेड - ${pName} (${modeTxt})`;
           const cur = jGet<BookFundRow[]>(K_FUND, []);
           cur.push({ id: `f_${crypto.randomUUID().slice(0, 8)}`, licenseNo: k === NO_LIC ? "" : k, kind, date: g("bfD"), personName: pName, mode: pMode, refNo, particulars: part, folio: g("bfF") || (kind === "capital" ? "Cap-01" : nextC), amount: amt });
-          jSet(K_FUND, cur); showToast("रोकड वहीत भांडवल / उधारी जोडली", "ok"); renderModal();
+          jSet(K_FUND, cur); void pushFundsToCloud(); showToast("रोकड वहीत भांडवल / उधारी जोडली", "ok"); renderModal();
         });
       },
     });
@@ -465,7 +631,7 @@ sh.innerHTML = `<div class="bh"><button type="button" class="bn bg" id="bkX">‹
 <div class="bt"><button type="button" class="btt ${tab === "cash" ? "a" : ""}" data-bt="cash">📒 Cash (F6)</button><button type="button" class="btt ${tab === "ledger" ? "a" : ""}" data-bt="ledger">📖 Ledger (F9)</button><button type="button" class="btt ${tab === "balance" ? "a" : ""}" data-bt="balance">⚖️ Balance (F13)</button><button type="button" class="btt ${tab === "form10" ? "a" : ""}" data-bt="form10">📄 Form 10</button></div>
 <div class="bb">${alertHtml}${licBar}<details class="bc"><summary style="cursor:pointer;font-size:.73rem;font-weight:700;color:#93c5fd">⚙️ प्रोफाइल, मागील शिल्लक व मुदत — ${activeLicKey ? `🪪 ${esc(activeLicKey)}` : esc(cfg.licenseNo || "डीफॉल्ट")}</summary><div class="grid-2" style="margin-top:6px"><div class="field-group"><label>Money-lender नाव</label><input id="bkLN" value="${esc(cfg.lenderName)}" /></div><div class="field-group"><label>परवाना क्र.</label><input id="bkLC" value="${esc(activeLicKey || cfg.licenseNo)}" ${activeLicKey ? "readonly" : ""} /></div></div><div class="field-group"><label>पत्ता</label><input id="bkLA" value="${esc(cfg.lenderAddress)}" /></div><div class="grid-3"><div class="field-group"><label>मागील शिल्लक (₹)</label><input type="number" id="bkOB" value="${cfg.openingBalance}" /></div><div class="field-group"><label>मेलपान सुरुवात</label><input type="number" id="bkSP" value="${cfg.startPageNo}" /></div><div class="field-group"><label>मुदत तारीख</label><input type="date" id="bkEX" value="${esc(cfg.expiryDate)}" /></div></div><button type="button" class="success xs" id="bkSC" style="width:100%">💾 ${activeLicKey ? `${esc(activeLicKey)} प्रोफाइल` : "प्रोफाइल"} सेव्ह करा</button></details>
 <div class="bc" style="display:flex;align-items:center;justify-content:space-between;gap:5px;flex-wrap:wrap"><div style="font-size:.72rem">निवडलेले: <b style="color:#34d399">${sel.length}/${vis.length}</b>${licFilter ? ` • <span style="color:#7dd3fc">${esc(licLbl(licFilter))}</span>` : ""}<div style="font-size:.65rem;color:#94a3b8;margin-top:2px">उधार: <b style="color:#fff">₹${inr(tAdv)}</b> • जमा: <b style="color:#34d399">₹${inr(tRep)}</b> • बाकी: <b style="color:#60a5fa">₹${inr(inv)}</b></div></div><div style="display:flex;gap:4px;flex-wrap:wrap"><button type="button" class="bn bp" id="bkFnd">💰 भांडवल/उधारी</button><button type="button" class="bn bw" id="bkBlk">🪪 लावा</button><button type="button" class="bn ba" id="bkAdd">➕ नोंद</button><button type="button" class="bn ba" id="bkAud">📦 Audit</button><button type="button" class="bn bpr" id="bkPr">🖨️ PDF (${sel.length})</button></div></div>
-${tab === "cash" ? (() => { const fds = getFundRows(activeLicKey || cfg.licenseNo); const cp = fds.filter((x) => x.kind === "capital").reduce((s, x) => s + (Number(x.amount) || 0), 0); const ud = Math.max(0, fds.filter((x) => x.kind === "udhari").reduce((s, x) => s + (Number(x.amount) || 0), 0) - fds.filter((x) => x.kind === "udhari_repay").reduce((s, x) => s + (Number(x.amount) || 0), 0)); return `<div class="bc" style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;border-color:rgba(16,185,129,.35);background:rgba(16,185,129,.07)"><div style="font-size:.7rem"><b>💰 व्यवसाय भांडवल व उधारी</b><div style="font-size:.63rem;color:#94a3b8;margin-top:2px">भांडवल: <b style="color:#fff">₹${inr(cp)}</b> • उधारी: <b style="color:#34d399">₹${inr(ud)}</b> • नोंदी: <b>${fds.length}</b></div></div><div style="display:flex;gap:5px"><button type="button" class="bn bp" id="bkFnd2">➕ नाव जोडा</button><button type="button" class="bn ba" id="bkImp">📷 Smart PDF/Photo</button></div></div>`; })() : ""}
+${tab === "cash" ? (() => { const fds = getFundRows(activeLicKey || cfg.licenseNo); const cp = fds.filter((x) => x.kind === "capital").reduce((s, x) => s + (Number(x.amount) || 0), 0); const ud = Math.max(0, fds.filter((x) => x.kind === "udhari").reduce((s, x) => s + (Number(x.amount) || 0), 0) - fds.filter((x) => x.kind === "udhari_repay").reduce((s, x) => s + (Number(x.amount) || 0), 0)); return `<div class="bc" style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;border-color:rgba(16,185,129,.35);background:rgba(16,185,129,.07)"><div style="font-size:.7rem"><b>💰 व्यवसाय भांडवल व उधारी</b><div style="font-size:.63rem;color:#94a3b8;margin-top:2px">भांडवल: <b style="color:#fff">₹${inr(cp)}</b> • उधारी: <b style="color:#34d399">₹${inr(ud)}</b> • नोंदी: <b>${fds.length}</b></div></div><div style="display:flex;gap:5px"><button type="button" class="bn bp" id="bkFnd2">➕ नाव जोडा</button><button type="button" class="bn ba" id="bkImp">📷 Smart PDF</button><button type="button" class="bn bw" id="bkCred">📋 उधारी वही</button><button type="button" class="bn bg" id="bkBS">📊 ताळेबंद</button></div></div>`; })() : ""}
 <div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;margin-bottom:5px"><input type="date" id="bkDF" class="bi" value="${esc(dFrom)}" /><input type="date" id="bkDT" class="bi" value="${esc(dTo)}" /></div>
 <div style="display:flex;gap:5px;align-items:center;margin-bottom:7px"><input id="bkQ" class="bi" value="${esc(qStr)}" placeholder="🔍 नाव, परवाना क्र., तारीख शोधा..." style="flex:1;min-width:0;border-radius:999px;padding:6px 10px;color:#fff" /><button type="button" class="bn bg" id="bkAll">सर्व</button><button type="button" class="bn bg" id="bkNon">काढा</button></div>
 ${vis.length ? vis.map((r) => { const s = selIds.has(r.id), rl = normLic(r.licenseNo); return `<div class="br ${s ? "s" : ""}"><input type="checkbox" class="bk" data-bkc="${esc(r.id)}" ${s ? "checked" : ""} /><div style="flex:1;min-width:0"><div style="font-size:.8rem;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(r.name)}<span class="bl ${rl ? "" : "bl0"}">${rl ? `🪪 ${esc(rl)}` : "⚠️ परवाना नाही"}</span></div><div style="font-size:.63rem;color:#94a3b8">📅 ${esc(dmy(r.loanDate) || "-")} • उधार: <b style="color:#fff">₹${inr(r.amount)}</b>${r.repayPrincipal ? ` • जमा: <b style="color:#34d399">₹${inr(r.repayPrincipal)}</b>` : ""} • क्र:${esc(r.ledgerFolio)} • पान:${esc(r.cashBookPageOut || "1")}</div></div><button type="button" class="bn bp" data-bkp="${esc(r.id)}">📄 PDF</button><button type="button" class="bn bg" data-bke="${esc(r.id)}">✏️</button></div>`; }).join("") : `<div style="text-align:center;color:#94a3b8;padding:20px;font-size:.76rem">कोणतीही केस नोंद नाही.</div>`}</div>`;
@@ -487,6 +653,8 @@ rowsCache = null; showToast("प्रोफाइल सेव्ह झाल�
 on(sh.querySelector("#bkFnd"), () => openFundingModal(activeLicKey || cfg.licenseNo, renderBooks));
 on(sh.querySelector("#bkFnd2"), () => openFundingModal(activeLicKey || cfg.licenseNo, renderBooks));
 on(sh.querySelector("#bkImp"), () => openFundingModal(activeLicKey || cfg.licenseNo, renderBooks, true));
+on(sh.querySelector("#bkCred"), () => printBook("creditors", [], activeLicKey || cfg.licenseNo));
+on(sh.querySelector("#bkBS"), () => { if (licFilter) printBook("bsheet", sel, activeLicKey); else openLicensePrintPicker("bsheet", dateScoped); });
 on(sh.querySelector("#bkBlk"), () => openBulkLicAssign(sel, renderBooks));
 on(sh.querySelector("#bkAdd"), () => openEditor(null, renderBooks));
 on(sh.querySelector("#bkAud"), () => { if (licFilter) printBook("audit", sel, activeLicKey); else openLicensePrintPicker("audit", dateScoped); });
@@ -507,5 +675,6 @@ sh.querySelectorAll("[data-bke]").forEach((b) => b.addEventListener("click", () 
 }
 
 export function openStatutoryBooksWorkspace(cases: CourtCase[] = [], initialTab: BookTab = "balance"): void {
-casesRef = cases; rowsCache = null; tab = initialTab; renderBooks();
+  casesRef = cases; rowsCache = null; tab = initialTab; renderBooks();
+  if (!cloudSyncedOnce) { cloudSyncedOnce = true; void pullFundsFromCloud(() => { if (document.getElementById("bkW")) renderBooks(); }); }
 }
