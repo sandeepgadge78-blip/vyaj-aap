@@ -1,4 +1,5 @@
 // Statutory Books Pro Max (r54): Cases Only, Multi-License Isolation, Per-License Profile/Folio, Bulk Assign, Audit Pack PDF, Expiry Alerts
+import { getIstTodayIso, paiseToRupees, toPaise as toPaiseBig } from "../core/ledger-v16.js";
 import { getState } from "../core/store.js";
 import { syncBooksFundsToCloud, fetchBooksFundsFromCloud } from "../data/capital-repo.js";
 import type { CourtCase } from "../data/cases-repo.js";
@@ -83,7 +84,7 @@ function parseFundDateIso(text: string): string {
   const mons: Record<string, string> = { jan: "01", feb: "02", mar: "03", apr: "04", may: "05", jun: "06", jul: "07", aug: "08", sep: "09", oct: "10", nov: "11", dec: "12" };
   const m3 = text.match(/\b(0?[1-9]|[12]\d|3[01])\s+([A-Za-z]{3,9})[,\s]+(20\d{2})\b/i);
   if (m3) { const mo = mons[m3[2].slice(0, 3).toLowerCase()]; if (mo) return `${m3[3]}-${mo}-${m3[1].padStart(2, "0")}`; }
-  return new Date().toISOString().slice(0, 10);
+  return getIstTodayIso(0);
 }
 
 function parseFundingReceiptText(raw: string): ParsedFundDoc {
@@ -282,17 +283,17 @@ return [...m.entries()].sort((a, b) => (a[0] === NO_LIC ? 1 : b[0] === NO_LIC ? 
 }
 
 function dailyBalance(sel: BookCustomerRow[], ob: number) {
-const m = new Map<string, { d: string; rep: number; adv: number; pI: Set<string>; pO: Set<string> }>();
-const get = (d: string) => { const k = d || "0000-00-00"; if (!m.has(k)) m.set(k, { d, rep: 0, adv: 0, pI: new Set(), pO: new Set() }); return m.get(k)!; };
+const m = new Map<string, { d: string; repP: bigint; advP: bigint; pI: Set<string>; pO: Set<string> }>();
+const get = (d: string) => { const k = d || "0000-00-00"; if (!m.has(k)) m.set(k, { d, repP: 0n, advP: 0n, pI: new Set(), pO: new Set() }); return m.get(k)!; };
 for (const r of sel) {
-if (r.amount > 0) { const e = get(r.loanDate); e.adv += Number(r.amount) || 0; if (r.cashBookPageOut) e.pO.add(r.cashBookPageOut); }
-if (r.repayPrincipal > 0) { const e = get(r.repayDate || r.loanDate); e.rep += Number(r.repayPrincipal) || 0; if (r.cashBookPageIn) e.pI.add(r.cashBookPageIn); }
+if (r.amount > 0) { const e = get(r.loanDate); e.advP += toPaiseBig(r.amount); if (r.cashBookPageOut) e.pO.add(r.cashBookPageOut); }
+if (r.repayPrincipal > 0) { const e = get(r.repayDate || r.loanDate); e.repP += toPaiseBig(r.repayPrincipal); if (r.cashBookPageIn) e.pI.add(r.cashBookPageIn); }
 }
-let runP = Math.round(Math.max(0, Number(ob) || 0) * 100);
+let runP = toPaiseBig(Math.max(0, Number(ob) || 0));
 return [...m.values()].sort((a, b) => (a.d || "").localeCompare(b.d || "")).map((x) => {
-const rp = Math.round(Math.max(0, x.rep) * 100), ap = Math.round(Math.max(0, x.adv) * 100);
-runP = Math.max(0, runP - rp + ap);
-return { date: x.d, repay: rp / 100, pageIn: [...x.pI].join(",") || "—", adv: ap / 100, pageOut: [...x.pO].join(",") || "—", bal: runP / 100 };
+const nextP = runP - x.repP + x.advP;
+runP = nextP > 0n ? nextP : 0n;
+return { date: x.d, repay: paiseToRupees(x.repP), pageIn: [...x.pI].join(",") || "—", adv: paiseToRupees(x.advP), pageOut: [...x.pO].join(",") || "—", bal: paiseToRupees(runP) };
 });
 }
 
@@ -587,7 +588,7 @@ function openEditor(row: BookCustomerRow | null, onDone: () => void): void {
 const isNew = !row, allLics = [...new Set(getAllRows().map((x) => normLic(x.licenseNo)).filter(Boolean))];
 const r: BookCustomerRow = row || {
 id: `m_${crypto.randomUUID().slice(0, 8)}`, source: "manual", licenseNo: licFilter && licFilter !== NO_LIC ? licFilter : getBaseCfg().licenseNo,
-name: "", address: "", mobile: "", loanDate: new Date().toISOString().slice(0, 10), amount: 0, ratePa: 12, repayDate: "",
+name: "", address: "", mobile: "", loanDate: getIstTodayIso(0), amount: 0, ratePa: 12, repayDate: "",
 repayPrincipal: 0, repayInterest: 0, cashBookPageOut: "1", cashBookPageIn: "", ledgerFolio: "", formNo: "",
 businessType: "Non-Agriculture", loanType: "Un-Secured", maturityDate: "", securityDetails: "Nil (Un-Secured)",
 promissoryNoteNo: "", documentsParticulars: "Demand Promissory Note", billOfExchangeNo: "-", specialCondition: "Repayable on demand", otherInfo: "",

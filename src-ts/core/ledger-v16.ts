@@ -149,6 +149,20 @@ export function getIstTodayIso(offsetDays = 0): string {
   return getIstParts(base).isoDate;
 }
 
+export function addMonthsIstClamped(isoDate: string, monthsToAdd: number): string {
+  const m = String(isoDate || "").trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return getIstTodayIso(0);
+  const y0 = Number(m[1]);
+  const mo0 = Number(m[2]) - 1;
+  const d0 = Number(m[3]);
+  const totalMo = y0 * 12 + mo0 + Math.trunc(Number(monthsToAdd) || 0);
+  const y = Math.floor(totalMo / 12);
+  const mo = ((totalMo % 12) + 12) % 12;
+  const maxDay = new Date(Date.UTC(y, mo + 1, 0)).getUTCDate();
+  const d = Math.min(d0, maxDay);
+  return `${String(y).padStart(4, "0")}-${String(mo + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+}
+
 export function getIstCurrentYm(): Ym {
   return getIstParts().ym;
 }

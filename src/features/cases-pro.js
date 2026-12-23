@@ -1,4 +1,4 @@
-import { formatPaiseInr, getIstTodayIso, toPaise } from "../core/ledger-v16.js";
+import { addMonthsIstClamped, formatPaiseInr, getIstTodayIso, paiseToRupees, toPaise } from "../core/ledger-v16.js";
 import { saveCourtCase, deleteCourtCase, pickMasterAndSecondaryCase, mergeCourtCasePair, findDuplicateActiveCaseGroups, saveCourtCaseDocBlob, loadCourtCaseDocBlob, diffDaysFromToday, getCaseFees, getEffectivePrincipal, getCaseRecoveryAmt, getMissingCaseFields, isCaseClosedOrWithdrawn } from "../data/cases-repo.js";
 import { esc, fmtDateShort, showToast, openModal, closeModal, openConfirmDialog, printPureWhiteA4 } from "../ui/dom-utils.js";
 const fmtInr = (v) => formatPaiseInr(toPaise(v));
@@ -207,13 +207,13 @@ export function openSettlementPlanModal(uid, c, onDone) {
                         showToast("तडजोड रक्कम टाका", "err");
                         return;
                     }
-                    const each = Math.round((tot / cnt) * 100) / 100;
-                    const base = new Date(`${dt}T00:00:00`);
+                    const totP = toPaise(tot);
+                    const cntBig = BigInt(cnt);
+                    const eachP = totP / cntBig;
+                    const remP = totP - eachP * cntBig;
                     const added = Array.from({ length: cnt }, (_, i) => {
-                        const d = new Date(base);
-                        d.setMonth(d.getMonth() + i);
-                        const amt = i === cnt - 1 ? Math.round((tot - each * (cnt - 1)) * 100) / 100 : each;
-                        return { id: `sp_${Date.now().toString(36)}_${i}`, dueDate: d.toISOString().slice(0, 10), amount: amt, paid: false };
+                        const amtP = i === cnt - 1 ? eachP + remP : eachP;
+                        return { id: `sp_${Date.now().toString(36)}_${i}`, dueDate: addMonthsIstClamped(dt, i), amount: paiseToRupees(amtP), paid: false };
                     });
                     cur = { ...cur, settlementAmount: tot, legalMeta: { ...(cur.legalMeta || {}), settlementPlan: [...(cur.legalMeta?.settlementPlan || []), ...added] } };
                     await saveCourtCase(uid, cur);
@@ -230,7 +230,7 @@ export function openSettlementPlanModal(uid, c, onDone) {
                         return;
                     const nextPlan = planNow.map((x) => x.id === pid ? { ...x, paid: true, paidDate: today } : x);
                     const nextEntries = [{ id: `le_${Date.now().toString(36)}`, date: today, kind: "recovery", amount: item.amount, note: "तडजोड हप्ता जमा" }, ...(cur.ledgerEntries || [])];
-                    cur = { ...cur, recoveredTotal: Number(cur.recoveredTotal || 0) + Number(item.amount || 0), ledgerEntries: nextEntries, legalMeta: { ...(cur.legalMeta || {}), settlementPlan: nextPlan } };
+                    cur = { ...cur, recoveredTotal: paiseToRupees(toPaise(cur.recoveredTotal || 0) + toPaise(item.amount || 0)), ledgerEntries: nextEntries, legalMeta: { ...(cur.legalMeta || {}), settlementPlan: nextPlan } };
                     await saveCourtCase(uid, cur);
                     showToast("✅ हप्ता वसुलीत जमा झाला", "ok");
                     await onDone();

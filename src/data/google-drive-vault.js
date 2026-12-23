@@ -1,4 +1,5 @@
 import { recordHealAction, retryWithBackoff, withCircuitBreaker } from "../core/resilience.js";
+import { getIstTodayIso } from "../core/ledger-v16.js";
 import { sha256HexFast } from "../core/wasm-engine.js";
 const DRIVE_API_BASE = "https://www.googleapis.com/drive/v3";
 const DRIVE_UPLOAD_BASE = "https://www.googleapis.com/upload/drive/v3";
@@ -153,7 +154,7 @@ export async function uploadEncryptedBackupToGoogleDrive({ accessToken, payload,
     if (!accessToken)
         throw new Error("Google Drive OAuth Token उपलब्ध नाही.");
     const { sha256, envelopeJson } = await sealZeroKnowledgeBackup(payload, passkey);
-    const cleanName = fileName || `vyaj-backup-${new Date().toISOString().slice(0, 10)}.vyajenc`;
+    const cleanName = fileName || `vyaj-backup-${getIstTodayIso(0)}.vyajenc`;
     return withCircuitBreaker("google_drive_upload", () => retryWithBackoff(async () => {
         const parents = mode === "app_data"
             ? ["appDataFolder"]

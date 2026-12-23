@@ -2,6 +2,7 @@
 // Layer: data (imports core & data only; Spark + Blaze compatible)
 
 import { db, getUserPaths } from "../core/firebase.js";
+import { getIstTodayIso } from "../core/ledger-v16.js";
 import { validateCapitalEntryInput, type CapitalEntryRecord } from "../core/capital-math.js";
 import { assertSafeFirestorePayload } from "../core/financial-validator.js";
 import { requireAccount, writeAtomicAuditLog } from "./account-image.js";
@@ -121,7 +122,7 @@ export async function syncBooksFundsToCloud(uid: string, rows: Array<Record<stri
       type: f.kind === "udhari_repay" ? "withdraw" : "add",
       amount: Math.max(1, Number(f.amount) || 1),
       source: srcMap[String(f.mode || "Bank")] || "Bank",
-      date: String(f.date || new Date().toISOString().slice(0, 10)),
+      date: String(f.date || getIstTodayIso(0)),
       note: String(f.particulars || f.personName || "Books Fund").slice(0, 480),
       licenseNo: String(f.licenseNo || ""),
       kind: String(f.kind || "udhari"),

@@ -1,4 +1,4 @@
-import { formatPaiseInr, getIstTodayIso, toPaise } from "../core/ledger-v16.js";
+import { addMonthsIstClamped, formatPaiseInr, getIstTodayIso, paiseToRupees, toPaise } from "../core/ledger-v16.js";
 import {
   type CourtCase, type CourtCaseLegalMeta, saveCourtCase, deleteCourtCase, pickMasterAndSecondaryCase, mergeCourtCasePair, findDuplicateActiveCaseGroups,
   saveCourtCaseDocBlob, loadCourtCaseDocBlob, diffDaysFromToday,
@@ -183,12 +183,13 @@ export function openSettlementPlanModal(uid: string, c: CourtCase, onDone: () =>
           const cnt = Math.max(1, Math.min(36, Number((card.querySelector("#spCnt") as HTMLInputElement)?.value || 1) || 1));
           const dt = (card.querySelector("#spDt") as HTMLInputElement)?.value || getIstTodayIso();
           if (!tot) { showToast("तडजोड रक्कम टाका", "err"); return; }
-          const each = Math.round((tot / cnt) * 100) / 100;
-          const base = new Date(`${dt}T00:00:00`);
+          const totP = toPaise(tot);
+          const cntBig = BigInt(cnt);
+          const eachP = totP / cntBig;
+          const remP = totP - eachP * cntBig;
           const added = Array.from({ length: cnt }, (_, i) => {
-            const d = new Date(base); d.setMonth(d.getMonth() + i);
-            const amt = i === cnt - 1 ? Math.round((tot - each * (cnt - 1)) * 100) / 100 : each;
-            return { id: `sp_${Date.now().toString(36)}_${i}`, dueDate: d.toISOString().slice(0, 10), amount: amt, paid: false };
+            const amtP = i === cnt - 1 ? eachP + remP : eachP;
+            return { id: `sp_${Date.now().toString(36)}_${i}`, dueDate: addMonthsIstClamped(dt, i), amount: paiseToRupees(amtP), paid: false };
           });
           cur = { ...cur, settlementAmount: tot, legalMeta: { ...(cur.legalMeta || {}), settlementPlan: [...(cur.legalMeta?.settlementPlan || []), ...added] } };
           await saveCourtCase(uid, cur); showToast(`✅ ${cnt} हप्ते तयार झाले`, "ok"); await onDone(); render();
@@ -200,7 +201,7 @@ export function openSettlementPlanModal(uid: string, c: CourtCase, onDone: () =>
           const item = planNow.find((x) => x.id === pid); if (!item || item.paid) return;
           const nextPlan = planNow.map((x) => x.id === pid ? { ...x, paid: true, paidDate: today } : x);
           const nextEntries = [{ id: `le_${Date.now().toString(36)}`, date: today, kind: "recovery" as const, amount: item.amount, note: "तडजोड हप्ता जमा" }, ...(cur.ledgerEntries || [])];
-          cur = { ...cur, recoveredTotal: Number(cur.recoveredTotal || 0) + Number(item.amount || 0), ledgerEntries: nextEntries, legalMeta: { ...(cur.legalMeta || {}), settlementPlan: nextPlan } };
+          cur = { ...cur, recoveredTotal: paiseToRupees(toPaise(cur.recoveredTotal || 0) + toPaise(item.amount || 0)), ledgerEntries: nextEntries, legalMeta: { ...(cur.legalMeta || {}), settlementPlan: nextPlan } };
           await saveCourtCase(uid, cur); showToast("✅ हप्ता वसुलीत जमा झाला", "ok"); await onDone(); render();
         }));
         card.querySelectorAll("[data-sp-del]").forEach((b) => b.addEventListener("click", async () => {

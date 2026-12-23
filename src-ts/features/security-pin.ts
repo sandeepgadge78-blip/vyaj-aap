@@ -1471,7 +1471,7 @@ export function openBackupVaultModal(onVaultUpdated: (() => void) | null = null)
             const url = URL.createObjectURL(new Blob([JSON.stringify(snap, null, 2)], { type: "application/json" }));
             const a = document.createElement("a");
             a.href = url;
-            a.download = `vyaj-snapshot-${new Date(snap.ts).toISOString().slice(0, 10)}.json`;
+            a.download = `vyaj-snapshot-${new Date(Number(snap.ts) + 19_800_000).toISOString().slice(0, 10)}.json`;
             a.click();
             setTimeout(() => URL.revokeObjectURL(url), 1000);
           });

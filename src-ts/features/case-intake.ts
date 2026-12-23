@@ -1,6 +1,6 @@
 import type { CourtCase } from "../data/cases-repo.js";
 import type { Borrower } from "../types/domain.js";
-import { toPaise, paiseToRupees } from "../core/ledger-v16.js";
+import { getIstTodayIso, toPaise, paiseToRupees } from "../core/ledger-v16.js";
 type Fields = Record<string,string>;
 type Attachment = NonNullable<CourtCase["caseFiles"]>[number];
 export const roles=["Plaintiff","Defendant","Court","Other","Review"] as const;
@@ -682,7 +682,7 @@ if(fee>0){
 next.courtFeePaid=fee;
 if(sha){
 const ph=sha+":court_fee",entries=[...(next.ledgerEntries||[])],ei=entries.findIndex(e=>e.proofHash===ph);
-const ent={id:"cf_"+sha.slice(0,8),date:fields.challanDate||fields.filingDate||new Date().toISOString().slice(0,10),kind:"expense" as const,category:"Court Fee",amount:fee,receiptRef:fields.challanGrn||"",proofHash:ph,note:"कोर्ट फी चलन"+(fields.challanGrn?" GRN "+fields.challanGrn:"")};
+const ent={id:"cf_"+sha.slice(0,8),date:fields.challanDate||fields.filingDate||getIstTodayIso(0),kind:"expense" as const,category:"Court Fee",amount:fee,receiptRef:fields.challanGrn||"",proofHash:ph,note:"कोर्ट फी चलन"+(fields.challanGrn?" GRN "+fields.challanGrn:"")};
 if(ei>=0){if(overwrite)entries[ei]=ent;}else entries.push(ent);
 next.ledgerEntries=entries;
 next.expensesTotal=paiseToRupees(entries.filter(e=>e.kind==="expense").reduce((t,e)=>t+toPaise(e.amount||0),0n));

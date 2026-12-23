@@ -1,4 +1,4 @@
-import { toPaise, paiseToRupees } from "../core/ledger-v16.js";
+import { getIstTodayIso, toPaise, paiseToRupees } from "../core/ledger-v16.js";
 export const roles = ["Plaintiff", "Defendant", "Court", "Other", "Review"];
 const standard = {
     "Plaint": "plaint", "Prayer": "plaint", "Verification": "auto_plaint_body", "Promissory note": "promissory_note",
@@ -853,7 +853,7 @@ function applyFields(next, fields, borrowers, sha, overwrite = false) {
             next.courtFeePaid = fee;
             if (sha) {
                 const ph = sha + ":court_fee", entries = [...(next.ledgerEntries || [])], ei = entries.findIndex(e => e.proofHash === ph);
-                const ent = { id: "cf_" + sha.slice(0, 8), date: fields.challanDate || fields.filingDate || new Date().toISOString().slice(0, 10), kind: "expense", category: "Court Fee", amount: fee, receiptRef: fields.challanGrn || "", proofHash: ph, note: "कोर्ट फी चलन" + (fields.challanGrn ? " GRN " + fields.challanGrn : "") };
+                const ent = { id: "cf_" + sha.slice(0, 8), date: fields.challanDate || fields.filingDate || getIstTodayIso(0), kind: "expense", category: "Court Fee", amount: fee, receiptRef: fields.challanGrn || "", proofHash: ph, note: "कोर्ट फी चलन" + (fields.challanGrn ? " GRN " + fields.challanGrn : "") };
                 if (ei >= 0) {
                     if (overwrite)
                         entries[ei] = ent;

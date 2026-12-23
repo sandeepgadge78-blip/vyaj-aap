@@ -1,3 +1,4 @@
+import { getIstTodayIso, paiseToRupees, toPaise as toPaiseBig } from "../core/ledger-v16.js";
 import { getState } from "../core/store.js";
 import { syncBooksFundsToCloud, fetchBooksFundsFromCloud } from "../data/capital-repo.js";
 import { esc, openModal, closeModal, showToast, printPureWhiteA4 } from "../ui/dom-utils.js";
@@ -70,7 +71,7 @@ function parseFundDateIso(text) {
         if (mo)
             return `${m3[3]}-${mo}-${m3[1].padStart(2, "0")}`;
     }
-    return new Date().toISOString().slice(0, 10);
+    return getIstTodayIso(0);
 }
 function parseFundingReceiptText(raw) {
     const t = String(raw || "").replace(/\r/g, "\n");
@@ -312,26 +313,26 @@ function getLicGroups(rows) {
 function dailyBalance(sel, ob) {
     const m = new Map();
     const get = (d) => { const k = d || "0000-00-00"; if (!m.has(k))
-        m.set(k, { d, rep: 0, adv: 0, pI: new Set(), pO: new Set() }); return m.get(k); };
+        m.set(k, { d, repP: 0n, advP: 0n, pI: new Set(), pO: new Set() }); return m.get(k); };
     for (const r of sel) {
         if (r.amount > 0) {
             const e = get(r.loanDate);
-            e.adv += Number(r.amount) || 0;
+            e.advP += toPaiseBig(r.amount);
             if (r.cashBookPageOut)
                 e.pO.add(r.cashBookPageOut);
         }
         if (r.repayPrincipal > 0) {
             const e = get(r.repayDate || r.loanDate);
-            e.rep += Number(r.repayPrincipal) || 0;
+            e.repP += toPaiseBig(r.repayPrincipal);
             if (r.cashBookPageIn)
                 e.pI.add(r.cashBookPageIn);
         }
     }
-    let runP = Math.round(Math.max(0, Number(ob) || 0) * 100);
+    let runP = toPaiseBig(Math.max(0, Number(ob) || 0));
     return [...m.values()].sort((a, b) => (a.d || "").localeCompare(b.d || "")).map((x) => {
-        const rp = Math.round(Math.max(0, x.rep) * 100), ap = Math.round(Math.max(0, x.adv) * 100);
-        runP = Math.max(0, runP - rp + ap);
-        return { date: x.d, repay: rp / 100, pageIn: [...x.pI].join(",") || "—", adv: ap / 100, pageOut: [...x.pO].join(",") || "—", bal: runP / 100 };
+        const nextP = runP - x.repP + x.advP;
+        runP = nextP > 0n ? nextP : 0n;
+        return { date: x.d, repay: paiseToRupees(x.repP), pageIn: [...x.pI].join(",") || "—", adv: paiseToRupees(x.advP), pageOut: [...x.pO].join(",") || "—", bal: paiseToRupees(runP) };
     });
 }
 function buildBalanceHtml(sel, cfg, activeLic, col) {
@@ -693,7 +694,7 @@ function openEditor(row, onDone) {
     const isNew = !row, allLics = [...new Set(getAllRows().map((x) => normLic(x.licenseNo)).filter(Boolean))];
     const r = row || {
         id: `m_${crypto.randomUUID().slice(0, 8)}`, source: "manual", licenseNo: licFilter && licFilter !== NO_LIC ? licFilter : getBaseCfg().licenseNo,
-        name: "", address: "", mobile: "", loanDate: new Date().toISOString().slice(0, 10), amount: 0, ratePa: 12, repayDate: "",
+        name: "", address: "", mobile: "", loanDate: getIstTodayIso(0), amount: 0, ratePa: 12, repayDate: "",
         repayPrincipal: 0, repayInterest: 0, cashBookPageOut: "1", cashBookPageIn: "", ledgerFolio: "", formNo: "",
         businessType: "Non-Agriculture", loanType: "Un-Secured", maturityDate: "", securityDetails: "Nil (Un-Secured)",
         promissoryNoteNo: "", documentsParticulars: "Demand Promissory Note", billOfExchangeNo: "-", specialCondition: "Repayable on demand", otherInfo: "",
