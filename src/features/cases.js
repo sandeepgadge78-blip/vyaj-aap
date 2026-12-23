@@ -1,5 +1,6 @@
 import { documentGroups, roles } from "./case-intake.js";
 import { openStatutoryBooksWorkspace } from "./books.js";
+import { openQuickFeesModal, openDupWrongModal, openCaseReceiptsAndBillModal, openSettlementPlanModal, openBulkMissingEditModal, openCasesProHub } from "./cases-pro.js";
 import { getState, isDemoSandboxActive } from "../core/store.js";
 import { formatPaiseInr, getIstTodayIso, paiseToRupees, toPaise } from "../core/ledger-v16.js";
 import { CASE_TYPE_LABELS, CASE_STAGES, recoverableExpenses, listCourtCases, saveCourtCase, deleteCourtCase, diffDaysFromToday, computeNi138Deadlines, parseUploadedCaseFile, parseRawCaseText, buildCaseUpsertPlan, computeCasesPortfolioTotals, loadEcourtsLiveConfig, saveEcourtsLiveConfig, testEcourtsLiveProxy, syncSingleCaseLiveFromEcourts, computeCourtInterestPaise, computeMaharashtraSec43RefundPaise, parseAdvancedCourtPdfFile, COURT_DOC_SLOTS, saveCourtCaseDocBlob, loadCourtCaseDocBlob, discardStagedPages, computeDarkhastAlert, computeCpcSec60AttachablePaise, isCompleteCaseNo, sanitizeJudgeName, computeCaseSha256, buildCaseEvidenceChecks, answerCasePdfQuestion, computeCaseInterestTillDatePaise, findDuplicateActiveCaseGroups, setDuplicateLink, mergeCourtCasePair, getVerifiedDupSet, markDupGroupVerified, isCaseClosedOrWithdrawn, isCaseWithdrawn, getCaseRecoveryAmt, getEffectivePrincipal, getCaseFees, getMissingCaseFields, getPdfSummaryFields } from "../data/cases-repo.js";
@@ -2386,7 +2387,7 @@ ${c.caseType === "notice" ? `<button type="button" class="success xs" data-stop-
 <div class="row-between"><span>📨 बेलिफ — समन्स</span><strong>${esc(fmtInr(fees.bSum))}</strong></div>
 <div class="row-between"><span>⚖️ बेलिफ — डिक्री</span><strong>${esc(fmtInr(fees.bDec))}</strong></div>
 <div style="margin-top:4px;text-align:right"><button type="button" class="warn xs" data-stop-open="1" data-ic-fees="${esc(c.id)}">✏️ फी बदला</button></div></div>
-<div class="row" style="gap:5px;margin-bottom:6px;flex-wrap:wrap"><button type="button" class="teal xs" data-stop-open="1" data-c-money="${esc(c.id)}">➕ खर्च / वसुली</button><button type="button" class="primary xs" data-stop-open="1" data-ic-calc="${esc(c.id)}">🧮 Calculate</button><button type="button" class="warn xs" data-stop-open="1" data-ic-profin="${esc(c.id)}">⚙️ दर/फी</button></div>
+<div class="row" style="gap:5px;margin-bottom:6px;flex-wrap:wrap"><button type="button" class="teal xs" data-stop-open="1" data-c-money="${esc(c.id)}">➕ खर्च / वसुली</button><button type="button" class="primary xs" data-stop-open="1" data-ic-calc="${esc(c.id)}">🧮 Calculate</button><button type="button" class="warn xs" data-stop-open="1" data-ic-profin="${esc(c.id)}">⚙️ दर/फी</button><button type="button" class="xs" data-stop-open="1" data-ic-rcpt="${esc(c.id)}">🧾 पावती/Bill</button><button type="button" class="xs" data-stop-open="1" data-ic-sp="${esc(c.id)}">📅 हप्ते</button></div>
 <div class="meta-box" style="margin-bottom:6px;padding:6px 8px;font-size:.72rem;border-left:3px solid ${due > 0 ? "#f87171" : "#34d399"}">
 <div class="row-between"><span>एकूण खर्च:</span><strong class="warn-text">${esc(fmtInr(fees.totalExp))}</strong></div>
 <div class="row-between"><span>वसुली / तडजोड:</span><strong class="ok">${esc(fmtInr(rec))}</strong></div>
@@ -2534,12 +2535,12 @@ ${showMoreCaseTabs || !["summary", "docs", "finance", "hearings"].includes(tab) 
         }).join("")
         : `<div class="muted" style="text-align:center;padding:24px">या फिल्टरमध्ये कोणतीही केस नाही. वरच्या <strong>➕ नवीन</strong> किंवा <strong>🔄 अपलोड/Sync</strong> टॅबमधून केसेस जोडा.</div>`;
     return `
-${(() => { const w = casesCache.filter(isCaseClosedOrWithdrawn).length, s = (f) => casesFilter === f ? ' style="cursor:pointer;border:1.5px solid #60a5fa!important"' : ' style="cursor:pointer"'; return `<div class="cases-kpi-grid" style="grid-template-columns:repeat(5,minmax(0,1fr))!important"><div class="cases-kpi-tile" data-cf="active"${s("active")}><div class="cases-kpi-lbl">चालू</div><span class="cases-kpi-val v-green">${totals.activeCount}</span></div><div class="cases-kpi-tile" data-cf="closed"${s("closed")}><div class="cases-kpi-lbl">निकाली</div><span class="cases-kpi-val v-white">${closedCount}</span></div><div class="cases-kpi-tile" data-cf="withdrawn"${s("withdrawn")}><div class="cases-kpi-lbl">बंद/मागे</div><span class="cases-kpi-val" style="color:#fbbf24">${w}</span></div><div class="cases-kpi-tile k-claim" data-cf="claim"${s("claim")}><div class="cases-kpi-lbl">एकूण दावा</div><span class="cases-kpi-val v-blue">${esc(formatPaiseInr(totals.claimPaise))}</span></div><div class="cases-kpi-tile" data-cf="recovered"${s("recovered")}><div class="cases-kpi-lbl">वसुली</div><span class="cases-kpi-val" style="color:#34d399">${esc(formatPaiseInr(totals.recoveredPaise))}</span></div></div>`; })()}<div class="cases-action-row"><button type="button" class="cases-act-pdf" id="ccFiles" style="flex:1.25!important">📄 Smart PDF</button><button type="button" class="cases-act-cause" id="ccBooksBtn" style="flex:.9!important;border-color:rgba(96,165,250,.45)!important;color:#93c5fd!important;background:rgba(59,130,246,.14)!important">📚 Books</button><button type="button" class="cases-act-cause" id="ccQuickCauseBtn" style="flex:1.05!important">☰ कॉज लिस्ट</button></div><div class="cases-sticky-bar"><div class="cases-search-pill"><span style="color:#64748b;font-size:.82rem;flex:0 0 auto">🔍</span><input type="text" id="ccSearchInp" value="${esc(casesSearch)}" placeholder="केस, नाव, CNR, कोर्ट किंवा वकील शोधा..." />
+${(() => { const w = casesCache.filter(isCaseClosedOrWithdrawn).length, s = (f) => casesFilter === f ? ' style="cursor:pointer;border:1.5px solid #60a5fa!important"' : ' style="cursor:pointer"'; return `<div class="cases-kpi-grid" style="grid-template-columns:repeat(5,minmax(0,1fr))!important"><div class="cases-kpi-tile" data-cf="active"${s("active")}><div class="cases-kpi-lbl">चालू</div><span class="cases-kpi-val v-green">${totals.activeCount}</span></div><div class="cases-kpi-tile" data-cf="closed"${s("closed")}><div class="cases-kpi-lbl">निकाली</div><span class="cases-kpi-val v-white">${closedCount}</span></div><div class="cases-kpi-tile" data-cf="withdrawn"${s("withdrawn")}><div class="cases-kpi-lbl">बंद/मागे</div><span class="cases-kpi-val" style="color:#fbbf24">${w}</span></div><div class="cases-kpi-tile k-claim" data-cf="claim"${s("claim")}><div class="cases-kpi-lbl">एकूण दावा</div><span class="cases-kpi-val v-blue">${esc(formatPaiseInr(totals.claimPaise))}</span></div><div class="cases-kpi-tile" data-cf="recovered"${s("recovered")}><div class="cases-kpi-lbl">वसुली</div><span class="cases-kpi-val" style="color:#34d399">${esc(formatPaiseInr(totals.recoveredPaise))}</span></div></div>`; })()}<div class="cases-action-row"><button type="button" class="cases-act-pdf" id="ccFiles" style="flex:1.25!important">📄 Smart PDF</button><button type="button" class="cases-act-cause" id="ccBooksBtn" style="flex:.9!important;border-color:rgba(96,165,250,.45)!important;color:#93c5fd!important;background:rgba(59,130,246,.14)!important">📚 Books</button><button type="button" class="cases-act-cause" id="ccQuickCauseBtn" style="flex:1!important">☰ कॉज</button><button type="button" class="cases-act-cause" id="ccProHubBtn" style="flex:.85!important;color:#fbbf24!important;border-color:rgba(251,191,36,.4)!important">🚀 Pro</button></div><div class="cases-sticky-bar"><div class="cases-search-pill"><span style="color:#64748b;font-size:.82rem;flex:0 0 auto">🔍</span><input type="text" id="ccSearchInp" value="${esc(casesSearch)}" placeholder="केस, नाव, CNR, कोर्ट किंवा वकील शोधा..." />
 ${casesSearch ? `<button type="button" id="ccSearchClr" class="cases-sort-inline" style="border-left:none!important;padding:0 6px!important">✕</button>` : ""}
 <button type="button" id="ccSortBtn" class="cases-sort-inline ${casesSort !== "date" ? "active" : ""}">⇅ ${casesSort === "date" ? "तारीख" : casesSort === "claim" ? "दावा" : "नाव"}</button></div><div class="cases-filter-strip"><button type="button" class="cases-f-pill ${casesFilter === "all" ? "active" : ""}" data-cf="all">सर्व <span class="cases-f-cnt">${casesCache.length}</span></button><button type="button" class="cases-f-pill ${casesFilter === "active" ? "active" : ""}" data-cf="active"><span class="cases-dot" style="background:#34d399"></span>चालू <span class="cases-f-cnt">${totals.activeCount}</span></button><button type="button" class="cases-f-pill ${casesFilter === "upcoming7" ? "active" : ""}" data-cf="upcoming7">७ दिवस <span class="cases-f-cnt">${totals.upcoming7Count}</span></button><button type="button" class="cases-f-pill ${casesFilter === "awaiting" ? "active" : ""}" data-cf="awaiting"><span class="cases-dot" style="background:#f87171"></span>प्रलंबित <span class="cases-f-cnt">${awaitingCount}</span></button><button type="button" class="cases-f-pill ${casesFilter === "ni138" ? "active" : ""}" data-cf="ni138">138 चेक</button><button type="button" class="cases-f-pill ${casesFilter === "closed" ? "active" : ""}" data-cf="closed">निकाली <span class="cases-f-cnt">${closedCount}</span></button></div></div>
 ${(() => {
         const miss = casesCache.filter((x) => getMissingCaseFields(x).length > 0);
-        const mBar = miss.length ? `<div class="meta-box" style="margin-bottom:6px;border-left:3px solid #f87171;font-size:.72rem"><div class="row-between"><span>⚠️ <strong>अपूर्ण तपशील:</strong> ${miss.length} केसेस</span><button type="button" class="${casesFilter === "missing" ? "primary" : "danger"} xs" data-cf="${casesFilter === "missing" ? "all" : "missing"}">${casesFilter === "missing" ? "✕ सर्व" : "📋 यादी"}</button></div></div>` : "";
+        const mBar = miss.length ? `<div class="meta-box" style="margin-bottom:6px;border-left:3px solid #f87171;font-size:.72rem"><div class="row-between"><span>⚠️ <strong>अपूर्ण तपशील:</strong> ${miss.length} केसेस</span><div class="row" style="gap:4px"><button type="button" class="warn xs" id="ccBulkMissBtn">⚡ बल्क भरा</button><button type="button" class="${casesFilter === "missing" ? "primary" : "danger"} xs" data-cf="${casesFilter === "missing" ? "all" : "missing"}">${casesFilter === "missing" ? "✕ सर्व" : "📋 यादी"}</button></div></div></div>` : "";
         const dg = getCachedDupGroups();
         const dBar = dg.length ? `<div class="meta-box" style="margin-bottom:6px;border-left:3px solid var(--warn);font-size:.72rem"><strong>👥 डुप्लिकेट नोंदी (${dg.length})</strong>${dg.map((g, gi) => `<div class="row-between" style="gap:4px;margin-top:4px;flex-wrap:wrap"><span>• <b>${esc(g[0].borrowerName)}</b> (${g.length})</span><div class="row" style="gap:4px"><button type="button" class="success xs" data-dup-ok="${gi}">✅ बरोबर</button><button type="button" class="danger xs" data-dup-wrong="${gi}">❌ चुकीचे</button><button type="button" class="primary xs" data-dup-merge="${gi}">🔗 मर्ज</button></div></div>`).join("")}</div>` : "";
         return mBar + dBar;
@@ -2865,27 +2866,14 @@ ${!selectedCase ? `
                 renderWorkspaceDom(true);
             });
         });
-        shell.querySelectorAll("[data-ic-fees]").forEach((b) => b.addEventListener("click", () => {
-            const c = byId(b.getAttribute("data-ic-fees"));
-            if (!c)
-                return;
-            const f = getCaseFees(c);
-            openModal("caseQuickFeesModal", `<div class="modal-head"><h3>✏️ फी — ${esc(c.borrowerName)}</h3><button type="button" class="sm" id="qfX">✕</button></div><div class="field-group"><label>वकील फी (Advocate ₹)</label><input type="number" id="qfA" value="${f.adv}"/></div><div class="field-group"><label>बेलिफ — समन्स (₹)</label><input type="number" id="qfS" value="${f.bSum}"/></div><div class="field-group"><label>बेलिफ — डिक्री (₹)</label><input type="number" id="qfD" value="${f.bDec}"/></div><div class="row" style="gap:6px;margin-top:8px"><button type="button" class="success" style="flex:1" id="qfSv">💾 सेव्ह</button><button type="button" id="qfNo">रद्द</button></div>`, {
-                onAfterRender: (card) => {
-                    if (!card)
-                        return;
-                    card.querySelector("#qfX")?.addEventListener("click", () => closeModal("caseQuickFeesModal"));
-                    card.querySelector("#qfNo")?.addEventListener("click", () => closeModal("caseQuickFeesModal"));
-                    card.querySelector("#qfSv")?.addEventListener("click", async () => {
-                        const n = (id) => Math.max(0, Number(card.querySelector(`#${id}`)?.value || 0) || 0);
-                        await saveCourtCase(workspaceUid, { ...c, advocateFeeAgreed: n("qfA"), legalMeta: { ...(c.legalMeta || {}), bailiffSummonsFee: n("qfS"), bailiffDecreeFee: n("qfD") } });
-                        closeModal("caseQuickFeesModal");
-                        showToast("✅ फी सेव्ह झाली", "ok");
-                        await refreshWorkspace();
-                    });
-                }
-            });
-        }));
+        shell.querySelector("#ccProHubBtn")?.addEventListener("click", () => openCasesProHub(workspaceUid, casesCache, refreshWorkspace));
+        shell.querySelector("#ccBulkMissBtn")?.addEventListener("click", () => openBulkMissingEditModal(workspaceUid, casesCache, refreshWorkspace));
+        shell.querySelectorAll("[data-ic-fees]").forEach((b) => b.addEventListener("click", () => { const c = byId(b.getAttribute("data-ic-fees")); if (c)
+            openQuickFeesModal(workspaceUid, c, refreshWorkspace); }));
+        shell.querySelectorAll("[data-ic-rcpt]").forEach((b) => b.addEventListener("click", () => { const c = byId(b.getAttribute("data-ic-rcpt")); if (c)
+            openCaseReceiptsAndBillModal(workspaceUid, c, refreshWorkspace); }));
+        shell.querySelectorAll("[data-ic-sp]").forEach((b) => b.addEventListener("click", () => { const c = byId(b.getAttribute("data-ic-sp")); if (c)
+            openSettlementPlanModal(workspaceUid, c, refreshWorkspace); }));
         shell.querySelectorAll("[data-dup-ok]").forEach((b) => b.addEventListener("click", () => {
             const g = getCachedDupGroups()[Number(b.getAttribute("data-dup-ok"))];
             if (!g)
@@ -2896,26 +2884,8 @@ ${!selectedCase ? `
         }));
         shell.querySelectorAll("[data-dup-wrong]").forEach((b) => b.addEventListener("click", () => {
             const g = getCachedDupGroups()[Number(b.getAttribute("data-dup-wrong"))];
-            if (!g || g.length < 2)
-                return;
-            openModal("caseDupWrongModal", `<div class="modal-head"><h3>❌ चुकीची नोंद काढा</h3><button type="button" class="sm" id="dwX">✕</button></div>${g.map((x, i) => `<div class="meta-box row-between" style="margin-bottom:5px;padding:6px;font-size:.72rem"><div><b>#${i + 1} ${esc(x.borrowerName)}</b><div class="muted">${esc(x.caseNo || x.cnr || "क्र. नाही")} • ${esc(fmtInr(getEffectivePrincipal(x)))}</div></div><button type="button" class="danger xs" data-dw-del="${esc(x.id)}">🗑️ काढा</button></div>`).join("")}`, {
-                onAfterRender: (card) => {
-                    if (!card)
-                        return;
-                    card.querySelector("#dwX")?.addEventListener("click", () => closeModal("caseDupWrongModal"));
-                    card.querySelectorAll("[data-dw-del]").forEach((db) => db.addEventListener("click", async () => {
-                        const t = g.find((x) => x.id === db.getAttribute("data-dw-del"));
-                        if (!t)
-                            return;
-                        if (!await openConfirmDialog({ title: "नोंद काढा", message: `'${t.borrowerName}' ही चुकीची नोंद काढायची का?`, confirmText: "होय", danger: true }))
-                            return;
-                        await deleteCourtCase(workspaceUid, t);
-                        closeModal("caseDupWrongModal");
-                        showToast("🗑️ चुकीची नोंद काढली", "ok");
-                        await refreshWorkspace();
-                    }));
-                }
-            });
+            if (g && g.length >= 2)
+                openDupWrongModal(workspaceUid, g, refreshWorkspace);
         }));
         shell.querySelectorAll("[data-dup-merge]").forEach((btn) => {
             btn.addEventListener("click", async () => {

@@ -1884,6 +1884,10 @@ export interface CourtCaseLegalMeta {
   courtAwardedStatus?: "pending" | "awarded";
   plaintStatedFee?: number;
   licenseValidFrom?: string;
+  bailiffSummonsFee?: number;
+  bailiffDecreeFee?: number;
+  expenseReceipts?: Array<{ id: string; category: string; date: string; amount: number; note: string; docId?: string; mimeType?: string }>;
+  settlementPlan?: Array<{ id: string; dueDate: string; amount: number; paid?: boolean; paidDate?: string; note?: string }>;
   licenseValidTo?: string;
   isDraft?: boolean;
   maskedMode?: boolean;
