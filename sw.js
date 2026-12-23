@@ -1,5 +1,5 @@
 // Pin the module graph to one verified release until all previous clients have closed.
-const CACHE_NAME = "vyaj-infinity-cache-v3-5-3-r64-safe-merge-pro";
+const CACHE_NAME = "vyaj-infinity-cache-v3-5-3-r65-phase1-ultra-smooth";
 const SDK_ASSETS = ["app", "auth", "firestore", "messaging", "app-check"].map(
   (name) => "https://www.gstatic.com/firebasejs/13.4.0/firebase-" + name + "-compat.js"
 );
@@ -102,11 +102,15 @@ const CORE_ASSETS = [
 const appCache = name => /^vyaj-(infinity|hishob)-cache-v/.test(name);
 async function installAssets() {
   const cache = await caches.open(CACHE_NAME);
-  await Promise.all(CORE_ASSETS.map(async path => {
-    const response = await fetch(new Request(path, {cache:"reload"}));
-    if (!isValidResponseForPath(path, response)) throw new Error("Missing app asset: " + path);
-    await cache.put(path, response);
-  }));
+  const BATCH_SIZE = 6;
+  for (let i = 0; i < CORE_ASSETS.length; i += BATCH_SIZE) {
+    const batch = CORE_ASSETS.slice(i, i + BATCH_SIZE);
+    await Promise.all(batch.map(async path => {
+      const response = await fetch(new Request(path, {cache:"reload"}));
+      if (!isValidResponseForPath(path, response)) throw new Error("Missing app asset: " + path);
+      await cache.put(path, response);
+    }));
+  }
 }
 
 self.addEventListener("install", event => event.waitUntil(installAssets()));

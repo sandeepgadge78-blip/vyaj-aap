@@ -12,7 +12,7 @@ import { registerActiveSession, watchDeviceSessionRevocation, stopLeaseHeartbeat
 import { runAutoMigrationIfNeeded, resetMigrationSession } from "./data/migration-engine.js";
 import { initErrorMonitor, captureAppError, showCrashRecoveryBanner } from "./guardian/error-monitor.js";
 import { runWithErrorBoundary, runSystemSelfHealPass } from "./guardian/self-healer.js";
-import { initWasmEngine, warmupLedgerWorker } from "./core/wasm-engine.js";
+import { initWasmEngine, isWasmEngineReady, warmupLedgerWorker } from "./core/wasm-engine.js";
 const openFinancialAuditModal = (...a) => { void import("./guardian/financial-audit.js").then(m => m.openFinancialAuditModal(...a)); };
 import { esc, showToast, openModal, closeModal, closeAllModals } from "./ui/dom-utils.js";
 import { svgIcon } from "./ui/icons.js";
@@ -1040,6 +1040,28 @@ function bootstrap() {
         window.requestIdleCallback(warm, { timeout: 1600 });
     else
         setTimeout(warm, 100);
+    let prefetchedHotModules = false;
+    const scheduleHotPrefetch = () => {
+        if (prefetchedHotModules || !navigator.onLine)
+            return;
+        const conn = navigator.connection;
+        if (conn?.saveData)
+            return;
+        prefetchedHotModules = true;
+        const run = () => {
+            if (document.hidden || !getState().user)
+                return;
+            void import("./features/cases.js").catch(() => { });
+            void import("./features/books.js").catch(() => { });
+            void import("./features/udhaari.js").catch(() => { });
+        };
+        setTimeout(() => {
+            if (window.requestIdleCallback)
+                window.requestIdleCallback(run, { timeout: 3000 });
+            else
+                run();
+        }, 3200);
+    };
     setInterval(() => {
         if (typeof document !== "undefined" && document.hidden)
             return;
@@ -1047,7 +1069,8 @@ function bootstrap() {
             runSystemSelfHealPass();
             maintenanceDoneUid = "";
             scheduleBackgroundMaintenance();
-            void initWasmEngine();
+            if (!isWasmEngineReady())
+                void initWasmEngine();
         }
         catch { }
     }, 300_000);
@@ -1062,7 +1085,13 @@ function bootstrap() {
     registerServiceWorkerSilent();
     let renderRafId = 0;
     let pendingFiltersOnly = true;
-    subscribeStore((_state, filtersOnly) => {
+    subscribeStore((_state, filtersOnly, meta) => {
+        if (meta?.skipMainRender)
+            return;
+        if (meta?.uiOnly) {
+            updateHeaderStatus();
+            return;
+        }
         if (!filtersOnly)
             pendingFiltersOnly = false;
         if (!renderRafId) {
@@ -1071,8 +1100,10 @@ function bootstrap() {
                 const fo = pendingFiltersOnly;
                 pendingFiltersOnly = true;
                 renderAll(false, fo);
-                if (!fo)
+                if (!fo) {
                     scheduleBackgroundMaintenance();
+                    scheduleHotPrefetch();
+                }
             });
         }
     });

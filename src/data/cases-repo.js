@@ -174,7 +174,8 @@ export async function saveCourtCase(uid, item, opts) {
         for (const id of old)
             if (!keep.has(id))
                 tx.delete(ref.collection("docs").doc(id));
-        tx.set(ref, JSON.parse(JSON.stringify(clean)));
+        const clonedClean = typeof structuredClone === "function" ? structuredClone(clean) : JSON.parse(JSON.stringify(clean));
+        tx.set(ref, clonedClean);
         writeAtomicAuditLog(tx, uid, snap.exists ? "CASE_UPDATED" : "CASE_CREATED", ref.id + " v" + clean.caseRevision, "", clean.caseAuditId);
     });
     caseCollection(uid);
@@ -768,7 +769,7 @@ export function parseRawCaseText(rawText, fileName, borrowers) {
                     const purpose = String(x.purpose_name || x.stage || x.caseStage || "").trim();
                     const stage = isDisposed
                         ? (dispName ? `निकाली (${dispName})` : "निकाली / तडजोड")
-                        : (purpose || detectStage(JSON.stringify(x)));
+                        : (purpose || detectStage([x.stage, x.caseStage, x.purpose_name, x.disp_name, x.notes, x.note].filter(Boolean).join(" ")));
                     const noteParts = [];
                     if (x.petparty_name)
                         noteParts.push(`वादी: ${String(x.petparty_name).trim()}`);
@@ -784,7 +785,7 @@ export function parseRawCaseText(rawText, fileName, borrowers) {
                     return linkBorrowerIfFound({
                         borrowerName: rawRes,
                         mobile: String(x.mobile || x.phone || "").trim(),
-                        caseType: (CASE_TYPE_LABELS[x.caseType] ? x.caseType : detectCaseType(rawType || JSON.stringify(x))),
+                        caseType: (CASE_TYPE_LABELS[x.caseType] ? x.caseType : detectCaseType(rawType || [x.type_name, x.case_type, x.caseNo, x.case_no, x.notes].filter(Boolean).join(" "))),
                         cnr: String(x.cino || x.cnr || x.cnrNumber || x.CNR || "").trim().toUpperCase(),
                         caseNo: (regNoStr || String(x.case_no || x.caseNo || x.caseNumber || x.registrationNo || "")).trim(),
                         courtName: String(x.establishment_name || x.courtName || x.court || x.district_name || "").trim(),

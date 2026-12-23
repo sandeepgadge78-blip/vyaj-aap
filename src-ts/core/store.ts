@@ -32,7 +32,8 @@ const initialState: AppState = {
 };
 
 let state: AppState = initialState;
-const listeners = new Set<(s: AppState, filtersOnly: boolean) => void>();
+export interface StoreNotifyMeta { uiOnly?: boolean; skipMainRender?: boolean; }
+const listeners = new Set<(s: AppState, filtersOnly: boolean, meta?: StoreNotifyMeta) => void>();
 let demoSandboxActive = false;
 
 export function isDemoSandboxActive(): boolean {
@@ -111,11 +112,13 @@ function rememberMonth<T>(cache: Map<string, T>, ym: string, value: T): void {
   if (cache.size > maxMonths) cache.delete(cache.keys().next().value!);
 }
 
-// Firestore recreates objects on every snapshot. Compare complete plain records,
-// including legacy records without docVersion. Never guess for unsupported values.
+// Phase 1 Ultra Smooth: skip heavy non-ledger blobs while staying 100% safe for in-place edits
+const NON_LEDGER_SNAPSHOT_KEYS = new Set(["versionHistory", "photoUrl", "photoData", "aadhaarImg", "panImg", "kycDocs"]);
+
 function snapshotKey(b: Borrower): string | null {
   try {
     return JSON.stringify(b, function (key, value) {
+      if (NON_LEDGER_SNAPSHOT_KEYS.has(key)) return undefined;
       if (this[key] !== value || value === undefined || typeof value === "function" || typeof value === "symbol" ||
           (typeof value === "number" && !Number.isFinite(value)) ||
           (value && typeof value === "object" && !Array.isArray(value) && Object.getPrototypeOf(value) !== Object.prototype)) {
@@ -144,12 +147,14 @@ export function setState(patch: Partial<AppState> | ((prev: AppState) => AppStat
     reportCacheByYm.clear();
   }
 
-  notifyListeners(false);
+  const patchKeys = typeof patch === "object" && patch !== null ? Object.keys(patch) : null;
+  const skipMainRender = Boolean(patchKeys && patchKeys.length === 1 && patchKeys[0] === "auditLogs");
+  notifyListeners(false, skipMainRender ? { skipMainRender: true } : undefined);
 }
 
-function notifyListeners(filtersOnly: boolean): void {
+function notifyListeners(filtersOnly: boolean, meta?: StoreNotifyMeta): void {
   listeners.forEach((fn) => {
-    try { fn(state, filtersOnly); } catch (err) { console.warn("Store Listener Error:", err); }
+    try { fn(state, filtersOnly, meta); } catch (err) { console.warn("Store Listener Error:", err); }
   });
 }
 
@@ -159,10 +164,15 @@ export function updateFilters(filterPatch: Partial<AppFilters>): void {
 }
 
 export function updateUi(uiPatch: Partial<AppUiState>): void {
-  setState((prev) => ({ ...prev, ui: { ...prev.ui, ...uiPatch } }));
+  const prev = state;
+  const nextUi = { ...prev.ui, ...uiPatch };
+  const needsVisualRerender = ("hideAmounts" in uiPatch && uiPatch.hideAmounts !== prev.ui.hideAmounts)
+    || ("theme" in uiPatch && uiPatch.theme !== prev.ui.theme);
+  state = { ...prev, ui: nextUi };
+  notifyListeners(false, needsVisualRerender ? undefined : { uiOnly: true });
 }
 
-export function subscribeStore(fn: (s: AppState, filtersOnly: boolean) => void): () => void {
+export function subscribeStore(fn: (s: AppState, filtersOnly: boolean, meta?: StoreNotifyMeta) => void): () => void {
   if (typeof fn === "function") listeners.add(fn);
   return () => listeners.delete(fn);
 }

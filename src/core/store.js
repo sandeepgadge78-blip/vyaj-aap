@@ -55,9 +55,12 @@ function rememberMonth(cache, ym, value) {
     if (cache.size > maxMonths)
         cache.delete(cache.keys().next().value);
 }
+const NON_LEDGER_SNAPSHOT_KEYS = new Set(["versionHistory", "photoUrl", "photoData", "aadhaarImg", "panImg", "kycDocs"]);
 function snapshotKey(b) {
     try {
         return JSON.stringify(b, function (key, value) {
+            if (NON_LEDGER_SNAPSHOT_KEYS.has(key))
+                return undefined;
             if (this[key] !== value || value === undefined || typeof value === "function" || typeof value === "symbol" ||
                 (typeof value === "number" && !Number.isFinite(value)) ||
                 (value && typeof value === "object" && !Array.isArray(value) && Object.getPrototypeOf(value) !== Object.prototype)) {
@@ -84,12 +87,14 @@ export function setState(patch) {
         (typeof patch !== "function" && ("borrowers" in patch || "udhaari" in patch))) {
         reportCacheByYm.clear();
     }
-    notifyListeners(false);
+    const patchKeys = typeof patch === "object" && patch !== null ? Object.keys(patch) : null;
+    const skipMainRender = Boolean(patchKeys && patchKeys.length === 1 && patchKeys[0] === "auditLogs");
+    notifyListeners(false, skipMainRender ? { skipMainRender: true } : undefined);
 }
-function notifyListeners(filtersOnly) {
+function notifyListeners(filtersOnly, meta) {
     listeners.forEach((fn) => {
         try {
-            fn(state, filtersOnly);
+            fn(state, filtersOnly, meta);
         }
         catch (err) {
             console.warn("Store Listener Error:", err);
@@ -101,7 +106,12 @@ export function updateFilters(filterPatch) {
     notifyListeners(true);
 }
 export function updateUi(uiPatch) {
-    setState((prev) => ({ ...prev, ui: { ...prev.ui, ...uiPatch } }));
+    const prev = state;
+    const nextUi = { ...prev.ui, ...uiPatch };
+    const needsVisualRerender = ("hideAmounts" in uiPatch && uiPatch.hideAmounts !== prev.ui.hideAmounts)
+        || ("theme" in uiPatch && uiPatch.theme !== prev.ui.theme);
+    state = { ...prev, ui: nextUi };
+    notifyListeners(false, needsVisualRerender ? undefined : { uiOnly: true });
 }
 export function subscribeStore(fn) {
     if (typeof fn === "function")
