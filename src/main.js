@@ -18,18 +18,35 @@ import { esc, showToast, openModal, closeModal, closeAllModals } from "./ui/dom-
 import { svgIcon } from "./ui/icons.js";
 import { clearDashboardView, renderDashboard } from "./features/dashboard.js";
 import { clearBorrowerView, renderBorrowersSection, jumpToBorrowerCard, openAddBorrowerModal, openDrillListModal } from "./features/borrowers.js";
-const openUdhaariModal = (...a) => { void import("./features/udhaari.js").then(m => m.openUdhaariModal(...a)); };
+const loadedLazyModules = new Set();
+function runLazy(key, label, loader, run) {
+    let t = null;
+    if (!loadedLazyModules.has(key))
+        t = setTimeout(() => showToast(`⚡ ${label} उघडत आहे...`, "info", 1200), 90);
+    void loader().then((m) => {
+        loadedLazyModules.add(key);
+        if (t)
+            clearTimeout(t);
+        run(m);
+    }).catch((err) => {
+        if (t)
+            clearTimeout(t);
+        captureAppError("LAZY_MODULE", err);
+        showToast(`${label} लोड करताना अडचण आली — पुन्हा प्रयत्न करा.`, "err");
+    });
+}
+const openUdhaariModal = (...a) => runLazy("udhaari", "उधारी", () => import("./features/udhaari.js"), m => m.openUdhaariModal(...a));
 const openMonthActivityModal = (...a) => { void import("./features/month-activity.js").then(m => m.openMonthActivityModal(...a)); };
 const generateMasterMonthlyPdf = (...a) => { void import("./features/pdf-reports.js").then(m => m.generateMasterMonthlyPdf(...a)); };
 const exportMonthlyExcelCsv = (...a) => { void import("./features/pdf-reports.js").then(m => m.exportMonthlyExcelCsv(...a)); };
 const openInterestPreviewModal = (...a) => { void import("./features/tools-suite.js").then(m => m.openInterestPreviewModal(...a)); };
 const openEmiModal = (...a) => { void import("./features/tools-suite.js").then(m => m.openEmiModal(...a)); };
-const openCashbookModal = (...a) => { void import("./features/tools-suite.js").then(m => m.openCashbookModal(...a)); };
+const openCashbookModal = (...a) => runLazy("tools", "कॅशबुक", () => import("./features/tools-suite.js"), m => m.openCashbookModal(...a));
 const openSystemGuardianModal = (onJump, ...a) => { void import("./features/tools-suite.js").then(m => m.openSystemGuardianModal(onJump, ...a)); };
-const openAnalyticsProModal = (...a) => { void import("./features/analytics-pro.js").then(m => m.openAnalyticsProModal(...a)); };
+const openAnalyticsProModal = (...a) => runLazy("analytics", "Analytics", () => import("./features/analytics-pro.js"), m => m.openAnalyticsProModal(...a));
 const openUniversalSearchModal = (...a) => { void import("./features/analytics-pro.js").then(m => m.openUniversalSearchModal(...a)); };
 import { openCustomDashboardModal, openBusinessHealthModal, buildSmartNotifications, openSmartNotificationCenterModal, openMarathiVoiceModal } from "./features/smart-suite.js";
-const openOcrScannerModal = (...a) => { void import("./features/ocr-scanner.js").then(m => m.openOcrScannerModal(...a)); };
+const openOcrScannerModal = (...a) => runLazy("ocr", "OCR स्कॅनर", () => import("./features/ocr-scanner.js"), m => m.openOcrScannerModal(...a));
 import { isPinEnabled, isUnlockedInSession, showPinOverlay, dismissPinOverlay, initSecurityWatcher, resetAutoLockTimer, secureSignOut, openProfileModal, openSettingsModal, openBackupVaultModal, openWeeklyEncryptedBackupPrompt, openRecycleAndAuditModal } from "./features/security-pin.js";
 import { initAutoPushScheduler, stopAutoPushScheduler, openRemindersModal } from "./features/reminders-fcm.js";
 const openRecoveryQueueModal = (...a) => { void import("./features/recovery-queue.js").then(m => m.openRecoveryQueueModal(...a)); };

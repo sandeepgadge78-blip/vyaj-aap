@@ -714,7 +714,8 @@ function getOrCreateWorker(): Worker | null {
 
 function callLedgerWorker<T extends { reqId: string; ok: boolean; error?: string }>(
   payload: Record<string, unknown>,
-  timeoutMs = 5000
+  timeoutMs = 5000,
+  transfer?: Transferable[]
 ): Promise<T> {
   return new Promise((resolve, reject) => {
     const w = getOrCreateWorker();
@@ -757,7 +758,8 @@ function callLedgerWorker<T extends { reqId: string; ok: boolean; error?: string
     w.addEventListener("message", onMsg);
     w.addEventListener("error", onErr);
     try {
-      w.postMessage({ ...payload, reqId });
+      if (transfer && transfer.length) w.postMessage({ ...payload, reqId }, transfer);
+      else w.postMessage({ ...payload, reqId });
     } catch (postErr) {
       if (!settled) {
         settled = true;
@@ -834,7 +836,21 @@ export async function computeBorrowerLedgersBatchInWorker(
           lateFeePaise: string;
           totalPayablePaise: string;
         }>;
-      }>({ type: "COMPUTE_BATCH", borrowers, ym, asOfIso });
+      }>({
+        type: "COMPUTE_BATCH",
+        borrowers: borrowers.map((b) => {
+          const slim = { ...b } as Record<string, unknown>;
+          delete slim.versionHistory;
+          delete slim.photoUrl;
+          delete slim.photoData;
+          delete slim.aadhaarImg;
+          delete slim.panImg;
+          delete slim.kycDocs;
+          return slim;
+        }),
+        ym,
+        asOfIso
+      });
 
       workerEngineKind = res.engine || "ts-bigint";
       const rows: WasmBatchLedgerRow[] = (res.rows || []).map((r) => ({

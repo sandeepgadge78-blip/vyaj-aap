@@ -545,7 +545,7 @@ function getOrCreateWorker() {
         return null;
     }
 }
-function callLedgerWorker(payload, timeoutMs = 5000) {
+function callLedgerWorker(payload, timeoutMs = 5000, transfer) {
     return new Promise((resolve, reject) => {
         const w = getOrCreateWorker();
         if (!w) {
@@ -594,7 +594,10 @@ function callLedgerWorker(payload, timeoutMs = 5000) {
         w.addEventListener("message", onMsg);
         w.addEventListener("error", onErr);
         try {
-            w.postMessage({ ...payload, reqId });
+            if (transfer && transfer.length)
+                w.postMessage({ ...payload, reqId }, transfer);
+            else
+                w.postMessage({ ...payload, reqId });
         }
         catch (postErr) {
             if (!settled) {
@@ -630,7 +633,21 @@ export async function computeBorrowerLedgersBatchInWorker(borrowers, targetYm, o
         return { ...local, via: "main" };
     }
     return withCircuitBreaker("ledger_worker", async () => {
-        const res = await callLedgerWorker({ type: "COMPUTE_BATCH", borrowers, ym, asOfIso });
+        const res = await callLedgerWorker({
+            type: "COMPUTE_BATCH",
+            borrowers: borrowers.map((b) => {
+                const slim = { ...b };
+                delete slim.versionHistory;
+                delete slim.photoUrl;
+                delete slim.photoData;
+                delete slim.aadhaarImg;
+                delete slim.panImg;
+                delete slim.kycDocs;
+                return slim;
+            }),
+            ym,
+            asOfIso
+        });
         workerEngineKind = res.engine || "ts-bigint";
         const rows = (res.rows || []).map((r) => ({
             status: r.status,

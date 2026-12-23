@@ -20,21 +20,35 @@ import { esc, showToast, openModal, closeModal, closeAllModals } from "./ui/dom-
 import { svgIcon } from "./ui/icons.js";
 import { clearDashboardView, renderDashboard } from "./features/dashboard.js";
 import { clearBorrowerView, renderBorrowersSection, jumpToBorrowerCard, openAddBorrowerModal, openDrillListModal } from "./features/borrowers.js";
-const openUdhaariModal = (...a: any[]) => { void import("./features/udhaari.js").then(m => (m.openUdhaariModal as any)(...a)); };
+const loadedLazyModules = new Set<string>();
+function runLazy<T>(key: string, label: string, loader: () => Promise<T>, run: (m: T) => void): void {
+  let t: ReturnType<typeof setTimeout> | null = null;
+  if (!loadedLazyModules.has(key)) t = setTimeout(() => showToast(`⚡ ${label} उघडत आहे...`, "info", 1200), 90);
+  void loader().then((m) => {
+    loadedLazyModules.add(key);
+    if (t) clearTimeout(t);
+    run(m);
+  }).catch((err) => {
+    if (t) clearTimeout(t);
+    captureAppError("LAZY_MODULE", err);
+    showToast(`${label} लोड करताना अडचण आली — पुन्हा प्रयत्न करा.`, "err");
+  });
+}
+const openUdhaariModal = (...a: any[]) => runLazy("udhaari", "उधारी", () => import("./features/udhaari.js"), m => (m.openUdhaariModal as any)(...a));
 const openMonthActivityModal = (...a: any[]) => { void import("./features/month-activity.js").then(m => (m.openMonthActivityModal as any)(...a)); };
 const generateMasterMonthlyPdf = (...a: any[]) => { void import("./features/pdf-reports.js").then(m => (m.generateMasterMonthlyPdf as any)(...a)); };
 const exportMonthlyExcelCsv = (...a: any[]) => { void import("./features/pdf-reports.js").then(m => (m.exportMonthlyExcelCsv as any)(...a)); };
 const openInterestPreviewModal = (...a: any[]) => { void import("./features/tools-suite.js").then(m => (m.openInterestPreviewModal as any)(...a)); };
 const openEmiModal = (...a: any[]) => { void import("./features/tools-suite.js").then(m => (m.openEmiModal as any)(...a)); };
-const openCashbookModal = (...a: any[]) => { void import("./features/tools-suite.js").then(m => (m.openCashbookModal as any)(...a)); };
+const openCashbookModal = (...a: any[]) => runLazy("tools", "कॅशबुक", () => import("./features/tools-suite.js"), m => (m.openCashbookModal as any)(...a));
 const openSystemGuardianModal = (onJump: (bId: string) => void, ...a: any[]) => { void import("./features/tools-suite.js").then(m => (m.openSystemGuardianModal as any)(onJump, ...a)); };
-const openAnalyticsProModal = (...a: any[]) => { void import("./features/analytics-pro.js").then(m => (m.openAnalyticsProModal as any)(...a)); };
+const openAnalyticsProModal = (...a: any[]) => runLazy("analytics", "Analytics", () => import("./features/analytics-pro.js"), m => (m.openAnalyticsProModal as any)(...a));
 const openUniversalSearchModal = (...a: any[]) => { void import("./features/analytics-pro.js").then(m => (m.openUniversalSearchModal as any)(...a)); };
 import {
   openCustomDashboardModal, openBusinessHealthModal,
   buildSmartNotifications, openSmartNotificationCenterModal, openMarathiVoiceModal
 } from "./features/smart-suite.js";
-const openOcrScannerModal = (...a: any[]) => { void import("./features/ocr-scanner.js").then(m => (m.openOcrScannerModal as any)(...a)); };
+const openOcrScannerModal = (...a: any[]) => runLazy("ocr", "OCR स्कॅनर", () => import("./features/ocr-scanner.js"), m => (m.openOcrScannerModal as any)(...a));
 import {
   isPinEnabled, isUnlockedInSession, showPinOverlay, dismissPinOverlay,
   initSecurityWatcher, resetAutoLockTimer, secureSignOut,
