@@ -27,6 +27,66 @@ with sync_playwright() as p:
         if file=="firebase-messaging-compat.js": return route.fulfill(body='',content_type="application/javascript",headers=hdr)
         route.abort()
     ctx.route("**/*",intercept)
+    # Isolate worker/cache checks from the live store subscription and network.
+    probe=ctx.new_page()
+    probe.route(origin+"/worker-probe",lambda r:r.fulfill(content_type="text/html",body="<title>Probe</title>"))
+    probe.goto(origin+"/worker-probe")
+    stats=probe.evaluate("""async () => {
+      const batches=[];
+      let responses=0;
+      window.Worker=class extends Worker {
+        constructor(...args){
+          super(...args);
+          this.addEventListener('message',()=>responses++);
+        }
+        postMessage(msg,...args){
+          if(msg.type==='FULL_LEDGERS') batches.push(msg.borrowers.length);
+          super.postMessage(msg,...args);
+        }
+      };
+      const store=await import('./src/core/store.js');
+      const background=await import('./src/core/background.js');
+      const ym='2026-06';
+      const borrowers=Array.from({length:129},(_,i)=>({id:'sample_'+i,name:'Test',principal:10000+i,
+        rate:2,startYm:'2025-03',partialPayments:{'2025-05':12.34}}));
+      store.resetStoreForUser({uid:'first'});
+      store.setState({activeYm:ym,borrowers});
+      const encode=v=>JSON.stringify(v,(_,x)=>typeof x==='bigint'?x.toString()+'n':x);
+      const check=async()=>{
+        await store.prepareMonthLedgers();
+        const actual=store.getUnifiedMonthReport();
+        if(encode(actual)!==encode(store.buildMonthReport(store.getState(),ym))) throw Error('Ledger drift');
+        return actual;
+      };
+      const first=await check();
+      const next=structuredClone(borrowers);
+      next[5].partialPayments[ym]=99.99;
+      store.setState({borrowers:next});
+      const second=await check();
+      if(first.rows[4].ledger!==second.rows[4].ledger || first.rows[5].ledger===second.rows[5].ledger)
+        throw Error('Wrong incremental invalidation');
+      if(batches.join()!=='64,64,1,1' || responses!==4) throw Error('Worker batches '+batches+' replies '+responses);
+      store.setState({activeYm:'2026-07'});
+      const old=store.prepareMonthLedgers();
+      store.resetStoreForUser({uid:'second'});
+      await old;
+      if(store.getUnifiedMonthReport().rows.length) throw Error('Stale owner');
+      const payload={z:borrowers,a:'रक्कम',nested:{b:1,a:2}};
+      const count=responses;
+      if(await background.serializeBackup(payload)!==background.stableJson(payload)) throw Error('Backup order');
+      if(await background.serializeBackup(payload,false)!==JSON.stringify(payload)) throw Error('Backup bytes');
+      const src=document.createElement('canvas');
+      src.width=2;src.height=1;
+      const context=src.getContext('2d');
+      context.fillStyle='#505050';context.fillRect(0,0,1,1);
+      const reader=await import('./src/case-files/reader.mjs');
+      const out=await reader.preprocessForOcr(src);
+      const data=out.getContext('2d').getImageData(10,10,2,1).data;
+      if(data[0]!==62 || data[4]!==255 || responses-count!==3) throw Error('OCR or backup worker fallback');
+      return {batches, responses};
+    }""")
+    print("Worker parity, incremental edit, owner switch, backup and OCR passed",stats,flush=True)
+    probe.close()
     page=ctx.new_page()
     errors=[]
     page.on("pageerror",lambda e:errors.append(str(e)))

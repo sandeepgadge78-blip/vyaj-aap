@@ -1,3 +1,4 @@
+import { processPixels } from "../core/background.js";
 const base='https://cdn.jsdelivr.net/npm/pdfjs-dist@5.6.205/build/';
 const mainHash='sha384-sfVIUNurWp6s9lXJDrPCvC2JDtjF871M0ER6b5/miQp0vmd0DMcYNG9T/P3JWHSk';
 const workerHash='sha384-r+v7valyP+Zngo8+Z4PXjhQQPVmnAGB76tYU0BRrtcyH5ueek2POzl/YQtvRmVBB';
@@ -41,7 +42,7 @@ thumb.width=1;thumb.height=1;ctx.clearRect(0,0,1,1);
 return {ink,dark:dark/(108*148),height:rows.filter(x=>x>=16).length/148,
 width:columns.filter(x=>x>=22).length/108,vertical:Math.max(...columns)/148};
 }
-function preprocessForOcr(src){
+export async function preprocessForOcr(src){
 const pad=10,w=src.width,h=src.height;
 const out=document.createElement("canvas");
 out.width=w+pad*2;out.height=h+pad*2;
@@ -50,12 +51,8 @@ ctx.fillStyle="#ffffff";ctx.fillRect(0,0,out.width,out.height);
 ctx.drawImage(src,pad,pad);
 try{
 const img=ctx.getImageData(pad,pad,w,h),d=img.data;
-for(let i=0;i<d.length;i+=4){
-const g=0.299*d[i]+0.587*d[i+1]+0.114*d[i+2];
-const v=g>215?255:Math.max(0,Math.min(255,(g-128)*1.38+128));
-d[i]=d[i+1]=d[i+2]=v;
-}
-ctx.putImageData(img,pad,pad);
+const processed=await processPixels(d);
+ctx.putImageData(new ImageData(processed,w,h),pad,pad);
 }catch{ /* ignore tainted canvas */ }
 return out;
 }
@@ -165,7 +162,8 @@ canvas.width=Math.ceil(rotated.width);canvas.height=Math.ceil(rotated.height);
 await bounded(page.render({canvas,viewport:rotated}).promise,30000);
 }
 releaseCanvas(proc);
-proc=preprocessForOcr(canvas);
+proc=await preprocessForOcr(canvas);
+signal?.throwIfAborted();
 const {data}=await bounded(ocr.recognize(proc),22000);
 const t=(data?.text||"").trim(),c=Number(data?.confidence||0),rw=countRealWords(t);
 return {txt:t,conf:c,rw,score:rw*Math.max(20,c)};

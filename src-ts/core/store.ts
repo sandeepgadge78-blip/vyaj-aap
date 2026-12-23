@@ -1,5 +1,6 @@
 // व्याज Infinity X - Zero-Load सिंगल रिअ‍ॅक्टिव्ह State Store (Reference-Memoized Cache + Account Reconciliation Counts) (src-ts/core/store.ts)
 
+import { fullLedgersInWorker } from "./wasm-engine.js";
 import type { AppFilters, AppState, AppUiState, AppUser, Borrower, LedgerResult, UdhaariRecord } from "../types/domain.js";
 import { computeBorrowerLedger, divRoundHalfUp, getIstCurrentYm, getIstTodayIso, toPaise, paiseToRupees, extractYm } from "./ledger-v16.js";
 
@@ -211,14 +212,52 @@ export function resetStoreForUser(user: AppUser | null = null): void {
   });
 }
 
-export function getUnifiedMonthReport(forceYm?: string): MonthReport {
-  const ym = forceYm || state.activeYm || getIstCurrentYm();
-
+function refreshCacheDate() {
   const today = getIstTodayIso();
   if (cacheDate !== today) {
     cacheDate = today;
     clearFinancialCache();
   }
+  return today;
+}
+
+// Warm only missing ledgers. The synchronous reader rechecks each snapshot before use.
+export async function prepareMonthLedgers(): Promise<void> {
+  const { borrowers, user, activeYm: ym } = state;
+  if (!user || !ym || borrowers.length < 64 || typeof Worker === "undefined") return;
+  const today = refreshCacheDate();
+  if (reportCacheByYm.has(ym)) return;
+  const current = () => state.user === user && state.borrowers === borrowers &&
+    state.activeYm === ym && today === getIstTodayIso() && !reportCacheByYm.has(ym);
+  try {
+    for (let start = 0; start < borrowers.length; start += 64) {
+      if (!current()) return;
+      const pending: { id: string; snapshot: string }[] = [];
+      for (const row of borrowers.slice(start, start + 64)) {
+        if (!row?.id || row.isDeleted || (extractYm(row.startYm || row.loanDate) || ym) > ym) continue;
+        const snapshot = snapshotKey(row);
+        if (snapshot === null) continue;
+        const old = ledgerCache.get(row.id);
+        if (old?.snapshot === snapshot && old.months.has(ym)) continue;
+        pending.push({ id: row.id, snapshot });
+      }
+      if (!pending.length) continue;
+      const results = await fullLedgersInWorker(pending.map(x => JSON.parse(x.snapshot) as Borrower), ym, today);
+      if (!current()) return;
+      pending.forEach(({ id, snapshot }, i) => {
+        const old = ledgerCache.get(id);
+        const months = old?.snapshot === snapshot ? old.months : new Map<string, LedgerResult>();
+        rememberMonth(months, ym, results[i]);
+        ledgerCache.set(id, { snapshot, months });
+      });
+    }
+  } catch { /* Worker unavailable or uncloneable input. Use the exact synchronous engine. */ }
+}
+
+export function getUnifiedMonthReport(forceYm?: string): MonthReport {
+  const ym = forceYm || state.activeYm || getIstCurrentYm();
+
+  refreshCacheDate();
   const cached = reportCacheByYm.get(ym);
   if (cached) return cached;
 

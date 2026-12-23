@@ -10,7 +10,7 @@ parseUploadedCaseFile, parseRawCaseText, buildCaseUpsertPlan, computeCasesPortfo
 type EcourtsLiveProvider, loadEcourtsLiveConfig, saveEcourtsLiveConfig, testEcourtsLiveProxy, syncSingleCaseLiveFromEcourts,
 type CasePriority, type CaseTask, computeCourtInterestPaise, computeMaharashtraSec43RefundPaise,
 parseAdvancedCourtPdfFile, type SmartPdfAnalysis,
-COURT_DOC_SLOTS, type CourtCaseDoc, type CourtCaseLegalMeta, type ExtractedPdfDocCandidate, saveCourtCaseDocBlob, loadCourtCaseDocBlob, discardStagedPages, computeDarkhastAlert, computeCpcSec60AttachablePaise, isCompleteCaseNo, sanitizeJudgeName, computeCaseSha256, buildCaseEvidenceChecks, answerCasePdfQuestion, findDuplicateActiveCaseGroups, setDuplicateLink, mergeCourtCasePair,
+COURT_DOC_SLOTS, type CourtCaseDoc, type CourtCaseLegalMeta, type ExtractedPdfDocCandidate, saveCourtCaseDocBlob, loadCourtCaseDocBlob, discardStagedPages, computeDarkhastAlert, computeCpcSec60AttachablePaise, isCompleteCaseNo, sanitizeJudgeName, computeCaseSha256, buildCaseEvidenceChecks, answerCasePdfQuestion, findDuplicateActiveCaseGroups, reviewDuplicateGroups, setDuplicateLink, mergeCourtCasePair,
 getVerifiedDupSet, markDupGroupVerified, isCaseClosedOrWithdrawn, isCaseWithdrawn,
 getCaseRecoveryAmt, getEffectivePrincipal, getCaseFees, getMissingCaseFields, getPdfSummaryFields
 } from "../data/cases-repo.js";
@@ -420,8 +420,9 @@ if (!targets.length) { showToast("Live Sync साठी कोणतीही �
 bulkBtn.disabled = true;
 let updatedCount = 0;
 let failedCount = 0;
-const rows: string[] = [];
+if (logEl) logEl.replaceChildren();
 for (let i = 0; i < targets.length; i++) {
+if (uid !== workspaceUid || !bulkBtn.isConnected) return;
 const c = targets[i];
 bulkBtn.textContent = `⏳ Live Sync (${i + 1}/${targets.length}): ${c.borrowerName.slice(0, 14)}...`;
 try {
@@ -429,18 +430,18 @@ const res = await syncSingleCaseLiveFromEcourts(c, cfg);
 if (res.changed) {
 await saveCourtCase(uid, res.updated);
 updatedCount++;
-rows.push(`<div class="ok">✅ <strong>${esc(c.borrowerName)}</strong>: ${esc(res.summary)}</div>`);
+logEl?.insertAdjacentHTML("beforeend", `<div class="ok">✅ <strong>${esc(c.borrowerName)}</strong>: ${esc(res.summary)}</div>`);
 } else {
-rows.push(`<div class="muted">• ${esc(c.borrowerName)}: अद्ययावत</div>`);
+logEl?.insertAdjacentHTML("beforeend", `<div class="muted">• ${esc(c.borrowerName)}: अद्ययावत</div>`);
 }
 } catch (e) {
 failedCount++;
 const msg = e instanceof Error ? e.message : "त्रुटी";
-rows.push(`<div class="err">❌ <strong>${esc(c.borrowerName)}</strong>: ${esc(msg)}</div>`);
+logEl?.insertAdjacentHTML("beforeend", `<div class="err">❌ <strong>${esc(c.borrowerName)}</strong>: ${esc(msg)}</div>`);
 }
-if (logEl) logEl.innerHTML = rows.join("");
+
 }
-casesCache = await listCourtCases(uid);
+await refreshWorkspace(false);
 bulkBtn.disabled = false;
 bulkBtn.textContent = `🔄 सर्व ${targets.length} चालू केसेस Live Sync करा`;
 showToast(`Live Sync पूर्ण: अपडेट ${updatedCount} • त्रुटी ${failedCount}`, failedCount ? "info" : "ok", 4000);
@@ -2119,7 +2120,9 @@ const CASES_OS_TITANIUM_CSS = `
 ~W .cases-dock-tab .dk-ico{~S.9rem~I;line-height:1~I}
 @media print{~W,#bkW{display:none~I;visibility:hidden~I}}~W .case-b-card{contain:layout style paint~I}~W .cases-dock-tab.active{~B~G.18)~I;~C60a5fa~I;box-shadow:inset 0 1px 0 ~G.35)~I}
 `.replace(/~([A-Z])/g,(_,k)=>({W:"#courtCasesWorkspace",I:"!important",R:"rgba(255,255,255,",B:"background:",D:"border-radius:",F:"font-weight:",S:"font-size:",P:"padding:",E:"border:1px solid ",A:"align-items:center",X:"display:flex",J:"justify-content:",N:"white-space:nowrap",O:"overflow:hidden",T:"text-overflow:ellipsis",M:"margin:",C:"color:#",H:"min-height:",L:"border-color:",G:"rgba(96,165,250,",K:"box-sizing:border-box",V:"flex-direction:column",U:"margin-bottom:",Y:"cursor:pointer",Z:"transition:"} as Record<string,string>)[k]);
+let refreshTicket = 0;
 function closeCourtCasesWorkspace(): void {
+refreshTicket++;
 const el = document.getElementById("courtCasesWorkspace");
 if (el) el.remove();
 workspaceUid = "";
@@ -2138,15 +2141,21 @@ savedCasesScrollY = 0;
 maskSensitiveCaseView = false;
 casesSort = "date";
 }
-async function refreshWorkspace(): Promise<void> {
+async function refreshWorkspace(redraw = true): Promise<void> {
+const ticket = ++refreshTicket;
 if (!workspaceUid) return;
 const owner = getState().user;
 const uid = workspaceUid;
+const current = () => ticket === refreshTicket && owner === getState().user && workspaceUid === uid && !isDemoSandboxActive();
 const cases = await listCourtCases(uid);
-if (owner !== getState().user || workspaceUid !== uid || isDemoSandboxActive()) return;
-linkedCopies=cases.filter((x:CourtCase)=>x.duplicateOf);
-casesCache=cases.filter((x:CourtCase)=>!x.duplicateOf);
-renderWorkspaceDom();
+if (!current()) return;
+const visible = cases.filter(c => !c.duplicateOf);
+const groups = await reviewDuplicateGroups(visible, current);
+if (!groups || !current()) return;
+linkedCopies = cases.filter(c => c.duplicateOf);
+casesCache = _dupCacheRef = visible;
+_dupCacheVal = groups;
+if (redraw) renderWorkspaceDom();
 }
 function renderWorkspaceDom(resetScroll = false, anchorCardId?: string | null, anchorTop?: number): void {
 let shell = document.getElementById("courtCasesWorkspace");
@@ -2297,7 +2306,7 @@ casesFilter = (btn.getAttribute("data-cf") || "all") as CasesFilter;
 renderWorkspaceDom(true);
 });
 });
-shell.querySelector("#ccProHubBtn")?.addEventListener("click", () => openCasesProHub(workspaceUid, casesCache, refreshWorkspace));
+shell.querySelector("#ccProHubBtn")?.addEventListener("click", () => openCasesProHub(workspaceUid, casesCache, refreshWorkspace, _dupCacheVal));
 shell.querySelector("#ccBulkMissBtn")?.addEventListener("click", () => openBulkMissingEditModal(workspaceUid, casesCache, refreshWorkspace));
 shell.querySelectorAll("[data-ic-fees]").forEach((b) => b.addEventListener("click", () => { const c = byId(b.getAttribute("data-ic-fees")); if (c) openQuickFeesModal(workspaceUid, c, refreshWorkspace); }));
 shell.querySelectorAll("[data-ic-rcpt]").forEach((b) => b.addEventListener("click", () => { const c = byId(b.getAttribute("data-ic-rcpt")); if (c) openCaseReceiptsAndBillModal(workspaceUid, c, refreshWorkspace); }));

@@ -1,5 +1,5 @@
 import { auth, initOfflinePersistence } from "./core/firebase.js";
-import { getState, setState, updateUi, subscribeStore, resetStoreForUser, getUnifiedMonthReport, financialFeedsConfirmed, isDemoSandboxActive } from "./core/store.js";
+import { getState, setState, updateUi, subscribeStore, resetStoreForUser, prepareMonthLedgers, getUnifiedMonthReport, financialFeedsConfirmed, isDemoSandboxActive } from "./core/store.js";
 import { subscribeFeatureFlags, isFeatureEnabled, reloadFeatureFlagsForUser } from "./core/feature-flags.js";
 import { fmtYmMr, formatRupeesInr, prevYm, getIstCurrentYm, getIstTodayIso } from "./core/ledger-v16.js";
 import { startBorrowersSync, stopBorrowersSync, collectMonthlyPayment } from "./data/borrowers-repo.js";
@@ -10,7 +10,7 @@ import { weeklyDriveBackup, clearCachedDriveToken } from "./data/gdrive-backup.j
 import { performLiveBackup, maybeRunDailyAutoBackup } from "./data/backup-vault.js";
 import { registerActiveSession, watchDeviceSessionRevocation, stopLeaseHeartbeat } from "./data/owner-lease.js";
 import { runAutoMigrationIfNeeded, resetMigrationSession } from "./data/migration-engine.js";
-import { initErrorMonitor, captureAppError, showCrashRecoveryBanner } from "./guardian/error-monitor.js";
+import { initErrorMonitor, captureAppError, showCrashRecoveryBanner, recordTiming } from "./guardian/error-monitor.js";
 import { runWithErrorBoundary, runSystemSelfHealPass } from "./guardian/self-healer.js";
 import { initWasmEngine, isWasmEngineReady, warmupLedgerWorker } from "./core/wasm-engine.js";
 const openFinancialAuditModal = (...a) => { void import("./guardian/financial-audit.js").then(m => m.openFinancialAuditModal(...a)); };
@@ -20,6 +20,8 @@ import { clearDashboardView, renderDashboard } from "./features/dashboard.js";
 import { clearBorrowerView, renderBorrowersSection, jumpToBorrowerCard, openAddBorrowerModal, openDrillListModal } from "./features/borrowers.js";
 const loadedLazyModules = new Set();
 function runLazy(key, label, loader, run) {
+    const started = performance.now();
+    const owner = getState().user;
     let t = null;
     if (!loadedLazyModules.has(key))
         t = setTimeout(() => showToast(`⚡ ${label} उघडत आहे...`, "info", 1200), 90);
@@ -27,8 +29,10 @@ function runLazy(key, label, loader, run) {
         loadedLazyModules.add(key);
         if (t)
             clearTimeout(t);
-        run(m);
-    }).catch((err) => {
+        if (getState().user !== owner)
+            return;
+        return run(m);
+    }).then(() => recordTiming(label, started)).catch((err) => {
         if (t)
             clearTimeout(t);
         captureAppError("LAZY_MODULE", err);
@@ -215,13 +219,18 @@ const appActions = {
         if (!st.user)
             return;
         showToast("बॅकअप घेत आहे...", "info", 1500);
+        const started = performance.now();
         const res = await performLiveBackup(st.user.uid, { reason: "manual", userEmail: st.user.email });
+        recordTiming("Backup", started);
+        if (getState().user !== st.user)
+            return;
         showToast(res.message, res.ok ? "ok" : "err");
         lastNotifKey = "";
-        renderAll(true);
+        updateHeaderStatus();
+        renderDashboard(document.getElementById("dashboardRoot"), appActions, true);
     }
 };
-function updateHeaderStatus() {
+function updateHeaderStatus(includeBell = true) {
     const st = getState();
     const brandEl = document.getElementById("brandTitleText");
     const netEl = document.getElementById("netBadge");
@@ -249,7 +258,7 @@ function updateHeaderStatus() {
     const voiceBtn = document.getElementById("headerVoiceBtn");
     if (voiceBtn)
         voiceBtn.classList.toggle("hidden", !isFeatureEnabled("voiceAndOcr"));
-    if (dueBadge) {
+    if (includeBell && dueBadge) {
         const curNotifKey = `${st.activeYm}|${getIstTodayIso()}|${st.ui.pendingOfflineCount}|${st.ui.isOnline ? 1 : 0}`;
         if (lastNotifBorrowersRef !== st.borrowers || lastNotifUdhaariRef !== st.udhaari || lastNotifKey !== curNotifKey) {
             const report = getUnifiedMonthReport();
@@ -1110,28 +1119,45 @@ function bootstrap() {
         scheduleBackgroundMaintenance();
     });
     registerServiceWorkerSilent();
-    let renderRafId = 0;
+    let rendering = false;
     let pendingFiltersOnly = true;
+    let revision = 0;
+    const flush = async () => {
+        const ticket = revision;
+        if (!pendingFiltersOnly) {
+            const started = performance.now();
+            await prepareMonthLedgers();
+            recordTiming("Ledger preparation", started);
+        }
+        if (ticket !== revision) {
+            requestAnimationFrame(flush);
+            return;
+        }
+        const filtersOnly = pendingFiltersOnly;
+        pendingFiltersOnly = true;
+        rendering = false;
+        const started = performance.now();
+        renderAll(false, filtersOnly);
+        recordTiming(filtersOnly ? "Borrower filter" : "Dashboard + list", started);
+        if (!filtersOnly) {
+            scheduleBackgroundMaintenance();
+            scheduleHotPrefetch();
+        }
+    };
     subscribeStore((_state, filtersOnly, meta) => {
         if (meta?.skipMainRender)
             return;
         if (meta?.uiOnly) {
-            updateHeaderStatus();
+            updateHeaderStatus(!rendering);
             return;
         }
-        if (!filtersOnly)
+        if (!filtersOnly) {
             pendingFiltersOnly = false;
-        if (!renderRafId) {
-            renderRafId = requestAnimationFrame(() => {
-                renderRafId = 0;
-                const fo = pendingFiltersOnly;
-                pendingFiltersOnly = true;
-                renderAll(false, fo);
-                if (!fo) {
-                    scheduleBackgroundMaintenance();
-                    scheduleHotPrefetch();
-                }
-            });
+            revision++;
+        }
+        if (!rendering) {
+            rendering = true;
+            requestAnimationFrame(flush);
         }
     });
     subscribeFeatureFlags(() => renderAll(true));

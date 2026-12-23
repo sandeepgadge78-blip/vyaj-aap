@@ -260,9 +260,8 @@ export function openBulkMissingEditModal(uid: string, cases: CourtCase[], onDone
   });
 }
 
-export function openCasesProHub(uid: string, cases: CourtCase[], onDone: () => Promise<void>): void {
+export function openCasesProHub(uid: string, cases: CourtCase[], onDone: () => Promise<void>, dupGroups = findDuplicateActiveCaseGroups(cases)): void {
   let tab: "adv" | "darkhast" | "settle" | "merge" = "adv";
-  const dupGroups = findDuplicateActiveCaseGroups(cases);
   const render = () => {
     const advMap = new Map<string, { name: string; count: number; agreed: number; paid: number; cases: CourtCase[] }>();
     for (const c of cases) {

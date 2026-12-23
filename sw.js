@@ -1,5 +1,5 @@
 // Pin the module graph to one verified release until all previous clients have closed.
-const CACHE_NAME = "vyaj-infinity-cache-v3-5-3-r70-cases-ledger-perf";
+const CACHE_NAME = "vyaj-infinity-cache-v3-5-3-r71-performance";
 const SDK_ASSETS = ["app", "auth", "firestore", "messaging", "app-check"].map(
   (name) => "https://www.gstatic.com/firebasejs/13.4.0/firebase-" + name + "-compat.js"
 );
@@ -20,6 +20,9 @@ const CORE_ASSETS = [
   "./src/core/feature-flags.js",
   "./src/core/ledger-v16.js",
   "./src/core/store.js",
+  "./src/core/customer-risk.js",
+  "./src/core/background.js",
+  "./src/core/background.worker.js",
   "./src/core/financial-validator.js",
   "./src/core/resilience.js",
   "./src/core/wasm-engine.js",

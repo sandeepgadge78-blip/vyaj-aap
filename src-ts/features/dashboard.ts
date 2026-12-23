@@ -1,3 +1,4 @@
+import { recordTiming } from "../guardian/error-monitor.js";
 // व्याज Infinity X - Compact Enterprise 360 Dashboard (Lucide Vector Icons + Zero-Load Memoization + Custom Layout + Business Health Score + Dual-Ring Split + Day Summary) (src-ts/features/dashboard.ts)
 
 import type { AppState, Borrower, LedgerResult } from "../types/domain.js";
@@ -10,7 +11,7 @@ import {
   getLastBackupMeta, getWeeklyBackupReminderState, dismissWeeklyBackupReminder
 } from "../data/backup-vault.js";
 import { saveUnifiedPromises } from "../data/borrowers-repo.js";
-import { computeCustomerRisk } from "./analytics-pro.js";
+import { computeCustomerRisk } from "../core/customer-risk.js";
 import { getDashboardLayout, computeBusinessHealthScore } from "./smart-suite.js";
 import {
   esc, fmtDateShort, cleanMobile, triggerCall, openWhatsApp, openModal, closeModal, buildRingSvg, showToast, openPromptDialog, printPureWhiteA4
@@ -1408,6 +1409,7 @@ export function renderDashboard(containerEl: HTMLElement | null, actions: Dashbo
 
   containerEl.querySelector("#dashPdfBtn")?.addEventListener("click", () => actions.onOpenPdf?.());
   containerEl.querySelector("#dashCasesBtn")?.addEventListener("click", async (event) => {
+    const started = performance.now();
     const button = event.currentTarget as HTMLButtonElement;
     if (button.disabled) return;
     button.disabled = true;
@@ -1419,6 +1421,7 @@ export function renderDashboard(containerEl: HTMLElement | null, actions: Dashbo
       if (getState().user === owner) await cases.openCourtCasesModal();
     } catch (err) { showToast(err instanceof Error ? err.message : "केस उघडता आली नाही.", "err"); }
     finally {
+      recordTiming("Cases", started);
       clearTimeout(timer);
       button.disabled = false;
       button.removeAttribute("aria-busy");

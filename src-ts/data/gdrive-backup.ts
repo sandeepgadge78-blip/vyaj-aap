@@ -1,10 +1,11 @@
+import { serializeBackup } from "../core/background.js";
 // Vyaj Hishob Vahi v4.0.1 - Google Drive GIS OAuth 2.0 + Firebase Google Fallback + 3-Tier Encrypted Backup (src-ts/data/gdrive-backup.ts)
 // Layer: data (reuses readAccountImage + encryptBackupPayload + SHA-256 verification; zero boot load)
 
 import { auth } from "../core/firebase.js";
 import { getOrCreateNonExtractableQueueKey } from "./offline-queue.js";
 import { unsealZeroKnowledgeBackup, sealZeroKnowledgeBackup, uploadEncryptedBackupToGoogleDrive } from "./google-drive-vault.js";
-import { readAccountImage, requireAccount, stableJson } from "./account-image.js";
+import { readAccountImage, requireAccount } from "./account-image.js";
 import { encryptBackupPayload, decryptBackupPayload, computeSha256Hex } from "./backup-vault.js";
 import { getIstTodayIso } from "../core/ledger-v16.js";
 
@@ -365,7 +366,8 @@ export async function weeklyDriveBackup(uid: string, setup?: { pass: string; tok
       const previous = await download();
       const prior = await unsealZeroKnowledgeBackup<{ownerUid: string}>(await previous.text(), pass);
       if (prior.ownerUid !== uid) throw new Error("Drive खात्याची पडताळणी अयशस्वी.");
-      unchanged = stableJson(prior) === stableJson(image);
+      unchanged = await serializeBackup(prior) === await serializeBackup(image);
+      requireAccount(uid);
       if (!unchanged) {
         const { envelopeJson } = await sealZeroKnowledgeBackup(image, pass);
         requireAccount(uid);

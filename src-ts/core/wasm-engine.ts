@@ -1,6 +1,6 @@
 // व्याज Infinity X - Rust WASM Financial Engine Bridge + Self-Healing TS Fallback (src-ts/core/wasm-engine.ts)
 
-import type { Borrower } from "../types/domain.js";
+import type { Borrower, LedgerResult } from "../types/domain.js";
 import {
   calcInterestPaise,
   compareYm,
@@ -881,3 +881,12 @@ export async function computeBorrowerLedgersBatchInWorker(
 }
 
 export { paiseToRupees };
+
+// Use the full BigInt ledger for the dashboard, including due months and payment breakdowns.
+export async function fullLedgersInWorker(borrowers: Borrower[], ym: string, asOfIso: string) {
+  const { ledgers } = await callLedgerWorker<{ reqId: string; ok: boolean; ledgers: LedgerResult[] }>(
+    { type: "FULL_LEDGERS", borrowers, ym, asOfIso }, 2500
+  );
+  if (ledgers.length !== borrowers.length) throw new Error("Incomplete ledger batch");
+  return ledgers;
+}

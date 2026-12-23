@@ -15,7 +15,7 @@ import {
   creditAdvanceWallet, applyAdvanceWalletToMonth, saveUnifiedPromises
 } from "../data/borrowers-repo.js";
 import { maybeAutoPostCashbook } from "../data/cashbook-repo.js";
-import { computeCustomerRisk, type CustomerRiskResult } from "./analytics-pro.js";
+import { computeCustomerRisk, type CustomerRiskResult } from "../core/customer-risk.js";
 import { openForeclosureModal } from "./foreclosure.js";
 import {
   buildPassbookData, openPassbookModal, openDigitalReceiptModal,
@@ -181,7 +181,10 @@ export function renderBorrowersSection(containerEl: HTMLElement | null, forceRen
 
     let searchComposing = false;
     const searchInpEl = containerEl.querySelector("#vyajSearchInput") as HTMLInputElement | null;
-    searchInpEl?.addEventListener("compositionstart", () => { searchComposing = true; });
+    searchInpEl?.addEventListener("compositionstart", () => {
+      if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
+      searchComposing = true;
+    });
     searchInpEl?.addEventListener("compositionend", () => {
       searchComposing = false;
       openCardId = null;
@@ -195,7 +198,7 @@ export function renderBorrowersSection(containerEl: HTMLElement | null, forceRen
       if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
       searchDebounceTimer = setTimeout(() => {
         searchDebounceTimer = null;
-        updateFilters({ search: val });
+        if (searchInpEl.isConnected && !searchComposing) updateFilters({ search: val });
       }, 120);
     });
 

@@ -3,7 +3,7 @@ import { isFeatureEnabled } from "../core/feature-flags.js";
 import { formatRupeesInr, formatPaiseInr, fmtYmMr, getIstTodayIso, getIstCurrentYm, getIstParts, parseStrictDate, nextYm, prevYm, MONTHS_MR, evaluateCompound, toPaise, paiseToRupees, calcInterestPaise, daysInMonth } from "../core/ledger-v16.js";
 import { addBorrower, updateBorrower, syncInterestToCurrentRate, softDeleteBorrower, reopenAccount, collectMonthlyPayment, resetMonthPayment, payPastDueAmount, saveManualPastDue, deleteManualPastDue, addExtraPrincipal, reducePrincipal, saveHistoricalTerms, toggleOptInCompound, runOptInCompound, creditAdvanceWallet, applyAdvanceWalletToMonth, saveUnifiedPromises } from "../data/borrowers-repo.js";
 import { maybeAutoPostCashbook } from "../data/cashbook-repo.js";
-import { computeCustomerRisk } from "./analytics-pro.js";
+import { computeCustomerRisk } from "../core/customer-risk.js";
 import { openForeclosureModal } from "./foreclosure.js";
 import { buildPassbookData, openPassbookModal, openDigitalReceiptModal, openVachanChitthiModal, openDocsModal, openDrillListModal, renderBorrowerDocsTab } from "./borrowers-modals.js";
 import { esc, cleanMobile, fmtDateShort, prepareSmartSearch, showToast, triggerCall, openWhatsApp, openModal, closeModal, openConfirmDialog, openPromptDialog } from "../ui/dom-utils.js";
@@ -141,7 +141,11 @@ export function renderBorrowersSection(containerEl, forceRender = false) {
     `;
         let searchComposing = false;
         const searchInpEl = containerEl.querySelector("#vyajSearchInput");
-        searchInpEl?.addEventListener("compositionstart", () => { searchComposing = true; });
+        searchInpEl?.addEventListener("compositionstart", () => {
+            if (searchDebounceTimer)
+                clearTimeout(searchDebounceTimer);
+            searchComposing = true;
+        });
         searchInpEl?.addEventListener("compositionend", () => {
             searchComposing = false;
             openCardId = null;
@@ -157,7 +161,8 @@ export function renderBorrowersSection(containerEl, forceRender = false) {
                 clearTimeout(searchDebounceTimer);
             searchDebounceTimer = setTimeout(() => {
                 searchDebounceTimer = null;
-                updateFilters({ search: val });
+                if (searchInpEl.isConnected && !searchComposing)
+                    updateFilters({ search: val });
             }, 120);
         });
         containerEl.querySelector("#vyajFilterPills")?.addEventListener("click", (ev) => {

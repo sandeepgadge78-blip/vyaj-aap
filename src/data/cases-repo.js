@@ -114,21 +114,36 @@ export async function listCourtCases(uid) {
     if (casesInFlight && casesInFlight.uid === uid)
         return casesInFlight.promise;
     const run = (async () => {
-        const snap = await caseCollection(uid).get();
-        caseCollection(uid);
-        if (snap.metadata?.fromCache)
-            throw new Error("ऑफलाइन आहे. अद्ययावत केससाठी इंटरनेट जोडा.");
+        const owner = getState().user;
+        const col = caseCollection(uid);
+        const rows = [];
+        const size = 64;
+        let cursor;
+        do {
+            caseCollection(uid);
+            if (getState().user !== owner)
+                throw new Error("खाते बदलले आहे.");
+            const query = cursor ? col.startAfter(cursor) : col;
+            const page = await query.limit(size).get({ source: "server" });
+            caseCollection(uid);
+            if (getState().user !== owner || page.metadata?.fromCache)
+                throw new Error("केस पुन्हा उघडा.");
+            for (const doc of page.docs) {
+                const raw = doc.data();
+                const item = normalizeCaseRecord({ ...raw, id: doc.id }, doc.id);
+                if (!raw.caseRevision)
+                    item.legacyBase = stableJson(raw);
+                rows.push(item);
+            }
+            cursor = page.docs.length === size ? page.docs[size - 1] : null;
+            if (cursor)
+                await new Promise(resolve => setTimeout(resolve, 0));
+        } while (cursor);
         try {
             localStorage.removeItem("vyaj_court_cases_v1_" + uid);
         }
         catch { }
-        return snap.docs.map((d) => {
-            const raw = d.data();
-            const item = normalizeCaseRecord({ ...raw, id: d.id }, d.id);
-            if (!raw.caseRevision)
-                item.legacyBase = stableJson(raw);
-            return item;
-        }).sort((a, b) => a.status !== b.status
+        return rows.sort((a, b) => a.status !== b.status
             ? (a.status === "active" ? -1 : 1)
             : (a.nextHearingDate || "9999-12-31").localeCompare(b.nextHearingDate || "9999-12-31"));
     })();
@@ -1151,7 +1166,9 @@ function totalDocPagesCount(c) {
     const cd = (c.courtDocs || []).reduce((acc, d) => acc + Math.max(1, d.pageSubDocIds?.length || d.pageCount || 1), 0);
     return cf + cd;
 }
-export function findDuplicateActiveCaseGroups(cases) {
+function* duplicateScan(cases) {
+    let comparisons = 0;
+    let started = performance.now();
     const groups = [];
     const seen = [];
     const withoutCnr = [];
@@ -1176,6 +1193,10 @@ export function findDuplicateActiveCaseGroups(cases) {
         }
         const current = { item: c, cnr, number: isCompleteCaseNo(c.caseNo) ? normStr(c.caseNo || "") : null, party: partyKey(c.borrowerName) };
         for (const candidate of cnr && !repeated ? withoutCnr : seen) {
+            if (++comparisons % 128 === 0 && performance.now() - started >= 8) {
+                yield;
+                started = performance.now();
+            }
             const other = candidate.item;
             if ((candidate.cnr && cnr && candidate.cnr !== cnr) || other.caseType !== c.caseType ||
                 other.parentCaseId === c.id || c.parentCaseId === other.id)
@@ -1195,6 +1216,23 @@ export function findDuplicateActiveCaseGroups(cases) {
             withoutCnr.push(current);
     }
     return groups;
+}
+export function findDuplicateActiveCaseGroups(cases) {
+    const scan = duplicateScan(cases);
+    let step = scan.next();
+    while (!step.done)
+        step = scan.next();
+    return step.value;
+}
+export async function reviewDuplicateGroups(cases, current) {
+    const scan = duplicateScan(cases);
+    while (current()) {
+        const step = scan.next();
+        if (step.done)
+            return step.value;
+        await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    return null;
 }
 export async function setDuplicateLink(uid, primary, copy, undo = false) {
     const col = caseCollection(uid);
