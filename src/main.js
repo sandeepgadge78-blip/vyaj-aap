@@ -1087,7 +1087,6 @@ function bootstrap() {
         const run = () => {
             if (document.hidden || !getState().user)
                 return;
-            void import("./features/books.js").catch(() => { });
             void import("./features/udhaari.js").catch(() => { });
         };
         setTimeout(() => {
@@ -1333,17 +1332,13 @@ window.addEventListener("popstate", (event) => {
     if (anyModalOpen)
         return;
     const drawer = document.getElementById("sideDrawer");
-    const workspace = document.getElementById("courtCasesWorkspace");
-    if (workspace || (drawer && !drawer.classList.contains("hidden"))) {
+    if (drawer && !drawer.classList.contains("hidden")) {
         vyajLastBackTs = 0;
         try {
             history.pushState({ vyajHomeGuard: true }, "");
         }
         catch { }
-        if (workspace)
-            (workspace.querySelector("#cdBackListBtn") || workspace.querySelector("#cosExitBtn"))?.click();
-        else
-            closeSideDrawer();
+        closeSideDrawer();
         return;
     }
     const now = Date.now();

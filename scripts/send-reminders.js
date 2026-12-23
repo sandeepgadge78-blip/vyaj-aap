@@ -86,30 +86,6 @@ async function run() {
       const reminderStateSnap = await reminderStateRef.get().catch(() => null);
       const lastSentKey = String(reminderStateSnap?.data()?.lastSlotKey || "");
       const slotKey = `${todayStr}_${slot}`;
-      // Read the current hearing date at delivery time. Keep names off the lock screen.
-      const hearingKey = `${tomorrowStr}_${slot}`;
-      if (reminderStateSnap?.data()?.hearingSlot !== hearingKey) {
-        try {
-          const hearings = await userDoc.ref.collection("courtCases").where("nextHearingDate", "==", tomorrowStr).get();
-          const count = hearings.docs.filter(doc => {
-            const row = doc.data();
-            return !row.isDeleted && row.status !== "closed" && !String(row.stage || "").startsWith("निकाली");
-          }).length;
-          if (count) {
-            const delivery = { accepted: 0 };
-            tokens = await sendToTokensAndCleanup(userDoc.ref, tokens, {
-              title: "उद्या कोर्टाची सुनावणी",
-              body: `${tomorrowStr} • ${count} सुनावणी. तपशील अ‍ॅपमध्ये पहा.`,
-              tag: "vyaj-hearing-" + hearingKey, delivery
-            });
-            if (delivery.accepted) await reminderStateRef.set({ hearingSlot: hearingKey, hearingAccepted: delivery.accepted }, { merge: true });
-            else console.warn("Hearing reminder not accepted by FCM");
-          }
-        } catch (err) {
-          console.error("Hearing reminder failed", err?.code || "unknown");
-          process.exitCode = 1;
-        }
-      }
       if (lastSentKey === slotKey) continue;
 
       // १. व्याज खात्यांचे आजचे व थकीत आणि उद्याचे वायदे (नेमकी BigInt थकबाकी तपासून)

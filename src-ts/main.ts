@@ -1108,7 +1108,6 @@ function bootstrap(): void {
     prefetchedHotModules = true;
     const run = () => {
       if (document.hidden || !getState().user) return;
-      void import("./features/books.js").catch(() => {});
       void import("./features/udhaari.js").catch(() => {});
     };
     setTimeout(() => {
@@ -1355,12 +1354,10 @@ window.addEventListener("popstate", (event) => {
   const anyModalOpen = event.defaultPrevented || Boolean(document.querySelector(".modal-backdrop:not(.hidden)"));
   if (anyModalOpen) return;
   const drawer = document.getElementById("sideDrawer");
-  const workspace = document.getElementById("courtCasesWorkspace");
-  if (workspace || (drawer && !drawer.classList.contains("hidden"))) {
+  if (drawer && !drawer.classList.contains("hidden")) {
     vyajLastBackTs = 0;
     try { history.pushState({ vyajHomeGuard: true }, ""); } catch {}
-    if (workspace) (workspace.querySelector<HTMLElement>("#cdBackListBtn") || workspace.querySelector<HTMLElement>("#cosExitBtn"))?.click();
-    else closeSideDrawer();
+    closeSideDrawer();
     return;
   }
   const now = Date.now();

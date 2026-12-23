@@ -1150,7 +1150,6 @@ export function renderDashboard(containerEl: HTMLElement | null, actions: Dashbo
           <button type="button" style="background:#1d4ed8; color:#fff; border-color:rgba(125,211,252,0.45);" id="dashMonthActBtn">${svgIcon("list", 14)}<span>नोंदी</span></button>
           <button type="button" class="teal" id="dashPreviewBtn">${svgIcon("calculator", 14)}<span>अंदाज</span></button>
           <button type="button" class="purple" id="dashTodaySummaryBtn">${svgIcon("calendar", 14)}<span>दिवस</span></button>
-          <button type="button" style="background:#b45309; color:#fff; border-color:rgba(251,191,36,0.45);" id="dashCasesBtn">${svgIcon("shield", 14)}<span>केसेस</span></button>
         </div>
         <div class="hero-prog-wrap">
           <div class="hero-prog-head">
@@ -1407,9 +1406,6 @@ export function renderDashboard(containerEl: HTMLElement | null, actions: Dashbo
   });
 
   containerEl.querySelector("#dashPdfBtn")?.addEventListener("click", () => actions.onOpenPdf?.());
-  containerEl.querySelector("#dashCasesBtn")?.addEventListener("click", () => {
-    window.open("https://vyaj-cases-pro.web.app", "_blank", "noopener,noreferrer");
-  });
   containerEl.querySelector("#dashExcelBtn")?.addEventListener("click", () => actions.onExportExcel?.());
   containerEl.querySelector("#dashMonthActBtn")?.addEventListener("click", () => actions.onOpenMonthActivity?.());
   containerEl.querySelector("#dashPreviewBtn")?.addEventListener("click", () => actions.onOpenInterestPreview?.());

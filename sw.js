@@ -1,5 +1,5 @@
 // Pin the module graph to one verified release until all previous clients have closed.
-const CACHE_NAME = "vyaj-infinity-cache-v3-5-3-r72-cases-split";
+const CACHE_NAME = "vyaj-infinity-cache-v3-5-3-r73-clean-audit";
 const SDK_ASSETS = ["app", "auth", "firestore", "messaging", "app-check"].map(
   (name) => "https://www.gstatic.com/firebasejs/13.4.0/firebase-" + name + "-compat.js"
 );
@@ -62,7 +62,6 @@ const CORE_ASSETS = [
   "./src/features/analytics-pro.js",
   "./src/features/smart-suite.js",
   "./src/features/ocr-scanner.js",
-  "./src/features/books.js",
   "./src/case-files/reader.mjs",
   "./src/features/security-pin.js",
   "./src/features/reminders-fcm.js",
