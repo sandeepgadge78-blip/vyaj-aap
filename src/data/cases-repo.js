@@ -959,7 +959,7 @@ export function buildCaseUpsertPlan(existingCases, draft) {
             const sameBorrower = Boolean(draft.borrowerId && c.borrowerId && c.borrowerId === draft.borrowerId);
             const cName = normPartyName(c.borrowerName);
             const cToks = cName.split(/\s+/).filter(t => t.length >= 2);
-            const sameName = Boolean(dName && dName !== normPartyName("अज्ञात ग्राहक") && (cName === dName || (dToks.length >= 2 && cToks.length >= 2 && dToks[0] === cToks[0] && dToks[dToks.length - 1] === cToks[cToks.length - 1])));
+            const sameName = Boolean(dName && dName !== normPartyName("अज्ञात ग्राहक") && (cName === dName || isFuzzySameParty(c.borrowerName, draft.borrowerName || "") || (dToks.length >= 2 && cToks.length >= 2 && dToks[0] === cToks[0] && dToks[dToks.length - 1] === cToks[cToks.length - 1])));
             if (dCnr && c.cnr)
                 continue;
             if (sameBorrower || sameName || (validCaseNo && dNo === normStr(c.caseNo || "")))
@@ -1090,37 +1090,81 @@ export function buildCaseUpsertPlan(existingCases, draft) {
         changes.push("फाईलमधील माहिती आधीच अद्ययावत आहे (तारीख सिंक)");
     return { action: "update", matchReason, existingCase: match, mergedCase: merged, changes };
 }
+function ocrEditDist(a, b) {
+    if (Math.abs(a.length - b.length) > 2)
+        return 3;
+    let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+    for (let i = 1; i <= a.length; i++) {
+        const cur = [i];
+        for (let j = 1; j <= b.length; j++)
+            cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+        prev = cur;
+    }
+    return prev[b.length];
+}
+function cleanOcrPersonKey(raw) {
+    return normPartyName(String(raw || "").replace(/[lI1|][{<]/g, "k").replace(/[{}\[\]~`]/g, ""));
+}
+function isFuzzySameParty(aRaw, bRaw) {
+    const a = cleanOcrPersonKey(aRaw), b = cleanOcrPersonKey(bRaw);
+    if (!a || !b || a === normPartyName("अज्ञात ग्राहक") || b === normPartyName("अज्ञात ग्राहक"))
+        return false;
+    if (a === b)
+        return true;
+    const ac = a.replace(/\s+/g, ""), bc = b.replace(/\s+/g, "");
+    if (ac.length >= 10 && bc.length >= 10 && ocrEditDist(ac, bc) <= 2)
+        return true;
+    const ta = a.split(/\s+/).filter(t => t.length >= 2), tb = b.split(/\s+/).filter(t => t.length >= 2);
+    if (ta.length >= 2 && tb.length >= 2) {
+        const firstOk = ta[0] === tb[0] || (ta[0].length >= 5 && tb[0].length >= 5 && ocrEditDist(ta[0], tb[0]) <= 2);
+        const lastA = ta[ta.length - 1], lastB = tb[tb.length - 1];
+        const lastOk = lastA === lastB || (lastA.length >= 5 && lastB.length >= 5 && ocrEditDist(lastA, lastB) <= 2);
+        if (firstOk && lastOk)
+            return true;
+    }
+    return false;
+}
 function totalDocPagesCount(c) {
-    return (c.courtDocs || []).reduce((acc, d) => acc + Math.max(1, d.pageSubDocIds?.length || d.pageCount || 1), 0);
+    const cf = (c.caseFiles || []).reduce((acc, d) => acc + Math.max(1, d.tags?.length || d.pageSubDocIds?.length || 1), 0);
+    const cd = (c.courtDocs || []).reduce((acc, d) => acc + Math.max(1, d.pageSubDocIds?.length || d.pageCount || 1), 0);
+    return cf + cd;
 }
 export function findDuplicateActiveCaseGroups(cases) {
     const groups = [];
-    const byName = new Map();
+    const seen = [];
     const byCnr = new Map();
+    const pairSeen = new Set();
     for (const c of cases) {
         if (c.duplicateOf)
             continue;
-        const name = normPartyName(c.borrowerName);
         const cnr = c.cnr?.replace(/[\s-]/g, "").toUpperCase();
         if (cnr) {
             const prior = byCnr.get(cnr) || [];
-            if (prior.length)
-                groups.push([prior[0], c]);
+            if (prior.length) {
+                const pk = [prior[0].id, c.id].sort().join("|");
+                if (!pairSeen.has(pk)) {
+                    pairSeen.add(pk);
+                    groups.push([prior[0], c]);
+                }
+            }
             prior.push(c);
             byCnr.set(cnr, prior);
         }
-        if (!name || name === normPartyName("अज्ञात ग्राहक"))
-            continue;
-        const prior = byName.get(name) || [];
-        for (const other of prior) {
-            if ((other.cnr && cnr) || other.caseType !== c.caseType || other.parentCaseId === c.id || c.parentCaseId === other.id)
+        for (const other of seen) {
+            if (!isFuzzySameParty(other.borrowerName, c.borrowerName))
+                continue;
+            const oCnr = other.cnr?.replace(/[\s-]/g, "").toUpperCase();
+            if ((oCnr && cnr && oCnr !== cnr) || other.caseType !== c.caseType || other.parentCaseId === c.id || c.parentCaseId === other.id)
                 continue;
             if (isCompleteCaseNo(c.caseNo) && isCompleteCaseNo(other.caseNo) && normStr(c.caseNo || "") !== normStr(other.caseNo || ""))
                 continue;
-            groups.push([other, c]);
+            const pk = [other.id, c.id].sort().join("|");
+            if (!pairSeen.has(pk)) {
+                pairSeen.add(pk);
+                groups.push([other, c]);
+            }
         }
-        prior.push(c);
-        byName.set(name, prior);
+        seen.push(c);
     }
     return groups;
 }
@@ -1173,8 +1217,8 @@ export function pickMasterAndSecondaryCase(a, b) {
 export function mergeCourtCasePair(master, sec) {
     if (master.cnr && sec.cnr && master.cnr.toUpperCase() !== sec.cnr.toUpperCase())
         throw new Error("CNR conflict");
-    if ((sec.caseFiles?.length || master.caseFiles?.length || sec.ledgerEntries?.some(x => x.internalCost) || master.ledgerEntries?.some(x => x.internalCost)) && master.id !== sec.id && (sec.caseRevision || sec.legacyBase))
-        throw new Error("Review files and visit expenses before merge.");
+    if (sec.caseFiles?.length && master.id !== sec.id)
+        throw new Error("दुसऱ्या केसमध्येही PDF फाईल्स आहेत; आधी त्या तपासा.");
     const pickDate = (d1, d2) => {
         if (d1 && !d1.endsWith("-01-01"))
             return d1;
@@ -1210,7 +1254,7 @@ export function mergeCourtCasePair(master, sec) {
         ...master,
         id: master.id,
         borrowerId: master.borrowerId || sec.borrowerId || "",
-        borrowerName: master.borrowerName.length >= sec.borrowerName.length ? master.borrowerName : sec.borrowerName,
+        borrowerName: (/[{}\[\]~|]/.test(master.borrowerName) && !/[{}\[\]~|]/.test(sec.borrowerName)) ? sec.borrowerName : (!/[{}\[\]~|]/.test(master.borrowerName) && /[{}\[\]~|]/.test(sec.borrowerName)) ? master.borrowerName : (master.borrowerName.length >= sec.borrowerName.length ? master.borrowerName : sec.borrowerName),
         mobile: master.mobile || sec.mobile || "",
         caseType: mergedType,
         cnr: master.cnr || sec.cnr || "",

@@ -188,6 +188,7 @@ const headings:Array<[string,RegExp]>=[
 ];
 export const slots=[...new Set([...headings.map(([s])=>s),'Form 10','Licence','Ledger','Cash book','ID proof','Salary slip','Returned envelope','Plaint cover','Verification','Exhibit','Notice','Reply','Attachment','Warrant','Settlement','Payment receipt','Review'])];
 export const cnrKey=(x?:string)=>String(x||'').replace(/[\s-]/g,'').toUpperCase();
+const fixOcrName=(s:string)=>s.replace(/[lI1|][{<]/g,'k').replace(/[{}\[\]~`]/g,'').replace(/\s+/g,' ').trim();
 const nameKey=(x?:string)=>String(x||'').normalize('NFKC').toLowerCase().replace(/^(mr|mrs|ms|shri|smt)\.?\s+/,'').replace(/[^\p{L}\p{M}\p{N}]/gu,'');
 function iso(raw?:string){
 if(!raw)return '';
@@ -333,8 +334,8 @@ if(!v?.trim()||fields[k]||conflicts.has(k))return;
 fields[k]=v.trim();source[k]=i+1;
 }
 if(cnrs.length===1)add('cnr',cnrs[0],ids.findIndex(a=>a.includes(cnrs[0])));
-const cleanParty=(s?:string)=>s?.replace(/(?:\s|\.{2,})+(?:Defendant|Respondent|Accused|Plaintiff|Petitioner|Applicant|of\s*Mumbai|an\s*adult|aged\s*about).*$/i,'').trim().replace(/[,.;:|\/\\]+$/g,'').trim().replace(/\s+[A-Z]$/,'').replace(/\s+/g,' ').trim()||'';
-const cleanCourt=(s?:string)=>s?.replace(/\bMUMBA\s+Y\b/gi,'MUMBAI').replace(/\s+/g,' ').trim()||'';
+const cleanParty=(s?:string)=>fixOcrName(s?.replace(/(?:\s|\.{2,})+(?:Defendant|Respondent|Accused|Plaintiff|Petitioner|Applicant|of\s*Mumbai|an\s*adult|aged\s*about).*$/i,'').trim().replace(/[,.;:|\/\\]+$/g,'').trim().replace(/\s+[A-Z]$/,'')||'');
+const cleanCourt=(s?:string)=>s?.replace(/\bMUMBA\s*Y\b/gi,'MUMBAI').replace(/\s+/g,' ').trim()||'';
 const BAD_JUDGE=/^(?:his|her)\s+honour(?:\s+ad-?hoc)?\s+judge\.?$/i;
 const p1Def=cleanParty(first.match(/(?:^|\n)\s*[.\s]*(?:Versus|V\/s\.?|Vs\.?)[.\s]*(?:\n\s*(?:Plaintiff|Complainant|Petitioner|Applicant|Versus|Vs\.?)\s*)*\n+\s*(?:1\)?\s*)?(?:Mr[s]?\.?|Ms\.?|Smt\.?|Shri\.?)?\s*([^\n\]]{3,100})/i)?.[1]);
 if(p1Def&&!BAD_PARTY_ROLE.test(p1Def))add('borrowerName',p1Def);
@@ -584,12 +585,24 @@ out.add(m[1]+"/"+(m[2].length===2?"20"+m[2]:m[2]));
 return [...out];
 };
 const nameTokens=(x?:string)=>String(x||"").normalize("NFKC").toLowerCase().replace(/^(?:mr|mrs|ms|shri|smt|dr)\.?\s+/,"").replace(/[^\p{L}\p{M}\p{N}\s]/gu," ").split(/\s+/).filter(t=>t.length>=2);
+const editDist=(a:string,b:string)=>{
+if(Math.abs(a.length-b.length)>2)return 3;
+let prev=Array.from({length:b.length+1},(_,i)=>i);
+for(let i=1;i<=a.length;i++){
+const cur=[i];
+for(let j=1;j<=b.length;j++)cur[j]=Math.min(prev[j]+1,cur[j-1]+1,prev[j-1]+(a[i-1]===b[j-1]?0:1));
+prev=cur;
+}
+return prev[b.length];
+};
+const tokNear=(a:string,b:string)=>a===b||(a.length>=5&&b.length>=5&&editDist(a,b)<=2);
 const samePerson=(a?:string,b?:string)=>{
-const ka=nameKey(a),kb=nameKey(b);
+const ka=nameKey(fixOcrName(a||"")),kb=nameKey(fixOcrName(b||""));
 if(!ka||!kb)return false;
 if(ka===kb)return true;
-const ta=nameTokens(a),tb=nameTokens(b);
-return ta.length>=2&&tb.length>=2&&ta[0]===tb[0]&&ta[ta.length-1]===tb[tb.length-1];
+if(ka.length>=10&&kb.length>=10&&editDist(ka,kb)<=2)return true;
+const ta=nameTokens(fixOcrName(a||"")),tb=nameTokens(fixOcrName(b||""));
+return ta.length>=2&&tb.length>=2&&tokNear(ta[0],tb[0])&&tokNear(ta[ta.length-1],tb[tb.length-1]);
 };
 export function matchCases(cases:CourtCase[],{fields,cnrs}:ReturnType<typeof analyse>){
 if(cnrs.length>1)return {blocked:true,candidates:[]};

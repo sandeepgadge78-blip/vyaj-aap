@@ -1,5 +1,5 @@
 import { formatPaiseInr, getIstTodayIso, toPaise } from "../core/ledger-v16.js";
-import { saveCourtCase, deleteCourtCase, saveCourtCaseDocBlob, loadCourtCaseDocBlob, diffDaysFromToday, getCaseFees, getEffectivePrincipal, getCaseRecoveryAmt, getMissingCaseFields, isCaseClosedOrWithdrawn } from "../data/cases-repo.js";
+import { saveCourtCase, deleteCourtCase, pickMasterAndSecondaryCase, mergeCourtCasePair, saveCourtCaseDocBlob, loadCourtCaseDocBlob, diffDaysFromToday, getCaseFees, getEffectivePrincipal, getCaseRecoveryAmt, getMissingCaseFields, isCaseClosedOrWithdrawn } from "../data/cases-repo.js";
 import { esc, fmtDateShort, showToast, openModal, closeModal, openConfirmDialog, printPureWhiteA4 } from "../ui/dom-utils.js";
 const fmtInr = (v) => formatPaiseInr(toPaise(v));
 const A4_CSS = "body{font-family:'Noto Sans Devanagari',Arial,sans-serif;color:#111;font-size:11px;margin:12px}h2{margin:0 0 4px;font-size:15px}table{width:100%;border-collapse:collapse;margin-top:8px}th,td{border:1px solid #333;padding:5px 6px;text-align:left}th{background:#f1f5f9}.r{text-align:right;font-variant-numeric:tabular-nums}.tot td{font-weight:700;background:#eef2ff}";
@@ -381,4 +381,53 @@ ${lokAdalatList.map((c, i) => `<tr><td>${i + 1}</td><td>${esc(c.borrowerName)}</
         });
     };
     render();
+}
+export function openSmartMergeModal(uid, grp, onDone) {
+    if (grp.length < 2)
+        return;
+    const [master, sec] = pickMasterAndSecondaryCase(grp[0], grp[1]);
+    let preview = null;
+    let blockReason = "";
+    try {
+        preview = mergeCourtCasePair(master, sec);
+    }
+    catch (e) {
+        blockReason = e instanceof Error ? e.message : "मर्ज शक्य नाही";
+    }
+    const pagesM = (master.caseFiles || []).reduce((s, f) => s + (f.tags?.length || 1), 0);
+    const pagesS = (sec.caseFiles || []).reduce((s, f) => s + (f.tags?.length || 1), 0);
+    openModal("dupMergeModal", `
+    <div class="row-between" style="margin-bottom:8px"><strong>🔗 स्मार्ट डुप्लिकेट मर्ज (एकत्र करा)</strong><button type="button" class="xs" id="dmX">✕</button></div>
+    <div class="meta-box" style="font-size:.74rem;margin-bottom:8px">
+      <div><b>१) ${esc(master.borrowerName)}</b> • ${esc(master.caseNo || master.cnr || "-")} • दावा ${fmtInr(master.claimAmount || 0)} • PDF: ${pagesM} पाने</div>
+      <div style="margin-top:4px"><b>२) ${esc(sec.borrowerName)}</b> • ${esc(sec.caseNo || sec.cnr || "-")} • दावा ${fmtInr(sec.claimAmount || 0)} • PDF: ${pagesS} पाने</div>
+    </div>
+    ${blockReason ? `<div class="meta-box" style="border-left:3px solid var(--err);font-size:.76rem">${esc(blockReason)}</div>` : `
+    <div class="meta-box" style="border-left:3px solid var(--ok);font-size:.75rem;margin-bottom:10px">
+      <div style="font-weight:700;color:#4ade80;margin-bottom:4px">✅ मर्ज केल्यानंतरची एकत्रित केस:</div>
+      <div>• नाव: <b>${esc(preview.borrowerName)}</b></div>
+      <div>• केस क्र.: <b>${esc(preview.caseNo || preview.cnr || "-")}</b> • स्टेज: <b>${esc(preview.stage || "-")}</b></div>
+      <div>• पुढील तारीख: <b>${esc(preview.nextHearingDate || "-")}</b> • दावा: <b>${fmtInr(preview.claimAmount || 0)}</b> • कोर्ट फी: <b>${fmtInr(preview.courtFeePaid || 0)}</b></div>
+      <div>• PDF फाईल्स सुरक्षित राहतील (${pagesM} पाने) आणि डुप्लिकेट नोंद हटवली जाईल.</div>
+    </div>
+    <button type="button" class="success" id="dmGo" style="width:100%">🔗 दोन्ही एकत्र करा (Merge Now)</button>`}
+  `, {
+        onAfterRender: (card) => {
+            card?.querySelector("#dmX")?.addEventListener("click", () => closeModal("dupMergeModal"));
+            card?.querySelector("#dmGo")?.addEventListener("click", async () => {
+                if (!preview)
+                    return;
+                try {
+                    await saveCourtCase(uid, preview);
+                    await deleteCourtCase(uid, sec);
+                    closeModal("dupMergeModal");
+                    showToast("दोन्ही डुप्लिकेट केसेस सुरक्षितपणे एकत्र केल्या!", "ok");
+                    await onDone();
+                }
+                catch (e) {
+                    showToast(e instanceof Error ? e.message : "मर्ज अयशस्वी", "err");
+                }
+            });
+        }
+    });
 }

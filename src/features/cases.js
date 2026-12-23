@@ -1,6 +1,6 @@
 import { documentGroups, roles } from "./case-intake.js";
 import { openStatutoryBooksWorkspace } from "./books.js";
-import { openQuickFeesModal, openDupWrongModal, openCaseReceiptsAndBillModal, openSettlementPlanModal, openBulkMissingEditModal, openCasesProHub } from "./cases-pro.js";
+import { openQuickFeesModal, openDupWrongModal, openSmartMergeModal, openCaseReceiptsAndBillModal, openSettlementPlanModal, openBulkMissingEditModal, openCasesProHub } from "./cases-pro.js";
 import { getState, isDemoSandboxActive } from "../core/store.js";
 import { formatPaiseInr, getIstTodayIso, paiseToRupees, toPaise } from "../core/ledger-v16.js";
 import { CASE_TYPE_LABELS, CASE_STAGES, recoverableExpenses, listCourtCases, saveCourtCase, deleteCourtCase, diffDaysFromToday, computeNi138Deadlines, parseUploadedCaseFile, parseRawCaseText, buildCaseUpsertPlan, computeCasesPortfolioTotals, loadEcourtsLiveConfig, saveEcourtsLiveConfig, testEcourtsLiveProxy, syncSingleCaseLiveFromEcourts, computeCourtInterestPaise, computeMaharashtraSec43RefundPaise, parseAdvancedCourtPdfFile, COURT_DOC_SLOTS, saveCourtCaseDocBlob, loadCourtCaseDocBlob, discardStagedPages, computeDarkhastAlert, computeCpcSec60AttachablePaise, isCompleteCaseNo, sanitizeJudgeName, computeCaseSha256, buildCaseEvidenceChecks, answerCasePdfQuestion, computeCaseInterestTillDatePaise, findDuplicateActiveCaseGroups, setDuplicateLink, mergeCourtCasePair, getVerifiedDupSet, markDupGroupVerified, isCaseClosedOrWithdrawn, isCaseWithdrawn, getCaseRecoveryAmt, getEffectivePrincipal, getCaseFees, getMissingCaseFields, getPdfSummaryFields } from "../data/cases-repo.js";
@@ -2888,24 +2888,10 @@ ${!selectedCase ? `
                 openDupWrongModal(workspaceUid, g, refreshWorkspace);
         }));
         shell.querySelectorAll("[data-dup-merge]").forEach((btn) => {
-            btn.addEventListener("click", async () => {
-                const gi = Number(btn.getAttribute("data-dup-merge"));
-                const grp = getCachedDupGroups()[gi];
-                if (!grp || grp.length < 2)
-                    return;
-                const choice = window.prompt("Keep which case? Enter 1 or 2. Other file stays linked and can be restored.\\n" + grp.map((x, i) => [i + 1, x.borrowerName, x.cnr, x.caseNo, x.filingDate, x.status, x.claimAmount].join(" · ")).join("\\n"));
-                if (choice !== "1" && choice !== "2")
-                    return;
-                const primary = grp[Number(choice) - 1], copy = grp[2 - Number(choice)];
-                if (!await openConfirmDialog({ title: "Link duplicate", message: "Keep " + (primary.cnr || primary.caseNo || primary.borrowerName) + " and exclude the other record from totals?", confirmText: "Link" }))
-                    return;
-                try {
-                    await setDuplicateLink(workspaceUid, primary, copy);
-                    await refreshWorkspace();
-                }
-                catch (e) {
-                    showToast(e instanceof Error ? e.message : "Link failed", "err");
-                }
+            btn.addEventListener("click", () => {
+                const grp = getCachedDupGroups()[Number(btn.getAttribute("data-dup-merge"))];
+                if (grp && grp.length >= 2)
+                    openSmartMergeModal(workspaceUid, grp, refreshWorkspace);
             });
         });
     }
