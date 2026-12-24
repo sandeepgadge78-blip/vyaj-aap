@@ -1,4 +1,3 @@
-import { serializeBackup } from "../core/background.js";
 import { auth, Timestamp, FieldValue, getUserPaths } from "../core/firebase.js";
 import { getState, assertNotDemoSandbox, isDemoSandboxActive } from "../core/store.js";
 export function buildAuditPayload(uid, action, details, userEmail = "") {
@@ -110,28 +109,6 @@ export async function readAccountImage(uid) {
         readSafeDoc("capitalLedger"),
         readSafeDoc("cloudIntegrations")
     ]);
-    const courtCases = await readSafeList("courtCases");
-    const courtDocuments = [];
-    for (const row of courtCases) {
-        const collection = safeCol("courtCases").doc(row.id).collection("docs");
-        const pages = await readList(collection);
-        const ids = new Set(pages.map((page) => page.id));
-        for (const file of row.caseFiles || []) {
-            if (!Array.isArray(file.pageSubDocIds) || !file.pageSubDocIds.length || !/^[a-f0-9]{64}$/.test(file.sha256))
-                throw new Error("Incomplete PDF manifest");
-        }
-        for (const meta of [...(row.courtDocs || []), ...(row.caseFiles || [])]) {
-            for (const id of [...(meta.pageSubDocIds || []), ...(meta.subDocId ? [meta.subDocId] : [])]) {
-                if (!ids.has(id))
-                    throw new Error("केसचे कागदपत्र अपूर्ण आहे. पुन्हा प्रयत्न करा.");
-            }
-        }
-        for (const doc of pages)
-            courtDocuments.push({ caseId: row.id, doc });
-    }
-    if (await serializeBackup(courtCases) !== await serializeBackup(await readSafeList("courtCases"))) {
-        throw new Error("केस बदलली आहे. पुन्हा बॅकअप घ्या.");
-    }
     const documents = [];
     for (let i = 0; i < borrowers.length; i += 6) {
         const batch = borrowers.slice(i, i + 6);
@@ -148,7 +125,7 @@ export async function readAccountImage(uid) {
     const d = root.data() || {};
     const cleanBiz = (d.bizProfile ? portable(d.bizProfile) : {});
     return {
-        ownerUid: uid, format: 4, borrowers, udhaari, documents, statements, courtCases, courtDocuments,
+        ownerUid: uid, format: 4, borrowers, udhaari, documents, statements,
         cashbook: portable(cb.data()?.entries || []),
         profile: { ...cleanBiz, selfWaNumber: d.selfWaNumber || "", webhookUrl: d.webhookUrl || "", upiId: cleanBiz?.upiId || d.selfUpiId || "" },
         settings: settings.exists ? portable(settings.data()) : null,

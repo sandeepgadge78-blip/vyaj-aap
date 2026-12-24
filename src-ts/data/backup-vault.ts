@@ -283,7 +283,7 @@ export function verifyBackupPayload(parsedData: any) {
     };
   }
 
-  const hasV4Data = Boolean(parsedData.courtCases?.length) || V4_COLLECTION_NAMES.some((k) => Array.isArray(parsedData[k]) && parsedData[k].length > 0)
+  const hasV4Data = V4_COLLECTION_NAMES.some((k) => Array.isArray(parsedData[k]) && parsedData[k].length > 0)
     || Boolean(parsedData.capitalLedger)
     || Boolean(parsedData.cloudIntegrations);
   if (!rawBorrowers.length && !rawUdhaari.length && (!hasCashbook || !parsedData.cashbook.length) && !parsedData.profile && !parsedData.settings && !parsedData.statements?.length && !hasV4Data) {
@@ -1057,44 +1057,6 @@ function restoreOperations(paths: any, payload: any, current: any, verifiedCheck
       throw new Error("कागदपत्राचा ग्राहक सापडला नाही.");
     records([doc], null, current.documents.filter((v: any) => v.borrowerId === owner).map((v: any) => v.doc), paths.borrowerDocs(owner), "कागदपत्र", false);
   }
-  // Restore missing records only. Never replace a newer court ledger or an existing page.
-  if (payload.courtCases != null || payload.courtDocuments != null) {
-    if (!Array.isArray(payload.courtCases) || !Array.isArray(payload.courtDocuments))
-      throw new Error("केस बॅकअप अपूर्ण आहे.");
-    const cases = new Map<string, any>();
-    for (const row of payload.courtCases) {
-      const id = safeId(row.id);
-      if (cases.has(id)) throw new Error("दुबार केस ID.");
-      cases.set(id, row);
-    }
-    const pages = new Map<string, Set<string>>();
-    for (const { caseId, doc } of payload.courtDocuments) {
-      const id = safeId(doc.id);
-      if (!cases.has(caseId) || typeof doc.dataUrl !== "string" || !doc.dataUrl) throw new Error("अवैध केस पान.");
-      const ids = pages.get(caseId) || new Set<string>();
-      if (ids.has(id)) throw new Error("दुबार केस पान.");
-      ids.add(id);
-      pages.set(caseId, ids);
-      const existing = current.courtDocuments?.find((x: any) => x.caseId === caseId && x.doc.id === id);
-      if (existing && stableJson(existing.doc) !== stableJson(doc)) throw new Error("केसचे पान बदलले आहे.");
-      if (!existing) add(paths.root.collection("courtCases").doc(caseId).collection("docs").doc(id),
-        null, stripId(doc), "केस पान " + id, { court: true });
-    }
-    for (const [id, row] of cases) {
-      for (const file of row.caseFiles || []) {
-        if (!Array.isArray(file.pageSubDocIds) || !file.pageSubDocIds.length || !/^[a-f0-9]{64}$/.test(file.sha256)) throw new Error("Incomplete PDF manifest");
-      }
-      for (const meta of [...(row.courtDocs || []), ...(row.caseFiles || [])]) {
-        for (const key of [...(meta.pageSubDocIds || []), ...(meta.subDocId ? [meta.subDocId] : [])])
-          if (!pages.get(id)?.has(key)) throw new Error("केसचे पान बॅकअपमध्ये नाही.");
-      }
-      const live = current.courtCases?.find((x: any) => x.id === id);
-      const content = ({ caseRevision: _revision, caseAuditId: _audit, ...rest }: any) => stableJson(rest);
-      if (live && content(live) !== content(row)) throw new Error("केस बदलली आहे. ओव्हरराइट केले नाही: " + id);
-      if (!live) add(paths.root.collection("courtCases").doc(id), null,
-        { ...row, caseRevision: 1, caseAuditId: crypto.randomUUID() }, "केस " + id, { court: true });
-    }
-  }
   for (const row of payload.statements || []) {
     const existing = current.statements.find((v: any) => v.id === row.id);
     if (existing?.closed && stableJson(existing) !== stableJson(row)) throw new Error("बंद स्टेटमेंटवर दुसरी प्रत लिहिता येत नाही.");
@@ -1288,19 +1250,6 @@ export async function restoreFromPayload(
         }
       }
       result.restoredCashbook = restoredCashIds.size;
-    }
-    if (op.court) {
-      await db.runTransaction(async (tx: any) => {
-        const snap = await tx.get(op.ref);
-        requireAccount(uid);
-        if (snap.exists) {
-          if (stableJson(portable(snap.data())) !== stableJson(op.after)) throw new Error("केस बदलली. पुन्हा तपासा.");
-          return;
-        }
-        tx.set(op.ref, unpack(op.after));
-        writeAtomicAuditLog(tx, uid, "CASE_RESTORED", op.ref.id, email, op.after.caseAuditId);
-      });
-      continue;
     }
     if (serverManaged) {
       await restoreFinancialRow(uid, { path: op.ref.path, before: op.before, after: op.after, jobId });
