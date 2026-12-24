@@ -21,7 +21,8 @@ export function generateMasterMonthlyPdf(forceYm?: string): void {
   const ownerLine = [profile?.ownerName, profile?.mobile].filter(Boolean).join(" • ");
   const todayStr = fmtDateShort(getIstTodayIso());
 
-  const mainRowsHtml = enrichedRows.map(({ b, ledger, isNew, extraInfo }, i) => {
+  const activePdfRows = enrichedRows.filter(({ ledger }) => !ledger.isClosed && !(ledger.principalPaise <= 0n && ledger.totalPayablePaise <= 0n));
+  const mainRowsHtml = activePdfRows.map(({ b, ledger, isNew, extraInfo }, i) => {
     const pe = ledger.principalEvents;
     const epParts: string[] = [];
     if (pe.added > 0) epParts.push(`+${formatRupeesInr(pe.added)}`);

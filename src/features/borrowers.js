@@ -1,12 +1,12 @@
 import { getState, updateFilters, getUnifiedMonthReport } from "../core/store.js";
 import { isFeatureEnabled } from "../core/feature-flags.js";
 import { formatRupeesInr, formatPaiseInr, fmtYmMr, getIstTodayIso, getIstCurrentYm, getIstParts, parseStrictDate, nextYm, prevYm, MONTHS_MR, evaluateCompound, toPaise, paiseToRupees, calcInterestPaise, daysInMonth } from "../core/ledger-v16.js";
-import { addBorrower, updateBorrower, syncInterestToCurrentRate, softDeleteBorrower, reopenAccount, collectMonthlyPayment, resetMonthPayment, payPastDueAmount, saveManualPastDue, deleteManualPastDue, addExtraPrincipal, reducePrincipal, saveHistoricalTerms, toggleOptInCompound, runOptInCompound, creditAdvanceWallet, applyAdvanceWalletToMonth, saveUnifiedPromises } from "../data/borrowers-repo.js";
+import { addBorrower, updateBorrower, syncInterestToCurrentRate, softDeleteBorrower, closeAccount, reopenAccount, collectMonthlyPayment, resetMonthPayment, payPastDueAmount, saveManualPastDue, deleteManualPastDue, addExtraPrincipal, reducePrincipal, saveHistoricalTerms, toggleOptInCompound, runOptInCompound, creditAdvanceWallet, applyAdvanceWalletToMonth, saveUnifiedPromises } from "../data/borrowers-repo.js";
 import { maybeAutoPostCashbook } from "../data/cashbook-repo.js";
 import { computeCustomerRisk } from "../core/customer-risk.js";
 import { openForeclosureModal } from "./foreclosure.js";
 import { buildPassbookData, openPassbookModal, openDigitalReceiptModal, openVachanChitthiModal, openDocsModal, openDrillListModal, renderBorrowerDocsTab } from "./borrowers-modals.js";
-import { esc, cleanMobile, fmtDateShort, prepareSmartSearch, showToast, triggerCall, openWhatsApp, openModal, closeModal, openConfirmDialog, openPromptDialog } from "../ui/dom-utils.js";
+import { esc, cleanMobile, fmtDateShort, prepareSmartSearch, showToast, triggerCall, openWhatsApp, openModal, closeModal, openConfirmDialog, openPromptDialog, printPureWhiteA4 } from "../ui/dom-utils.js";
 let openCardId = null;
 const activeTabByCard = new Map();
 const busyPayIds = new Set();
@@ -229,9 +229,10 @@ export function renderBorrowersSection(containerEl, forceRender = false) {
     const started = performance.now();
     const matches = prepareSmartSearch(f.search);
     const filtered = report.rows.filter(({ b, ledger }) => {
-        if (f.account === "active" && ledger.isClosed)
+        const isSettledZero = ledger.isClosed || (ledger.principalPaise <= 0n && ledger.totalPayablePaise <= 0n);
+        if (f.account === "active" && isSettledZero)
             return false;
-        if (f.account === "closed" && !ledger.isClosed)
+        if (f.account === "closed" && !isSettledZero)
             return false;
         if (f.job !== "all" && b.jobType !== f.job)
             return false;
@@ -422,7 +423,13 @@ function buildBorrowerCardHtml(b, ledger, idx, activeYm, hide, todayIso = getIst
                 : (hasPrincipalMismatch ? `<span class="badge partial">⚠️ मुद्दल नियम फरक</span>` : "")))
         : "";
     let cardPromHtml = `<span class="muted" style="font-size:0.71rem;">📅 नाही</span>`;
-    if (cardProm) {
+    if (ledger.isClosed) {
+        cardPromHtml = `<span class="muted" style="font-size:0.71rem;">🔒 खाते बंद</span>`;
+    }
+    else if (ledger.status === "paid" || ledger.totalPayablePaise <= 0n) {
+        cardPromHtml = `<span class="ok-text" style="font-size:0.71rem; font-weight:700;">✅ व्याज जमा</span>`;
+    }
+    else if (cardProm) {
         if (cardProm.isOverdue) {
             cardPromHtml = `<span class="err" style="font-size:0.71rem; font-weight:800;">⚠️ ${esc(fmtDateShort(cardProm.date))}</span>`;
         }
@@ -751,6 +758,7 @@ function buildExpandedTabsHtml(b, ledger, activeYm, tab, promises, hide, risk = 
           <button type="button" class="success sm" data-act="receipt" data-id="${esc(bId)}">🧾 QR पावती</button>
           <button type="button" class="warn sm" data-act="vachan" data-id="${esc(bId)}">📄 वचनचिट्ठी</button>
           <button type="button" class="teal sm" data-act="foreclose" data-id="${esc(bId)}">🧮 आजचा बंद हिशोब</button>
+          <button type="button" class="success sm" data-act="no-dues-pdf" data-id="${esc(bId)}">📄 No-Dues पावती</button>
           <button type="button" class="danger sm" data-act="close-acc" data-id="${esc(bId)}">✅ खाते बंद</button>
           <button type="button" class="danger sm" data-act="soft-del" data-id="${esc(bId)}">🗑️ Recycle Bin</button>
         </div>
@@ -863,6 +871,23 @@ function bindListEvents(listEl, rows, activeYm) {
                             showToast("⚠️ दुहेरी पेमेंट रोखले गेले.", "err");
                         else {
                             await maybeAutoPostCashbook({ uid, txId: res.txId, kind: "borrower", accountId: liveB.id || "", name: liveB.name || "ग्राहक", amount: amt, mode, date: getIstTodayIso(), label: `${fmtYmMr(activeYm)} व्याज जमा` });
+                            if (amt >= ledger.totalPayable) {
+                                try {
+                                    const todayIso = getIstTodayIso();
+                                    const curProms = getUnifiedPromises(liveB);
+                                    let changed = false;
+                                    const nextProms = curProms.map((p) => {
+                                        if (p.status !== "done" && (p.date <= todayIso || p.date.startsWith(activeYm))) {
+                                            changed = true;
+                                            return { ...p, status: "done" };
+                                        }
+                                        return p;
+                                    });
+                                    if (changed)
+                                        await saveUnifiedPromises(uid, getLiveB(), nextProms, { userEmail: email });
+                                }
+                                catch { }
+                            }
                             showToast(`✅ ₹${amt.toLocaleString("en-IN")} यशस्वीरित्या जमा झाले!`, "ok");
                         }
                     }
@@ -955,10 +980,18 @@ function bindListEvents(listEl, rows, activeYm) {
                         const monthChoices = Array.from(new Set([activeYm, curYm, nextYm(activeYm), nextYm(curYm)]))
                             .filter((m) => !b.startYm || m >= b.startYm)
                             .sort()
-                            .map((m) => ({ value: m, label: `${fmtYmMr(m)} (${m})`, selected: m === defaultEffYm }));
+                            .map((m) => ({
+                            value: m,
+                            label: m === activeYm
+                                ? `याच महिन्यात व्याज लावा — ${fmtYmMr(m)}`
+                                : m === nextYm(activeYm)
+                                    ? `पुढच्या महिन्यापासून व्याज लावा — ${fmtYmMr(m)}`
+                                    : `${fmtYmMr(m)} (${m}) पासून`,
+                            selected: m === defaultEffYm
+                        }));
                         const resPr = await openPromptDialog({
                             title: `अतिरिक्त मुद्दल — ${b.name}`,
-                            message: `सध्याचे मुद्दल: ₹${ledger.principal.toLocaleString("en-IN")}`,
+                            message: `सध्याचे मुद्दल: ₹${ledger.principal.toLocaleString("en-IN")} • दर: ${Number(b.rate || 0)}% (${ledger.paidThisMonthPaise > 0n ? "चालू महिन्याचे व्याज जमा असल्याने पुढचा महिना निवडला आहे" : "याच किंवा पुढच्या महिन्यापासून व्याज निवडा"})`,
                             label: "वाढवायची मुद्दल रक्कम (₹) *",
                             inputType: "number",
                             inputMode: "decimal",
@@ -980,8 +1013,22 @@ function bindListEvents(listEl, rows, activeYm) {
                         if (!resPr || amt <= 0)
                             return;
                         const effYm = resPr.selected || defaultEffYm;
+                        const oldPrin = ledger.principal;
                         await addExtraPrincipal(uid, getLiveB(), amt, "अतिरिक्त मुद्दल", email, { clearFixedInterest: Boolean(resPr.checked), effectiveYm: effYm });
+                        const newPrin = oldPrin + amt;
                         showToast(`✅ अतिरिक्त मुद्दल +₹${amt.toLocaleString("en-IN")} (${fmtYmMr(effYm)} पासून) जोडले!`, "ok");
+                        if (cleanMobile(b.mobile).length >= 10) {
+                            const sendWa = await openConfirmDialog({
+                                title: "WhatsApp पावती पाठवायची का?",
+                                message: `जुने मुद्दल ₹${oldPrin.toLocaleString("en-IN")} + नवीन ₹${amt.toLocaleString("en-IN")} = एकूण ₹${newPrin.toLocaleString("en-IN")} (व्याज ${fmtYmMr(effYm)} पासून).`,
+                                confirmText: "💬 WhatsApp पाठवा",
+                                cancelText: "नंतर"
+                            });
+                            if (sendWa) {
+                                const biz = String(getState().profile?.bizName || "व्याज हिशोब वही");
+                                openWhatsApp(b.mobile, `नमस्कार *${b.name}*,\nअतिरिक्त मुद्दल नोंद कन्फर्मेशन:\n• जुने मुद्दल: ₹${oldPrin.toLocaleString("en-IN")}\n• अतिरिक्त मुद्दल: +₹${amt.toLocaleString("en-IN")}\n• एकूण नवीन मुद्दल: *₹${newPrin.toLocaleString("en-IN")}*\n• नवीन व्याज लागू: *${fmtYmMr(effYm)} पासून*\n— *${biz}*`);
+                            }
+                        }
                     });
                     return;
                 }
@@ -992,7 +1039,15 @@ function bindListEvents(listEl, rows, activeYm) {
                         const monthChoices = Array.from(new Set([activeYm, curYm, nextYm(activeYm), nextYm(curYm)]))
                             .filter((m) => !b.startYm || m >= b.startYm)
                             .sort()
-                            .map((m) => ({ value: m, label: `${fmtYmMr(m)} (${m})`, selected: m === defaultEffYm }));
+                            .map((m) => ({
+                            value: m,
+                            label: m === activeYm
+                                ? `याच महिन्यापासून कमी करा — ${fmtYmMr(m)}`
+                                : m === nextYm(activeYm)
+                                    ? `पुढच्या महिन्यापासून कमी करा — ${fmtYmMr(m)}`
+                                    : `${fmtYmMr(m)} (${m}) पासून`,
+                            selected: m === defaultEffYm
+                        }));
                         const resPr = await openPromptDialog({
                             title: `मुद्दल परत / कपात — ${b.name}`,
                             message: `सध्याचे मुद्दल: ₹${ledger.principal.toLocaleString("en-IN")}`,
@@ -1016,8 +1071,39 @@ function bindListEvents(listEl, rows, activeYm) {
                         if (!resPr || amt <= 0)
                             return;
                         const effYm = resPr.selected || defaultEffYm;
+                        const oldPrin = ledger.principal;
                         await reducePrincipal(uid, getLiveB(), amt, "मुद्दल कपात", email, { clearFixedInterest: Boolean(resPr.checked), effectiveYm: effYm });
-                        showToast(`✅ मुद्दल -₹${amt.toLocaleString("en-IN")} (${fmtYmMr(effYm)} पासून) कमी झाले!`, "ok");
+                        const newPrin = Math.max(0, oldPrin - amt);
+                        if (newPrin <= 0 && ledger.totalPayable <= 0) {
+                            try {
+                                await closeAccount(uid, getLiveB(), 0, "पूर्ण मुद्दल परत झाल्याने खाते आपोआप बंद", email);
+                            }
+                            catch { }
+                            showToast(`✅ पूर्ण मुद्दल जमा! ${b.name} चे खाते बंद (Closed) झाले.`, "ok");
+                            const wantPdf = await openConfirmDialog({
+                                title: "खाते पूर्ण जमा (No-Dues) पावती",
+                                message: "मुद्दल ₹0 व बाकी ₹0 झाल्यामुळे हे खाते आता सक्रिय यादी व PDF मधून बाजूला केले आहे. No-Dues प्रमाणपत्र प्रिंट करायचे का?",
+                                confirmText: "📄 No-Dues PDF काढा",
+                                cancelText: "बंद करा"
+                            });
+                            if (wantPdf)
+                                printNoDuesCertificate(getLiveB(), ledger);
+                        }
+                        else {
+                            showToast(`✅ मुद्दल -₹${amt.toLocaleString("en-IN")} (${fmtYmMr(effYm)} पासून) कमी झाले!`, "ok");
+                            if (cleanMobile(b.mobile).length >= 10) {
+                                const sendWa = await openConfirmDialog({
+                                    title: "मुद्दल कपात WhatsApp पाठवायचा का?",
+                                    message: `जुने मुद्दल ₹${oldPrin.toLocaleString("en-IN")} - परत ₹${amt.toLocaleString("en-IN")} = शिल्लक ₹${newPrin.toLocaleString("en-IN")}.`,
+                                    confirmText: "💬 WhatsApp पाठवा",
+                                    cancelText: "नंतर"
+                                });
+                                if (sendWa) {
+                                    const biz = String(getState().profile?.bizName || "व्याज हिशोब वही");
+                                    openWhatsApp(b.mobile, `नमस्कार *${b.name}*,\nमुद्दल परत नोंद कन्फर्मेशन:\n• जुने मुद्दल: ₹${oldPrin.toLocaleString("en-IN")}\n• परत आलेले मुद्दल: -₹${amt.toLocaleString("en-IN")}\n• शिल्लक मुद्दल: *₹${newPrin.toLocaleString("en-IN")}*\n• लागू महिना: *${fmtYmMr(effYm)}*\n— *${biz}*`);
+                                }
+                            }
+                        }
                     });
                     return;
                 }
@@ -1212,6 +1298,10 @@ function bindListEvents(listEl, rows, activeYm) {
                 }
                 if (act === "foreclose") {
                     openForeclosureModal(b);
+                    return;
+                }
+                if (act === "no-dues-pdf") {
+                    printNoDuesCertificate(getLiveB(), ledger);
                     return;
                 }
                 if (act === "close-acc") {
@@ -1755,6 +1845,7 @@ export function openAddBorrowerModal() {
       <div class="field"><label>दर कालावधी</label><select id="abPer"><option value="monthly">मासिक</option><option value="daily">दैनिक</option><option value="yearly">वार्षिक (365)</option></select></div>
       <div class="field"><label>व्याज पद्धत</label><select id="abType"><option value="reducing">Reducing</option><option value="flat">Flat</option></select></div>
       <div class="field"><label>मुद्दल तारीख</label><input type="date" id="abDate" value="${getIstTodayIso()}" /></div>
+      <div class="field"><label>व्याज कधीपासून लावायचे?</label><select id="abStartMode"><option value="current">याच महिन्यापासून (चालू महिना)</option><option value="next">पुढच्या महिन्यापासून</option></select></div>
       <div class="field"><label>हिशोब सुरू महिना</label><input type="month" id="abYm" value="${getIstCurrentYm()}" /></div>
       <div class="field"><label>व्याज तारीख (1-31)</label><input type="number" id="abDay" min="1" max="31" placeholder="उदा. 5" /></div>
       <div class="field"><label>सुरुवातीची मागील बाकी (₹)</label><input type="number" id="abDue" min="0" placeholder="0" /></div>
@@ -1772,6 +1863,17 @@ export function openAddBorrowerModal() {
             if (!card)
                 return;
             card.querySelector("#abCloseBtn")?.addEventListener("click", () => closeModal("addBorrowerModal"));
+            const syncNewStartYm = () => {
+                const dEl = card.querySelector("#abDate");
+                const mEl = card.querySelector("#abStartMode");
+                const ymEl = card.querySelector("#abYm");
+                if (!ymEl)
+                    return;
+                const baseYm = (dEl?.value && dEl.value.length >= 7) ? dEl.value.slice(0, 7) : getIstCurrentYm();
+                ymEl.value = mEl?.value === "next" ? nextYm(baseYm) : baseYm;
+            };
+            card.querySelector("#abDate")?.addEventListener("change", syncNewStartYm);
+            card.querySelector("#abStartMode")?.addEventListener("change", syncNewStartYm);
             card.querySelector("#abSaveBtn")?.addEventListener("click", async (ev) => {
                 const saveBtn = ev.currentTarget;
                 if (saveBtn?.disabled)
@@ -1906,3 +2008,29 @@ export function openEditBorrowerModal(b) {
     });
 }
 export { buildPassbookData, openDrillListModal };
+function printNoDuesCertificate(b, ledger) {
+    const st = getState();
+    const biz = String(st.profile?.bizName || "व्याज हिशोब वही").trim();
+    const owner = [st.profile?.ownerName, st.profile?.mobile].filter(Boolean).join(" • ");
+    const todayStr = fmtDateShort(getIstTodayIso());
+    const origPrin = Number(b.originalPrincipal || b.v17OpeningPrincipal || ledger.principal || 0);
+    const html = `
+    <div style="border:2px solid #0f172a; border-radius:10px; padding:22px; max-width:680px; margin:0 auto;">
+      <div style="text-align:center; border-bottom:1.5px solid #0f172a; padding-bottom:12px; margin-bottom:16px;">
+        <div style="font-size:18px; font-weight:800;">${esc(biz)}</div>
+        ${owner ? `<div style="font-size:11px; color:#334155;">${esc(owner)}</div>` : ""}
+        <div style="margin-top:8px; font-size:15px; font-weight:800; color:#047857;">खाते पूर्ण जमा / NO-DUES प्रमाणपत्र</div>
+      </div>
+      <div style="font-size:12.5px; line-height:1.85; color:#0f172a;">
+        <p><strong>दिनांक:</strong> ${esc(todayStr)}</p>
+        <p>याद्वारे प्रमाणित करण्यात येते की, श्री./सौ. <strong>${esc(b.name || "ग्राहक")}</strong>${b.mobile ? ` (मोबाईल: ${esc(b.mobile)})` : ""} यांनी घेतलेल्या कर्जाची (मूळ मुद्दल: <strong>₹${origPrin.toLocaleString("en-IN")}</strong>, कर्ज दिनांक: ${esc(fmtDateShort(b.loanDate || b.startYm || ""))}) संपूर्ण मुद्दल व व्याजाची रक्कम पूर्णपणे जमा केली आहे.</p>
+        <p>आज रोजी त्यांच्या खात्यावर शिल्लक मुद्दल <strong>₹${Math.max(0, ledger.principal).toLocaleString("en-IN")}</strong> व शिल्लक व्याज/बाकी <strong>₹${Math.max(0, ledger.totalPayable).toLocaleString("en-IN")}</strong> आहे. या खात्यासंदर्भात कोणतीही थकबाकी राहिलेली नाही.</p>
+      </div>
+      <div style="display:flex; justify-content:space-between; margin-top:40px; font-size:12px; font-weight:700;">
+        <div>ग्राहक सही</div>
+        <div>अधिकृत सही (${esc(biz)})</div>
+      </div>
+    </div>
+  `;
+    printPureWhiteA4(html);
+}

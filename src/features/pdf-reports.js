@@ -11,7 +11,8 @@ export function generateMasterMonthlyPdf(forceYm) {
     const bizName = String(profile?.bizName || "व्याज हिशोब वही").trim();
     const ownerLine = [profile?.ownerName, profile?.mobile].filter(Boolean).join(" • ");
     const todayStr = fmtDateShort(getIstTodayIso());
-    const mainRowsHtml = enrichedRows.map(({ b, ledger, isNew, extraInfo }, i) => {
+    const activePdfRows = enrichedRows.filter(({ ledger }) => !ledger.isClosed && !(ledger.principalPaise <= 0n && ledger.totalPayablePaise <= 0n));
+    const mainRowsHtml = activePdfRows.map(({ b, ledger, isNew, extraInfo }, i) => {
         const pe = ledger.principalEvents;
         const epParts = [];
         if (pe.added > 0)
