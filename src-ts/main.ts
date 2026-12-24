@@ -1235,7 +1235,6 @@ function bootstrap(): void {
   let rendering = false;
   let pendingFiltersOnly = true;
   let revision = 0;
-  let burstCoalesceTimer: ReturnType<typeof setTimeout> | null = null;
   const flush = async () => {
     const ticket = revision;
     if (!pendingFiltersOnly) {
@@ -1270,15 +1269,7 @@ function bootstrap(): void {
     }
     if (!rendering) {
       rendering = true;
-      if (filtersOnly) {
-        if (burstCoalesceTimer) { clearTimeout(burstCoalesceTimer); burstCoalesceTimer = null; }
-        requestAnimationFrame(flush);
-      } else {
-        burstCoalesceTimer = setTimeout(() => {
-          burstCoalesceTimer = null;
-          requestAnimationFrame(flush);
-        }, 32);
-      }
+      requestAnimationFrame(flush);
     }
   });
   subscribeFeatureFlags(() => renderAll(true));

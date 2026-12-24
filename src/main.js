@@ -1225,7 +1225,6 @@ function bootstrap() {
     let rendering = false;
     let pendingFiltersOnly = true;
     let revision = 0;
-    let burstCoalesceTimer = null;
     const flush = async () => {
         const ticket = revision;
         if (!pendingFiltersOnly) {
@@ -1261,19 +1260,7 @@ function bootstrap() {
         }
         if (!rendering) {
             rendering = true;
-            if (filtersOnly) {
-                if (burstCoalesceTimer) {
-                    clearTimeout(burstCoalesceTimer);
-                    burstCoalesceTimer = null;
-                }
-                requestAnimationFrame(flush);
-            }
-            else {
-                burstCoalesceTimer = setTimeout(() => {
-                    burstCoalesceTimer = null;
-                    requestAnimationFrame(flush);
-                }, 32);
-            }
+            requestAnimationFrame(flush);
         }
     });
     subscribeFeatureFlags(() => renderAll(true));
