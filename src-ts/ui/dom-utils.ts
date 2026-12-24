@@ -7,7 +7,15 @@ const overlayStack: string[] = [];
 const onCloseCallbacks = new Map<string, () => void>();
 const modalFocusMap = new Map<string, HTMLElement | null>();
 let modalEscBound = false;
-let popstateClosing = false;
+export function hasOpenModal(): boolean {
+  return overlayStack.length > 0;
+}
+
+export function closeTopModal(): boolean {
+  if (!overlayStack.length) return false;
+  closeModal(overlayStack[overlayStack.length - 1]);
+  return true;
+}
 
 export function esc(str: unknown): string {
   const map: Record<string, string> = {
@@ -491,14 +499,6 @@ export function closeModal(modalId: string): void {
   const idx = overlayStack.indexOf(modalId);
   if (idx !== -1) overlayStack.splice(idx, 1);
 
-  if (!popstateClosing && typeof history !== "undefined") {
-    try {
-      if ((history.state as { vyajModal?: string } | null)?.vyajModal === modalId && typeof history.replaceState === "function") {
-        history.replaceState(null, "");
-      }
-    } catch { /* ignore */ }
-  }
-
   const cb = onCloseCallbacks.get(modalId);
   if (typeof cb === "function") {
     onCloseCallbacks.delete(modalId);
@@ -513,6 +513,10 @@ export function closeModal(modalId: string): void {
     document.getElementById(topId)?.classList.remove("hidden");
   } else {
     document.body.style.overflow = "";
+    for (const navId of ["navHomeBtn", "navMonthsBtn", "navCashbookBtn", "navPayBtn"]) {
+      const navEl = document.getElementById(navId);
+      if (navEl?.classList) { if (navId === "navHomeBtn") navEl.classList.add("is-active"); else navEl.classList.remove("is-active"); }
+    }
     if (prevFocus && typeof document.body?.contains === "function" && document.body.contains(prevFocus)) {
       try { prevFocus.focus?.({ preventScroll: true }); } catch {}
     }
@@ -522,13 +526,6 @@ export function closeModal(modalId: string): void {
 export function closeAllModals(): void {
   const toClose = [...overlayStack];
   overlayStack.length = 0;
-  if (typeof history !== "undefined") {
-    try {
-      if ((history.state as { vyajModal?: string } | null)?.vyajModal && typeof history.replaceState === "function") {
-        history.replaceState(null, "");
-      }
-    } catch { /* ignore */ }
-  }
   toClose.forEach((id) => {
     document.getElementById(id)?.classList.add("hidden");
     modalFocusMap.delete(id);
@@ -547,23 +544,6 @@ export function closeAllModals(): void {
   document.body.style.overflow = "";
 }
 
-if (typeof window !== "undefined") {
-  window.addEventListener("popstate", (event) => {
-    if (overlayStack.length > 0) {
-      const topId = overlayStack[overlayStack.length - 1];
-      event.stopImmediatePropagation();
-      if (!history.state?.vyajHomeGuard) {
-        history.pushState({ vyajHomeGuard: true }, "");
-      }
-      popstateClosing = true;
-      try {
-        closeModal(topId);
-      } finally {
-        popstateClosing = false;
-      }
-    }
-  });
-}
 
 export function printPureWhiteA4(htmlContent: string, immediate = false): void {
   let printArea = document.getElementById("printArea");

@@ -13,7 +13,7 @@ import { initErrorMonitor, captureAppError, showCrashRecoveryBanner, recordTimin
 import { runWithErrorBoundary, runSystemSelfHealPass } from "./guardian/self-healer.js";
 import { initWasmEngine, isWasmEngineReady, warmupLedgerWorker } from "./core/wasm-engine.js";
 const openFinancialAuditModal = (...a: any[]) => runLazy("audit", "आर्थिक पडताळणी", () => import("./guardian/financial-audit.js"), m => (m.openFinancialAuditModal as any)(...a));
-import { esc, showToast, openModal, closeModal, closeAllModals } from "./ui/dom-utils.js";
+import { esc, showToast, openModal, closeModal, closeAllModals, hasOpenModal, closeTopModal } from "./ui/dom-utils.js";
 import { svgIcon } from "./ui/icons.js";
 import { clearDashboardView, renderDashboard } from "./features/dashboard.js";
 import { clearBorrowerView, renderBorrowersSection, jumpToBorrowerCard, openAddBorrowerModal, openDrillListModal } from "./features/borrowers.js";
@@ -757,19 +757,30 @@ function openSideDrawer(opts: { focusSearch?: boolean } = {}): void {
 
   renderDrawerBody();
 
+  if (drawerCloseTimer) { clearTimeout(drawerCloseTimer); drawerCloseTimer = null; }
   backdrop.classList.remove("hidden");
   drawer.classList.remove("hidden");
+  document.body.style.overflow = "hidden";
   requestAnimationFrame(() => {
     drawer.classList.add("open");
     if (opts.focusSearch) searchInp?.focus();
   });
 }
 
+let drawerCloseTimer: ReturnType<typeof setTimeout> | null = null;
 function closeSideDrawer(): void {
   const drawer = document.getElementById("sideDrawer");
   const backdrop = document.getElementById("drawerBackdrop");
-  if (drawer) { drawer.classList.remove("open"); drawer.classList.add("hidden"); }
   if (backdrop) backdrop.classList.add("hidden");
+  if (!hasOpenModal()) document.body.style.overflow = "";
+  if (drawer) {
+    drawer.classList.remove("open");
+    if (drawerCloseTimer) clearTimeout(drawerCloseTimer);
+    drawerCloseTimer = setTimeout(() => {
+      drawerCloseTimer = null;
+      if (!drawer.classList.contains("open")) drawer.classList.add("hidden");
+    }, 220);
+  }
 }
 
 // १२ महिन्यांचा झटपट Month Switcher Modal
@@ -1052,18 +1063,33 @@ function bindAuthAndShellEvents(): void {
 
   document.getElementById("fabNewBorrower")?.addEventListener("click", openAddBorrowerModal);
 
+  const setBottomNavActive = (activeId: string) => {
+    for (const id of ["navHomeBtn", "navMonthsBtn", "navCashbookBtn", "navPayBtn"]) {
+      document.getElementById(id)?.classList.toggle("is-active", id === activeId);
+    }
+  };
   document.getElementById("navHomeBtn")?.addEventListener("click", () => {
     closeSideDrawer();
     closeAllModals();
+    setBottomNavActive("navHomeBtn");
     window.scrollTo({ top: 0, behavior: "smooth" });
   });
-  document.getElementById("navMonthsBtn")?.addEventListener("click", () => { closeSideDrawer(); openMonthsPickerModal(); });
+  document.getElementById("navMonthsBtn")?.addEventListener("click", () => {
+    closeSideDrawer();
+    setBottomNavActive("navMonthsBtn");
+    openMonthsPickerModal();
+  });
   document.getElementById("navCashbookBtn")?.addEventListener("click", () => {
     closeSideDrawer();
+    setBottomNavActive("navCashbookBtn");
     if (isFeatureEnabled("cashbook")) openCashbookModal();
     else openMonthActivityModal();
   });
-  document.getElementById("navPayBtn")?.addEventListener("click", () => { closeSideDrawer(); openQuickCollectModal(); });
+  document.getElementById("navPayBtn")?.addEventListener("click", () => {
+    closeSideDrawer();
+    setBottomNavActive("navPayBtn");
+    openQuickCollectModal();
+  });
 }
 
 // Silent Auto-Update Service Worker
@@ -1264,7 +1290,6 @@ function bootstrap(): void {
       m.exitDemoSandbox({ silent: true });
     }
     if (!user || getState().user?.uid !== user.uid) {
-      document.getElementById("cosExitBtn")?.click();
       void import("./data/gdrive-backup.js").then(m => m.clearCachedDriveToken()).catch(() => {});
       clearDashboardView();
       clearBorrowerView();
@@ -1383,14 +1408,18 @@ if (!history.state?.vyajHomeGuard) {
     history.pushState({ vyajHomeGuard: true }, "");
   } catch { }
 }
-window.addEventListener("popstate", (event) => {
-  const anyModalOpen = event.defaultPrevented || Boolean(document.querySelector(".modal-backdrop:not(.hidden)"));
-  if (anyModalOpen) return;
-  const drawer = document.getElementById("sideDrawer");
-  if (drawer && !drawer.classList.contains("hidden")) {
+window.addEventListener("popstate", () => {
+  if (hasOpenModal()) {
     vyajLastBackTs = 0;
+    closeTopModal();
     try { history.pushState({ vyajHomeGuard: true }, ""); } catch {}
+    return;
+  }
+  const drawer = document.getElementById("sideDrawer");
+  if (drawer && drawer.classList.contains("open")) {
+    vyajLastBackTs = 0;
     closeSideDrawer();
+    try { history.pushState({ vyajHomeGuard: true }, ""); } catch {}
     return;
   }
   const now = Date.now();
