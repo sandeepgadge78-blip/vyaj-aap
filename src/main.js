@@ -43,6 +43,7 @@ const exportMonthlyExcelCsv = (...a) => runLazy("pdfReports", "Excel / CSV", () 
 const openInterestPreviewModal = (...a) => runLazy("tools", "व्याज अंदाज", () => import("./features/tools-suite.js"), m => m.openInterestPreviewModal(...a));
 const openEmiModal = (...a) => runLazy("tools", "EMI कॅल्क्युलेटर", () => import("./features/tools-suite.js"), m => m.openEmiModal(...a));
 const openCashbookModal = (...a) => runLazy("tools", "कॅशबुक", () => import("./features/tools-suite.js"), m => m.openCashbookModal(...a));
+const openProInsightsHubModal = () => runLazy("tools", "वसुली कॅलेंडर", () => import("./features/tools-suite.js"), m => m.openProInsightsHubModal());
 const openDailyClosingSummaryModal = () => runLazy("tools", "दिवसअखेर सारांश", () => import("./features/tools-suite.js"), m => m.openDailyClosingSummaryModal());
 const openOfflineQueueModal = () => runLazy("tools", "Offline Queue", () => import("./features/tools-suite.js"), m => m.openOfflineQueueModal());
 const openSystemGuardianModal = (onJump, ...a) => runLazy("tools", "System Guardian", () => import("./features/tools-suite.js"), m => m.openSystemGuardianModal(onJump, ...a));
@@ -356,7 +357,7 @@ function buildDrawerFeatureItems(delCnt) {
     if (allowEmi) {
         items.push({ id: "emi", category: "reports", label: "EMI कॅल्क्युलेटर", subtitle: "मासिक हप्ता व व्याज तक्ता मोजा", icon: "calculator", keywords: "emi calculator hapta installment schedule reducing flat" });
     }
-    items.push({ id: "reminders", category: "reports", label: "10/4/6 Push व WhatsApp रिमाइंडर", subtitle: "सकाळ १०, दुपार ४, संध्याकाळ ६ अलर्ट", icon: "bell", keywords: "reminder push fcm 10 4 6 whatsapp alert notification schedule" }, { id: "dailySummary", category: "reports", label: "आजचा WhatsApp दिवसअखेर सारांश", subtitle: "आजची रोख/UPI वसुली व वायदे १-क्लिक शेअर", icon: "whatsapp", btnClass: "success", keywords: "daily closing summary whatsapp report today collection cash upi" }, { id: "recovery", category: "reports", label: "आजची WhatsApp वसुली रांग", subtitle: "थकीत ग्राहकांना झटपट WhatsApp मेसेज", icon: "whatsapp", keywords: "recovery queue whatsapp vasuli rang pending message follow up" });
+    items.push({ id: "reminders", category: "reports", label: "10/4/6 Push व WhatsApp रिमाइंडर", subtitle: "सकाळ १०, दुपार ४, संध्याकाळ ६ अलर्ट", icon: "bell", keywords: "reminder push fcm 10 4 6 whatsapp alert notification schedule" }, { id: "dailySummary", category: "reports", label: "आजचा WhatsApp दिवसअखेर सारांश", subtitle: "आजची रोख/UPI वसुली व वायदे १-क्लिक शेअर", icon: "whatsapp", btnClass: "success", keywords: "daily closing summary whatsapp report today collection cash upi" }, { id: "proInsights", category: "reports", label: "वसुली कॅलेंडर, जामीनदार व WA बॅच", subtitle: "१-३१ तारीख कॅलेंडर • जामीनदार जोखीम • स्मार्ट WA", icon: "calendar", btnClass: "primary", keywords: "calendar guarantor jamindar risk due date whatsapp batch 3 months overdue" }, { id: "recovery", category: "reports", label: "आजची WhatsApp वसुली रांग", subtitle: "थकीत ग्राहकांना झटपट WhatsApp मेसेज", icon: "whatsapp", keywords: "recovery queue whatsapp vasuli rang pending message follow up" });
     if (allowVoiceOcr) {
         items.push({ id: "smsparse", category: "reports", label: "बँक SMS / UPI ऑटो-पार्सर", subtitle: "बँक मेसेज पेस्ट करून जमा नोंदवा", icon: "scan", keywords: "bank sms parser upi utr message paste auto statement" });
     }
@@ -444,6 +445,8 @@ function executeDrawerFeature(k) {
             openDailyClosingSummaryModal();
         else if (k === "offlineQueue")
             openOfflineQueueModal();
+        else if (k === "proInsights")
+            openProInsightsHubModal();
         else if (k === "recovery")
             openRecoveryQueueModal(appActions);
         else if (k === "smsparse")
@@ -617,7 +620,7 @@ function openSideDrawer(opts = {}) {
             .map((id) => allItems.find((it) => it.id === id && !it.excludeRecent && !it.searchableOnly))
             .filter((it) => Boolean(it))
             .slice(0, 4);
-        const DAILY_REPORT_IDS = new Set(["dailySummary", "cashbook", "mact", "recovery", "pdf", "excel", "xlsx", "preview", "emi", "notifs", "audit", "health"]);
+        const DAILY_REPORT_IDS = new Set(["proInsights", "dailySummary", "cashbook", "mact", "recovery", "pdf", "excel", "xlsx", "preview", "emi", "notifs", "audit", "health"]);
         const DIAG_SYSTEM_IDS = new Set(["guardian", "sysinfo", "trial"]);
         const primaryItems = allItems.filter((it) => it.category === "primary" && !it.searchableOnly);
         const dailyReportItems = allItems.filter((it) => it.category === "reports" && !it.searchableOnly && DAILY_REPORT_IDS.has(it.id));

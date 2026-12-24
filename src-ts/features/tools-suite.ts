@@ -1,6 +1,6 @@
 // व्याज Infinity X - Tools Suite: व्याज अंदाज, EMI कॅल्क्युलेटर, कॅशबुक व Enterprise System Guardian (System Info + Financial Audit + Crash Monitor) (src-ts/features/tools-suite.ts)
 
-import { getState } from "../core/store.js";
+import { getState , getUnifiedMonthReport } from "../core/store.js";
 import { isFeatureEnabled, getOperatingMode } from "../core/feature-flags.js";
 import {
   toPaise, divRoundHalfUp, calcInterestPaise, formatPaiseInr, formatRupeesInr,
@@ -21,7 +21,7 @@ import {
 } from "../guardian/error-monitor.js";
 import { runSystemSelfHealPass, buildSanitizedDiagnosticReport } from "../guardian/self-healer.js";
 import { initWasmEngine } from "../core/wasm-engine.js";
-import { esc, fmtDateShort, openModal, closeModal, openConfirmDialog, openWhatsApp, showToast } from "../ui/dom-utils.js";
+import { esc, fmtDateShort, openModal, closeModal, openConfirmDialog, openWhatsApp, showToast , cleanMobile } from "../ui/dom-utils.js";
 import { svgIcon } from "../ui/icons.js";
 
 // =========================================================================
@@ -958,4 +958,184 @@ export function openOfflineQueueModal(): void {
   };
 
   void renderInner();
+}
+
+// =========================================================================
+// प्रगत वसुली हब: तारीखनिहाय वसुली कॅलेंडर + जामीनदार जोखीम + स्मार्ट WhatsApp बॅच
+// =========================================================================
+export function openProInsightsHubModal(): void {
+  let activeTab: "calendar" | "guarantor" | "waBatch" = "calendar";
+  let waFilter: "today" | "overdue3" | "allPending" = "today";
+  const sentIds = new Set<string>();
+
+  const render = () => {
+    const st = getState();
+    const report = getUnifiedMonthReport();
+    const hide = Boolean(st.ui?.hideAmounts);
+    const todayDay = getIstParts().day;
+    const biz = String(st.profile?.bizName || "व्याज हिशोब वही").trim();
+    const upi = String(st.profile?.upiId || "").trim();
+
+    const activeRows = (report.rows || []).filter(
+      ({ ledger }) => !ledger.isClosed && !(ledger.principalPaise <= 0n && ledger.totalPayablePaise <= 0n)
+    );
+
+    let bodyHtml = "";
+
+    if (activeTab === "calendar") {
+      const byDay = new Map<number, typeof activeRows>();
+      const noDay: typeof activeRows = [];
+      for (const row of activeRows) {
+        const d = Number(row.b.interestDay || 0);
+        if (d >= 1 && d <= 31) {
+          const arr = byDay.get(d) || [];
+          arr.push(row);
+          byDay.set(d, arr);
+        } else {
+          noDay.push(row);
+        }
+      }
+      const sortedDays = [...byDay.keys()].sort((a, b) => (a === todayDay ? -1 : b === todayDay ? 1 : a - b));
+      const dayCards = sortedDays.map((day) => {
+        const list = byDay.get(day) || [];
+        const expected = list.reduce((sum, r) => sum + Number(r.ledger.monthlyInterest || 0), 0);
+        const pendingRows = list.filter((r) => r.ledger.totalPayable > 0);
+        const pendingSum = pendingRows.reduce((sum, r) => sum + Number(r.ledger.totalPayable || 0), 0);
+        const isToday = day === todayDay;
+        const rowsList = list.map((r) => {
+          const bId = String(r.b.id || "");
+          const mob = cleanMobile(r.b.mobile);
+          const paid = r.ledger.totalPayable <= 0;
+          return `<div class="row" style="justify-content:space-between; padding:5px 0; border-top:1px dashed var(--border); font-size:0.78rem;">
+            <div><strong>${esc(r.b.name || "ग्राहक")}</strong> <span class="muted">(${paid ? "✅ जमा" : "बाकी " + formatRupeesInr(r.ledger.totalPayable, hide)})</span></div>
+            ${!paid && mob.length >= 10 ? `<button type="button" class="success xs" data-hub-wa="${esc(bId)}">💬 WA</button>` : ""}
+          </div>`;
+        }).join("");
+        return `
+          <details ${isToday ? "open" : ""} style="border:1px solid ${isToday ? "var(--accent)" : "var(--border)"}; border-radius:10px; padding:8px 10px; margin-bottom:8px; background:var(--card);">
+            <summary style="cursor:pointer; display:flex; justify-content:space-between; align-items:center; font-weight:700; font-size:0.84rem;">
+              <span>${isToday ? "🔴 आजची तारीख" : "📅 तारीख"} ${day} (${list.length} ग्राहक)</span>
+              <span>अपेक्षित: ${formatRupeesInr(expected, hide)} • बाकी: <strong style="color:${pendingSum > 0 ? "var(--err)" : "var(--ok)"};">${formatRupeesInr(pendingSum, hide)}</strong></span>
+            </summary>
+            <div style="margin-top:6px;">${rowsList}</div>
+          </details>
+        `;
+      }).join("");
+      bodyHtml = `
+        <div class="muted" style="font-size:0.76rem; margin-bottom:8px;">${esc(fmtYmMr(report.ym))} — १ ते ३१ व्याज तारखेनुसार अपेक्षित व बाकी वसुली (${activeRows.length} सक्रिय खाती${noDay.length ? ` • ${noDay.length} तारखेशिवाय` : ""})</div>
+        ${dayCards || '<div class="muted" style="text-align:center; padding:18px;">कोणत्याही सक्रिय खात्यावर व्याज तारीख नोंदवलेली नाही.</div>'}
+      `;
+    } else if (activeTab === "guarantor") {
+      const gMap = new Map<string, { label: string; rows: typeof activeRows; principal: number; pending: number; overdueCount: number }>();
+      for (const row of activeRows) {
+        const raw = String(row.b.guarantor || "").trim();
+        if (!raw) continue;
+        const key = raw.toLowerCase().replace(/\s+/g, " ");
+        const cur = gMap.get(key) || { label: raw, rows: [], principal: 0, pending: 0, overdueCount: 0 };
+        cur.rows.push(row);
+        cur.principal += Number(row.ledger.principal || 0);
+        cur.pending += Number(row.ledger.totalPayable || 0);
+        if (row.ledger.pastDue > 0) cur.overdueCount++;
+        gMap.set(key, cur);
+      }
+      const list = [...gMap.values()].sort((a, b) => b.principal - a.principal);
+      const cards = list.map((g) => {
+        const highRisk = g.rows.length >= 2 || g.overdueCount > 0;
+        const members = g.rows.map((r) => `<div style="font-size:0.76rem; padding:3px 0; border-top:1px dashed var(--border); display:flex; justify-content:space-between;"><span>${esc(r.b.name || "ग्राहक")} (मुद्दल ${formatRupeesInr(r.ledger.principal, hide)})</span><span class="${r.ledger.totalPayable > 0 ? "err" : "ok-text"}">${r.ledger.totalPayable > 0 ? "बाकी " + formatRupeesInr(r.ledger.totalPayable, hide) : "✅ जमा"}</span></div>`).join("");
+        return `
+          <div style="border:1px solid ${highRisk ? "var(--warn)" : "var(--border)"}; border-radius:10px; padding:10px; margin-bottom:8px; background:var(--card);">
+            <div class="row" style="justify-content:space-between; align-items:center; margin-bottom:4px;">
+              <strong>🤝 ${esc(g.label)}</strong>
+              <span class="badge ${highRisk ? "pending" : "paid"}">${g.rows.length} खाती ${g.overdueCount ? `• ${g.overdueCount} थकीत` : ""}</span>
+            </div>
+            <div class="muted" style="font-size:0.78rem; margin-bottom:6px;">एकूण जबाबदारी (मुद्दल): <strong>${formatRupeesInr(g.principal, hide)}</strong> • थकीत व्याज: <strong>${formatRupeesInr(g.pending, hide)}</strong></div>
+            ${members}
+          </div>
+        `;
+      }).join("");
+      bodyHtml = `
+        <div class="muted" style="font-size:0.76rem; margin-bottom:8px;">एकाच जामीनदारावर असलेली एकूण मुद्दल व थकीत जोखीम (${list.length} जामीनदार)</div>
+        ${cards || '<div class="muted" style="text-align:center; padding:18px;">कोणत्याही सक्रिय खात्यात जामीनदार नोंदवलेला नाही.</div>'}
+      `;
+    } else {
+      const waList = activeRows.filter(({ b, ledger }) => {
+        if (ledger.totalPayable <= 0 || cleanMobile(b.mobile).length < 10) return false;
+        if (waFilter === "today") return Number(b.interestDay || 0) === todayDay;
+        if (waFilter === "overdue3") return ledger.pastPendingMonths.filter((x) => x.remaining > 0).length >= 3;
+        return true;
+      });
+      const itemsHtml = waList.map(({ b, ledger }) => {
+        const bId = String(b.id || "");
+        const pastCnt = ledger.pastPendingMonths.filter((x) => x.remaining > 0).length;
+        const sent = sentIds.has(bId);
+        return `
+          <div class="row" style="justify-content:space-between; align-items:center; padding:8px; border:1px solid var(--border); border-radius:9px; margin-bottom:6px; background:var(--card);">
+            <div>
+              <div style="font-weight:700; font-size:0.84rem;">${esc(b.name || "ग्राहक")} ${sent ? '<span class="badge paid">✓ पाठवले</span>' : ""}</div>
+              <div class="muted" style="font-size:0.74rem;">बाकी: <strong>${formatRupeesInr(ledger.totalPayable, hide)}</strong> • तारीख: ${b.interestDay || "-"}${pastCnt ? ` • ${pastCnt} महिने थकीत` : ""}</div>
+            </div>
+            <button type="button" class="success sm" data-hub-wa="${esc(bId)}">💬 पाठवा</button>
+          </div>
+        `;
+      }).join("");
+      bodyHtml = `
+        <div class="row" style="gap:6px; flex-wrap:wrap; margin-bottom:10px;">
+          <button type="button" class="sm ${waFilter === "today" ? "primary" : ""}" data-wa-f="today">🔔 आजची तारीख (${todayDay})</button>
+          <button type="button" class="sm ${waFilter === "overdue3" ? "primary" : ""}" data-wa-f="overdue3">🔴 ३+ महिने थकीत</button>
+          <button type="button" class="sm ${waFilter === "allPending" ? "primary" : ""}" data-wa-f="allPending">📋 सर्व थकीत</button>
+        </div>
+        <div class="muted" style="font-size:0.75rem; margin-bottom:8px;">निवडक यादी: <strong>${waList.length}</strong> ग्राहक (मोबाईल नंबर असलेले)</div>
+        ${itemsHtml || '<div class="muted" style="text-align:center; padding:18px;">या फिल्टरमध्ये सध्या कोणीही थकीत ग्राहक नाही.</div>'}
+      `;
+    }
+
+    const html = `
+      <div class="modal-head">
+        <h3>📅 वसुली कॅलेंडर, जामीनदार व WA बॅच</h3>
+        <button type="button" class="sm" id="proHubCloseBtn">✕ बंद</button>
+      </div>
+      <div class="row" style="gap:6px; flex-wrap:wrap; margin-bottom:10px;">
+        <button type="button" class="sm ${activeTab === "calendar" ? "primary" : ""}" data-hub-tab="calendar">📅 वसुली कॅलेंडर</button>
+        <button type="button" class="sm ${activeTab === "guarantor" ? "primary" : ""}" data-hub-tab="guarantor">🤝 जामीनदार जोखीम</button>
+        <button type="button" class="sm ${activeTab === "waBatch" ? "primary" : ""}" data-hub-tab="waBatch">💬 स्मार्ट WA बॅच</button>
+      </div>
+      <div style="max-height:66vh; overflow:auto;">${bodyHtml}</div>
+    `;
+
+    openModal("proInsightsHubModal", html, {
+      onAfterRender: (card) => {
+        if (!card) return;
+        card.querySelector("#proHubCloseBtn")?.addEventListener("click", () => closeModal("proInsightsHubModal"));
+        card.querySelectorAll("[data-hub-tab]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            activeTab = (btn.getAttribute("data-hub-tab") as any) || "calendar";
+            render();
+          });
+        });
+        card.querySelectorAll("[data-wa-f]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            waFilter = (btn.getAttribute("data-wa-f") as any) || "today";
+            render();
+          });
+        });
+        card.querySelectorAll("[data-hub-wa]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const id = btn.getAttribute("data-hub-wa") || "";
+            const row = activeRows.find((r) => String(r.b.id || "") === id);
+            if (!row) return;
+            const msg = [
+              `नमस्कार *${row.b.name}*,\nआपले ${fmtYmMr(report.ym)} पर्यंतचे एकूण व्याज/बाकी रक्कम *₹${row.ledger.totalPayable.toLocaleString("en-IN")}* देय आहे.`,
+              upi ? `UPI ID: ${upi}` : "",
+              `कृपया वेळेवर जमा करावे. धन्यवाद!\n— *${biz}*`
+            ].filter(Boolean).join("\n");
+            openWhatsApp(row.b.mobile || "", msg);
+            sentIds.add(id);
+            render();
+          });
+        });
+      }
+    });
+  };
+
+  render();
 }
