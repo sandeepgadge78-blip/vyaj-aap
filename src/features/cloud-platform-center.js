@@ -88,7 +88,7 @@ export async function openCloudPlatformCenterModal(initialTab = "cloud") {
         <div class="card-box">
           <div class="b-block-title">भाषा निवडा (Marathi / English / Hindi)</div>
           <div class="pill-strip">${langBtns}</div>
-          <div class="muted">भाषा बदलल्यानंतर नवीन मेनू व शीर्षके निवडलेल्या भाषेत दिसतील.</div>
+          <div class="muted">टीप: सध्या संपूर्ण अ‍ॅप मुख्यतः मराठी भाषेत आहे; ही निवड प्राधान्य म्हणून सेव्ह केली जाते.</div>
         </div>
         <div class="card-box">
           <div class="b-block-title">Play Store (Android TWA) व iOS App सज्जता</div>

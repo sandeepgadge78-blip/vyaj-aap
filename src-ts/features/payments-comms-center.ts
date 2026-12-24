@@ -140,6 +140,7 @@ export async function openPaymentsCommsCenterModal(initialTab = "paylinks"): Pro
             <strong>${esc(cfg?.paymentWebhookUrl || "https://us-central1-hishob-4b548.cloudfunctions.net/paymentWebhook")}</strong>
           </div>
           <div class="muted">HMAC-SHA256 स्वाक्षरी पडताळणीनंतर पेमेंट थेट <code>webhookEvents</code> मध्ये नोंदवले जाते.</div>
+          <div class="badge pending" style="margin-top:6px; white-space:normal;">टीप: स्वयंचलित Webhook साठी Firebase Blaze प्लॅन आवश्यक आहे (Spark फ्री प्लॅनवर बंद असते).</div>
         </div>
         <div class="b-block-title">आलेले Webhook इव्हेंट्स (${webhooks.length})</div>
         ${whList}

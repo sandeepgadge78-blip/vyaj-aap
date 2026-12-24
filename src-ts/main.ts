@@ -644,9 +644,13 @@ function openSideDrawer(opts: { focusSearch?: boolean } = {}): void {
       .filter((it): it is DrawerFeatureItem => Boolean(it))
       .slice(0, 4);
 
+    const DAILY_REPORT_IDS = new Set(["cashbook", "mact", "recovery", "pdf", "excel", "xlsx", "preview", "emi", "notifs", "audit", "health"]);
+    const DIAG_SYSTEM_IDS = new Set(["guardian", "sysinfo", "trial"]);
     const primaryItems = allItems.filter((it) => it.category === "primary" && !it.searchableOnly);
-    const reportItems = allItems.filter((it) => it.category === "reports" && !it.searchableOnly);
-    const systemItems = allItems.filter((it) => it.category === "system" && !it.searchableOnly);
+    const dailyReportItems = allItems.filter((it) => it.category === "reports" && !it.searchableOnly && DAILY_REPORT_IDS.has(it.id));
+    const advReportItems = allItems.filter((it) => it.category === "reports" && !it.searchableOnly && !DAILY_REPORT_IDS.has(it.id));
+    const coreSystemItems = allItems.filter((it) => it.category === "system" && !it.searchableOnly && !DIAG_SYSTEM_IDS.has(it.id));
+    const diagSystemItems = allItems.filter((it) => it.category === "system" && !it.searchableOnly && DIAG_SYSTEM_IDS.has(it.id));
 
     const recentHtml = recentItems.length
       ? `
@@ -672,15 +676,37 @@ function openSideDrawer(opts: { focusSearch?: boolean } = {}): void {
         ${primaryItems.map((it) => `<button type="button" class="${it.btnClass ? esc(it.btnClass) + " " : ""}sm btn-ic-row" data-dr="${esc(it.id)}">${svgIcon(it.icon, 14)} ${esc(it.label)}</button>`).join("")}
       </div>
 
-      <div class="muted" style="font-size:0.68rem; font-weight:800; margin:8px 2px 5px;">अहवाल व स्मार्ट साधने</div>
-      <div style="display:flex; flex-direction:column; gap:5px; margin-bottom:10px;">
-        ${reportItems.map((it) => `<button type="button" class="${it.btnClass ? esc(it.btnClass) + " " : ""}sm btn-ic-left" data-dr="${esc(it.id)}">${svgIcon(it.icon, 14)} ${esc(it.label)}</button>`).join("")}
+      <div class="muted" style="font-size:0.68rem; font-weight:800; margin:8px 2px 5px;">दैनंदिन अहवाल व साधने</div>
+      <div style="display:flex; flex-direction:column; gap:5px; margin-bottom:8px;">
+        ${dailyReportItems.map((it) => `<button type="button" class="${it.btnClass ? esc(it.btnClass) + " " : ""}sm btn-ic-left" data-dr="${esc(it.id)}">${svgIcon(it.icon, 14)} ${esc(it.label)}</button>`).join("")}
       </div>
 
-      <div class="muted" style="font-size:0.68rem; font-weight:800; margin:8px 2px 5px;">सुरक्षा, बॅकअप व सिस्टम</div>
+      ${advReportItems.length ? `
+      <details style="margin:6px 0 10px; border:1px solid var(--border); border-radius:10px; padding:6px 7px; background:var(--meta-bg);">
+        <summary style="cursor:pointer; font-size:0.74rem; font-weight:800; color:var(--accent); list-style:none; display:flex; align-items:center; justify-content:space-between;">
+          <span>प्रगत Enterprise साधने (${advReportItems.length})</span>
+          <span class="muted" style="font-size:0.66rem;">उघडा ▾</span>
+        </summary>
+        <div style="display:flex; flex-direction:column; gap:5px; margin-top:7px;">
+          ${advReportItems.map((it) => `<button type="button" class="${it.btnClass ? esc(it.btnClass) + " " : ""}sm btn-ic-left" data-dr="${esc(it.id)}">${svgIcon(it.icon, 14)} ${esc(it.label)}</button>`).join("")}
+        </div>
+      </details>` : ""}
+
+      <div class="muted" style="font-size:0.68rem; font-weight:800; margin:8px 2px 5px;">सुरक्षा व बॅकअप</div>
       <div style="display:flex; flex-direction:column; gap:5px;">
-        ${systemItems.map((it) => `<button type="button" class="${it.btnClass ? esc(it.btnClass) + " " : ""}sm btn-ic-left"${it.id === "logout" ? ' style="margin-top:4px;"' : ""} data-dr="${esc(it.id)}">${svgIcon(it.icon, 14)} ${esc(it.label)}</button>`).join("")}
+        ${coreSystemItems.map((it) => `<button type="button" class="${it.btnClass ? esc(it.btnClass) + " " : ""}sm btn-ic-left"${it.id === "logout" ? ' style="margin-top:4px;"' : ""} data-dr="${esc(it.id)}">${svgIcon(it.icon, 14)} ${esc(it.label)}</button>`).join("")}
       </div>
+
+      ${diagSystemItems.length ? `
+      <details style="margin:8px 0 4px; border:1px solid var(--border); border-radius:10px; padding:6px 7px; background:var(--meta-bg);">
+        <summary style="cursor:pointer; font-size:0.72rem; font-weight:800; color:var(--muted); list-style:none; display:flex; align-items:center; justify-content:space-between;">
+          <span>तांत्रिक व चाचणी साधने (${diagSystemItems.length})</span>
+          <span style="font-size:0.66rem;">उघडा ▾</span>
+        </summary>
+        <div style="display:flex; flex-direction:column; gap:5px; margin-top:7px;">
+          ${diagSystemItems.map((it) => `<button type="button" class="${it.btnClass ? esc(it.btnClass) + " " : ""}sm btn-ic-left" data-dr="${esc(it.id)}">${svgIcon(it.icon, 14)} ${esc(it.label)}</button>`).join("")}
+        </div>
+      </details>` : ""}
     `;
 
     const profTriggerEl = bodyEl.querySelector("#drProfTrigger");
