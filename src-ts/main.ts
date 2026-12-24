@@ -41,6 +41,8 @@ const exportMonthlyExcelCsv = (...a: any[]) => runLazy("pdfReports", "Excel / CS
 const openInterestPreviewModal = (...a: any[]) => runLazy("tools", "व्याज अंदाज", () => import("./features/tools-suite.js"), m => (m.openInterestPreviewModal as any)(...a));
 const openEmiModal = (...a: any[]) => runLazy("tools", "EMI कॅल्क्युलेटर", () => import("./features/tools-suite.js"), m => (m.openEmiModal as any)(...a));
 const openCashbookModal = (...a: any[]) => runLazy("tools", "कॅशबुक", () => import("./features/tools-suite.js"), m => (m.openCashbookModal as any)(...a));
+const openDailyClosingSummaryModal = () => runLazy("tools", "दिवसअखेर सारांश", () => import("./features/tools-suite.js"), m => m.openDailyClosingSummaryModal());
+const openOfflineQueueModal = () => runLazy("tools", "Offline Queue", () => import("./features/tools-suite.js"), m => m.openOfflineQueueModal());
 const openSystemGuardianModal = (onJump: (bId: string) => void, ...a: any[]) => runLazy("tools", "System Guardian", () => import("./features/tools-suite.js"), m => (m.openSystemGuardianModal as any)(onJump, ...a));
 const openAnalyticsProModal = (...a: any[]) => runLazy("analytics", "Analytics", () => import("./features/analytics-pro.js"), m => (m.openAnalyticsProModal as any)(...a));
 const openUniversalSearchModal = (...a: any[]) => runLazy("analytics", "ग्लोबल शोध", () => import("./features/analytics-pro.js"), m => (m.openUniversalSearchModal as any)(...a));
@@ -412,6 +414,7 @@ function buildDrawerFeatureItems(delCnt: number): DrawerFeatureItem[] {
   }
   items.push(
     { id: "reminders", category: "reports", label: "10/4/6 Push व WhatsApp रिमाइंडर", subtitle: "सकाळ १०, दुपार ४, संध्याकाळ ६ अलर्ट", icon: "bell", keywords: "reminder push fcm 10 4 6 whatsapp alert notification schedule" },
+    { id: "dailySummary", category: "reports", label: "आजचा WhatsApp दिवसअखेर सारांश", subtitle: "आजची रोख/UPI वसुली व वायदे १-क्लिक शेअर", icon: "whatsapp", btnClass: "success", keywords: "daily closing summary whatsapp report today collection cash upi" },
     { id: "recovery", category: "reports", label: "आजची WhatsApp वसुली रांग", subtitle: "थकीत ग्राहकांना झटपट WhatsApp मेसेज", icon: "whatsapp", keywords: "recovery queue whatsapp vasuli rang pending message follow up" }
   );
   if (allowVoiceOcr) {
@@ -433,6 +436,7 @@ function buildDrawerFeatureItems(delCnt: number): DrawerFeatureItem[] {
   }
   items.push(
     { id: "trial", category: "system", label: "बॅकअपची सराव पुनर्प्राप्ती", subtitle: "मुख्य डेटा न बदलता बॅकअप चाचणी", icon: "shieldCheck", keywords: "restore trial test backup dry run verify recovery" },
+    { id: "offlineQueue", category: "system", label: "Offline Sync Queue व Retry", subtitle: "प्रलंबित ऑफलाइन नोंदी पहा व Sync करा", icon: "cloud", keywords: "offline queue sync pending retry failed tx" },
     { id: "backup", category: "system", label: "Backup & Recovery Center (Vault)", subtitle: "क्लाउड, Drive व एन्क्रिप्टेड बॅकअप", icon: "cloud", keywords: "backup bakap restore recovery vault drive snapshot export import" },
     { id: "settings", category: "system", label: "सेटिंग्ज, PIN / फिंगरप्रिंट व मोड", subtitle: "अ‍ॅप लॉक, ऑटो-लॉक, व्याज दर व फीचर्स", icon: "settings", keywords: "settings pin lock password fingerprint biometric security mode config" },
     { id: "recycle", category: "system", label: `Recycle Bin (${delCnt}) व Audit Log`, subtitle: "डिलीट खाती परत आणा व बदल इतिहास पहा", icon: "trash", keywords: "recycle bin trash delete restore deleted audit log history" },
@@ -478,6 +482,8 @@ function executeDrawerFeature(k: string): void {
     else if (k === "cashbook") openCashbookModal();
     else if (k === "emi") openEmiModal();
     else if (k === "reminders") openRemindersModal();
+    else if (k === "dailySummary") openDailyClosingSummaryModal();
+    else if (k === "offlineQueue") openOfflineQueueModal();
     else if (k === "recovery") openRecoveryQueueModal(appActions);
     else if (k === "smsparse") openStatementParserModal(appActions);
     else if (k === "guardian") appActions.onOpenGuardian();
@@ -644,7 +650,7 @@ function openSideDrawer(opts: { focusSearch?: boolean } = {}): void {
       .filter((it): it is DrawerFeatureItem => Boolean(it))
       .slice(0, 4);
 
-    const DAILY_REPORT_IDS = new Set(["cashbook", "mact", "recovery", "pdf", "excel", "xlsx", "preview", "emi", "notifs", "audit", "health"]);
+    const DAILY_REPORT_IDS = new Set(["dailySummary", "cashbook", "mact", "recovery", "pdf", "excel", "xlsx", "preview", "emi", "notifs", "audit", "health"]);
     const DIAG_SYSTEM_IDS = new Set(["guardian", "sysinfo", "trial"]);
     const primaryItems = allItems.filter((it) => it.category === "primary" && !it.searchableOnly);
     const dailyReportItems = allItems.filter((it) => it.category === "reports" && !it.searchableOnly && DAILY_REPORT_IDS.has(it.id));
@@ -1086,6 +1092,12 @@ function bindAuthAndShellEvents(): void {
     closeSideDrawer();
     openSmartNotificationCenterModal(appActions);
   });
+  const syncBadgeEl = document.getElementById("syncBadge");
+  if (syncBadgeEl) {
+    syncBadgeEl.style.cursor = "pointer";
+    syncBadgeEl.title = "Offline Sync Queue पहा";
+    syncBadgeEl.addEventListener("click", () => { closeSideDrawer(); openOfflineQueueModal(); });
+  }
 
   document.getElementById("fabNewBorrower")?.addEventListener("click", openAddBorrowerModal);
 

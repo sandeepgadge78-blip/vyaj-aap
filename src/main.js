@@ -43,6 +43,8 @@ const exportMonthlyExcelCsv = (...a) => runLazy("pdfReports", "Excel / CSV", () 
 const openInterestPreviewModal = (...a) => runLazy("tools", "व्याज अंदाज", () => import("./features/tools-suite.js"), m => m.openInterestPreviewModal(...a));
 const openEmiModal = (...a) => runLazy("tools", "EMI कॅल्क्युलेटर", () => import("./features/tools-suite.js"), m => m.openEmiModal(...a));
 const openCashbookModal = (...a) => runLazy("tools", "कॅशबुक", () => import("./features/tools-suite.js"), m => m.openCashbookModal(...a));
+const openDailyClosingSummaryModal = () => runLazy("tools", "दिवसअखेर सारांश", () => import("./features/tools-suite.js"), m => m.openDailyClosingSummaryModal());
+const openOfflineQueueModal = () => runLazy("tools", "Offline Queue", () => import("./features/tools-suite.js"), m => m.openOfflineQueueModal());
 const openSystemGuardianModal = (onJump, ...a) => runLazy("tools", "System Guardian", () => import("./features/tools-suite.js"), m => m.openSystemGuardianModal(onJump, ...a));
 const openAnalyticsProModal = (...a) => runLazy("analytics", "Analytics", () => import("./features/analytics-pro.js"), m => m.openAnalyticsProModal(...a));
 const openUniversalSearchModal = (...a) => runLazy("analytics", "ग्लोबल शोध", () => import("./features/analytics-pro.js"), m => m.openUniversalSearchModal(...a));
@@ -354,7 +356,7 @@ function buildDrawerFeatureItems(delCnt) {
     if (allowEmi) {
         items.push({ id: "emi", category: "reports", label: "EMI कॅल्क्युलेटर", subtitle: "मासिक हप्ता व व्याज तक्ता मोजा", icon: "calculator", keywords: "emi calculator hapta installment schedule reducing flat" });
     }
-    items.push({ id: "reminders", category: "reports", label: "10/4/6 Push व WhatsApp रिमाइंडर", subtitle: "सकाळ १०, दुपार ४, संध्याकाळ ६ अलर्ट", icon: "bell", keywords: "reminder push fcm 10 4 6 whatsapp alert notification schedule" }, { id: "recovery", category: "reports", label: "आजची WhatsApp वसुली रांग", subtitle: "थकीत ग्राहकांना झटपट WhatsApp मेसेज", icon: "whatsapp", keywords: "recovery queue whatsapp vasuli rang pending message follow up" });
+    items.push({ id: "reminders", category: "reports", label: "10/4/6 Push व WhatsApp रिमाइंडर", subtitle: "सकाळ १०, दुपार ४, संध्याकाळ ६ अलर्ट", icon: "bell", keywords: "reminder push fcm 10 4 6 whatsapp alert notification schedule" }, { id: "dailySummary", category: "reports", label: "आजचा WhatsApp दिवसअखेर सारांश", subtitle: "आजची रोख/UPI वसुली व वायदे १-क्लिक शेअर", icon: "whatsapp", btnClass: "success", keywords: "daily closing summary whatsapp report today collection cash upi" }, { id: "recovery", category: "reports", label: "आजची WhatsApp वसुली रांग", subtitle: "थकीत ग्राहकांना झटपट WhatsApp मेसेज", icon: "whatsapp", keywords: "recovery queue whatsapp vasuli rang pending message follow up" });
     if (allowVoiceOcr) {
         items.push({ id: "smsparse", category: "reports", label: "बँक SMS / UPI ऑटो-पार्सर", subtitle: "बँक मेसेज पेस्ट करून जमा नोंदवा", icon: "scan", keywords: "bank sms parser upi utr message paste auto statement" });
     }
@@ -367,7 +369,7 @@ function buildDrawerFeatureItems(delCnt) {
     if (allowBanking) {
         items.push({ id: "dailyLedger", category: "system", label: "रोजचा ताळमेळ व पावत्या", subtitle: "दिवसअखेर रोकड ताळमेळ व पावती दुरुस्ती", icon: "book", keywords: "daily ledger reconciliation talmel pavti receipt correction" }, { id: "statement", category: "system", label: "महिना बंद व स्टेटमेंट", subtitle: "महिना लॉक करा व बंद स्टेटमेंट पहा", icon: "calendar", keywords: "month close lock statement archive mahina band" });
     }
-    items.push({ id: "trial", category: "system", label: "बॅकअपची सराव पुनर्प्राप्ती", subtitle: "मुख्य डेटा न बदलता बॅकअप चाचणी", icon: "shieldCheck", keywords: "restore trial test backup dry run verify recovery" }, { id: "backup", category: "system", label: "Backup & Recovery Center (Vault)", subtitle: "क्लाउड, Drive व एन्क्रिप्टेड बॅकअप", icon: "cloud", keywords: "backup bakap restore recovery vault drive snapshot export import" }, { id: "settings", category: "system", label: "सेटिंग्ज, PIN / फिंगरप्रिंट व मोड", subtitle: "अ‍ॅप लॉक, ऑटो-लॉक, व्याज दर व फीचर्स", icon: "settings", keywords: "settings pin lock password fingerprint biometric security mode config" }, { id: "recycle", category: "system", label: `Recycle Bin (${delCnt}) व Audit Log`, subtitle: "डिलीट खाती परत आणा व बदल इतिहास पहा", icon: "trash", keywords: "recycle bin trash delete restore deleted audit log history" }, { id: "logout", category: "system", label: "सुरक्षित लॉगआउट (Sign Out)", subtitle: "सध्याच्या खात्यातून सुरक्षित बाहेर पडा", icon: "logout", btnClass: "danger", keywords: "logout sign out exit baher lock account", excludeRecent: true });
+    items.push({ id: "trial", category: "system", label: "बॅकअपची सराव पुनर्प्राप्ती", subtitle: "मुख्य डेटा न बदलता बॅकअप चाचणी", icon: "shieldCheck", keywords: "restore trial test backup dry run verify recovery" }, { id: "offlineQueue", category: "system", label: "Offline Sync Queue व Retry", subtitle: "प्रलंबित ऑफलाइन नोंदी पहा व Sync करा", icon: "cloud", keywords: "offline queue sync pending retry failed tx" }, { id: "backup", category: "system", label: "Backup & Recovery Center (Vault)", subtitle: "क्लाउड, Drive व एन्क्रिप्टेड बॅकअप", icon: "cloud", keywords: "backup bakap restore recovery vault drive snapshot export import" }, { id: "settings", category: "system", label: "सेटिंग्ज, PIN / फिंगरप्रिंट व मोड", subtitle: "अ‍ॅप लॉक, ऑटो-लॉक, व्याज दर व फीचर्स", icon: "settings", keywords: "settings pin lock password fingerprint biometric security mode config" }, { id: "recycle", category: "system", label: `Recycle Bin (${delCnt}) व Audit Log`, subtitle: "डिलीट खाती परत आणा व बदल इतिहास पहा", icon: "trash", keywords: "recycle bin trash delete restore deleted audit log history" }, { id: "logout", category: "system", label: "सुरक्षित लॉगआउट (Sign Out)", subtitle: "सध्याच्या खात्यातून सुरक्षित बाहेर पडा", icon: "logout", btnClass: "danger", keywords: "logout sign out exit baher lock account", excludeRecent: true });
     return items;
 }
 function executeDrawerFeature(k) {
@@ -438,6 +440,10 @@ function executeDrawerFeature(k) {
             openEmiModal();
         else if (k === "reminders")
             openRemindersModal();
+        else if (k === "dailySummary")
+            openDailyClosingSummaryModal();
+        else if (k === "offlineQueue")
+            openOfflineQueueModal();
         else if (k === "recovery")
             openRecoveryQueueModal(appActions);
         else if (k === "smsparse")
@@ -611,7 +617,7 @@ function openSideDrawer(opts = {}) {
             .map((id) => allItems.find((it) => it.id === id && !it.excludeRecent && !it.searchableOnly))
             .filter((it) => Boolean(it))
             .slice(0, 4);
-        const DAILY_REPORT_IDS = new Set(["cashbook", "mact", "recovery", "pdf", "excel", "xlsx", "preview", "emi", "notifs", "audit", "health"]);
+        const DAILY_REPORT_IDS = new Set(["dailySummary", "cashbook", "mact", "recovery", "pdf", "excel", "xlsx", "preview", "emi", "notifs", "audit", "health"]);
         const DIAG_SYSTEM_IDS = new Set(["guardian", "sysinfo", "trial"]);
         const primaryItems = allItems.filter((it) => it.category === "primary" && !it.searchableOnly);
         const dailyReportItems = allItems.filter((it) => it.category === "reports" && !it.searchableOnly && DAILY_REPORT_IDS.has(it.id));
@@ -1063,6 +1069,12 @@ function bindAuthAndShellEvents() {
         closeSideDrawer();
         openSmartNotificationCenterModal(appActions);
     });
+    const syncBadgeEl = document.getElementById("syncBadge");
+    if (syncBadgeEl) {
+        syncBadgeEl.style.cursor = "pointer";
+        syncBadgeEl.title = "Offline Sync Queue पहा";
+        syncBadgeEl.addEventListener("click", () => { closeSideDrawer(); openOfflineQueueModal(); });
+    }
     document.getElementById("fabNewBorrower")?.addEventListener("click", openAddBorrowerModal);
     const setBottomNavActive = (activeId) => {
         for (const id of ["navHomeBtn", "navMonthsBtn", "navCashbookBtn", "navPayBtn"]) {

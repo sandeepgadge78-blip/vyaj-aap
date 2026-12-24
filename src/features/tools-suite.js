@@ -803,3 +803,164 @@ export function openSystemGuardianModal(onJumpBorrower, initialTab = null) {
     };
     renderInner();
 }
+export function openDailyClosingSummaryModal() {
+    const st = getState();
+    const todayIso = getIstTodayIso();
+    const biz = String(st.profile?.bizName || "व्याज हिशोब वही").trim();
+    const hide = Boolean(st.ui?.hideAmounts);
+    let cashCollected = 0;
+    let upiCollected = 0;
+    let payCount = 0;
+    let duePromises = 0;
+    const activeBorrowers = (st.borrowers || []).filter((b) => b && !b.isDeleted);
+    for (const b of activeBorrowers) {
+        for (const p of (b.paymentHistory || [])) {
+            if (!p || p.isReversed || p.isReversal)
+                continue;
+            const d = String(p.date || "").slice(0, 10);
+            if (d !== todayIso)
+                continue;
+            const amt = Number(p.amount || 0);
+            if (!Number.isFinite(amt) || amt <= 0)
+                continue;
+            payCount++;
+            const mode = String(p.mode || p.paymentMode || "cash").toLowerCase();
+            if (mode.includes("upi") || mode.includes("bank") || mode.includes("online") || mode.includes("gpay") || mode.includes("phonepe")) {
+                upiCollected += amt;
+            }
+            else {
+                cashCollected += amt;
+            }
+        }
+        if (String(b.promiseDate || "").slice(0, 10) === todayIso)
+            duePromises++;
+    }
+    let cbIn = 0;
+    let cbOut = 0;
+    for (const c of (st.cashbook || [])) {
+        if (!c || String(c.date || "").slice(0, 10) !== todayIso)
+            continue;
+        const amt = Number(c.amount || 0);
+        if (!Number.isFinite(amt) || amt <= 0)
+            continue;
+        if (c.type === "in")
+            cbIn += amt;
+        else if (c.type === "out")
+            cbOut += amt;
+    }
+    const totalCollected = cashCollected + upiCollected;
+    const msgLines = [
+        "📊 *" + biz + " — दिवसअखेर सारांश*",
+        "📅 तारीख: " + fmtDateShort(todayIso),
+        "━━━━━━━━━━━━━━",
+        "💰 आजची व्याज वसुली: *" + formatRupeesInr(totalCollected) + "* (" + payCount + " पावत्या)",
+        "   • रोख (Cash): " + formatRupeesInr(cashCollected),
+        "   • UPI / Bank: " + formatRupeesInr(upiCollected),
+        "📒 कॅशबुक आवक: " + formatRupeesInr(cbIn) + " | जावक: " + formatRupeesInr(cbOut),
+        "⏰ आजचे वायदे: " + duePromises + " ग्राहक",
+        "👥 एकूण सक्रिय खाती: " + activeBorrowers.length
+    ];
+    const waText = msgLines.join("\n");
+    const selfWa = String(st.profile?.selfWaNumber || "").trim();
+    openModal("dailySummaryModal", `
+    <div class="modal-head">
+      <h3>${svgIcon("whatsapp", 16)} आजचा दिवसअखेर सारांश (WhatsApp)</h3>
+      <button type="button" id="dsCloseBtn" class="sm">✕ बंद</button>
+    </div>
+    <div class="grid-2" style="margin-bottom:8px;">
+      <div class="meta-box"><div class="muted">आजची एकूण वसुली (${payCount})</div><div style="font-size:1.05rem;font-weight:900;" class="ok">${formatRupeesInr(totalCollected, hide)}</div></div>
+      <div class="meta-box"><div class="muted">रोख / UPI</div><div style="font-size:.82rem;font-weight:800;">रोख: ${formatRupeesInr(cashCollected, hide)}<br/>UPI: ${formatRupeesInr(upiCollected, hide)}</div></div>
+      <div class="meta-box"><div class="muted">कॅशबुक आवक / जावक</div><div style="font-size:.82rem;font-weight:800;">+${formatRupeesInr(cbIn, hide)} / -${formatRupeesInr(cbOut, hide)}</div></div>
+      <div class="meta-box"><div class="muted">आजचे वायदे / खाती</div><div style="font-size:.9rem;font-weight:900;">${duePromises} वायदे • ${activeBorrowers.length} खाती</div></div>
+    </div>
+    <pre class="meta-box" style="white-space:pre-wrap;font-family:inherit;font-size:.78rem;margin:0 0 10px;">${esc(waText)}</pre>
+    <div class="row">
+      <button type="button" id="dsSendWaBtn" class="success" style="flex:1;">${svgIcon("whatsapp", 14)} WhatsApp वर पाठवा</button>
+      <button type="button" id="dsCopyBtn" class="primary">कॉपी करा</button>
+    </div>
+  `, {
+        maxWidth: "520px",
+        onAfterRender: (card) => {
+            if (!card)
+                return;
+            card.querySelector("#dsCloseBtn")?.addEventListener("click", () => closeModal("dailySummaryModal"));
+            card.querySelector("#dsSendWaBtn")?.addEventListener("click", () => {
+                openWhatsApp(selfWa, waText);
+            });
+            card.querySelector("#dsCopyBtn")?.addEventListener("click", async () => {
+                try {
+                    await navigator.clipboard.writeText(waText);
+                    showToast("सारांश कॉपी झाला!", "ok", 1800);
+                }
+                catch {
+                    showToast("कॉपी करता आले नाही.", "err", 1800);
+                }
+            });
+        }
+    });
+}
+export function openOfflineQueueModal() {
+    const uid = getState().user?.uid;
+    if (!uid) {
+        showToast("आधी लॉगिन करा.", "err");
+        return;
+    }
+    const renderInner = async () => {
+        const items = await getPendingTxList(uid).catch(() => []);
+        const listHtml = items.length
+            ? items.map((it) => `
+          <div class="meta-box row-between" style="margin-bottom:6px;">
+            <div style="min-width:0;">
+              <div style="font-weight:800;font-size:.82rem;">${esc(it.action || "Pending Tx")}</div>
+              <div class="muted" style="font-size:.7rem;">ID: ${esc(String(it.txId || "").slice(0, 14))} • ${esc(it.createdAt ? new Date(it.createdAt).toLocaleString("en-IN") : "")}</div>
+              ${it.lastError ? `<div class="err" style="font-size:.69rem;">${esc(it.lastError)}</div>` : ""}
+            </div>
+            <button type="button" class="danger xs" data-oq-discard="${esc(it.txId)}">काढा</button>
+          </div>
+        `).join("")
+            : `<div class="meta-box" style="text-align:center;padding:16px;"><div class="ok" style="font-weight:800;">✅ कोणतीही ऑफलाइन नोंद प्रलंबित नाही!</div><div class="muted" style="margin-top:4px;">सर्व नोंदी क्लाउडवर सुरक्षित Sync झाल्या आहेत.</div></div>`;
+        openModal("offlineQueueModal", `
+      <div class="modal-head">
+        <h3>${svgIcon("cloud", 16)} Offline Sync Queue (${items.length})</h3>
+        <button type="button" id="oqCloseBtn" class="sm">✕ बंद</button>
+      </div>
+      <div class="row-between" style="margin-bottom:8px;">
+        <span class="badge ${navigator.onLine ? "paid" : "pending"}">${navigator.onLine ? "● Online" : "● Offline"}</span>
+        <button type="button" id="oqSyncBtn" class="success sm" ${!items.length || !navigator.onLine ? "disabled" : ""}>आत्ता Sync करा (Retry)</button>
+      </div>
+      ${listHtml}
+    `, {
+            maxWidth: "520px",
+            onAfterRender: (card) => {
+                if (!card)
+                    return;
+                card.querySelector("#oqCloseBtn")?.addEventListener("click", () => closeModal("offlineQueueModal"));
+                card.querySelector("#oqSyncBtn")?.addEventListener("click", async () => {
+                    showToast("ऑफलाइन नोंदी Sync होत आहेत...", "info", 1500);
+                    const res = await syncPendingQueue(uid);
+                    showToast(`Sync पूर्ण: ${res.synced} यशस्वी, ${res.failed} प्रलंबित.`, res.failed ? "err" : "ok", 2600);
+                    void renderInner();
+                });
+                card.querySelectorAll("[data-oq-discard]").forEach((btn) => {
+                    btn.addEventListener("click", async () => {
+                        const txId = btn.getAttribute("data-oq-discard") || "";
+                        if (!txId)
+                            return;
+                        const ok = await openConfirmDialog({
+                            title: "ऑफलाइन नोंद काढायची का?",
+                            message: "ही प्रलंबित नोंद कायमची रद्द होईल. खात्री आहे का?",
+                            confirmText: "हो, काढा",
+                            danger: true
+                        });
+                        if (!ok)
+                            return;
+                        await discardPendingTx(txId, uid);
+                        showToast("नोंद रांगेतून काढली.", "ok", 1800);
+                        void renderInner();
+                    });
+                });
+            }
+        });
+    };
+    void renderInner();
+}
