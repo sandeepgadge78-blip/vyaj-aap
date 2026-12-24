@@ -635,7 +635,7 @@ async function saveGeneration(uid: string, payload: any) {
 }
 
 async function publishGeneration(ref: any, manifest: any): Promise<void> {
-  const deadline = Date.now() + 60000;
+  const deadline = Date.now() + 8000;
   for (;;) {
     try {
       await ref.set(manifest);

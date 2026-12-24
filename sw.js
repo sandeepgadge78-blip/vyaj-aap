@@ -1,5 +1,5 @@
 // Pin the module graph to one verified release until all previous clients have closed.
-const CACHE_NAME = "vyaj-infinity-cache-v3-5-3-r74-firestore-fix";
+const CACHE_NAME = "vyaj-infinity-cache-v3-5-3-r75-perf-fix";
 const SDK_ASSETS = ["app", "auth", "firestore", "messaging", "app-check"].map(
   (name) => "https://www.gstatic.com/firebasejs/11.10.0/firebase-" + name + "-compat.js"
 );
@@ -117,6 +117,10 @@ self.addEventListener("activate", event => {
   )).then(() => self.clients.claim()));
 });
 self.addEventListener("message", event => {
+  if (event.data?.type === "SKIP_WAITING") {
+    self.skipWaiting();
+    return;
+  }
   if (event.data?.type === "CLEAR_ALL_CACHES") {
     event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(appCache).map(k => caches.delete(k)))));
   }
@@ -179,7 +183,7 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
 
   // Versioned Firebase SDK CDN files: Cache-First
-  if (SDK_ASSETS.includes(url.href) || /^https:\/\/cdn\.jsdelivr\.net\/npm\/pdfjs-dist@5\.6\.205\/build\/pdf(?:\.worker)?\.min\.mjs$/.test(url.href)) {
+  if (SDK_ASSETS.includes(url.href)) {
     event.respondWith(
       caches.open(CACHE_NAME).then(async (cache) => {
         const hit = await cache.match(event.request);

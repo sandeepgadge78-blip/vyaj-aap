@@ -6,14 +6,11 @@ import { startBorrowersSync, stopBorrowersSync, collectMonthlyPayment } from "./
 import { startUdhaariSync, stopUdhaariSync } from "./data/udhaari-repo.js";
 import { stopCashbookSync, accountDefaults, pullUserMetaAndCashbook, maybeAutoPostCashbook } from "./data/cashbook-repo.js";
 import { initOfflineQueueWatcher, refreshPendingCount, syncPendingQueue } from "./data/offline-queue.js";
-import { weeklyDriveBackup, clearCachedDriveToken } from "./data/gdrive-backup.js";
-import { performLiveBackup, maybeRunDailyAutoBackup } from "./data/backup-vault.js";
 import { registerActiveSession, watchDeviceSessionRevocation, stopLeaseHeartbeat } from "./data/owner-lease.js";
-import { runAutoMigrationIfNeeded, resetMigrationSession } from "./data/migration-engine.js";
 import { initErrorMonitor, captureAppError, showCrashRecoveryBanner, recordTiming } from "./guardian/error-monitor.js";
 import { runWithErrorBoundary, runSystemSelfHealPass } from "./guardian/self-healer.js";
 import { initWasmEngine, isWasmEngineReady, warmupLedgerWorker } from "./core/wasm-engine.js";
-const openFinancialAuditModal = (...a) => { void import("./guardian/financial-audit.js").then(m => m.openFinancialAuditModal(...a)); };
+const openFinancialAuditModal = (...a) => runLazy("audit", "आर्थिक पडताळणी", () => import("./guardian/financial-audit.js"), m => m.openFinancialAuditModal(...a));
 import { esc, showToast, openModal, closeModal, closeAllModals } from "./ui/dom-utils.js";
 import { svgIcon } from "./ui/icons.js";
 import { clearDashboardView, renderDashboard } from "./features/dashboard.js";
@@ -40,24 +37,24 @@ function runLazy(key, label, loader, run) {
     });
 }
 const openUdhaariModal = (...a) => runLazy("udhaari", "उधारी", () => import("./features/udhaari.js"), m => m.openUdhaariModal(...a));
-const openMonthActivityModal = (...a) => { void import("./features/month-activity.js").then(m => m.openMonthActivityModal(...a)); };
-const generateMasterMonthlyPdf = (...a) => { void import("./features/pdf-reports.js").then(m => m.generateMasterMonthlyPdf(...a)); };
-const exportMonthlyExcelCsv = (...a) => { void import("./features/pdf-reports.js").then(m => m.exportMonthlyExcelCsv(...a)); };
-const openInterestPreviewModal = (...a) => { void import("./features/tools-suite.js").then(m => m.openInterestPreviewModal(...a)); };
-const openEmiModal = (...a) => { void import("./features/tools-suite.js").then(m => m.openEmiModal(...a)); };
+const openMonthActivityModal = (...a) => runLazy("monthActivity", "महिना नोंदी", () => import("./features/month-activity.js"), m => m.openMonthActivityModal(...a));
+const generateMasterMonthlyPdf = (...a) => runLazy("pdfReports", "PDF अहवाल", () => import("./features/pdf-reports.js"), m => m.generateMasterMonthlyPdf(...a));
+const exportMonthlyExcelCsv = (...a) => runLazy("pdfReports", "Excel / CSV", () => import("./features/pdf-reports.js"), m => m.exportMonthlyExcelCsv(...a));
+const openInterestPreviewModal = (...a) => runLazy("tools", "व्याज अंदाज", () => import("./features/tools-suite.js"), m => m.openInterestPreviewModal(...a));
+const openEmiModal = (...a) => runLazy("tools", "EMI कॅल्क्युलेटर", () => import("./features/tools-suite.js"), m => m.openEmiModal(...a));
 const openCashbookModal = (...a) => runLazy("tools", "कॅशबुक", () => import("./features/tools-suite.js"), m => m.openCashbookModal(...a));
-const openSystemGuardianModal = (onJump, ...a) => { void import("./features/tools-suite.js").then(m => m.openSystemGuardianModal(onJump, ...a)); };
+const openSystemGuardianModal = (onJump, ...a) => runLazy("tools", "System Guardian", () => import("./features/tools-suite.js"), m => m.openSystemGuardianModal(onJump, ...a));
 const openAnalyticsProModal = (...a) => runLazy("analytics", "Analytics", () => import("./features/analytics-pro.js"), m => m.openAnalyticsProModal(...a));
-const openUniversalSearchModal = (...a) => { void import("./features/analytics-pro.js").then(m => m.openUniversalSearchModal(...a)); };
+const openUniversalSearchModal = (...a) => runLazy("analytics", "ग्लोबल शोध", () => import("./features/analytics-pro.js"), m => m.openUniversalSearchModal(...a));
 import { openCustomDashboardModal, openBusinessHealthModal, buildSmartNotifications, openSmartNotificationCenterModal, openMarathiVoiceModal } from "./features/smart-suite.js";
 const openOcrScannerModal = (...a) => runLazy("ocr", "OCR स्कॅनर", () => import("./features/ocr-scanner.js"), m => m.openOcrScannerModal(...a));
 import { isPinEnabled, isUnlockedInSession, showPinOverlay, dismissPinOverlay, initSecurityWatcher, resetAutoLockTimer, secureSignOut, openProfileModal, openSettingsModal, openBackupVaultModal, openWeeklyEncryptedBackupPrompt, openRecycleAndAuditModal } from "./features/security-pin.js";
 import { initAutoPushScheduler, stopAutoPushScheduler, openRemindersModal } from "./features/reminders-fcm.js";
-const openRecoveryQueueModal = (...a) => { void import("./features/recovery-queue.js").then(m => m.openRecoveryQueueModal(...a)); };
-const openStatementParserModal = (...a) => { void import("./features/statement-parser.js").then(m => m.openStatementParserModal(...a)); };
-const openDailyLedger = (...a) => { void import("./features/ledger-controls.js").then(m => m.openDailyLedger(...a)); };
-const openMonthStatement = (...a) => { void import("./features/ledger-controls.js").then(m => m.openMonthStatement(...a)); };
-const openRestoreTrial = (...a) => { void import("./features/ledger-controls.js").then(m => m.openRestoreTrial(...a)); };
+const openRecoveryQueueModal = (...a) => runLazy("recovery", "वसुली रांग", () => import("./features/recovery-queue.js"), m => m.openRecoveryQueueModal(...a));
+const openStatementParserModal = (...a) => runLazy("smsparse", "SMS पार्सर", () => import("./features/statement-parser.js"), m => m.openStatementParserModal(...a));
+const openDailyLedger = (...a) => runLazy("ledgerControls", "रोजचा ताळमेळ", () => import("./features/ledger-controls.js"), m => m.openDailyLedger(...a));
+const openMonthStatement = (...a) => runLazy("ledgerControls", "महिना स्टेटमेंट", () => import("./features/ledger-controls.js"), m => m.openMonthStatement(...a));
+const openRestoreTrial = (...a) => runLazy("ledgerControls", "सराव पुनर्प्राप्ती", () => import("./features/ledger-controls.js"), m => m.openRestoreTrial(...a));
 let wasLoggedOut = false;
 let quickCollectMode = "Cash";
 let quickCollectSearch = "";
@@ -147,6 +144,7 @@ function scheduleBackgroundMaintenance() {
                     return;
                 maintenanceDoneUid = cur.user.uid;
                 if (cur.borrowers.length) {
+                    const { runAutoMigrationIfNeeded } = await import("./data/migration-engine.js");
                     const mig = await runAutoMigrationIfNeeded(cur.user.uid, cur.borrowers, cur.user.email);
                     if (mig.ran && mig.migratedCount > 0) {
                         showToast(`${mig.migratedCount} खाती नवीन सुरक्षित स्वरूपात अपग्रेड झाली.`, "ok", 2800);
@@ -154,6 +152,7 @@ function scheduleBackgroundMaintenance() {
                 }
                 if (getState().user?.uid !== owner || isDemoSandboxActive())
                     return;
+                const { maybeRunDailyAutoBackup } = await import("./data/backup-vault.js");
                 const bk = await maybeRunDailyAutoBackup(cur.user.uid);
                 if (getState().user !== cur.user || isDemoSandboxActive() || (isPinEnabled() && !isUnlockedInSession()))
                     return;
@@ -161,6 +160,7 @@ function scheduleBackgroundMaintenance() {
                     showToast(bk.message || "ऑटो बॅकअप पूर्ण!", "ok", 2600);
                     renderAll(false);
                 }
+                const { weeklyDriveBackup } = await import("./data/gdrive-backup.js");
                 await weeklyDriveBackup(owner).then(status => {
                     if (status === "connect" && getState().user?.uid === owner)
                         showToast("साप्ताहिक बॅकअपसाठी Direct Drive पुन्हा जोडा.", "info");
@@ -171,10 +171,10 @@ function scheduleBackgroundMaintenance() {
             }
         };
         if (window.requestIdleCallback)
-            window.requestIdleCallback(() => { void runIdleMaint(); }, { timeout: 6000 });
+            window.requestIdleCallback(() => { void runIdleMaint(); }, { timeout: 8000 });
         else
             void runIdleMaint();
-    }, 2400);
+    }, 12000);
 }
 async function runFeatureGuarded(sectionId, fn) {
     const res = await runWithErrorBoundary(`feature_${sectionId}`, () => fn(), { autoRetryOnce: false });
@@ -220,6 +220,7 @@ const appActions = {
             return;
         showToast("बॅकअप घेत आहे...", "info", 1500);
         const started = performance.now();
+        const { performLiveBackup } = await import("./data/backup-vault.js");
         const res = await performLiveBackup(st.user.uid, { reason: "manual", userEmail: st.user.email });
         recordTiming("Backup", started);
         if (getState().user !== st.user)
@@ -1041,9 +1042,48 @@ function bindAuthAndShellEvents() {
 function registerServiceWorkerSilent() {
     if (!("serviceWorker" in navigator))
         return;
+    const showSwUpdateBanner = (waiting) => {
+        if (document.getElementById("vyajSwUpdateBar"))
+            return;
+        const bar = document.createElement("div");
+        bar.id = "vyajSwUpdateBar";
+        bar.style.cssText = "position:fixed;left:50%;bottom:74px;transform:translateX(-50%);z-index:125;display:flex;align-items:center;gap:10px;padding:8px 12px;border-radius:12px;background:#0f291c;color:#f8fafc;border:1px solid rgba(74,222,128,.5);box-shadow:0 10px 26px rgba(0,0,0,.6);font-size:.78rem;font-weight:700;max-width:92vw;";
+        const txt = document.createElement("span");
+        txt.textContent = "🔄 नवीन अपडेट उपलब्ध आहे";
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "success xs";
+        btn.textContent = "अपडेट करा";
+        btn.addEventListener("click", () => {
+            btn.disabled = true;
+            btn.textContent = "लोड होत आहे...";
+            waiting.postMessage({ type: "SKIP_WAITING" });
+        });
+        bar.append(txt, btn);
+        document.body.appendChild(bar);
+    };
+    let refreshing = false;
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+        if (refreshing)
+            return;
+        refreshing = true;
+        window.location.reload();
+    });
     const initSw = async () => {
         try {
             const reg = await navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" });
+            if (reg.waiting && navigator.serviceWorker.controller)
+                showSwUpdateBanner(reg.waiting);
+            reg.addEventListener("updatefound", () => {
+                const nw = reg.installing;
+                if (!nw)
+                    return;
+                nw.addEventListener("statechange", () => {
+                    if (nw.state === "installed" && navigator.serviceWorker.controller && reg.waiting) {
+                        showSwUpdateBanner(reg.waiting);
+                    }
+                });
+            });
             reg.update().catch(() => { });
         }
         catch (err) {
@@ -1101,8 +1141,6 @@ function bootstrap() {
             return;
         try {
             runSystemSelfHealPass();
-            maintenanceDoneUid = "";
-            scheduleBackgroundMaintenance();
             if (!isWasmEngineReady())
                 void initWasmEngine();
         }
@@ -1214,7 +1252,7 @@ function bootstrap() {
         }
         if (!user || getState().user?.uid !== user.uid) {
             document.getElementById("cosExitBtn")?.click();
-            clearCachedDriveToken();
+            void import("./data/gdrive-backup.js").then(m => m.clearCachedDriveToken()).catch(() => { });
             clearDashboardView();
             clearBorrowerView();
         }
@@ -1229,7 +1267,7 @@ function bootstrap() {
                 maintenanceTimer = null;
             }
             stopAutoPushScheduler();
-            resetMigrationSession();
+            void import("./data/migration-engine.js").then(m => m.resetMigrationSession()).catch(() => { });
             stopCashbookSync();
             stopBorrowersSync();
             stopUdhaariSync();
