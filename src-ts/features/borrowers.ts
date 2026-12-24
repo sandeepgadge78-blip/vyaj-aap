@@ -302,7 +302,7 @@ export function renderBorrowersSection(containerEl: HTMLElement | null, forceRen
     (index) => {
       const { b, ledger } = filtered[index];
       // Store reuses a ledger only for an identical, complete borrower snapshot.
-      return JSON.stringify([context, index, b.id, ledgerIdentity(ledger), b.id === openCardId ? openTab : null]);
+      return `${context}|${index}|${b.id}|${ledgerIdentity(ledger)}|${b.id === openCardId ? openTab : ""}`;
     },
     forceRender);
   bindListEvents(listEl, filtered, report.ym);
@@ -375,18 +375,22 @@ function renderVirtualizedList(
   if (canObserve) {
     cardObserver = new IntersectionObserver((entries, observer) => {
       if (observer !== cardObserver || !list.isConnected) return;
+      const toMount: Array<{ slot: HTMLElement; group: number }> = [];
+      const toUnmount: Array<{ slot: HTMLElement; height: number }> = [];
       for (const entry of entries) {
         const slot = entry.target as HTMLElement;
         const group = Number(slot.dataset.group);
-        if (entry.isIntersecting) mount(slot, group);
+        if (entry.isIntersecting) toMount.push({ slot, group });
         else if (group !== pinned && slot.childElementCount && !slot.contains(document.activeElement)) {
-          const height = slot.getBoundingClientRect().height;
-          if (height > 0) {
-            slot.style.height = height + "px";
-            slot.replaceChildren();
-          }
+          const height = entry.boundingClientRect?.height || slot.offsetHeight;
+          if (height > 0) toUnmount.push({ slot, height });
         }
       }
+      for (const item of toUnmount) {
+        item.slot.style.height = item.height + "px";
+        item.slot.replaceChildren();
+      }
+      for (const item of toMount) mount(item.slot, item.group);
     }, { rootMargin: "600px 0px" });
   }
 
@@ -839,7 +843,8 @@ function buildExpandedTabsHtml(
 // २. कार्डवरील सर्व इव्हेंट्सचे सुरक्षित नियंत्रण (Event Delegation)
 // =========================================================================
 function bindListEvents(listEl: HTMLElement, rows: Array<{ b: Borrower; ledger: LedgerResult }>, activeYm: string): void {
-  const findRow = (id: string | null) => rows.find((r) => r.b.id === id);
+  const rowById = new Map(rows.map((r) => [r.b.id, r]));
+  const findRow = (id: string | null) => (id ? rowById.get(id) : undefined);
 
   listEl.onclick = async (ev) => {
     const target = ev.target as HTMLElement | null;

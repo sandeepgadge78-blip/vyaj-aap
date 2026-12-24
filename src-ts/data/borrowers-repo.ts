@@ -127,6 +127,13 @@ export function startBorrowersSync(uid: string, isRetry = false): void {
   );
 
   const feeds = new Map<string, Array<Record<string, any>>>();
+  let auditMergeTimer: ReturnType<typeof setTimeout> | null = null;
+  const flushAudit = () => {
+    auditMergeTimer = null;
+    if (getState().user?.uid !== uid || isDemoSandboxActive()) return;
+    const rows = new Map<string, Record<string, any>>([...feeds.values()].flat().map((row) => [row.id, row]));
+    setState({ auditLogs: [...rows.values()].sort((a, b) => String(b.ts).localeCompare(String(a.ts))).slice(0, 60) });
+  };
   const listen = (key: string) => paths.auditLogs.orderBy(key, "desc").limit(60).onSnapshot(
     (snap: any) => {
       if (getState().user?.uid !== uid || isDemoSandboxActive()) return;
@@ -134,13 +141,15 @@ export function startBorrowersSync(uid: string, isRetry = false): void {
         const value = d.data();
         return { ...value, id: d.id, ts: value.recordedAt?.toDate?.().toISOString() || value.ts };
       }));
-      const rows = new Map<string, Record<string, any>>([...feeds.values()].flat().map((row) => [row.id, row]));
-      setState({ auditLogs: [...rows.values()].sort((a, b) => String(b.ts).localeCompare(String(a.ts))).slice(0, 60) });
+      if (!auditMergeTimer) auditMergeTimer = setTimeout(flushAudit, 150);
     },
     (err: any) => console.warn("Audit sync", err?.code || err?.message)
   );
   const stops = [listen("recordedAt"), listen("ts")];
-  unsubAudit = () => stops.forEach((stop) => stop());
+  unsubAudit = () => {
+    if (auditMergeTimer) { clearTimeout(auditMergeTimer); auditMergeTimer = null; }
+    stops.forEach((stop) => stop());
+  };
 }
 
 export async function appendAuditLog(uid: string, action: string, details: string, userEmail = ""): Promise<void> {

@@ -260,7 +260,7 @@ export function renderBorrowersSection(containerEl, forceRender = false) {
         return buildBorrowerCardHtml(b, ledger, index, report.ym, hide, todayIso);
     }, (index) => {
         const { b, ledger } = filtered[index];
-        return JSON.stringify([context, index, b.id, ledgerIdentity(ledger), b.id === openCardId ? openTab : null]);
+        return `${context}|${index}|${b.id}|${ledgerIdentity(ledger)}|${b.id === openCardId ? openTab : ""}`;
     }, forceRender);
     bindListEvents(listEl, filtered, report.ym);
     lastBorrowersScopeSig = scopeSig;
@@ -327,19 +327,25 @@ function renderVirtualizedList(list, count, openIndex, build, key, force) {
         cardObserver = new IntersectionObserver((entries, observer) => {
             if (observer !== cardObserver || !list.isConnected)
                 return;
+            const toMount = [];
+            const toUnmount = [];
             for (const entry of entries) {
                 const slot = entry.target;
                 const group = Number(slot.dataset.group);
                 if (entry.isIntersecting)
-                    mount(slot, group);
+                    toMount.push({ slot, group });
                 else if (group !== pinned && slot.childElementCount && !slot.contains(document.activeElement)) {
-                    const height = slot.getBoundingClientRect().height;
-                    if (height > 0) {
-                        slot.style.height = height + "px";
-                        slot.replaceChildren();
-                    }
+                    const height = entry.boundingClientRect?.height || slot.offsetHeight;
+                    if (height > 0)
+                        toUnmount.push({ slot, height });
                 }
             }
+            for (const item of toUnmount) {
+                item.slot.style.height = item.height + "px";
+                item.slot.replaceChildren();
+            }
+            for (const item of toMount)
+                mount(item.slot, item.group);
         }, { rootMargin: "600px 0px" });
     }
     const first = Math.max(0, Math.floor(-top / (batch * estimate)) - Math.ceil(3 / batch));
@@ -765,7 +771,8 @@ function buildExpandedTabsHtml(b, ledger, activeYm, tab, promises, hide, risk = 
   `;
 }
 function bindListEvents(listEl, rows, activeYm) {
-    const findRow = (id) => rows.find((r) => r.b.id === id);
+    const rowById = new Map(rows.map((r) => [r.b.id, r]));
+    const findRow = (id) => (id ? rowById.get(id) : undefined);
     listEl.onclick = async (ev) => {
         const target = ev.target;
         if (!target)
