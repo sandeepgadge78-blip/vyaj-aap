@@ -23,15 +23,23 @@ try:
         page=browser.new_page(viewport={"width":360,"height":800},is_mobile=True,has_touch=True)
         page.set_default_timeout(3500)
         page.on("pageerror",lambda e:print("ERROR",e))
-        page.route(f"{base}/test",lambda route:route.fulfill(content_type='text/html',body='<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/css/design-system.css"><link rel="stylesheet" href="/css/print-a4.css"><body><div id="printArea"></div></body>'))
+        page.route(f"{base}/test",lambda route:route.fulfill(content_type='text/html',body='<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/css/design-system.css"><link rel="stylesheet" href="/css/print-a4.css"><body><main class="container"><div id="dashboardRoot"></div></main><div id="printArea"></div></body>'))
         page.goto(base+'/test')
         page.clock.set_fixed_time(datetime(2026,12,27,10,0,tzinfo=timezone.utc))
         page.evaluate("""async ()=>{
           window.firebase={apps:[{}],app:()=>({}),auth:()=>({currentUser:{uid:"testing"}}),firestore:()=>({})};
           const s=window.store=await import('/src/core/store.js');
           s.setState({user:{uid:"testing"},borrowers:[{id:'abc',name:'Test',principal:10000,rate:2,guarantor:'G',startYm:'2026-08'}]});
-          window.api=await import('/src/features/notices.js');api.openNotices();window.print=()=>window.printed=true;
+          window.api=await import('/src/features/notices.js');const dash=await import('/src/features/dashboard.js');
+          for(let i=0;i<2;i++)dash.renderDashboard(document.querySelector('#dashboardRoot'),{onOpenNotices:()=>api.openNotices()},true);
+          window.print=()=>window.printed=true;
         }""")
+        for width in (320, 360, 412, 768):
+            page.set_viewport_size({"width":width,"height":800})
+            assert page.locator("#noticeCenterBtn").count()==1
+            assert page.eval_on_selector("#dashTodaySummaryBtn + #noticeCenterBtn","e=>e.offsetTop===e.previousElementSibling.offsetTop && e.offsetLeft>e.previousElementSibling.offsetLeft && e.scrollWidth<=e.clientWidth")
+        page.set_viewport_size({"width":360,"height":800})
+        page.click("#noticeCenterBtn")
         page.click('[data-do="new:guarantee"]')
         page.on("dialog",lambda x:x.accept())
         page.select_option('#account','abc')
