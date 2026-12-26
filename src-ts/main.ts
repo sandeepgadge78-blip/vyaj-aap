@@ -1071,6 +1071,7 @@ function bindAuthAndShellEvents(): void {
     }
   });
 
+  document.getElementById("noticeCenterBtn")?.addEventListener("click", () => runLazy("notices", "नोटीस", () => import("./features/notices.js"), m => m.openNotices()));
   document.getElementById("menuOpenBtn")?.addEventListener("click", () => openSideDrawer());
   window.addEventListener("keydown", (ev) => {
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k") {

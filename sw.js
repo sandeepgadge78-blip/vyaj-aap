@@ -1,5 +1,5 @@
 // Pin the module graph to one verified release until all previous clients have closed.
-const CACHE_NAME = "vyaj-infinity-cache-v3-5-3-r83-card-studio";
+const CACHE_NAME = "vyaj-infinity-cache-v3-5-3-r84-legal-notices";
 const SDK_ASSETS = ["app", "auth", "firestore", "messaging", "app-check"].map(
   (name) => "https://www.gstatic.com/firebasejs/11.10.0/firebase-" + name + "-compat.js"
 );
@@ -16,6 +16,8 @@ const CORE_ASSETS = [
   "./css/design-system.css",
   "./css/print-a4.css",
   "./src/main.js",
+  "./src/features/notices.js",
+  "./src/features/notice-law.js",
   "./src/core/firebase.js",
   "./src/core/feature-flags.js",
   "./src/core/ledger-v16.js",

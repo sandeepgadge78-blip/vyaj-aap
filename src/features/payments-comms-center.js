@@ -327,21 +327,21 @@ export async function openPaymentsCommsCenterModal(initialTab = "paylinks") {
                     if (!hit)
                         return;
                     const docType = (card.querySelector("#pcLegType")?.value || "agreement");
+                    if (docType !== "agreement") {
+                        const { openNotices } = await import("./notices.js");
+                        if (getState().user === curSt.user && !document.getElementById("paymentsCommsModal")?.classList.contains("hidden"))
+                            openNotices(hit.b.id, docType === "notice_legal" ? "final" : "demand", docType === "notice_friendly" ? "A" : "B");
+                        return;
+                    }
                     const biz = curSt.profile?.bizName || "व्याज हिशोब वही";
                     const owner = curSt.profile?.ownerName || "अधिकृत मालक";
                     const today = getIstTodayIso();
                     const consentHash = await sha256Hex(`${biz}|${hit.b.id}|${hit.ledger.principal}|${hit.ledger.totalPayable}|${today}|${docType}`);
                     const titles = {
                         agreement: "ई-स्वाक्षरी कर्ज करारनामा (Digital Loan Agreement)",
-                        notice_friendly: "थकबाकी सौम्य स्मरणपत्र नोटीस",
-                        notice_demand: "औपचारिक वसुली मागणी नोटीस (१५ दिवसांची मुदत)",
-                        notice_legal: "अंतिम कायदेशीर पूर्व-सूचना (Final Legal Pre-Notice)"
                     };
                     const bodyMap = {
                         agreement: `आम्ही खालील सही करणारे कर्जदार <b>${esc(hit.b.name)}</b> यांनी <b>${esc(biz)}</b> यांच्याकडून मुद्दल रक्कम <b>₹${hit.ledger.principal.toLocaleString("en-IN")}</b> व्याजदर <b>${esc(hit.b.rate || 0)}%</b> प्रमाणे स्वीकारली आहे व दरमहा नियमित परतफेड करण्याचे मान्य केले आहे.`,
-                        notice_friendly: `प्रिय <b>${esc(hit.b.name)}</b>, आपल्या खात्यावर सध्या एकूण <b>₹${hit.ledger.totalPayable.toLocaleString("en-IN")}</b> थकीत आहे. कृपया ७ दिवसांत रक्कम जमा करून सहकार्य करावे.`,
-                        notice_demand: `आपणास औपचारिकरित्या कळविण्यात येते की, आपल्या खात्यावरील थकीत रक्कम <b>₹${hit.ledger.totalPayable.toLocaleString("en-IN")}</b> (मुद्दल ₹${hit.ledger.principal.toLocaleString("en-IN")}) ही नोटीस मिळाल्यापासून १५ दिवसांच्या आत जमा करावी.`,
-                        notice_legal: `वारंवार स्मरण करूनही आपली थकीत रक्कम <b>₹${hit.ledger.totalPayable.toLocaleString("en-IN")}</b> जमा न झाल्याने, ७ दिवसांत पूर्ण सेटलमेंट न झाल्यास कायदेशीर वसुली कार्यवाही सुरू केली जाईल.`
                     };
                     printPureWhiteA4(`
             <div class="pw-head"><div><div class="pw-title">${esc(titles[docType])}</div><div class="pw-sub">${esc(biz)} • दिनांक: ${esc(today)}</div></div></div>
