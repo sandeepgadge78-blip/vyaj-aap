@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   release:
-    if: github.repository == 'sandeepgadge78-blip/vyaj-aap' && github.event.before == 'ee86fe991b7654a4225eab5da8f5faa0d1998e25'
+    if: github.repository == 'sandeepgadge78-blip/vyaj-aap' && github.event.before == '2425cdbfa7bed3c8f7ee8afed563acbcd45d1411'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -19,8 +19,8 @@ jobs:
           node-version: '22'
       - name: Build and verify release
         run: |
-          test "$(git rev-parse HEAD:src)" = "111abc4387b58de3cedad59a275b405c354e78e9"
-          test "$(git rev-parse HEAD:sw.js)" = "5c0e3e8c73b48fed3ae51cf57ad1726b3f34ed38"
+          test "$(git rev-parse HEAD:src)" = "b8bd7c4beee6efe8b98d12007703ce1f8fe184b5"
+          test "$(git rev-parse HEAD:sw.js)" = "136e70fbd8e5ffe68e6800bff0e10acdb097eab6"
           npm ci --ignore-scripts
           npm run verify
           git diff --exit-code src/
@@ -56,7 +56,7 @@ jobs:
       - name: Verify live notice modules and service worker
         run: |
           set -euo pipefail
-          for file in sw.js index.html src/main.js src/features/notices.js src/features/notice-law.js src/data/account-image.js css/print-a4.css; do
+          for file in sw.js index.html src/main.js src/features/dashboard.js src/features/notices.js src/features/notice-law.js src/data/account-image.js css/print-a4.css; do
             url="https://hishob-4b548.web.app/$file?release=$GITHUB_SHA"
             for attempt in {1..10}; do
               if curl -fsS --max-time 15 "$url" -o "$RUNNER_TEMP/live" && cmp -s "dist/$file" "$RUNNER_TEMP/live"; then

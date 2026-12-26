@@ -1100,6 +1100,7 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
           <button type="button" style="background:#1d4ed8; color:#fff; border-color:rgba(125,211,252,0.45);" id="dashMonthActBtn">${svgIcon("list", 14)}<span>नोंदी</span></button>
           <button type="button" class="teal" id="dashPreviewBtn">${svgIcon("calculator", 14)}<span>अंदाज</span></button>
           <button type="button" class="purple" id="dashTodaySummaryBtn">${svgIcon("calendar", 14)}<span>दिवस</span></button>
+          <button type="button" class="warn" id="noticeCenterBtn"><svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m3 6 9 7 9-7"/></svg><span>नोटीस</span></button>
         </div>
         <div class="hero-prog-wrap">
           <div class="hero-prog-head">
@@ -1349,6 +1350,7 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
         else if (nextM)
             showToast("⚠️ YYYY-MM स्वरूपात योग्य महिना टाका.", "err");
     });
+    containerEl.querySelector("#noticeCenterBtn")?.addEventListener("click", () => actions.onOpenNotices?.());
     containerEl.querySelector("#dashPdfBtn")?.addEventListener("click", () => actions.onOpenPdf?.());
     containerEl.querySelector("#dashExcelBtn")?.addEventListener("click", () => actions.onExportExcel?.());
     containerEl.querySelector("#dashMonthActBtn")?.addEventListener("click", () => actions.onOpenMonthActivity?.());
