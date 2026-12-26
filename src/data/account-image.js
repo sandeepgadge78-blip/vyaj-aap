@@ -80,6 +80,11 @@ export const V4_COLLECTION_NAMES = [
     "agentCollections",
     "accountingLedger"
 ];
+export const noticeKey = (uid) => "vyaj:notice:v1:" + uid;
+function noticeBackup(uid) {
+    const noticeVault = globalThis.localStorage?.getItem(noticeKey(uid));
+    return noticeVault ? { noticeVault } : {};
+}
 export async function readAccountImage(uid) {
     requireAccount(uid);
     const paths = getUserPaths(uid);
@@ -125,7 +130,7 @@ export async function readAccountImage(uid) {
     const d = root.data() || {};
     const cleanBiz = (d.bizProfile ? portable(d.bizProfile) : {});
     return {
-        ownerUid: uid, format: 4, borrowers, udhaari, documents, statements,
+        ...noticeBackup(uid), ownerUid: uid, format: 4, borrowers, udhaari, documents, statements,
         cashbook: portable(cb.data()?.entries || []),
         profile: { ...cleanBiz, selfWaNumber: d.selfWaNumber || "", webhookUrl: d.webhookUrl || "", upiId: cleanBiz?.upiId || d.selfUpiId || "" },
         settings: settings.exists ? portable(settings.data()) : null,
@@ -148,7 +153,7 @@ export function localAccountImage(uid) {
     if (st.user?.uid !== uid)
         throw new Error("खाते लोड होत आहे.");
     return {
-        ownerUid: uid, partial: true, ...portable({
+        ...noticeBackup(uid), ownerUid: uid, partial: true, ...portable({
             borrowers: st.borrowers, udhaari: st.udhaari, cashbook: st.cashbook,
             profile: st.profile, settings: st.settings
         })
