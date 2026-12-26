@@ -718,25 +718,112 @@ export async function secureSignOut(): Promise<void> {
 // =========================================================================
 export function openProfileModal(): void {
   const p = getState().profile || {};
+  const uidCur = getState().user?.uid || "";
+  const logoKey = uidCur ? "hishob_biz_logo:" + uidCur : "";
+  const curLogo = logoKey ? (localStorage.getItem(logoKey) || "") : "";
   openModal("profileModal", `
     <div class="modal-head">
       <h3>👤 बिझनेस प्रोफाईल (Auto-Branding)</h3>
       <button type="button" class="sm" id="prCloseBtn">✕ बंद</button>
     </div>
-    <p class="muted" style="margin-top:0;">इथे सेव्ह केलेले नाव, नंबर व UPI ID तुमच्या PDF अहवाल, पावती व वचनचिट्ठीवर आपोआप छापून येईल.</p>
-    <div style="display:flex; flex-direction:column; gap:8px;">
+    <p class="muted" style="margin-top:0;">इथे सेव्ह केलेली माहिती तुमच्या PDF अहवाल, पावती, वचनचिट्ठी आणि डिजिटल बिझनेस कार्डवर आपोआप येईल.</p>
+    <div style="display:flex; flex-direction:column; gap:8px; max-height:66vh; overflow-y:auto; padding-right:2px;">
       <div class="field"><label>व्यवसायाचे / फर्मचे नाव</label><input type="text" id="prBiz" value="${esc(p.bizName || "")}" placeholder="उदा. श्री गणेश फायनान्स" /></div>
       <div class="field"><label>तुमचे पूर्ण नाव</label><input type="text" id="prOwner" value="${esc(p.ownerName || "")}" /></div>
-      <div class="field"><label>मोबाईल नंबर</label><input type="tel" id="prMob" value="${esc(p.mobile || "")}" /></div>
+      <div class="grid-2" style="gap:8px;">
+        <div class="field"><label>मोबाईल नंबर</label><input type="tel" id="prMob" value="${esc(p.mobile || "")}" /></div>
+        <div class="field"><label>WhatsApp (91XXXXXXXXXX)</label><input type="tel" id="prWa" value="${esc(p.selfWaNumber || "")}" /></div>
+      </div>
       <div class="field"><label>तुमचा UPI ID (QR साठी)</label><input type="text" id="prUpi" value="${esc(p.upiId || "")}" placeholder="name@okaxis" /></div>
-      <div class="field"><label>स्वतःचा WhatsApp नंबर (91XXXXXXXXXX)</label><input type="tel" id="prWa" value="${esc(p.selfWaNumber || "")}" /></div>
-      <button type="button" class="success" id="prSaveBtn">✅ प्रोफाईल सेव्ह करा</button>
+      <details style="border:1px solid var(--border); border-radius:10px; padding:8px; background:var(--meta-bg);">
+        <summary style="cursor:pointer; font-weight:800; font-size:0.8rem; color:var(--accent);">🪪 बिझनेस कार्ड व बँक तपशील (ऐच्छिक)</summary>
+        <div style="display:flex; flex-direction:column; gap:8px; margin-top:8px;">
+          <div class="field"><label>टॅगलाइन / कामाचे वर्णन</label><input type="text" id="prTag" value="${esc(p.tagline || "")}" placeholder="उदा. विश्वासार्ह आर्थिक व्यवहार व हिशोब सेवा" /></div>
+          <div class="grid-2" style="gap:8px;">
+            <div class="field"><label>परवाना / शॉप अ‍ॅक्ट क्र.</label><input type="text" id="prLic" value="${esc(p.licenseNo || "")}" placeholder="उदा. RBE-1897" /></div>
+            <div class="field"><label>ऑफिस वेळ</label><input type="text" id="prHours" value="${esc(p.officeHours || "")}" placeholder="स. १० ते सायं. ७" /></div>
+          </div>
+          <div class="field"><label>ईमेल</label><input type="email" id="prEmail" value="${esc(p.email || "")}" placeholder="name@gmail.com" /></div>
+          <div class="field"><label>ऑफिस पत्ता</label><input type="text" id="prAddr" value="${esc(p.address || "")}" placeholder="पूर्ण पत्ता व शहर" /></div>
+          <div class="field"><label>बँकेचे नाव</label><input type="text" id="prBank" value="${esc(p.bankName || "")}" placeholder="उदा. State Bank of India" /></div>
+          <div class="grid-2" style="gap:8px;">
+            <div class="field"><label>खाते क्रमांक (A/C No.)</label><input type="text" id="prAcc" value="${esc(p.bankAccount || "")}" /></div>
+            <div class="field"><label>IFSC कोड</label><input type="text" id="prIfsc" value="${esc(p.bankIfsc || "")}" placeholder="SBIN0001234" /></div>
+          </div>
+          <div class="field">
+            <label>🖼️ कंपनी लोगो (कार्डसाठी — फोनवर सुरक्षित)</label>
+            <div style="display:flex; align-items:center; gap:8px; margin-bottom:4px;">
+              <span id="prLogoStatus" class="muted" style="font-size:0.74rem;">${curLogo ? "✅ लोगो सेव्ह आहे" : "लोगो अपलोड केलेला नाही"}</span>
+              ${curLogo ? `<button type="button" class="sm" id="prClearLogoBtn" style="padding:3px 7px;">🗑️ काढा</button>` : ""}
+            </div>
+            <input type="file" id="prLogoFile" accept="image/*" />
+          </div>
+        </div>
+      </details>
+    </div>
+    <div style="display:flex; gap:6px; margin-top:10px;">
+      <button type="button" class="success" id="prSaveBtn" style="flex:1.4;">✅ प्रोफाईल सेव्ह करा</button>
+      <button type="button" class="primary" id="prCardBtn" style="flex:0.8;">📲 कार्ड</button>
     </div>
   `, {
-    maxWidth: "490px",
+    maxWidth: "510px",
     onAfterRender: (card) => {
       if (!card) return;
+      const readDraft = () => ({
+        bizName: (card.querySelector("#prBiz") as HTMLInputElement | null)?.value.trim() || "",
+        ownerName: (card.querySelector("#prOwner") as HTMLInputElement | null)?.value.trim() || "",
+        mobile: (card.querySelector("#prMob") as HTMLInputElement | null)?.value.trim() || "",
+        upiId: (card.querySelector("#prUpi") as HTMLInputElement | null)?.value.trim() || "",
+        selfWaNumber: (card.querySelector("#prWa") as HTMLInputElement | null)?.value.trim() || "",
+        tagline: (card.querySelector("#prTag") as HTMLInputElement | null)?.value.trim() || "",
+        licenseNo: (card.querySelector("#prLic") as HTMLInputElement | null)?.value.trim() || "",
+        officeHours: (card.querySelector("#prHours") as HTMLInputElement | null)?.value.trim() || "",
+        email: (card.querySelector("#prEmail") as HTMLInputElement | null)?.value.trim() || "",
+        address: (card.querySelector("#prAddr") as HTMLInputElement | null)?.value.trim() || "",
+        bankName: (card.querySelector("#prBank") as HTMLInputElement | null)?.value.trim() || "",
+        bankAccount: (card.querySelector("#prAcc") as HTMLInputElement | null)?.value.trim() || "",
+        bankIfsc: (card.querySelector("#prIfsc") as HTMLInputElement | null)?.value.trim().toUpperCase() || ""
+      });
+
       card.querySelector("#prCloseBtn")?.addEventListener("click", () => closeModal("profileModal"));
+      card.querySelector("#prClearLogoBtn")?.addEventListener("click", () => {
+        if (logoKey) localStorage.removeItem(logoKey);
+        const stEl = card.querySelector("#prLogoStatus");
+        if (stEl) stEl.textContent = "लोगो काढला";
+        showToast("🗑️ लोगो काढला.", "ok");
+      });
+      card.querySelector("#prLogoFile")?.addEventListener("change", (ev) => {
+        const f = (ev.target as HTMLInputElement | null)?.files?.[0];
+        if (!f || !logoKey) return;
+        const r = new FileReader();
+        r.onload = () => {
+          const img = new Image();
+          img.onload = () => {
+            const sc = Math.min(1, 320 / Math.max(img.width, img.height, 1));
+            const c = document.createElement("canvas");
+            c.width = Math.max(1, Math.round(img.width * sc));
+            c.height = Math.max(1, Math.round(img.height * sc));
+            const ctx = c.getContext("2d");
+            if (ctx) {
+              ctx.drawImage(img, 0, 0, c.width, c.height);
+              try {
+                localStorage.setItem(logoKey, c.toDataURL("image/jpeg", 0.82));
+                const stEl = card.querySelector("#prLogoStatus");
+                if (stEl) stEl.textContent = "✅ लोगो अपलोड झाला";
+                showToast("✅ लोगो सेव्ह झाला!", "ok");
+              } catch { showToast("लोगो सेव्ह करता आला नाही.", "err"); }
+            }
+          };
+          img.src = String(r.result || "");
+        };
+        r.readAsDataURL(f);
+      });
+      card.querySelector("#prCardBtn")?.addEventListener("click", () => {
+        const draft = readDraft();
+        void import("./biz-card-studio.js").then((m) => m.openBizCardStudioModal(draft)).catch(() => {
+          showToast("कार्ड स्टुडिओ उघडता आला नाही.", "err");
+        });
+      });
       card.querySelector("#prSaveBtn")?.addEventListener("click", async (ev) => {
         const btn = ev.currentTarget as HTMLButtonElement;
         if (btn?.disabled) return;
@@ -744,13 +831,7 @@ export function openProfileModal(): void {
         if (!uid) return;
         btn.disabled = true;
         try {
-          await saveBusinessProfile(uid, {
-            bizName: (card.querySelector("#prBiz") as HTMLInputElement | null)?.value.trim() || "",
-            ownerName: (card.querySelector("#prOwner") as HTMLInputElement | null)?.value.trim() || "",
-            mobile: (card.querySelector("#prMob") as HTMLInputElement | null)?.value.trim() || "",
-            upiId: (card.querySelector("#prUpi") as HTMLInputElement | null)?.value.trim() || "",
-            selfWaNumber: (card.querySelector("#prWa") as HTMLInputElement | null)?.value.trim() || ""
-          });
+          await saveBusinessProfile(uid, readDraft());
           closeModal("profileModal");
           showToast("✅ बिझनेस प्रोफाईल सेव्ह झाले!", "ok");
         } catch (err: any) {

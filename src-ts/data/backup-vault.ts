@@ -444,7 +444,15 @@ export function verifyBackupPayload(parsedData: any) {
       mobile: String(parsedData.profile.mobile || ""),
       upiId: String(parsedData.profile.upiId || ""),
       selfWaNumber: String(parsedData.profile.selfWaNumber || ""),
-      webhookUrl: String(parsedData.profile.webhookUrl || "")
+      webhookUrl: String(parsedData.profile.webhookUrl || ""),
+      tagline: String(parsedData.profile.tagline || ""),
+      licenseNo: String(parsedData.profile.licenseNo || ""),
+      email: String(parsedData.profile.email || ""),
+      address: String(parsedData.profile.address || ""),
+      officeHours: String(parsedData.profile.officeHours || ""),
+      bankName: String(parsedData.profile.bankName || ""),
+      bankAccount: String(parsedData.profile.bankAccount || ""),
+      bankIfsc: String(parsedData.profile.bankIfsc || "")
     };
   }
 

@@ -296,10 +296,18 @@ export async function saveBusinessProfile(uid, profilePatch) {
     if (uid && navigator.onLine) {
         await getUserPaths(uid).root.set({
             bizProfile: {
-                bizName: next.bizName || "",
-                ownerName: next.ownerName || "",
-                mobile: next.mobile || "",
-                upiId: next.upiId || ""
+                bizName: String(next.bizName || "").slice(0, 160),
+                ownerName: String(next.ownerName || "").slice(0, 120),
+                mobile: String(next.mobile || "").slice(0, 32),
+                upiId: String(next.upiId || "").slice(0, 128),
+                tagline: String(next.tagline || "").slice(0, 140),
+                licenseNo: String(next.licenseNo || "").slice(0, 80),
+                email: String(next.email || "").slice(0, 120),
+                address: String(next.address || "").slice(0, 220),
+                officeHours: String(next.officeHours || "").slice(0, 80),
+                bankName: String(next.bankName || "").slice(0, 100),
+                bankAccount: String(next.bankAccount || "").slice(0, 48),
+                bankIfsc: String(next.bankIfsc || "").slice(0, 24)
             },
             selfUpiId: next.upiId || "",
             selfWaNumber: next.selfWaNumber || "",

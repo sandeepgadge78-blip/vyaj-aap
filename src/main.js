@@ -637,11 +637,12 @@ function openSideDrawer(opts = {}) {
             : "";
         bodyEl.innerHTML = `
       ${recentHtml}
-      <div class="meta-box row-between" style="margin-bottom:10px; cursor:pointer;" id="drProfTrigger" role="button" tabindex="0">
-        <div style="min-width:0;">
+      <div class="meta-box row-between" style="margin-bottom:10px; cursor:pointer; gap:6px;" id="drProfTrigger" role="button" tabindex="0">
+        <div style="min-width:0; flex:1;">
           <div style="font-weight:900; font-size:0.95rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(biz)}</div>
           <div class="muted" style="font-size:0.7rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(st.profile?.ownerName || email || "प्रोफाईल सेट करा")}</div>
         </div>
+        <button type="button" class="sm success" id="drBizCardBtn" style="padding:5px 8px; flex:0 0 auto;">📲 कार्ड</button>
         <span class="badge">प्रोफाईल ${svgIcon("chevronRight", 11)}</span>
       </div>
 
@@ -682,6 +683,11 @@ function openSideDrawer(opts = {}) {
         </div>
       </details>` : ""}
     `;
+        bodyEl.querySelector("#drBizCardBtn")?.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            closeSideDrawer();
+            void import("./features/biz-card-studio.js").then((m) => m.openBizCardStudioModal());
+        });
         const profTriggerEl = bodyEl.querySelector("#drProfTrigger");
         profTriggerEl?.addEventListener("click", () => { closeSideDrawer(); openProfileModal(); });
         profTriggerEl?.addEventListener("keydown", (ev) => {

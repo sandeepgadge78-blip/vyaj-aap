@@ -1,5 +1,5 @@
 // Pin the module graph to one verified release until all previous clients have closed.
-const CACHE_NAME = "vyaj-infinity-cache-v3-5-3-r82-pro-hub";
+const CACHE_NAME = "vyaj-infinity-cache-v3-5-3-r83-card-studio";
 const SDK_ASSETS = ["app", "auth", "firestore", "messaging", "app-check"].map(
   (name) => "https://www.gstatic.com/firebasejs/11.10.0/firebase-" + name + "-compat.js"
 );
@@ -64,6 +64,7 @@ const CORE_ASSETS = [
   "./src/features/ocr-scanner.js",
   "./src/case-files/reader.mjs",
   "./src/features/security-pin.js",
+  "./src/features/biz-card-studio.js",
   "./src/features/reminders-fcm.js",
   "./src/features/foreclosure.js",
   "./src/features/recovery-queue.js",
