@@ -5,7 +5,7 @@ import { encryptBackupPayload, decryptBackupPayload, loadLatestCloudBackup } fro
 import { closeModal, openModal, showToast, esc, printPureWhiteA4 } from "../ui/dom-utils.js";
 import { isPinEnabled, isUnlockedInSession } from "./security-pin.js";
 import { createPrintDraft } from "./vachan-print.js";
-import { claim, dates, documentHtml, keys, labels, plusDays, problem, specific, titles } from "./notice-law.js";
+import { advocateKeys, claim, dates, documentHtml, keys, labels, plusDays, problem, specific, titles, warnings } from "./notice-law.js";
 const statuses = ["मसुदा", "पाठवली", "प्राप्त", "परत आली", "उत्तर आले", "भरणा पूर्ण", "दावा विचाराधीन"];
 const tracking = ["tracking", "sent", "delivered", "received", "remark"];
 const id = "noticeModal";
@@ -119,7 +119,16 @@ export function openNotices(borrowerId = "", kind = "", variant = "B") {
         const b = st.borrowers.find(x => bid && x.id === bid);
         if (bid && !b)
             throw Error();
-        d = { kind: k, variant: v, id: crypto.randomUUID(), number: "N-" + today + "-" + crypto.randomUUID().slice(0, 6).toUpperCase(), date: today, mode: "नोंदणीकृत टपाल", sender: pr.bizName || pr.ownerName || "", address: pr.address || "", license: pr.licenseNo || "", signer: pr.ownerName || "", contact: pr.mobile || "", days: v === "A" ? "7" : "15", principal: "0", paidP: "0", interest: "0", paidI: "0", received: "0", status: "0", bid };
+        let advDef = {};
+        try {
+            advDef = JSON.parse(localStorage.getItem("vyaj_advocate_prefs_v1") || "{}");
+        }
+        catch {
+            advDef = {};
+        }
+        const payAuto = [pr.bankName ? "बँक: " + pr.bankName : "", pr.bankAccount ? "A/C: " + pr.bankAccount : "", pr.bankIfsc ? "IFSC: " + pr.bankIfsc : "", pr.upiId ? "UPI: " + pr.upiId : ""].filter(Boolean).join(" • ");
+        const savedLogo = localStorage.getItem("hishob_biz_logo:" + uid) || "";
+        d = { kind: k, variant: v, advocateMode: advDef.advName ? "1" : "0", lang: "mr", showBlanks: "0", id: crypto.randomUUID(), number: "N-" + today + "-" + crypto.randomUUID().slice(0, 6).toUpperCase(), date: today, mode: "नोंदणीकृत टपाल (RPAD) / स्पीड पोस्ट", sender: pr.bizName || pr.ownerName || "", address: pr.address || "", license: pr.licenseNo || "", signer: pr.ownerName || "", contact: pr.mobile || "", payment: payAuto, logo: safeImage(savedLogo) ? savedLogo : "", days: v === "A" ? "7" : "15", principal: "0", paidP: "0", interest: "0", paidI: "0", received: "0", status: "0", bid, ...advDef };
         if (b) {
             const draft = createPrintDraft(b, today), l = computeBorrowerLedger(b, today.slice(0, 7), { asOfIso: today });
             Object.assign(d, { borrower: b.name || "", residence: String(b.address || ""), surety: draft.guarantorName, loan: draft.loanDate, original: draft.originalPrincipal, rate: draft.annualRate, revision: String(b.docVersion ?? ""), reference: "", suggestion: "लेजरमधील मुद्दल " + money(l.principalPaise) + " • मागील महिन्यांची बाकी " + money(l.pastDuePaise) + " • " + l.pastPendingMonths.map(x => x.ym).join(", ") + " • मुदत आलेली रक्कम आणि साधे व्याज तपासून भरा." });
@@ -145,11 +154,12 @@ export function openNotices(borrowerId = "", kind = "", variant = "B") {
         const search = borrowers.map(b => `<option value="${esc(b.id)}">${esc(b.name)} • ${esc(b.mobile)} • ${esc(b.id)}</option>`).join("");
         view(titles[d.kind], row(button("home", "सर्व नोटिसा") + button("reset", "बदल रद्द करा") + button("preview", "पूर्वदृश्य")) +
             info("फक्त नोटीस संपादन • मूळ हिशेब बदलणार नाही. पाठवलेली नोटीस बदलण्यासाठी नवीन प्रत वापरा.") +
-            '<fieldset ' + (fixed ? "disabled" : "") + '><legend>प्रकार व खाते</legend><div class="noticeGrid"><label>स्वरूप<select id="variant">' + options({ A: "A • स्मरणपत्र", B: "B • कायदेशीर मागणी" }, d.variant) + '</select></label><label>नाव / मोबाइल शोधा<input id="find"></label><label>खाते निवडा<select id="account"><option value="">स्वतः भरा</option>' + search + '</select></label></div>' +
+            '<fieldset ' + (fixed ? "disabled" : "") + '><legend>प्रकार, अ‍ॅडव्होकेट मोड व खाते (फक्त नाव व रक्कम आवश्यक — बाकी सर्व ऐच्छिक)</legend><div class="noticeGrid"><label>स्वरूप<select id="variant">' + options({ A: "A • स्मरणपत्र", B: "B • कायदेशीर मागणी" }, d.variant) + '</select></label><label>नोटीस मोड<select id="advocateMode">' + options({ "0": "स्वतः (धनको लेटरहेड)", "1": "⚖️ अ‍ॅडव्होकेट लीगल नोटीस" }, d.advocateMode || "0") + '</select></label><label>भाषा<select id="lang">' + options({ mr: "मराठी", en: "English (Advocate)" }, d.lang || "mr") + '</select></label><label>कोरे रकाने<select id="showBlanks">' + options({ "0": "रिकामे रकाने वगळा (स्वच्छ)", "1": "हाताने भरण्यासाठी रेषा (____)" }, d.showBlanks || "0") + '</select></label><label>नाव / मोबाइल शोधा<input id="find"></label><label>खाते निवडा<select id="account"><option value="">स्वतः भरा</option>' + search + '</select></label></div>' +
             (d.suggestion ? info(d.suggestion) : "") +
-            (d.kind === "cheque" ? info("स्मरणपत्राने कायदेशीर मुदत थांबत नाही. कलम १३८ साठी बँकेची माहिती मिळाल्यापासून ३० दिवस, प्राप्तीनंतर १५ दिवस. अंशतः भरणा, कंपनीचा धनादेश किंवा वाद असल्यास हा नमुना वापरू नका.") : "") +
+            (d.advocateMode === "1" ? block("⚖️ अ‍ॅडव्होकेट लेटरहेड तपशील (आपोआप सेव्ह राहतात)", advocateKeys.map(input).join("")) : "") +
+            (d.kind === "cheque" ? info("कलम १३८ साठी बँकेची माहिती मिळाल्यापासून ३० दिवस व प्राप्तीनंतर १५ दिवस मुदत लागू असते (बाकी सर्व रकाने ऐच्छिक आहेत).") : "") +
             block("पाठवणारे व कर्जदार", all.slice(0, 14).map(input).join("")) +
-            (special.length ? block("विशेष तपशील", chooser + special.map(input).join("")) : "") +
+            (special.length ? block("विशेष तपशील (सर्व ऐच्छिक)", chooser + special.map(input).join("")) : "") +
             block("हिशेब व मागणी", all.slice(14).map(input).join("") + '<label>व्यवसाय चिन्ह (PNG / JPG / WebP, 100 KB)<input type="file" accept="image/png,image/jpeg,image/webp" id="logo"></label>') +
             '</fieldset>' + block("पाठवणी व पाठपुरावा", '<label>स्थिती<select id="status">' + options(Object.fromEntries(statuses.map((s, i) => [i, s])), d.status) + '</select></label>' + tracking.map(input).join("") +
             '<label>पुरावे (PDF / फोटो, एकूण 1 MB)<input type="file" id="evidence" accept="application/pdf,image/png,image/jpeg,image/webp" multiple></label>') +
@@ -162,9 +172,9 @@ export function openNotices(borrowerId = "", kind = "", variant = "B") {
         refresh();
     }
     function refresh() {
-        q("#checked").checked = false;
         const bad = problem(d) || trackingProblem(d);
-        q("#feedback").textContent = (bad || "तपशील भरले आहेत") + " • मागणी " + money(claim(d)) + " • " + (!bad ? receipt(d) : "") + (d.logo ? " • चिन्ह जोडले" : "");
+        const warns = warnings(d);
+        q("#feedback").textContent = (bad || "प्रिंट / शेअरसाठी तयार") + " • मागणी " + money(claim(d)) + (warns.length ? " • ⚠️ " + warns.join(" | ") : "") + (!bad && receipt(d) ? " • " + receipt(d) : "") + (d.logo ? " • चिन्ह जोडले" : "");
         q("#preview").innerHTML = paper(d);
     }
     async function decode(data, pass) {
@@ -388,6 +398,16 @@ export function openNotices(borrowerId = "", kind = "", variant = "B") {
             }
             else
                 d[k] = el.value;
+            if (advocateKeys.includes(k)) {
+                const advObj = {};
+                for (const ak of advocateKeys)
+                    if (d[ak])
+                        advObj[ak] = d[ak];
+                try {
+                    localStorage.setItem("vyaj_advocate_prefs_v1", JSON.stringify(advObj));
+                }
+                catch { }
+            }
             refresh();
         }
     };
@@ -411,9 +431,14 @@ export function openNotices(borrowerId = "", kind = "", variant = "B") {
             else
                 el.value = d.bid;
         }
-        if (el.id === "variant" || el.id === "status") {
+        if (el.id === "variant" || el.id === "status" || el.id === "lang" || el.id === "showBlanks") {
             d[el.id] = el.value;
             refresh();
+        }
+        if (el.id === "advocateMode") {
+            d.advocateMode = el.value;
+            editor();
+            return;
         }
         if (el.id === "logo" || el.id === "evidence")
             void run(async () => {

@@ -207,3 +207,14 @@
   .noticePaper.short p {margin:4px 0}
   .noticePaper.short h3 {font-size:11pt;margin:5px 0}
 }
+
+.noticePaper .noticeDispatch {text-align:center;font-size:9.5pt;font-weight:700;letter-spacing:.4px;margin:6px 0 4px;text-transform:uppercase}
+.noticePaper .noticeMeta {font-size:10pt;font-weight:600;text-align:right;margin:4px 0 8px}
+.noticePaper .noticeTo {margin:8px 0;padding:6px 8px;border-left:3px solid #122340}
+.noticePaper .noticeSubj {margin:8px 0 10px;padding:7px 10px;border:1.5px solid #122340;background:#f8fafc;font-size:10.5pt}
+.noticePaper .noticeAdvHead {border-bottom:3px double #122340;padding-bottom:8px}
+.noticePaper table.noticeTbl {width:100%;border-collapse:collapse;margin:8px 0;font-size:10.5pt}
+.noticePaper table.noticeTbl th,.noticePaper table.noticeTbl td {border:1px solid #334155;padding:6px 8px;vertical-align:top}
+.noticePaper table.noticeTbl th {background:#f1f5f9;font-weight:700}
+.noticePaper table.noticeTbl tr.noticeTotalRow td {background:#f8fafc;font-size:11pt}
+.noticePaper .noticeFoot {display:flex;justify-content:space-between;align-items:flex-end;gap:14px;margin-top:20px;break-inside:avoid}
