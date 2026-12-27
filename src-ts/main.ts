@@ -116,19 +116,24 @@ function applyEnterpriseTheme(themeId: string): string {
   return clean;
 }
 function cycleEnterpriseTheme(): void {
-  const cur = localStorage.getItem("vyaj_theme_ent") || (localStorage.getItem("vyaj_theme") === "light" ? "pro-light" : "midnight");
+  let cur = "midnight";
+  try { cur = localStorage.getItem("vyaj_theme_ent") || (localStorage.getItem("vyaj_theme") === "light" ? "pro-light" : "midnight"); } catch {}
   const idx = (VYAJ_ENTERPRISE_THEMES as readonly string[]).indexOf(cur);
   const next = VYAJ_ENTERPRISE_THEMES[(idx + 1) % VYAJ_ENTERPRISE_THEMES.length];
   applyEnterpriseTheme(next);
   showToast("Theme: " + VYAJ_THEME_LABELS[next], "ok", 1800);
 }
 function applySavedTheme(): void {
-  const savedEnt = localStorage.getItem("vyaj_theme_ent");
+  let savedEnt: string | null = null;
+  let theme = "dark";
+  try {
+    savedEnt = localStorage.getItem("vyaj_theme_ent");
+    theme = localStorage.getItem("vyaj_theme") || "dark";
+  } catch {}
   if (savedEnt && (VYAJ_ENTERPRISE_THEMES as readonly string[]).includes(savedEnt)) {
     applyEnterpriseTheme(savedEnt);
     return;
   }
-  const theme = localStorage.getItem("vyaj_theme") || "dark";
   applyEnterpriseTheme(theme === "light" ? "pro-light" : "midnight");
 }
 

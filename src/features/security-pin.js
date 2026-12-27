@@ -32,37 +32,46 @@ function secKey(baseKey) {
     return uid === "local" ? baseKey : `${baseKey}:${uid}`;
 }
 function getSecStorage(baseKey) {
-    const sk = secKey(baseKey);
-    const val = localStorage.getItem(sk);
-    if (val !== null)
-        return val;
-    if (sk !== baseKey) {
-        const legacyOwner = localStorage.getItem("vyaj_legacy_pin_owner");
-        const uid = getSecurityUid();
-        if (!legacyOwner || legacyOwner === uid) {
-            const leg = localStorage.getItem(baseKey);
-            if (leg !== null) {
-                try {
-                    if (!legacyOwner && uid !== "local")
-                        localStorage.setItem("vyaj_legacy_pin_owner", uid);
-                    localStorage.setItem(sk, leg);
+    try {
+        const sk = secKey(baseKey);
+        const val = localStorage.getItem(sk);
+        if (val !== null)
+            return val;
+        if (sk !== baseKey) {
+            const legacyOwner = localStorage.getItem("vyaj_legacy_pin_owner");
+            const uid = getSecurityUid();
+            if (!legacyOwner || legacyOwner === uid) {
+                const leg = localStorage.getItem(baseKey);
+                if (leg !== null) {
+                    try {
+                        if (!legacyOwner && uid !== "local")
+                            localStorage.setItem("vyaj_legacy_pin_owner", uid);
+                        localStorage.setItem(sk, leg);
+                    }
+                    catch { }
+                    return leg;
                 }
-                catch { }
-                return leg;
             }
         }
     }
+    catch { }
     return null;
 }
 function setSecStorage(baseKey, value) {
-    localStorage.setItem(secKey(baseKey), value);
+    try {
+        localStorage.setItem(secKey(baseKey), value);
+    }
+    catch { }
 }
 function removeSecStorage(baseKey) {
-    const sk = secKey(baseKey);
-    localStorage.removeItem(sk);
-    if (sk !== baseKey && localStorage.getItem("vyaj_legacy_pin_owner") === getSecurityUid()) {
-        localStorage.removeItem(baseKey);
+    try {
+        const sk = secKey(baseKey);
+        localStorage.removeItem(sk);
+        if (sk !== baseKey && localStorage.getItem("vyaj_legacy_pin_owner") === getSecurityUid()) {
+            localStorage.removeItem(baseKey);
+        }
     }
+    catch { }
 }
 function bufToBase64Url(buf) {
     const bytes = new Uint8Array(buf);
@@ -694,7 +703,11 @@ export function openProfileModal() {
     const p = getState().profile || {};
     const uidCur = getState().user?.uid || "";
     const logoKey = uidCur ? "hishob_biz_logo:" + uidCur : "";
-    const curLogo = logoKey ? (localStorage.getItem(logoKey) || "") : "";
+    let curLogo = "";
+    try {
+        curLogo = logoKey ? (localStorage.getItem(logoKey) || "") : "";
+    }
+    catch { }
     openModal("profileModal", `
     <div class="modal-head">
       <h3>👤 बिझनेस प्रोफाईल (Auto-Branding)</h3>
@@ -761,8 +774,11 @@ export function openProfileModal() {
             });
             card.querySelector("#prCloseBtn")?.addEventListener("click", () => closeModal("profileModal"));
             card.querySelector("#prClearLogoBtn")?.addEventListener("click", () => {
-                if (logoKey)
-                    localStorage.removeItem(logoKey);
+                try {
+                    if (logoKey)
+                        localStorage.removeItem(logoKey);
+                }
+                catch { }
                 const stEl = card.querySelector("#prLogoStatus");
                 if (stEl)
                     stEl.textContent = "लोगो काढला";
@@ -1064,8 +1080,11 @@ export function openSettingsModal() {
                 card.querySelector("#stThemeBtn")?.addEventListener("click", () => {
                     const nextTheme = getState().ui.theme === "light" ? "dark" : "light";
                     const nextEnt = nextTheme === "light" ? "pro-light" : "midnight";
-                    localStorage.setItem("vyaj_theme", nextTheme);
-                    localStorage.setItem("vyaj_theme_ent", nextEnt);
+                    try {
+                        localStorage.setItem("vyaj_theme", nextTheme);
+                        localStorage.setItem("vyaj_theme_ent", nextEnt);
+                    }
+                    catch { }
                     document.documentElement.setAttribute("data-theme", nextEnt);
                     document.body.classList.toggle("light-mode", nextTheme === "light");
                     updateUi({ theme: nextTheme });

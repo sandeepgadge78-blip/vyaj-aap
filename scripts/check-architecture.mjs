@@ -81,6 +81,11 @@ for (const file of allFiles) {
       errors.push(`[CASHBOOK_KIND] ${rel} passes invalid legacy Cashbook kind ("CREDIT"/"DEBIT"); use "borrower", "udhaari", or "udhaari_out"`);
     }
   }
+  for (const m of code.matchAll(/window\.open\([^\n;]+\)/g)) {
+    if (/["']_blank["']/.test(m[0]) && !/noopener/.test(m[0])) {
+      errors.push(`[TABNABBING_RISK] ${rel} calls window.open(..., "_blank") without "noopener,noreferrer"`);
+    }
+  }
 
   graph.set(rel, deps);
 }

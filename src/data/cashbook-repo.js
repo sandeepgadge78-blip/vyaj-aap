@@ -323,7 +323,10 @@ export async function saveAppSettings(uid, { autoLockMs, defaultRate, autoCashbo
         autoCashbookLink: autoCashbookLink !== undefined ? Boolean(autoCashbookLink) : Boolean(cur.autoCashbookLink),
         updatedAt: Date.now()
     };
-    localStorage.setItem(SETTINGS_KEY + ":" + uid, JSON.stringify(next));
+    try {
+        localStorage.setItem(SETTINGS_KEY + ":" + uid, JSON.stringify(next));
+    }
+    catch { }
     setState({ settings: next });
     if (uid && navigator.onLine) {
         await getUserPaths(uid).appSettings.set(next, { merge: true });

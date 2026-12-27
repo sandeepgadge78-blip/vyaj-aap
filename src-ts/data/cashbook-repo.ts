@@ -356,7 +356,7 @@ export async function saveAppSettings(
     autoCashbookLink: autoCashbookLink !== undefined ? Boolean(autoCashbookLink) : Boolean(cur.autoCashbookLink),
     updatedAt: Date.now()
   };
-  localStorage.setItem(SETTINGS_KEY + ":" + uid, JSON.stringify(next));
+  try { localStorage.setItem(SETTINGS_KEY + ":" + uid, JSON.stringify(next)); } catch {}
   setState({ settings: next });
 
   if (uid && navigator.onLine) {

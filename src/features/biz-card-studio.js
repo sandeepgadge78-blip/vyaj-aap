@@ -686,7 +686,7 @@ export function openBizCardStudioModal(overrideProfile) {
                     p.upiId ? `💳 UPI: ${p.upiId}` : "",
                     p.address ? `📍 पत्ता: ${p.address}` : ""
                 ].filter(Boolean);
-                window.open(`https://wa.me/?text=${encodeURIComponent(lines.join("\n"))}`, "_blank");
+                window.open(`https://wa.me/?text=${encodeURIComponent(lines.join("\n"))}`, "_blank", "noopener,noreferrer");
             });
             void syncAndDraw();
         }

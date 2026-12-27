@@ -47,36 +47,40 @@ function secKey(baseKey: string): string {
 }
 
 function getSecStorage(baseKey: string): string | null {
-  const sk = secKey(baseKey);
-  const val = localStorage.getItem(sk);
-  if (val !== null) return val;
-  if (sk !== baseKey) {
-    const legacyOwner = localStorage.getItem("vyaj_legacy_pin_owner");
-    const uid = getSecurityUid();
-    if (!legacyOwner || legacyOwner === uid) {
-      const leg = localStorage.getItem(baseKey);
-      if (leg !== null) {
-        try {
-          if (!legacyOwner && uid !== "local") localStorage.setItem("vyaj_legacy_pin_owner", uid);
-          localStorage.setItem(sk, leg);
-        } catch { /* ignore */ }
-        return leg;
+  try {
+    const sk = secKey(baseKey);
+    const val = localStorage.getItem(sk);
+    if (val !== null) return val;
+    if (sk !== baseKey) {
+      const legacyOwner = localStorage.getItem("vyaj_legacy_pin_owner");
+      const uid = getSecurityUid();
+      if (!legacyOwner || legacyOwner === uid) {
+        const leg = localStorage.getItem(baseKey);
+        if (leg !== null) {
+          try {
+            if (!legacyOwner && uid !== "local") localStorage.setItem("vyaj_legacy_pin_owner", uid);
+            localStorage.setItem(sk, leg);
+          } catch { /* ignore */ }
+          return leg;
+        }
       }
     }
-  }
+  } catch { /* ignore storage restrictions */ }
   return null;
 }
 
 function setSecStorage(baseKey: string, value: string): void {
-  localStorage.setItem(secKey(baseKey), value);
+  try { localStorage.setItem(secKey(baseKey), value); } catch { /* ignore storage quota */ }
 }
 
 function removeSecStorage(baseKey: string): void {
-  const sk = secKey(baseKey);
-  localStorage.removeItem(sk);
-  if (sk !== baseKey && localStorage.getItem("vyaj_legacy_pin_owner") === getSecurityUid()) {
-    localStorage.removeItem(baseKey);
-  }
+  try {
+    const sk = secKey(baseKey);
+    localStorage.removeItem(sk);
+    if (sk !== baseKey && localStorage.getItem("vyaj_legacy_pin_owner") === getSecurityUid()) {
+      localStorage.removeItem(baseKey);
+    }
+  } catch { /* ignore storage restrictions */ }
 }
 
 // =========================================================================
@@ -720,7 +724,8 @@ export function openProfileModal(): void {
   const p = getState().profile || {};
   const uidCur = getState().user?.uid || "";
   const logoKey = uidCur ? "hishob_biz_logo:" + uidCur : "";
-  const curLogo = logoKey ? (localStorage.getItem(logoKey) || "") : "";
+  let curLogo = "";
+  try { curLogo = logoKey ? (localStorage.getItem(logoKey) || "") : ""; } catch { /* ignore */ }
   openModal("profileModal", `
     <div class="modal-head">
       <h3>👤 बिझनेस प्रोफाईल (Auto-Branding)</h3>
@@ -787,7 +792,7 @@ export function openProfileModal(): void {
 
       card.querySelector("#prCloseBtn")?.addEventListener("click", () => closeModal("profileModal"));
       card.querySelector("#prClearLogoBtn")?.addEventListener("click", () => {
-        if (logoKey) localStorage.removeItem(logoKey);
+        try { if (logoKey) localStorage.removeItem(logoKey); } catch { /* ignore */ }
         const stEl = card.querySelector("#prLogoStatus");
         if (stEl) stEl.textContent = "लोगो काढला";
         showToast("🗑️ लोगो काढला.", "ok");
@@ -1081,8 +1086,10 @@ export function openSettingsModal(): void {
         card.querySelector("#stThemeBtn")?.addEventListener("click", () => {
           const nextTheme = getState().ui.theme === "light" ? "dark" : "light";
           const nextEnt = nextTheme === "light" ? "pro-light" : "midnight";
-          localStorage.setItem("vyaj_theme", nextTheme);
-          localStorage.setItem("vyaj_theme_ent", nextEnt);
+          try {
+            localStorage.setItem("vyaj_theme", nextTheme);
+            localStorage.setItem("vyaj_theme_ent", nextEnt);
+          } catch { /* ignore */ }
           document.documentElement.setAttribute("data-theme", nextEnt);
           document.body.classList.toggle("light-mode", nextTheme === "light");
           updateUi({ theme: nextTheme });

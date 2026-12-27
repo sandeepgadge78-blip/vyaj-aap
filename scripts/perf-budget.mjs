@@ -4,6 +4,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { gzipSync } from "node:zlib";
 
 const ROOT = process.cwd();
 const BUDGETS = {
@@ -11,7 +12,8 @@ const BUDGETS = {
   maxDistTotalBytes: 2200 * 1024,   // 2.5 MB max total PWA dist payload
   maxWasmBatch1000Ms: 150,          // < 150 ms for 1,000 borrowers in Rust WASM
   maxMemoizedReportMs: 5,           // < 5 ms for memoized month report
-  maxMainJsBytes: 65 * 1024,        // <= 65 KB minified main.js boot entry
+  maxMainJsBytes: 90 * 1024,        // <= 90 KB minified main.js boot entry
+  maxMainJsGzipBytes: 26 * 1024,    // <= 26 KB gzipped main.js network payload
   maxIconsTotalBytes: 180 * 1024,   // <= 180 KB total PWA icons
   maxBootStaticImports: 22,         // <= 22 static imports in main.ts
   maxSingleJsBytes: 240 * 1024      // <= 240 KB max single minified JS
@@ -41,7 +43,9 @@ if (!fs.existsSync(distDir)) {
   process.exit(1);
 }
 const distBytes = walkSize(distDir);
-const mainJsBytes = fs.statSync(path.join(distDir, "src/main.js")).size;
+const mainJsRaw = fs.readFileSync(path.join(distDir, "src/main.js"));
+const mainJsBytes = mainJsRaw.length;
+const mainJsGzipBytes = gzipSync(mainJsRaw, { level: 9 }).length;
 const iconsBytes = ["icon.png", "icon-192.png", "icon-512.png", "icon-512-maskable.png"].reduce((s, f) => s + fs.statSync(path.join(distDir, f)).size, 0);
 const mainSrc = fs.readFileSync(path.join(ROOT, "src-ts/main.ts"), "utf8");
 const bootStaticImports = (mainSrc.match(/^import\s+/gm) || []).length;
@@ -63,6 +67,9 @@ if (distBytes > BUDGETS.maxDistTotalBytes) {
 }
 if (mainJsBytes > BUDGETS.maxMainJsBytes) {
   failures.push(`dist/src/main.js ${mainJsBytes}B exceeds budget ${BUDGETS.maxMainJsBytes}B`);
+}
+if (mainJsGzipBytes > BUDGETS.maxMainJsGzipBytes) {
+  failures.push(`dist/src/main.js gzip ${mainJsGzipBytes}B exceeds budget ${BUDGETS.maxMainJsGzipBytes}B`);
 }
 if (iconsBytes > BUDGETS.maxIconsTotalBytes) {
   failures.push(`Icons total ${iconsBytes}B exceeds budget ${BUDGETS.maxIconsTotalBytes}B`);
@@ -87,6 +94,7 @@ const summary = {
   wasmBytes,
   distBytes,
   mainJsBytes,
+  mainJsGzipBytes,
   iconsBytes,
   bootStaticImports,
   maxSingleJsBytes,

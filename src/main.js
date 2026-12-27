@@ -104,19 +104,28 @@ function applyEnterpriseTheme(themeId) {
     return clean;
 }
 function cycleEnterpriseTheme() {
-    const cur = localStorage.getItem("vyaj_theme_ent") || (localStorage.getItem("vyaj_theme") === "light" ? "pro-light" : "midnight");
+    let cur = "midnight";
+    try {
+        cur = localStorage.getItem("vyaj_theme_ent") || (localStorage.getItem("vyaj_theme") === "light" ? "pro-light" : "midnight");
+    }
+    catch { }
     const idx = VYAJ_ENTERPRISE_THEMES.indexOf(cur);
     const next = VYAJ_ENTERPRISE_THEMES[(idx + 1) % VYAJ_ENTERPRISE_THEMES.length];
     applyEnterpriseTheme(next);
     showToast("Theme: " + VYAJ_THEME_LABELS[next], "ok", 1800);
 }
 function applySavedTheme() {
-    const savedEnt = localStorage.getItem("vyaj_theme_ent");
+    let savedEnt = null;
+    let theme = "dark";
+    try {
+        savedEnt = localStorage.getItem("vyaj_theme_ent");
+        theme = localStorage.getItem("vyaj_theme") || "dark";
+    }
+    catch { }
     if (savedEnt && VYAJ_ENTERPRISE_THEMES.includes(savedEnt)) {
         applyEnterpriseTheme(savedEnt);
         return;
     }
-    const theme = localStorage.getItem("vyaj_theme") || "dark";
     applyEnterpriseTheme(theme === "light" ? "pro-light" : "midnight");
 }
 function hideSplashScreen() {
