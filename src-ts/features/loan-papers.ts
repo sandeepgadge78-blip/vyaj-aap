@@ -3,6 +3,7 @@ import { getState, isDemoSandboxActive, subscribeStore } from "../core/store.js"
 import { computeBorrowerLedger, formatPaiseInr, getIstTodayIso, parseStrictDate, toPaise } from "../core/ledger-v16.js";
 import { listBorrowerDocuments, saveLoanPaper } from "../data/borrowers-repo.js";
 import { compressImageFileToDataUrl, closeModal, esc, openModal, printPureWhiteA4, showToast } from "../ui/dom-utils.js";
+import { buildQrMatrix } from "../ui/qr-offline.js";
 import { isPinEnabled, isUnlockedInSession } from "./security-pin.js";
 import { amountWords, createPrintDraft } from "./vachan-print.js";
 import { plusDays } from "./notice-law.js";
@@ -41,6 +42,11 @@ const titlesEn: Fields = {
   noc: "FULL SATISFACTION & NO OBJECTION CERTIFICATE (NOC)"
 };
 
+const docCodes: Fields = {
+  form: "F10", note: "DPN", form11: "F11", form12: "F12", form14: "F14", form15: "F15",
+  guarantee: "GUA", info: "KYC", consent: "CON", terms: "TRM", receipt: "RCP", balance: "BAL", noc: "NOC"
+};
+
 const labels: Fields = {
   borrower: "कर्जदाराचे नाव",
   address: "कर्जदाराचा पत्ता",
@@ -50,6 +56,7 @@ const labels: Fields = {
   office: "सावकाराचा पत्ता",
   licence: "सावकारी परवाना क्रमांक",
   licenceArea: "परवाना कार्यक्षेत्र (तालुका/जिल्हा)",
+  jurisdiction: "न्यायक्षेत्र (Court Jurisdiction)",
   folio: "खाते / खातेवही पृष्ठ क्र.",
   amount: "मूळ कर्ज रक्कम ₹",
   loan: "कर्ज दिनांक",
@@ -100,14 +107,14 @@ const labels: Fields = {
   ack: "पोच क्रमांक / पुरावा"
 };
 
-const common = "borrower address lender office licence licenceArea folio amount loan rate date place";
+const common = "borrower address lender office licence licenceArea jurisdiction folio amount loan rate date place copy";
 const groups: Fields = {
-  form: "business type due security papers terms other copy",
+  form: "business type due security papers terms other",
   note: "age work mode ref witness second",
   form11: "receiptNo paidPrincipal paidInterest balance interest mode ref",
   form12: "type security pledgeWeight pledgeValue due terms witness second",
-  form14: "finYear openPrincipal openInterest yearAdvances yearRepaidP yearRepaidI balance interest copy",
-  form15: "type balance interest finYear copy",
+  form14: "finYear openPrincipal openInterest yearAdvances yearRepaidP yearRepaidI balance interest",
+  form15: "type balance interest finYear",
   guarantee: "surety residence phone cap until due witness second",
   info: "surety residence phone years job company income relation",
   consent: "surety residence cap until",
@@ -117,13 +124,14 @@ const groups: Fields = {
   noc: "closureDate mode ref returnedDocs witness second"
 };
 
+const metaKeys = ["lang", "showBlanks", "stampMode", "showQr", "showThumb", "showSeal", "showPhoto", "showReadOver"];
 const dates = new Set("loan date until stop due delivered closureDate".split(" "));
 const moneyKeys = new Set("amount cap income balance interest paidPrincipal paidInterest pledgeValue openPrincipal openInterest yearAdvances yearRepaidP yearRepaidI".split(" "));
 const choices: Record<string, string[]> = {
   business: ["शेती", "बिगरशेती"],
   type: ["तारणासह", "विनातारण"],
   mode: ["रोख", "बँक", "UPI", "धनादेश"],
-  copy: ["कर्जदार", "जामीनदार", "कार्यालय", "सहायक निबंधक"]
+  copy: ["मूळ प्रत (ORIGINAL)", "कर्जदार प्रत", "जामीनदार प्रत", "कार्यालय प्रत", "सहायक निबंधक प्रत", "कर्जदार", "जामीनदार", "कार्यालय", "सहायक निबंधक"]
 };
 
 const keysFor = (types: string[]) => [...new Set([common, ...types.map((t) => groups[t] || ""), "delivered ack"].join(" ").trim().split(/\s+/).filter(Boolean))];
@@ -136,6 +144,24 @@ const fmtDate = (isoStr?: string) => {
   const [y, m, day] = isoStr.split("-");
   return `${day}/${m}/${y}`;
 };
+
+function renderQrSvg(payload: string): string {
+  try {
+    const clean = payload.slice(0, 170);
+    const { size, grid } = buildQrMatrix(clean);
+    const pad = 2;
+    const total = size + pad * 2;
+    const rects: string[] = [];
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        if (grid[y][x]) rects.push(`<rect x="${x + pad}" y="${y + pad}" width="1" height="1"/>`);
+      }
+    }
+    return `<svg class="lpQrSvg" viewBox="0 0 ${total} ${total}" aria-label="Verification QR"><rect width="${total}" height="${total}" fill="#ffffff"/><g fill="#000000">${rects.join("")}</g></svg>`;
+  } catch {
+    return "";
+  }
+}
 
 export function paperProblem(d: Fields, types: string[]): string {
   if (!types.length || types.some((t) => !Object.hasOwn(titles, t))) return "किमान एक कागदपत्र निवडा.";
@@ -189,6 +215,12 @@ export function paperHtml(d: Fields, types: string[], passbookRowsHtml = ""): st
   if (error) throw Error(error);
   const en = d.lang === "en";
   const blanks = d.showBlanks === "1";
+  const stampMode = d.stampMode === "1";
+  const showQr = d.showQr !== "0";
+  const showThumb = d.showThumb !== "0";
+  const showSeal = d.showSeal !== "0";
+  const showPhoto = d.showPhoto === "1";
+  const showReadOver = d.showReadOver !== "0";
   const blankLine = blanks ? "______________________" : "—";
 
   const raw = (k: string) => (d[k] || "").trim();
@@ -226,12 +258,6 @@ export function paperHtml(d: Fields, types: string[], passbookRowsHtml = ""): st
     has("licenceArea") ? `${en ? "Area" : "कार्यक्षेत्र"}: ${val("licenceArea")}` : ""
   ].filter(Boolean).join(" • ");
 
-  const metaLine = [
-    has("folio") ? `${en ? "Ledger Folio" : "खातेवही पृष्ठ क्र."}: <b>${val("folio")}</b>` : "",
-    has("place") ? `${en ? "Place" : "ठिकाण"}: ${val("place")}` : "",
-    has("date") ? `${en ? "Date" : "दिनांक"}: <b>${val("date")}</b>` : ""
-  ].filter(Boolean).join("  |  ");
-
   const partyBox = `<table class="lpTbl lpCompact"><tbody>
     ${(blanks || has("borrower") || has("address")) ? row(en ? "Borrower Name & Address" : "कर्जदाराचे नाव व पत्ता", `<b>${val("borrower")}</b>${has("address") ? `<br>${val("address")}` : ""}`) : ""}
     ${(blanks || has("lender") || has("office") || has("licence")) ? row(en ? "Licensed Money-Lender" : "परवानाधारक सावकार / धनको", `<b>${val("lender")}</b>${has("office") ? `<br>${val("office")}` : ""}${has("licence") ? `<br><small>${en ? "Licence No." : "परवाना क्र."}: ${val("licence")}${has("licenceArea") ? ` (${val("licenceArea")})` : ""}</small>` : ""}`) : ""}
@@ -243,13 +269,32 @@ export function paperHtml(d: Fields, types: string[], passbookRowsHtml = ""): st
       : `कर्ज तपशील: मूळ कर्ज रक्कम <b>${amtText}</b>${has("loan") ? `, कर्ज दिनांक <b>${val("loan")}</b>` : ""}${has("rate") ? `, सरळ व्याजदर <b>${val("rate")}</b>` : ""}.`
   }</p>`;
 
+  const dateCode = (raw("date") || getIstTodayIso()).replace(/-/g, "").slice(2);
+  const folioCode = (raw("folio") || "000").replace(/[^a-zA-Z0-9]/g, "").slice(0, 6).toUpperCase() || "000";
+  const jurisTxt = raw("jurisdiction") || raw("licenceArea") || raw("place") || (en ? "the competent local Court" : "संबंधित सक्षम");
+
   return types.map((t, i) => {
     const title = en ? (titlesEn[t] || titles[t]) : titles[t];
+    const docId = `LP-${dateCode}-${folioCode}-${docCodes[t] || "DOC"}`;
+    const copyTxt = raw("copy") || (en ? "ORIGINAL COPY" : "मूळ प्रत (ORIGINAL)");
+    const qrPayload = `ID:${docId}|L:${raw("lender").slice(0, 28)}|LIC:${raw("licence").slice(0, 20)}|B:${raw("borrower").slice(0, 28)}|AMT:${raw("amount") || "0"}|DT:${raw("loan") || raw("date")}`;
+    const qrHtml = showQr ? `<div class="lpQrBox">${renderQrSvg(qrPayload)}<span>${esc(docId)}</span></div>` : "";
+    const photoHtml = showPhoto ? `<div class="lpPhotoBox">${en ? "Affix<br>Passport<br>Photo" : "पासपोर्ट<br>फोटो<br>चिकटवा"}</div>` : "";
+
+    const metaLine = [
+      `${en ? "Doc ID" : "दस्तऐवज क्र."}: <b>${esc(docId)}</b>`,
+      has("folio") ? `${en ? "Folio" : "खाते क्र."}: <b>${val("folio")}</b>` : "",
+      has("place") ? `${en ? "Place" : "ठिकाण"}: ${val("place")}` : "",
+      has("date") ? `${en ? "Date" : "दिनांक"}: <b>${val("date")}</b>` : ""
+    ].filter(Boolean).join("  |  ");
+
     let body = "";
-    let signBoxes: string[] = [en ? "Borrower Signature / Thumb" : "कर्जदाराची स्वाक्षरी / अंगठा"];
+    let signRoles: Array<{ label: string; name?: string; thumb?: boolean; seal?: boolean }> = [
+      { label: en ? "Borrower Signature" : "कर्जदाराची स्वाक्षरी", name: raw("borrower"), thumb: true }
+    ];
 
     if (t === "form") {
-      body = `<div class="lpSubBanner">${en ? "See Section 24(2)(a) & Rule 18 — Statement Showing Particulars of Loan Terms" : "कलम २४(२)(अ) व नियम १८ पहा — कर्जाच्या अटींचा तपशील दर्शविणारे वैधानिक विवरणपत्र"}${has("copy") ? ` • <b>${val("copy")} ${en ? "Copy" : "प्रत"}</b>` : ""}</div>` +
+      body = `<div class="lpSubBanner">${en ? "See Section 24(2)(a) & Rule 18 — Statement Showing Particulars of Loan Terms" : "कलम २४(२)(अ) व नियम १८ पहा — कर्जाच्या अटींचा तपशील दर्शविणारे वैधानिक विवरणपत्र"}</div>` +
         `<table class="lpTbl"><tbody>
           ${row(en ? "1. Borrower Name & Address" : "१. कर्जदाराचे नाव व पत्ता", `<b>${val("borrower")}</b>${has("address") ? `, ${val("address")}` : ""}`)}
           ${row(en ? "2. Loan Amount (Figures & Words)" : "२. कर्जाची रक्कम (अंकी व अक्षरी)", `<b>${amtText}</b>`)}
@@ -266,9 +311,9 @@ export function paperHtml(d: Fields, types: string[], passbookRowsHtml = ""): st
         `<p class="lpNote">${en
           ? "Statutory Note (Sec. 24 & 31): Simple interest only (no compound interest), subject to statutory limits under Section 31. One copy delivered to debtor within 30 days of loan advance."
           : "वैधानिक टीप (कलम २४ व ३१): केवळ साधे व्याज आकारले जाईल (चक्रवाढ व्याज नाही), जे कलम ३१ च्या मर्यादेत राहील. या विवरणपत्राची एक प्रत कर्ज दिल्यापासून ३० दिवसांच्या आत कर्जदारास देणे बंधनकारक आहे."}</p>`;
-      signBoxes = [
-        en ? "Borrower Acknowledgement" : "कर्जदाराची पोच स्वाक्षरी",
-        en ? "Licensed Money-Lender Signature" : "परवानाधारक सावकाराची स्वाक्षरी"
+      signRoles = [
+        { label: en ? "Borrower Acknowledgement" : "कर्जदाराची पोच स्वाक्षरी", name: raw("borrower"), thumb: true },
+        { label: en ? "Licensed Money-Lender" : "परवानाधारक सावकाराची स्वाक्षरी", name: raw("lender"), seal: true }
       ];
     } else if (t === "note") {
       body = partyBox +
@@ -282,7 +327,10 @@ export function paperHtml(d: Fields, types: string[], passbookRowsHtml = ""): st
         `<p class="lpNote">${en
           ? "Declaration (Sec. 42, Maharashtra Money-Lending Act, 2014): All material particulars including amount, date and interest rate have been duly filled in and read over before signing."
           : "घोषणापत्र (कलम ४२, महाराष्ट्र सावकारी अधिनियम, २०१४): या वचनचिठ्ठीतील रक्कम, दिनांक व व्याजदर इत्यादी सर्व मजकूर पूर्ण भरून वाचून समजून घेतल्यानंतरच स्वाक्षरी केली आहे."}</p>`;
-      signBoxes = [en ? "Borrower Signature / Thumb" : "कर्जदाराची स्वाक्षरी / अंगठा"];
+      signRoles = [
+        { label: en ? "Borrower Signature" : "कर्जदाराची स्वाक्षरी", name: raw("borrower"), thumb: true },
+        { label: en ? "Money-Lender Verification" : "सावकाराची स्वाक्षरी", name: raw("lender"), seal: true }
+      ];
     } else if (t === "form11") {
       const pPaid = has("paidPrincipal") && price(raw("paidPrincipal")) ? toPaise(raw("paidPrincipal")) : 0n;
       const iPaid = has("paidInterest") && price(raw("paidInterest")) ? toPaise(raw("paidInterest")) : 0n;
@@ -303,9 +351,9 @@ export function paperHtml(d: Fields, types: string[], passbookRowsHtml = ""): st
         `<p class="lpNote">${en
           ? "Issued forthwith under Section 24(4) of the Maharashtra Money-Lending (Regulation) Act, 2014."
           : "महाराष्ट्र सावकारी (नियमन) अधिनियम, २०१४ च्या कलम २४(४) अन्वये ही वैधानिक भरणा पावती तात्काळ देण्यात येत आहे."}</p>`;
-      signBoxes = [
-        en ? "Payer / Borrower Signature" : "भरणा करणाऱ्याची सही",
-        en ? "Money-Lender Signature" : "सावकाराची स्वाक्षरी"
+      signRoles = [
+        { label: en ? "Payer / Borrower Signature" : "भरणा करणाऱ्याची सही", name: raw("borrower"), thumb: true },
+        { label: en ? "Money-Lender Signature" : "सावकाराची स्वाक्षरी", name: raw("lender"), seal: true }
       ];
     } else if (t === "form12") {
       body = `<div class="lpSubBanner">${en ? "See Section 24(5) & Rule 18 — Statutory Receipt for Pledged Article / Security" : "कलम २४(५) व नियम १८ पहा — तारण / गहाण वस्तूची वैधानिक पावती"}</div>` +
@@ -316,9 +364,9 @@ export function paperHtml(d: Fields, types: string[], passbookRowsHtml = ""): st
           ? "Under Section 24(5) of the Act, the pledged security described above is held strictly as security for the said loan and shall be restored intact upon full repayment of principal and lawful simple interest."
           : "महाराष्ट्र सावकारी अधिनियम, २०१४ च्या कलम २४(५) अन्वये वरील तारण वस्तू केवळ सदर कर्जाच्या सुरक्षेसाठी ठेवली असून, संपूर्ण मुद्दल व कायदेशीर व्याज भरल्यानंतर ती सुस्थितीत परत केली जाईल."}</p>` +
         `<div class="lpReleaseBox"><b>${en ? "Endorsement on Redemption / Release:" : "तारण सोडवणूक पोच (कर्ज पूर्णफेड झाल्यावर भरावयाचे):"}</b><br>${en ? "Received back the above pledged article(s) in intact condition on Date: ____________  Borrower Sign: ______________" : "वरील तारण वस्तू पूर्णपणे सुस्थितीत परत मिळाल्या. दिनांक: ____________  कर्जदाराची सही: ______________"}</div>`;
-      signBoxes = [
-        en ? "Borrower / Pledger Signature" : "तारण देणारा (कर्जदार) सही",
-        en ? "Money-Lender / Pawnbroker Signature" : "सावकाराची स्वाक्षरी"
+      signRoles = [
+        { label: en ? "Borrower / Pledger" : "तारण देणारा (कर्जदार) सही", name: raw("borrower"), thumb: true },
+        { label: en ? "Money-Lender / Pawnbroker" : "सावकाराची स्वाक्षरी", name: raw("lender"), seal: true }
       ];
     } else if (t === "form14") {
       body = `<div class="lpSubBanner">${en ? "See Section 25(1) & Rule 20 — Annual Statement of Accounts (Deliverable within 45 days of year-end)" : "कलम २५(१) व नियम २० पहा — वार्षिक हिशोब विवरणपत्र (आर्थिक वर्ष संपल्यापासून ४५ दिवसांत देय)"}</div>` +
@@ -338,21 +386,21 @@ export function paperHtml(d: Fields, types: string[], passbookRowsHtml = ""): st
         `<p class="lpNote">${en
           ? "Issued under Section 25(1) of the Maharashtra Money-Lending (Regulation) Act, 2014. Simple interest only; no interest is capitalized into principal."
           : "महाराष्ट्र सावकारी (नियमन) अधिनियम, २०१४ च्या कलम २५(१) अन्वये वार्षिक हिशोब विवरणपत्र. थकीत व्याज मुद्दलात समाविष्ट केलेले नाही."}</p>`;
-      signBoxes = [
-        en ? "Borrower Acknowledgement" : "कर्जदाराची पोच स्वाक्षरी",
-        en ? "Money-Lender Signature" : "सावकाराची स्वाक्षरी"
+      signRoles = [
+        { label: en ? "Borrower Acknowledgement" : "कर्जदाराची पोच स्वाक्षरी", name: raw("borrower"), thumb: true },
+        { label: en ? "Money-Lender Signature" : "सावकाराची स्वाक्षरी", name: raw("lender"), seal: true }
       ];
     } else if (t === "form15") {
       body = `<div class="lpSubBanner">${en ? "See Sections 24 & 25, Rule 22 — Statutory Debtor's Passbook" : "कलम २४ व २५, नियम २२ पहा — कर्जदाराचे वैधानिक पासबुक"}</div>` +
         partyBox +
         loanSummaryLine +
-        tableFromKeys("type finYear balance interest copy") +
+        tableFromKeys("type finYear balance interest") +
         (passbookRowsHtml
           ? `<h3 class="lpSecTitle">${en ? "Transaction Ledger Entries" : "व्यवहार व परतफेड नोंद तक्ता"}</h3>${passbookRowsHtml}`
           : `<table class="lpTbl"><thead><tr><th>${en ? "Date" : "दिनांक"}</th><th>${en ? "Particulars" : "तपशील"}</th><th>${en ? "Principal (₹)" : "मुद्दल (₹)"}</th><th>${en ? "Interest (₹)" : "व्याज (₹)"}</th><th>${en ? "Sign" : "सही"}</th></tr></thead><tbody><tr><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></tr><tr><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></tr></tbody></table>`);
-      signBoxes = [
-        en ? "Borrower Signature" : "कर्जदाराची सही",
-        en ? "Money-Lender Signature" : "सावकाराची स्वाक्षरी"
+      signRoles = [
+        { label: en ? "Borrower Signature" : "कर्जदाराची सही", name: raw("borrower"), thumb: true },
+        { label: en ? "Money-Lender Signature" : "सावकाराची स्वाक्षरी", name: raw("lender"), seal: true }
       ];
     } else if (t === "guarantee" || t === "consent") {
       const capText = has("cap") && price(raw("cap")) ? `${money(raw("cap"))} (${esc(amountWords(toPaise(raw("cap"))))})` : blankLine;
@@ -367,33 +415,52 @@ export function paperHtml(d: Fields, types: string[], passbookRowsHtml = ""): st
             ? `Under Sections 126 and 128 of the Indian Contract Act, 1872, in the event of default by the Borrower, I guarantee repayment of the unpaid principal and lawful simple interest up to a maximum cap of <b>${capText}</b>${has("until") ? ` valid until ${val("until")}` : ""}. This guarantee is strictly restricted to this transaction and does not extend to future or unrelated loans.`
             : `भारतीय करार अधिनियम, १८७२ च्या कलम १२६ व १२८ अन्वये, कर्जदाराने देय रक्कम न भरल्यास मी या कर्जाचे बाकी मुद्दल व कायदेशीर साधे व्याज मिळून एकूण कमाल <b>${capText}</b> मर्यादेत अदा करण्याची हमी देतो / देते. ही हमी केवळ या विशिष्ट व्यवहारापुरती मर्यादित असून इतर किंवा भावी कर्जांसाठी लागू नाही.`}</p>`
           : "");
-      signBoxes = t === "guarantee"
-        ? [en ? "Guarantor / Surety" : "जामीनदाराची सही", en ? "Borrower" : "कर्जदाराची सही", en ? "Money-Lender" : "सावकाराची सही"]
-        : [en ? "Guarantor / Surety Signature" : "जामीनदाराची स्वाक्षरी"];
+      signRoles = t === "guarantee"
+        ? [
+            { label: en ? "Guarantor / Surety" : "जामीनदाराची सही", name: raw("surety"), thumb: true },
+            { label: en ? "Borrower" : "कर्जदाराची सही", name: raw("borrower"), thumb: true },
+            { label: en ? "Money-Lender" : "सावकाराची सही", name: raw("lender"), seal: true }
+          ]
+        : [
+            { label: en ? "Guarantor / Surety" : "जामीनदाराची स्वाक्षरी", name: raw("surety"), thumb: true },
+            { label: en ? "Money-Lender" : "सावकाराची स्वाक्षरी", name: raw("lender"), seal: true }
+          ];
     } else if (t === "info") {
       body = partyBox +
         loanSummaryLine +
         tableFromKeys(groups.info) +
         `<p>${en ? "I hereby declare that the information furnished above is true and correct to the best of my knowledge." : "वरील सर्व माहिती माझ्या माहिती व विश्वासानुसार खरी व बरोबर आहे."}</p>`;
-      signBoxes = [en ? "Guarantor Signature" : "जामीनदाराची स्वाक्षरी"];
+      signRoles = [
+        { label: en ? "Guarantor Signature" : "जामीनदाराची स्वाक्षरी", name: raw("surety"), thumb: true },
+        { label: en ? "Verified By (Lender)" : "पडताळणी (सावकार)", name: raw("lender"), seal: true }
+      ];
     } else if (t === "terms") {
       body = partyBox +
         loanSummaryLine +
         tableFromKeys(groups.terms) +
         `<p>${en ? "I have read, understood, and voluntarily accepted the loan terms, simple interest rate, and repayment schedule stated above." : "वरील कर्जाच्या सर्व अटी, सरळ व्याजदर व परतफेडीची पद्धत मी वाचून समजून घेतली असून ती मला पूर्णपणे मान्य आहे."}</p>`;
-      signBoxes = [en ? "Borrower Signature" : "कर्जदाराची स्वाक्षरी", en ? "Money-Lender Signature" : "सावकाराची स्वाक्षरी"];
+      signRoles = [
+        { label: en ? "Borrower Signature" : "कर्जदाराची स्वाक्षरी", name: raw("borrower"), thumb: true },
+        { label: en ? "Money-Lender Signature" : "सावकाराची स्वाक्षरी", name: raw("lender"), seal: true }
+      ];
     } else if (t === "receipt") {
       body = partyBox +
         loanSummaryLine +
         tableFromKeys(groups.receipt) +
         `<p>${en ? "I acknowledge receipt of true copies of the above-mentioned loan documents. Note: This is a document receipt and not a cash/money payment receipt." : "वर नमूद केलेल्या कागदपत्रांच्या प्रती मला सुस्थितीत मिळाल्या आहेत. टीप: ही कागदपत्रांची पोचपावती असून रकमेची पावती नाही."}</p>`;
-      signBoxes = [en ? "Recipient Signature" : "प्रत स्वीकारणाऱ्याची स्वाक्षरी"];
+      signRoles = [
+        { label: en ? "Recipient Signature" : "प्रत स्वीकारणाऱ्याची स्वाक्षरी", name: raw("recipient") || raw("borrower"), thumb: true },
+        { label: en ? "Issued By (Lender)" : "प्रत देणारा (सावकार)", name: raw("lender"), seal: true }
+      ];
     } else if (t === "balance") {
       body = partyBox +
         loanSummaryLine +
         tableFromKeys(groups.balance) +
         `<p class="lpNote">${en ? "Note: Accrued simple interest is kept separate and is not capitalized into principal. This statement is an account summary and not a fresh loan or promissory note." : "टीप: थकीत साधे व्याज मुद्दलात समाविष्ट केलेले नाही. हे विद्यमान खात्याचे हिशोब विवरणपत्र असून नवीन कर्ज किंवा वचनचिठ्ठी नाही."}</p>`;
-      signBoxes = [en ? "Borrower Verification" : "कर्जदाराची सही", en ? "Money-Lender Signature" : "सावकाराची स्वाक्षरी"];
+      signRoles = [
+        { label: en ? "Borrower Verification" : "कर्जदाराची सही", name: raw("borrower"), thumb: true },
+        { label: en ? "Money-Lender Signature" : "सावकाराची स्वाक्षरी", name: raw("lender"), seal: true }
+      ];
     } else if (t === "noc") {
       body = `<div class="lpSubBanner">${en ? "FULL LOAN SATISFACTION, DISCHARGE & NO OBJECTION CERTIFICATE" : "संपूर्ण कर्ज पूर्णफेड, मुक्तता व ना-हरकत प्रमाणपत्र (NOC)"}</div>` +
         partyBox +
@@ -402,19 +469,36 @@ export function paperHtml(d: Fields, types: string[], passbookRowsHtml = ""): st
         `<p>${en
           ? `This is to certify that <b>${val("borrower")}</b> has fully repaid the principal and accrued simple interest against the above loan${has("closureDate") ? ` on <b>${val("closureDate")}</b>` : ""}. No amount remains due or payable in respect of this account. All original promissory notes / securities / pledged articles${has("returnedDocs") ? ` (${val("returnedDocs")})` : ""} have been duly cancelled and returned.`
           : `याद्वारे प्रमाणित करण्यात येते की, कर्जदार <b>${val("borrower")}</b> यांनी वरील कर्जाची संपूर्ण मुद्दल व देय साधे व्याज${has("closureDate") ? ` दिनांक <b>${val("closureDate")}</b> रोजी` : ""} पूर्णपणे अदा केले आहे. सदर खात्यापोटी कोणतीही रक्कम बाकी नाही. संबंधित मूळ वचनचिठ्ठी / कागदपत्रे / तारण वस्तू${has("returnedDocs") ? ` (${val("returnedDocs")})` : ""} रद्द करून परत करण्यात आल्या आहेत.`}</p>`;
-      signBoxes = [
-        en ? "Borrower (Documents Received)" : "कर्जदार (कागदपत्रे परत मिळाली)",
-        en ? "Licensed Money-Lender" : "परवानाधारक सावकाराची स्वाक्षरी"
+      signRoles = [
+        { label: en ? "Borrower (Docs Received)" : "कर्जदार (कागदपत्रे परत मिळाली)", name: raw("borrower"), thumb: true },
+        { label: en ? "Licensed Money-Lender" : "परवानाधारक सावकाराची स्वाक्षरी", name: raw("lender"), seal: true }
       ];
     }
 
-    const witnessHtml = ["note", "guarantee", "form12", "noc"].includes(t) && (blanks || has("witness") || has("second"))
-      ? `<div class="lpWitnessGrid"><div><b>${en ? "Witness 1:" : "साक्षीदार १:"}</b> ${val("witness")}<div class="lpSignLine"></div></div><div><b>${en ? "Witness 2:" : "साक्षीदार २:"}</b> ${val("second")}<div class="lpSignLine"></div></div></div>`
+    const readOverHtml = showReadOver
+      ? `<div class="lpReadOver"><b>${en ? "Read-Over & Jurisdiction:" : "वाचून दाखविल्याचे प्रमाणपत्र व न्यायक्षेत्र:"}</b> ${en
+          ? `The above contents were read over and explained in a language understood by the executant(s) and signed voluntarily. Subject to exclusive jurisdiction of competent Courts at <b>${esc(jurisTxt)}</b>.`
+          : `वरील संपूर्ण मजकूर व रक्कम मला माझ्या समजणाऱ्या भाषेत वाचून दाखवून समजावून सांगण्यात आली असून ती मला पूर्णपणे मान्य आहे. या व्यवहारासंबंधी कोणताही वाद उद्भवल्यास केवळ <b>${esc(jurisTxt)}</b> येथील सक्षम न्यायालयाचे न्यायक्षेत्र लागू राहील.`}</div>`
       : "";
 
-    const signHtml = `<footer class="lpFoot"><div class="lpSignGrid">${signBoxes.map((lbl) => `<div class="lpSignCell"><div class="lpSignLine"></div><b>${esc(lbl)}</b></div>`).join("")}</div>${witnessHtml}</footer>`;
+    const signCellsHtml = signRoles.map((r) => {
+      const thumbBox = (showThumb && r.thumb) ? `<div class="lpThumbBox">${en ? "LTI /<br>Thumb" : "डावा<br>अंगठा"}</div>` : "";
+      const sealBox = (showSeal && r.seal) ? `<div class="lpSealBox">${en ? "Office<br>Seal" : "सावकार<br>शिक्का"}</div>` : "";
+      return `<div class="lpSignCell"><div class="lpSignRow">${thumbBox}<div class="lpSignCol"><div class="lpSignLine"></div><b>${esc(r.label)}</b>${r.name ? `<span class="lpSignName">(${esc(r.name)})</span>` : ""}</div>${sealBox}</div></div>`;
+    }).join("");
 
-    return `<article class="lpSheet" data-sheet-type="${esc(t)}">${actBanner}<h2>${esc(title)}</h2>${lenderMeta ? `<div class="lpLenderMeta">${lenderMeta}</div>` : ""}${metaLine ? `<div class="lpMetaBar">${metaLine}</div>` : ""}${body}${signHtml}<small class="lpPageNum">${en ? "Document" : "दस्तऐवज"} ${i + 1} / ${types.length}</small></article>`;
+    const showWitnesses = ["note", "guarantee", "form12", "noc"].includes(t) || has("witness") || has("second") || blanks;
+    const witnessHtml = showWitnesses
+      ? `<div class="lpWitnessGrid"><div><b>${en ? "Witness 1:" : "साक्षीदार १:"}</b> ${has("witness") ? val("witness") : "______________________"}<div class="lpSignLine lpWitLine"></div><small>${en ? "Signature & Date" : "स्वाक्षरी व दिनांक"}</small></div><div><b>${en ? "Witness 2:" : "साक्षीदार २:"}</b> ${has("second") ? val("second") : "______________________"}<div class="lpSignLine lpWitLine"></div><small>${en ? "Signature & Date" : "स्वाक्षरी व दिनांक"}</small></div></div>`
+      : "";
+
+    const bottomStrip = `<div class="lpBottomStrip"><span>${esc(docId)}</span><span>${en ? "Borrower Initials: ________  |  Lender: ________" : "कर्जदार लघुस्वाक्षरी: ________  |  सावकार: ________"}</span><span>${en ? "Document" : "दस्तऐवज"} ${i + 1} / ${types.length}</span></div>`;
+
+    const headBlock = `<div class="lpTopWrap"><div class="lpTopMain">${actBanner}<div class="lpBadgeRow"><span class="lpCopyBadge">${esc(copyTxt)}</span></div><h2>${esc(title)}</h2>${lenderMeta ? `<div class="lpLenderMeta">${lenderMeta}</div>` : ""}</div>${(qrHtml || photoHtml) ? `<div class="lpTopSide">${qrHtml}${photoHtml}</div>` : ""}</div><div class="lpMetaBar">${metaLine}</div>`;
+
+    const stampBanner = stampMode ? `<div class="lpStampGuide">${en ? "Reserved 58mm Top Space for Maharashtra E-Stamp / Non-Judicial Stamp Paper" : "महाराष्ट्र ई-स्टॅम्प / ₹१००–₹५०० स्टॅम्प पेपरसाठी वरची 58mm जागा राखीव"}</div>` : "";
+
+    return `<article class="lpSheet${stampMode ? " lpStampPaper" : ""}" data-sheet-type="${esc(t)}">${stampBanner}<div class="lpBody">${headBlock}${body}</div><footer class="lpFoot">${readOverHtml}<div class="lpSignGrid">${signCellsHtml}</div>${witnessHtml}${bottomStrip}</footer></article>`;
   }).join("");
 }
 
@@ -498,11 +582,18 @@ export function openLoanPapers(record: Borrower): void {
   const base: Fields = {
     lang: "mr",
     showBlanks: "0",
+    stampMode: "0",
+    showQr: "1",
+    showThumb: "1",
+    showSeal: "1",
+    showPhoto: "0",
+    showReadOver: "1",
     borrower: b.name || "",
     address: String(b.address || ""),
     lender: pr.bizName || pr.ownerName || "",
     office: pr.address || "",
     licence: pr.licenseNo || "",
+    jurisdiction: "",
     folio: String(b.ledgerNo || bid),
     loan: p.loanDate,
     amount: p.originalPrincipal || (b.v17OpeningPrincipal != null ? moneyFromPaise(toPaise(b.v17OpeningPrincipal)) : ""),
@@ -515,7 +606,7 @@ export function openLoanPapers(record: Borrower): void {
     openInterest: moneyFromPaise(ledger.pastDuePaise),
     finYear: fyYear,
     receiptNo: "R-" + today.replace(/-/g, "").slice(2) + "-" + String(b.ledgerNo || "01").slice(0, 4),
-    copy: "कर्जदार"
+    copy: "मूळ प्रत (ORIGINAL)"
   };
 
   const loans = [{ loan: base.loan, amount: base.amount }, ...(b.extraPrincipals || []).filter((e) => !e.isCompound && e.amount && toPaise(e.amount) > 0n)
@@ -547,15 +638,24 @@ export function openLoanPapers(record: Borrower): void {
     if (d.amount !== loans[transaction].amount || d.loan !== loans[transaction].loan || d.rate !== base.rate || d.balance !== base.balance || d.interest !== base.interest) {
       warns.push("मूळ लेजरपेक्षा तपशीलात बदल आहे (मूळ हिशोब बदलणार नाही).");
     }
-    q(".lpStatus").textContent = err ? "❌ " + err : (warns.length ? "⚠️ " + warns.join(" • ") : "✅ सर्व रकाने ऐच्छिक आहेत — थेट Print / Save PDF किंवा पूर्वावलोकन करता येईल.");
+    q(".lpStatus").textContent = err ? "❌ " + err : (warns.length ? "⚠️ " + warns.join(" • ") : "✅ सर्व रकाने ऐच्छिक आहेत — तळाशी स्वाक्षरी, QR व कायदेशीर फॉरमॅटसह थेट PDF तयार आहे.");
   }
 
   function draw() {
-    card.innerHTML = `<div class="lpBar"><strong>⚖️ कर्ज कागदपत्रे (महाराष्ट्र सावकारी कायदा २०१४) • ${esc(b!.name)}</strong>${btn("close", "बंद करा", "sm")}</div>` +
-      `<p style="margin:4px 0 8px;font-size:.82rem;">सर्व रकाने <b>ऐच्छिक (Optional)</b> आहेत — फक्त हवे ते तपशील भरा आणि थेट <b>Print / Save PDF</b> करा. मुख्य हिशोब बदलणार नाही.</p>` +
+    const chk = (k: string, lbl: string) => `<label class="lpToggleChip"><input type="checkbox" data-meta-chk="${k}" ${d[k] !== "0" && d[k] ? "checked" : ""}> ${esc(lbl)}</label>`;
+    card.innerHTML = `<div class="lpBar"><strong>⚖️ कर्ज कागदपत्रे Pro (महाराष्ट्र सावकारी कायदा २०१४) • ${esc(b!.name)}</strong>${btn("close", "बंद करा", "sm")}</div>` +
+      `<p style="margin:4px 0 8px;font-size:.82rem;">सर्व रकाने <b>ऐच्छिक (Optional)</b> आहेत — प्रत्येक कागदपत्रात स्वाक्षरी, साक्षीदार, अंगठा व शिक्का <b>A4 पानाच्या अगदी तळाशी</b> येतो.</p>` +
       `<div class="lpBar">` +
       `<label style="font-size:.82rem;">भाषा: <select data-meta="lang"><option value="mr" ${d.lang !== "en" ? "selected" : ""}>मराठी (Statutory)</option><option value="en" ${d.lang === "en" ? "selected" : ""}>English (Maharashtra Act)</option></select></label>` +
       `<label style="font-size:.82rem;">कोरे रकाने: <select data-meta="showBlanks"><option value="0" ${d.showBlanks !== "1" ? "selected" : ""}>स्वच्छ वगळा</option><option value="1" ${d.showBlanks === "1" ? "selected" : ""}>हाताने भरण्यासाठी रेषा (____)</option></select></label>` +
+      `</div>` +
+      `<div class="lpBar lpToggleRow">` +
+      chk("stampMode", "📜 ई-स्टॅम्प पेपर (वरती 58mm)") +
+      chk("showQr", "📱 Doc ID + QR") +
+      chk("showThumb", "👍 अंगठा बॉक्स") +
+      chk("showSeal", "🔏 सावकार शिक्का") +
+      chk("showPhoto", "🪪 फोटो बॉक्स") +
+      chk("showReadOver", "⚖️ वाचून दाखवल्याचे घोषणापत्र") +
       `</div>` +
       `<div class="lpGrid">${Object.entries(titles).map(([k, v]) => `<label class="lpChkCard"><input type="checkbox" data-type="${k}" ${types.includes(k) ? "checked" : ""}> <span>${esc(v)}</span></label>`).join("")}</div>` +
       `<div class="lpBar">${btn("all", "सर्व १३ निवडा", "sm")}${btn("clear", "निवड साफ करा", "sm")}${btn("reset", "मूळ माहिती पुन्हा भरा", "sm")}</div>` +
@@ -580,7 +680,7 @@ export function openLoanPapers(record: Borrower): void {
     const item = history[i], parsed = JSON.parse(String(item.payload || "{}"));
     if (!Array.isArray(parsed.types) || !parsed.types.every((t: unknown) => typeof t === "string" && Object.hasOwn(titles, t))) throw Error();
     const fields: Fields = {};
-    for (const k of [...Object.keys(labels), "lang", "showBlanks"]) {
+    for (const k of [...Object.keys(labels), ...metaKeys]) {
       if (typeof parsed.fields?.[k] === "string") fields[k] = parsed.fields[k].slice(0, 320);
     }
     return { fields, index: Number.isInteger(parsed.transaction) && loans[parsed.transaction] ? parsed.transaction : 0, selected: parsed.types as string[] };
@@ -624,6 +724,14 @@ export function openLoanPapers(record: Borrower): void {
       }
       return;
     }
+    if (input.dataset.metaChk) {
+      d[input.dataset.metaChk] = input.checked ? "1" : "0";
+      summary();
+      if (q(".lpPreview").childElementCount) {
+        try { q(".lpPreview").innerHTML = renderHtml(types); } catch { /* ignore */ }
+      }
+      return;
+    }
     if (input.dataset.type) {
       types = Array.from(card.querySelectorAll<HTMLInputElement>("[data-type]:checked"), (el) => el.dataset.type!);
       draw();
@@ -656,7 +764,10 @@ export function openLoanPapers(record: Borrower): void {
       if (cmd === "history") return await load();
       if (cmd === "edit") {
         const { fields, selected, index } = readHistory(i);
-        transaction = index; d = { lang: "mr", showBlanks: "0", ...fields }; types = selected; draw();
+        transaction = index;
+        d = { lang: "mr", showBlanks: "0", stampMode: "0", showQr: "1", showThumb: "1", showSeal: "1", showPhoto: "0", showReadOver: "1", ...fields };
+        types = selected;
+        draw();
         q(".lpStatus").textContent += " • जुनी प्रत लोड केली आहे.";
         return;
       }
@@ -691,7 +802,7 @@ export function openLoanPapers(record: Borrower): void {
         const file = card.querySelector<HTMLInputElement>("input[type=file]")?.files?.[0];
         if (cmd === "signed" && !file) { showToast("स्वाक्षरी केलेली फाईल निवडा.", "err"); return; }
         card.inert = true;
-        const fields = Object.fromEntries([...keysFor(types), "lang", "showBlanks"].map((k) => [k, d[k] || ""]));
+        const fields = Object.fromEntries([...keysFor(types), ...metaKeys].map((k) => [k, d[k] || ""]));
         const payload = JSON.stringify({ types, fields, transaction });
         const url = cmd === "signed" ? await attachment(file!) : "";
         if (!active()) return;
