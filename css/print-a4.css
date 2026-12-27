@@ -180,57 +180,75 @@
   .vc-fields { grid-template-columns:minmax(0,1fr) }
 }
 
-#noticeModal .noticeGrid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr));gap:10px}
-#noticeModal label {display:block;font-size:14px;line-height:1.6;overflow-wrap:anywhere}
-#noticeModal :is(input:not([type=checkbox]),select,textarea) {width:100%;min-width:0;display:block;box-sizing:border-box;padding:9px;font-size:16px}
-#noticeModal .noticeRow {display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:12px 0}
-#noticeModal button {white-space:normal;min-height:42px;overflow-wrap:anywhere}
+#noticeModal .noticeGrid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:10px}
+#noticeModal label {display:block;font-size:14px;line-height:1.5;overflow-wrap:anywhere}
+#noticeModal :is(input:not([type=checkbox]),select,textarea) {width:100%;min-width:0;display:block;box-sizing:border-box;padding:9px;font-size:15px}
+#noticeModal input[type=checkbox] {width:18px;height:18px;vertical-align:middle;flex-shrink:0;accent-color:#059669}
+#noticeModal .noticeRow {display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 0}
+#noticeModal button {white-space:normal;min-height:40px;overflow-wrap:anywhere}
 #noticeModal fieldset {border:1px solid #8797ad66;border-radius:12px;margin:12px 0;padding:12px;min-width:0}
 #noticeModal legend {font-weight:700;padding:0 6px}
-#noticeModal .noticeInfo {padding:10px;border-inline-start:3px solid #cc903d;line-height:1.7;margin:10px 0;overflow-wrap:anywhere}
-.noticePaper {background:white;color:#122340;font:11pt/1.65 "Noto Sans Devanagari",sans-serif;overflow-wrap:anywhere;white-space:pre-line}
-.noticePaper section {padding:8mm 9mm;box-sizing:border-box}
-.noticePaper header {font-size:16pt;font-weight:bold;text-align:center;border-bottom:2px solid;padding:6px}
-.noticePaper small {display:block;font-size:10pt;font-weight:400}
-.noticePaper h2 {text-align:center;font-size:15pt;margin:10px 0}
-.noticePaper h3 {font-size:12pt;margin:12px 0 4px;break-after:avoid}
-.noticePaper p {margin:7px 0;break-inside:avoid}
-.noticePaper strong {display:block;padding:8px;border:1px solid}
-.noticePaper img {display:block;max-width:90px;max-height:60px;margin:auto}
+#noticeModal .noticeInfo {padding:10px;border-inline-start:3px solid #cc903d;line-height:1.6;margin:10px 0;overflow-wrap:anywhere}
+#noticeModal .ntFieldBox {display:flex;flex-direction:column;gap:5px;padding:8px 9px;border:1px solid rgba(148,163,184,.28);border-radius:10px;background:rgba(148,163,184,.05);min-width:0}
+#noticeModal .ntFieldBox.is-inc {border-color:rgba(16,185,129,.48);background:rgba(16,185,129,.07)}
+#noticeModal .ntFieldHead {display:flex !important;align-items:center;gap:7px;cursor:pointer;font-size:.84rem;font-weight:700;margin:0;line-height:1.3}
+#noticeModal .ntFieldChk {display:inline-flex !important;align-items:center;gap:6px;cursor:pointer;margin:0}
+#noticeModal .ntIncBadge {margin-left:auto;font-size:.7rem;font-weight:700;padding:2px 7px;border-radius:999px;background:rgba(148,163,184,.18);white-space:nowrap;flex-shrink:0}
+#noticeModal .ntFieldBox.is-inc .ntIncBadge {background:rgba(16,185,129,.18);color:#047857}
+#noticeModal .ntToggleChip {display:inline-flex !important;align-items:center;gap:5px;padding:5px 9px;border:1px solid rgba(148,163,184,.32);border-radius:999px;font-size:.78rem;font-weight:700;cursor:pointer;background:rgba(148,163,184,.08)}
+.noticePaper {background:#fff;color:#111;font:normal 11.4pt/1.6 "Noto Serif Devanagari","Noto Sans Devanagari",Georgia,serif;overflow-wrap:anywhere;box-sizing:border-box}
+.noticePaper section {padding:7mm 8mm;box-sizing:border-box;display:flex;flex-direction:column;min-height:255mm}
+.noticePaper.ntFramed section {border:1.8px solid #111;outline:0.7px solid #333;outline-offset:-3.5px}
+.noticePaper .ntBody {flex:1 0 auto}
+.noticePaper .ntTopWrap {display:flex;justify-content:space-between;align-items:flex-start;gap:10px;border-bottom:2.5px double #111;padding-bottom:6px;margin-bottom:5px}
+.noticePaper .ntTopMain {flex:1;min-width:0;text-align:center}
+.noticePaper .ntTopSide {flex-shrink:0}
+.noticePaper header {font-size:15.5pt;font-weight:800;text-align:center;border:none;padding:2px 0;line-height:1.3}
+.noticePaper .noticeAdvHead {border:none;padding:2px 0}
+.noticePaper small {display:block;font-size:9.6pt;font-weight:400;line-height:1.4}
+.noticePaper .ntLogo {display:block;max-width:84px;max-height:52px;margin:0 auto 4px}
+.noticePaper .ntBadgeRow {margin-top:4px}
+.noticePaper .ntCopyBadge {display:inline-block;padding:1.5px 8px;border:1.2px solid #111;border-radius:3px;font-size:8pt;font-weight:800;letter-spacing:.4px}
+.noticePaper .ntQrBox {text-align:center;font-size:6.6pt;line-height:1.1;border:1px solid #444;padding:2px;background:#fff}
+.noticePaper .ntQrSvg {display:block;width:15mm;height:15mm;margin:0 auto 1px}
+.noticePaper .noticeDispatch {text-align:center;font-size:9.2pt;font-weight:700;letter-spacing:.4px;margin:5px 0 4px;text-transform:uppercase}
+.noticePaper .noticeMeta {font-size:9.8pt;text-align:right;margin:4px 0 7px;border-bottom:1px solid #666;padding-bottom:3px}
+.noticePaper .noticeTo {margin:7px 0;padding:6px 9px;border-left:3.5px solid #111;font-size:11pt;line-height:1.55}
+.noticePaper .noticeSubj {margin:7px 0 9px;padding:7px 10px;border:1.5px solid #111;background:#f8fafc;font-size:11pt;line-height:1.45}
+.noticePaper h3 {font-size:11.6pt;font-weight:800;margin:10px 0 5px;break-after:avoid}
+.noticePaper .ntPara,.noticePaper p {margin:7px 0;text-align:justify;break-inside:avoid}
+.noticePaper strong {display:block;padding:7px 9px;border:1.2px solid #111;font-size:10.8pt;background:#f8fafc}
+.noticePaper table.noticeTbl {width:100%;border-collapse:collapse;margin:7px 0;font-size:10.6pt;break-inside:avoid}
+.noticePaper table.noticeTbl th,.noticePaper table.noticeTbl td {border:1px solid #222;padding:6px 9px;vertical-align:top;line-height:1.45}
+.noticePaper table.noticeTbl th {background:#f1f5f9;font-weight:700;text-align:left}
+.noticePaper table.noticeTbl tr.noticeTotalRow td {background:#f8fafc;font-size:11.2pt;border-top:2px solid #111}
+.noticePaper table.noticeTbl tr.ntBlankRow td {height:12mm;vertical-align:bottom;padding-bottom:4px}
+.noticePaper .ntInlineBlank {display:inline-block;min-width:30mm;border-bottom:1.2px solid #222;vertical-align:baseline}
+.noticePaper .ntWriteSpace {display:block;width:100%;min-height:9mm;border-bottom:1.2px dotted #333}
+.noticePaper .ntWriteTall {min-height:15mm}
+.noticePaper footer.ntFoot {position:static;display:block;margin-top:auto;padding-top:7mm;break-inside:avoid;page-break-inside:avoid}
+.noticePaper .ntReserveBox {font-size:8.8pt;line-height:1.45;padding:5.5px 8px;border:1px solid #444;margin-bottom:7mm;background:#f8fafc}
+.noticePaper .noticeFoot {display:flex;justify-content:space-between;align-items:flex-end;gap:14px;break-inside:avoid}
+.noticePaper .ntFootLeft {display:flex;flex-direction:column;gap:8px;max-width:48%}
+.noticePaper .ntFootRight {display:flex;align-items:flex-end;gap:10px;text-align:center}
+.noticePaper .ntSignCol {min-width:44mm}
+.noticePaper .ntSignLine {min-height:14mm;border-bottom:1.2px solid #111;margin-bottom:3px}
+.noticePaper .ntClientApprove {max-width:44mm;text-align:center}
+.noticePaper .ntSealBox {width:17mm;height:17mm;border:1.1px dashed #333;border-radius:50%;font-size:7pt;line-height:1.15;display:flex;align-items:center;justify-content:center;flex-shrink:0;margin-bottom:3px}
+.noticePaper .ntRpadBox {border:1.1px dashed #333;padding:6px 8px;font-size:8.2pt;line-height:1.4;min-width:46mm}
+.noticePaper .ntBottomStrip {display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:6mm;padding-top:4px;border-top:1.2px solid #222;font-size:8.2pt;font-weight:600}
 @media screen {
- #noticeModal .noticePaper section {border-bottom:8px solid #94a3b8;padding:clamp(10px,4vw,35px)}
- #noticeModal .noticePaper * {color:#142e4a}
+  #noticeModal .noticePaper section {border-bottom:8px solid #94a3b8;padding:clamp(12px,4vw,30px)}
+  #noticeModal .noticePaper * {color:#111}
 }
-@media print {.noticePaper section+section {break-before:page}}
 @media print {
-  .noticePaper {font-size:10pt;line-height:1.46;white-space:normal}
-  .noticePaper section {padding:1mm 3mm !important;margin:0 !important}
-  .noticePaper header {font-size:14pt;padding:4px 0 6px;break-after:avoid}
-  .noticePaper small {font-size:9pt}
-  .noticePaper .noticeDispatch {font-size:8.8pt;margin:4px 0 2px}
-  .noticePaper .noticeMeta {font-size:9.2pt;margin:3px 0 5px}
-  .noticePaper .noticeTo {margin:5px 0;padding:4px 8px}
-  .noticePaper .noticeSubj {margin:5px 0 7px;padding:5px 8px;font-size:10pt}
-  .noticePaper p {margin:4.5px 0}
-  .noticePaper h3 {font-size:10.8pt;margin:8px 0 4px;break-after:avoid}
-  .noticePaper strong {padding:5px 8px;font-size:9.8pt}
-  .noticePaper table.noticeTbl {margin:5px 0;font-size:9.6pt;break-inside:avoid;page-break-inside:avoid}
-  .noticePaper table.noticeTbl th,.noticePaper table.noticeTbl td {padding:4px 7px}
-  .noticePaper .noticeFoot {margin-top:14px;break-inside:avoid;page-break-inside:avoid}
-  .noticePaper.short {font-size:9.8pt;line-height:1.4}
-  .noticePaper.short p {margin:3.5px 0}
+  .noticePaper {font-family:"Noto Serif Devanagari","Noto Sans Devanagari",Georgia,serif !important;font-size:11pt;line-height:1.52;white-space:normal}
+  .noticePaper section {padding:4mm 5mm !important;margin:0 !important;min-height:272mm}
+  .noticePaper.ntFramed section {padding:6mm 7mm !important;border:1.8px solid #111 !important;outline:0.7px solid #333 !important;outline-offset:-3.5px !important}
+  .noticePaper section + section {break-before:page}
+  .noticePaper .ntQrSvg rect[fill="#ffffff"] {fill:#ffffff !important}
+  .noticePaper .ntQrSvg g[fill="#000000"] {fill:#000000 !important}
 }
-
-.noticePaper .noticeDispatch {text-align:center;font-size:9.5pt;font-weight:700;letter-spacing:.4px;margin:6px 0 4px;text-transform:uppercase}
-.noticePaper .noticeMeta {font-size:10pt;font-weight:600;text-align:right;margin:4px 0 8px}
-.noticePaper .noticeTo {margin:8px 0;padding:6px 8px;border-left:3px solid #122340}
-.noticePaper .noticeSubj {margin:8px 0 10px;padding:7px 10px;border:1.5px solid #122340;background:#f8fafc;font-size:10.5pt}
-.noticePaper .noticeAdvHead {border-bottom:3px double #122340;padding-bottom:8px}
-.noticePaper table.noticeTbl {width:100%;border-collapse:collapse;margin:8px 0;font-size:10.5pt}
-.noticePaper table.noticeTbl th,.noticePaper table.noticeTbl td {border:1px solid #334155;padding:6px 8px;vertical-align:top}
-.noticePaper table.noticeTbl th {background:#f1f5f9;font-weight:700}
-.noticePaper table.noticeTbl tr.noticeTotalRow td {background:#f8fafc;font-size:11pt}
-.noticePaper .noticeFoot {display:flex;justify-content:space-between;align-items:flex-end;gap:14px;margin-top:20px;break-inside:avoid}
 
 #loanPapers .lpGrid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:10px}
 #loanPapers .lpGrid label {display:block;min-width:0;font-size:.88rem}

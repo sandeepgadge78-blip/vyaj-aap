@@ -1,5 +1,6 @@
 import { formatPaiseInr as money, toPaise, parseStrictDate, getIstTodayIso } from "../core/ledger-v16.js";
 import { esc } from "../ui/dom-utils.js";
+import { buildQrMatrix } from "../ui/qr-offline.js";
 import { amountWords } from "./vachan-print.js";
 
 export type Fields = Record<string, string>;
@@ -48,65 +49,72 @@ export const specific: Fields = {
 
 export const advocateKeys = ["advName", "advQual", "advBar", "advChamber", "advContact", "noticeFee"];
 
+export const copyTypes = [
+  "मूळ प्रत (ORIGINAL)",
+  "कार्यालयीन प्रत (OFFICE COPY)",
+  "जामीनदार प्रत (GUARANTOR COPY)",
+  "दुय्यम प्रत (DUPLICATE)"
+];
+
 export const labels: Fields = {
   number: "नोटीस / संदर्भ क्र.",
   date: "नोटीस दिनांक",
-  place: "ठिकाण (ऐच्छिक)",
+  place: "ठिकाण",
   mode: "पाठवण्याची पद्धत",
-  sender: "धनको / अशील नाव (ऐच्छिक)",
-  address: "पाठवणाऱ्याचा पत्ता (ऐच्छिक)",
-  license: "सावकारी परवाना क्र. (ऐच्छिक)",
-  contact: "संपर्क (ऐच्छिक)",
-  signer: "स्वाक्षरीकर्त्याचे नाव व पद (ऐच्छिक)",
-  borrower: "मूळ कर्जदार (आवश्यक)",
-  residence: "कर्जदाराचा पत्ता (ऐच्छिक)",
-  reference: "खाते / करार क्र. व तपशील (ऐच्छिक)",
-  loan: "कर्ज दिनांक (ऐच्छिक)",
-  original: "मूळ कर्ज ₹ (ऐच्छिक)",
-  due: "देय दिनांक (ऐच्छिक)",
-  rate: "वार्षिक साधा व्याजदर % (ऐच्छिक)",
-  start: "व्याज कालावधीपासून (ऐच्छिक)",
-  end: "व्याज कालावधीपर्यंत (ऐच्छिक)",
+  sender: "धनको / अशील नाव",
+  address: "पाठवणाऱ्याचा पत्ता",
+  license: "सावकारी परवाना क्र.",
+  contact: "संपर्क",
+  signer: "स्वाक्षरीकर्त्याचे नाव व पद",
+  borrower: "मूळ कर्जदार",
+  residence: "कर्जदाराचा पत्ता",
+  reference: "खाते / करार क्र. व तपशील",
+  loan: "कर्ज दिनांक",
+  original: "मूळ कर्ज ₹",
+  due: "देय दिनांक",
+  rate: "वार्षिक साधा व्याजदर %",
+  start: "व्याज कालावधीपासून",
+  end: "व्याज कालावधीपर्यंत",
   principal: "देय मुद्दल ₹",
-  interest: "देय साधे व्याज ₹ (ऐच्छिक)",
-  paidP: "मुद्दलात जमा ₹ (ऐच्छिक)",
-  paidI: "व्याजात जमा ₹ (ऐच्छिक)",
+  interest: "देय साधे व्याज ₹",
+  paidP: "मुद्दलात जमा ₹",
+  paidI: "व्याजात जमा ₹",
   days: "प्राप्तीपासून मुदत (दिवस)",
-  payment: "भरण्याची पद्धत / बँक / UPI (ऐच्छिक)",
-  extra: "अतिरिक्त मजकूर (ऐच्छिक)",
-  enclosures: "सोबतच्या कागदपत्रांची यादी (ऐच्छिक)",
+  payment: "भरण्याची पद्धत / बँक / UPI",
+  extra: "अतिरिक्त मजकूर",
+  enclosures: "सोबतच्या कागदपत्रांची यादी",
   surety: "जामीनदाराचे पूर्ण नाव",
-  suretyAddress: "जामीनदाराचा पत्ता (ऐच्छिक)",
-  guaranteeDate: "हमी दिनांक (ऐच्छिक)",
-  proof: "हमी करार / पुरावा (ऐच्छिक)",
-  coverage: "हमीची व्याप्ती व अटी (ऐच्छिक)",
-  cap: "हमी मर्यादा ₹ (ऐच्छिक)",
-  priorDate: "पूर्वीच्या नोटिशीचा दिनांक (ऐच्छिक)",
-  prior: "पूर्वीची नोटीस क्र. (ऐच्छिक)",
-  service: "बजावणी व प्रतिसाद (ऐच्छिक)",
-  noteDate: "वचनचिठ्ठी / करार दिनांक (ऐच्छिक)",
-  notePlace: "लिहून दिल्याचे ठिकाण (ऐच्छिक)",
+  suretyAddress: "जामीनदाराचा पत्ता",
+  guaranteeDate: "हमी दिनांक",
+  proof: "हमी करार / पुरावा",
+  coverage: "हमीची व्याप्ती व अटी",
+  cap: "हमी मर्यादा ₹",
+  priorDate: "पूर्वीच्या नोटिशीचा दिनांक",
+  prior: "पूर्वीची नोटीस क्र.",
+  service: "बजावणी व प्रतिसाद",
+  noteDate: "वचनचिठ्ठी / करार दिनांक",
+  notePlace: "लिहून दिल्याचे ठिकाण",
   face: "दस्तऐवज / धनादेश रक्कम ₹",
-  terms: "देयतेच्या अटी (ऐच्छिक)",
-  settled: "तडजोड दिनांक (ऐच्छिक)",
-  installment: "थकीत हप्ता तपशील (ऐच्छिक)",
+  terms: "देयतेच्या अटी",
+  settled: "तडजोड दिनांक",
+  installment: "थकीत हप्ता तपशील",
   drawer: "धनादेश लिहून देणारा",
-  drawerAddress: "धनादेशकर्त्याचा पत्ता (ऐच्छिक)",
-  chequeNo: "धनादेश क्रमांक (ऐच्छिक)",
-  chequeDate: "धनादेश दिनांक (ऐच्छिक)",
-  bank: "बँक व शाखा (ऐच्छिक)",
-  presented: "सादरीकरण दिनांक (ऐच्छिक)",
-  returned: "परतावा मेमो दिनांक (ऐच्छिक)",
-  reason: "मेमोवरील कारण (ऐच्छिक)",
-  informed: "माहिती मिळाल्याचा दिनांक (ऐच्छिक)",
-  pledgeItem: "तारण / गहाण मालमत्तेचा तपशील (ऐच्छिक)",
-  pledgeValue: "अंदाजे बाजारमूल्य ₹ (ऐच्छिक)",
+  drawerAddress: "धनादेशकर्त्याचा पत्ता",
+  chequeNo: "धनादेश क्रमांक",
+  chequeDate: "धनादेश दिनांक",
+  bank: "बँक व शाखा",
+  presented: "सादरीकरण दिनांक",
+  returned: "परतावा मेमो दिनांक",
+  reason: "मेमोवरील कारण",
+  informed: "माहिती मिळाल्याचा दिनांक",
+  pledgeItem: "तारण / गहाण मालमत्तेचा तपशील",
+  pledgeValue: "अंदाजे बाजारमूल्य ₹",
   advName: "वकिलाचे पूर्ण नाव (उदा. Adv. ...)",
   advQual: "पदवी (उदा. B.Com., LL.B.)",
   advBar: "Bar Council Reg. No. (उदा. MAH/...)",
   advChamber: "चेंबर / ऑफिस पत्ता",
   advContact: "वकील मोबाईल / ईमेल",
-  noticeFee: "नोटीस खर्च / वकील फी ₹ (ऐच्छिक)",
+  noticeFee: "नोटीस खर्च / वकील फी ₹",
   tracking: "टपाल पावती / ट्रॅकिंग क्रमांक",
   sent: "पाठविल्याचा दिनांक",
   delivered: "प्रत्यक्ष प्राप्ती दिनांक",
@@ -116,6 +124,10 @@ export const labels: Fields = {
 
 export const dates = new Set(
   "date loan due start end priorDate guaranteeDate noteDate settled chequeDate presented returned informed sent delivered".split(" ")
+);
+
+export const tallNoticeKeys = new Set(
+  "address residence suretyAddress drawerAddress extra enclosures terms coverage pledgeItem advChamber".split(" ")
 );
 
 export function keys(d: Fields): string[] {
@@ -138,23 +150,36 @@ const valid = (s: string) => /^\d{4}-\d\d-\d\d$/.test(s) && parseStrictDate(s).v
 const decimal = (s: string) => /^\d{1,14}(?:\.\d{1,2})?$/.test(s);
 const nz = (s?: string) => String(s || "").trim();
 
+function renderNoticeQrSvg(payload: string): string {
+  try {
+    const { size, grid } = buildQrMatrix(payload.slice(0, 170));
+    const pad = 2;
+    const total = size + pad * 2;
+    const rects: string[] = [];
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        if (grid[y][x]) rects.push(`<rect x="${x + pad}" y="${y + pad}" width="1" height="1"/>`);
+      }
+    }
+    return `<svg class="ntQrSvg" viewBox="0 0 ${total} ${total}" aria-label="Notice Verification QR"><rect width="${total}" height="${total}" fill="#ffffff"/><g fill="#000000">${rects.join("")}</g></svg>`;
+  } catch {
+    return "";
+  }
+}
+
 export function claim(d: Fields): bigint {
   if (d.kind === "cheque") return toPaise(d.face || "0");
   const pNet = d.kind === "interest" ? 0n : toPaise(d.principal || "0") - toPaise(d.paidP || "0");
   const iNet = toPaise(d.interest || "0") - toPaise(d.paidI || "0");
   const total = pNet + iNet;
   if (d.kind === "guarantee" && nz(d.cap) && toPaise(d.cap) < total) return toPaise(d.cap);
-  return total;
+  return total > 0n ? total : 0n;
 }
 
 export function problem(d: Fields, _today = getIstTodayIso()): string {
   if (!Object.hasOwn(titles, d.kind)) return "प्रकार निवडा";
   const cheque = d.kind === "cheque";
   const surety = d.kind === "guarantee";
-
-  if (!nz(d.borrower) && !(cheque && nz(d.drawer)) && !(surety && nz(d.surety))) {
-    return "तपासा — " + labels[cheque ? "drawer" : surety ? "surety" : "borrower"];
-  }
 
   const checkKeys = [...keys(d), ...advocateKeys];
   for (const k of checkKeys) {
@@ -172,12 +197,12 @@ export function problem(d: Fields, _today = getIstTodayIso()): string {
     const intr = toPaise(d.interest || "0");
     const paidP = toPaise(d.paidP || "0");
     const prin = toPaise(d.principal || "0");
-    if (paidI > intr) return "व्याजात जमा रक्कम देय व्याजापेक्षा जास्त आहे.";
-    if (d.kind !== "interest" && paidP > prin) return "मुद्दलात जमा रक्कम देय मुद्दलापेक्षा जास्त आहे.";
+    if (paidI > 0n && paidI > intr) return "व्याजात जमा रक्कम देय व्याजापेक्षा जास्त आहे.";
+    if (d.kind !== "interest" && paidP > 0n && paidP > prin) return "मुद्दलात जमा रक्कम देय मुद्दलापेक्षा जास्त आहे.";
     if (surety && nz(d.cap) && toPaise(d.cap) <= 0n) return "हमी मर्यादा शून्यापेक्षा जास्त असावी.";
   }
 
-  return claim(d) > 0n ? "" : "मागणीची रक्कम शून्यापेक्षा जास्त असावी.";
+  return "";
 }
 
 export function warnings(d: Fields, today = getIstTodayIso()): string[] {
@@ -210,42 +235,77 @@ export function documentHtml(d: Fields): string {
   const adv = d.advocateMode === "1";
   const en = d.lang === "en";
   const blanks = d.showBlanks === "1";
+  const showBorder = d.showBorder !== "0";
+  const showQr = d.showQr !== "0";
+  const showSeal = d.showSeal !== "0";
+  const showRpadBox = d.showRpadBox !== "0";
+  const showReservation = d.showReservation !== "0";
   const cheque = d.kind === "cheque";
   const surety = d.kind === "guarantee";
 
+  const hasExplicitInc = typeof d.incKeys === "string";
+  const incSet = new Set(hasExplicitInc ? d.incKeys.split(",").map((s) => s.trim()).filter(Boolean) : []);
+  const has = (k: string) => Boolean(nz(d[k]));
+  const includeKey = (k: string) => (hasExplicitInc ? incSet.has(k) : (blanks || has(k)));
+
+  const inlineBlank = `<span class="ntInlineBlank">&nbsp;</span>`;
+  const blockBlank = (k: string) => `<span class="ntWriteSpace${tallNoticeKeys.has(k) ? " ntWriteTall" : ""}">&nbsp;</span>`;
+
   const get = (k: string): string => {
     const v = nz(d[k]);
-    if (!v) return blanks ? "________" : "";
+    if (!v) return includeKey(k) ? inlineBlank : "";
+    if (hasExplicitInc && !incSet.has(k)) return "";
     return esc(dates.has(k) ? dateText(v) : v);
   };
-  const amt = (k: string) => money(toPaise(d[k] || "0"));
-  const p = (s: string) => (s ? `<p>${s}</p>` : "");
+  const getBlock = (k: string): string => {
+    const v = nz(d[k]);
+    if (!v) return includeKey(k) ? blockBlank(k) : "";
+    if (hasExplicitInc && !incSet.has(k)) return "";
+    return esc(dates.has(k) ? dateText(v) : v);
+  };
+  const amt = (k: string) => {
+    if (hasExplicitInc && !incSet.has(k)) return "";
+    return has(k) ? money(toPaise(d[k] || "0")) : (includeKey(k) ? inlineBlank : "");
+  };
+  const p = (s: string) => (s ? `<p class="ntPara">${s}</p>` : "");
 
   const demand = claim(d);
-  const feePaise = adv && nz(d.noticeFee) ? toPaise(d.noticeFee) : 0n;
+  const feePaise = adv && has("noticeFee") && includeKey("noticeFee") ? toPaise(d.noticeFee) : 0n;
   const grandTotal = demand + feePaise;
-  const sum = money(demand);
-  const daysTxt = nz(d.days) || (cheque ? "15" : legal ? "15" : "7");
+  const hasAnyAmount = grandTotal > 0n;
+  const sum = demand > 0n ? money(demand) : inlineBlank;
+  const grandTxt = hasAnyAmount ? money(grandTotal) : inlineBlank;
+  const daysTxt = has("days") ? esc(nz(d.days)) : (includeKey("days") ? inlineBlank : (cheque ? "15" : legal ? "15" : "7"));
 
-  const recipName = get(cheque && nz(d.drawer) ? "drawer" : surety && nz(d.surety) ? "surety" : "borrower") || (en ? "Recipient" : "प्राप्तकर्ता");
-  const recipAddr = get(cheque && nz(d.drawerAddress) ? "drawerAddress" : surety && nz(d.suretyAddress) ? "suretyAddress" : "residence");
+  const recipKey = cheque && (has("drawer") || includeKey("drawer")) ? "drawer" : surety && (has("surety") || includeKey("surety")) ? "surety" : "borrower";
+  const recipAddrKey = cheque && (has("drawerAddress") || includeKey("drawerAddress")) ? "drawerAddress" : surety && (has("suretyAddress") || includeKey("suretyAddress")) ? "suretyAddress" : "residence";
+  const recipName = get(recipKey) || inlineBlank;
+  const recipAddr = getBlock(recipAddrKey);
   const clientName = get("sender") || (en ? "My Client" : "धनको / अशील");
 
   const heading = en
     ? (legal ? (titlesEn[d.kind] || titlesEn.demand) : "PAYMENT REMINDER NOTICE")
     : (surety && !legal ? "जामीनदारास थकबाकी भरण्याबाबत स्मरणपत्र" : cheque && legal ? "कलम १३८ अन्वये धनादेश रकमेची वैधानिक कायदेशीर नोटीस" : (titles[d.kind] || titles.demand));
 
+  const copyBadge = `<span class="ntCopyBadge">${esc(nz(d.copy) || (en ? "ORIGINAL COPY" : "मूळ प्रत (ORIGINAL)"))}</span>`;
+
   const dispatchLine = legal
     ? `<div class="noticeDispatch">${esc(nz(d.mode) || (en ? "BY RPAD / SPEED POST / EMAIL / WHATSAPP" : "नोंदणीकृत टपाल (RPAD) / स्पीड पोस्ट / WhatsApp"))} • ${en ? "WITHOUT PREJUDICE" : "कायदेशीर हक्क अबाधित ठेवून"}</div>`
     : `<div class="noticeDispatch">${en ? "PRIVATE REMINDER" : "खाजगी स्मरणपत्र"}${cheque ? (en ? " • Not a statutory Sec. 138 notice" : " • ही कलम १३८ अंतर्गत वैधानिक नोटीस नाही") : ""}</div>`;
 
-  const header = adv
-    ? `<header class="noticeAdvHead">${get("advName") || (en ? "ADVOCATE LEGAL CHAMBERS" : "अ‍ॅडव्होकेट लीगल चेंबर्स")}<small>${[get("advQual"), get("advBar") ? (en ? "Bar Reg. No.: " : "बार नोंदणी क्र.: ") + get("advBar") : ""].filter(Boolean).join(" • ")}</small><small>${[get("advChamber"), get("advContact")].filter(Boolean).join(" • ")}</small></header>`
-    : `<header>${clientName}<small>${[get("address"), get("contact"), get("license") ? (en ? "Licence No.: " : "परवाना क्र.: ") + get("license") : ""].filter(Boolean).join(" • ")}</small></header>`;
+  const noticeRef = nz(d.number) || `NT-${(nz(d.date) || getIstTodayIso()).replace(/-/g, "").slice(2)}`;
+  const qrPayload = `NOTICE:${noticeRef}|KIND:${d.kind}|DATE:${nz(d.date)}|TO:${nz(d[recipKey]).slice(0, 26)}|AMT:${hasAnyAmount ? money(grandTotal) : "BLANK"}`;
+  const qrHtml = showQr ? `<div class="ntQrBox">${renderNoticeQrSvg(qrPayload)}<span>${esc(noticeRef)}</span></div>` : "";
+
+  const headerInner = adv
+    ? `<header class="noticeAdvHead">${get("advName") || (en ? "ADVOCATE LEGAL CHAMBERS" : "अ‍ॅडव्होकेट लीगल चेंबर्स")}<small>${[get("advQual"), get("advBar") ? (en ? "Bar Reg. No.: " : "बार नोंदणी क्र.: ") + get("advBar") : ""].filter(Boolean).join(" • ")}</small><small>${[get("advChamber"), get("advContact")].filter(Boolean).join(" • ")}</small><div class="ntBadgeRow">${copyBadge}</div></header>`
+    : `<header>${clientName}<small>${[get("address"), get("contact"), get("license") ? (en ? "Licence No.: " : "परवाना क्र.: ") + get("license") : ""].filter(Boolean).join(" • ")}</small><div class="ntBadgeRow">${copyBadge}</div></header>`;
+
+  const topWrap = `<div class="ntTopWrap"><div class="ntTopMain">${headerInner}</div>${qrHtml ? `<div class="ntTopSide">${qrHtml}</div>` : ""}</div>`;
 
   const metaParts = [
-    get("number") ? `${en ? "Ref. No." : "नोटीस क्र."}: ${get("number")}` : "",
-    get("date") ? `${en ? "Date" : "दिनांक"}: ${get("date")}` : "",
+    get("number") ? `${en ? "Ref. No." : "नोटीस क्र."}: <b>${get("number")}</b>` : "",
+    get("date") ? `${en ? "Date" : "दिनांक"}: <b>${get("date")}</b>` : "",
     get("place") ? `${en ? "Place" : "स्थळ"}: ${get("place")}` : ""
   ].filter(Boolean).join("  |  ");
   const metaHtml = metaParts ? `<p class="noticeMeta">${metaParts}</p>` : "";
@@ -267,11 +327,11 @@ export function documentHtml(d: Fields): string {
 
   const loanBits: string[] = [];
   if (en) {
-    loanBits.push(`That ${get("borrower") ? `Borrower <b>${get("borrower")}</b>` : "you"}${get("residence") ? ` (${get("residence")})` : ""} availed a financial loan/facility from ${adv ? "my client" : "the undersigned"}${get("loan") ? ` on ${get("loan")}` : ""}${nz(d.original) ? ` for a principal sum of <b>${amt("original")}</b>` : ""}.`);
+    loanBits.push(`That ${get("borrower") ? `Borrower <b>${get("borrower")}</b>` : "you"}${get("residence") ? ` (${get("residence")})` : ""} availed a financial loan/facility from ${adv ? "my client" : "the undersigned"}${get("loan") ? ` on ${get("loan")}` : ""}${amt("original") ? ` for a principal sum of <b>${amt("original")}</b>` : ""}.`);
     if (get("reference")) loanBits.push(`Account / Agreement Reference: ${get("reference")}.`);
     if (get("due")) loanBits.push(`The said amount fell due for repayment on ${get("due")}, which remains unpaid despite repeated requests.`);
   } else {
-    loanBits.push(`कर्जदार <b>${get("borrower") || recipName}</b>${get("residence") ? `, रा. ${get("residence")}` : ""} यांनी ${adv ? "माझ्या अशिलाकडून" : "धनकोकडून"}${get("loan") ? ` दिनांक ${get("loan")} रोजी` : ""}${nz(d.original) ? ` <b>${amt("original")}</b> रकमेचे कर्ज` : " कर्ज/आर्थिक सुविधा"} घेतले आहे.`);
+    loanBits.push(`कर्जदार <b>${get("borrower") || recipName}</b>${get("residence") ? `, रा. ${get("residence")}` : ""} यांनी ${adv ? "माझ्या अशिलाकडून" : "धनकोकडून"}${get("loan") ? ` दिनांक ${get("loan")} रोजी` : ""}${amt("original") ? ` <b>${amt("original")}</b> रकमेचे कर्ज` : " कर्ज/आर्थिक सुविधा"} घेतले आहे.`);
     if (get("reference")) loanBits.push(`खाते / करार संदर्भ: ${get("reference")}.`);
     if (get("due")) loanBits.push(`सदर रकमेचा देय दिनांक ${get("due")} उलटूनही संपूर्ण परतफेड झालेली नाही.`);
   }
@@ -280,18 +340,18 @@ export function documentHtml(d: Fields): string {
   const statutory = (): string => {
     if (d.kind === "guarantee") {
       return en
-        ? `That you stood as Guarantor / Surety${get("guaranteeDate") ? ` on ${get("guaranteeDate")}` : ""}${get("proof") ? ` vide ${get("proof")}` : ""}.${get("coverage") ? ` Terms: ${get("coverage")}.` : ""} Under Sections 126 and 128 of the Indian Contract Act, 1872, your liability as surety is co-extensive with that of the principal debtor.${nz(d.cap) ? ` This demand is limited to your enforceable guarantee cap of ${amt("cap")}.` : ""}`
-        : `आपण सदर कर्जासाठी${get("guaranteeDate") ? ` दिनांक ${get("guaranteeDate")} रोजी` : ""} जामीनदार म्हणून हमी दिली आहे.${get("proof") ? ` हमीचा आधार: ${get("proof")}.` : ""}${get("coverage") ? ` अटी: ${get("coverage")}.` : ""} भारतीय करार अधिनियम, १८७२ च्या कलम १२६ व १२८ अन्वये जामीनदाराचे दायित्व मूळ कर्जदाराइतकेच (Co-extensive) असते.${nz(d.cap) ? ` ही मागणी आपल्या ${amt("cap")} हमी मर्यादेत करण्यात येत आहे.` : ""}`;
+        ? `That you stood as Guarantor / Surety${get("guaranteeDate") ? ` on ${get("guaranteeDate")}` : ""}${get("proof") ? ` vide ${get("proof")}` : ""}.${get("coverage") ? ` Terms: ${get("coverage")}.` : ""} Under Sections 126 and 128 of the Indian Contract Act, 1872, your liability as surety is co-extensive with that of the principal debtor.${amt("cap") ? ` This demand is limited to your enforceable guarantee cap of ${amt("cap")}.` : ""}`
+        : `आपण सदर कर्जासाठी${get("guaranteeDate") ? ` दिनांक ${get("guaranteeDate")} रोजी` : ""} जामीनदार म्हणून हमी दिली आहे.${get("proof") ? ` हमीचा आधार: ${get("proof")}.` : ""}${get("coverage") ? ` अटी: ${get("coverage")}.` : ""} भारतीय करार अधिनियम, १८७२ च्या कलम १२६ व १२८ अन्वये जामीनदाराचे दायित्व मूळ कर्जदाराइतकेच (Co-extensive) असते.${amt("cap") ? ` ही मागणी आपल्या ${amt("cap")} हमी मर्यादेत करण्यात येत आहे.` : ""}`;
     }
     if (d.kind === "cheque") {
       return en
-        ? `That in discharge of the legally enforceable debt/liability, you issued Cheque${get("chequeNo") ? ` No. <b>${get("chequeNo")}</b>` : ""}${get("chequeDate") ? ` dated ${get("chequeDate")}` : ""}${get("bank") ? ` drawn on ${get("bank")}` : ""} for <b>${amt("face")}</b>. Upon presentation${get("presented") ? ` on ${get("presented")}` : ""}, the cheque was dishonoured and returned unpaid${get("returned") ? ` vide return memo dated ${get("returned")}` : ""}${get("reason") ? ` with remarks “${get("reason")}”` : ""}${get("informed") ? `, intimated on ${get("informed")}` : ""}.`
-        : `वरील कायदेशीररीत्या वसूलपात्र देयतेच्या पूर्ततेसाठी आपण दिलेला धनादेश${get("chequeNo") ? ` क्र. <b>${get("chequeNo")}</b>` : ""}${get("chequeDate") ? `, दिनांक ${get("chequeDate")}` : ""}${get("bank") ? `, बँक व शाखा ${get("bank")}` : ""}, रक्कम <b>${amt("face")}</b> हा सादर केल्यानंतर${get("presented") ? ` (दिनांक ${get("presented")})` : ""} बँकेने${get("returned") ? ` दिनांक ${get("returned")} च्या परतावा ज्ञापनाद्वारे` : ""}${get("reason") ? ` “${get("reason")}” या कारणाने` : ""} न वटविता परत केला.${get("informed") ? ` त्याची माहिती दिनांक ${get("informed")} रोजी मिळाली.` : ""}`;
+        ? `That in discharge of the legally enforceable debt/liability, you issued Cheque${get("chequeNo") ? ` No. <b>${get("chequeNo")}</b>` : ""}${get("chequeDate") ? ` dated ${get("chequeDate")}` : ""}${get("bank") ? ` drawn on ${get("bank")}` : ""} for <b>${amt("face") || sum}</b>. Upon presentation${get("presented") ? ` on ${get("presented")}` : ""}, the cheque was dishonoured and returned unpaid${get("returned") ? ` vide return memo dated ${get("returned")}` : ""}${get("reason") ? ` with remarks “${get("reason")}”` : ""}${get("informed") ? `, intimated on ${get("informed")}` : ""}.`
+        : `वरील कायदेशीररीत्या वसूलपात्र देयतेच्या पूर्ततेसाठी आपण दिलेला धनादेश${get("chequeNo") ? ` क्र. <b>${get("chequeNo")}</b>` : ""}${get("chequeDate") ? `, दिनांक ${get("chequeDate")}` : ""}${get("bank") ? `, बँक व शाखा ${get("bank")}` : ""}, रक्कम <b>${amt("face") || sum}</b> हा सादर केल्यानंतर${get("presented") ? ` (दिनांक ${get("presented")})` : ""} बँकेने${get("returned") ? ` दिनांक ${get("returned")} च्या परतावा ज्ञापनाद्वारे` : ""}${get("reason") ? ` “${get("reason")}” या कारणाने` : ""} न वटविता परत केला.${get("informed") ? ` त्याची माहिती दिनांक ${get("informed")} रोजी मिळाली.` : ""}`;
     }
     if (d.kind === "note") {
       return en
-        ? `That you executed a Promissory Note${get("noteDate") ? ` dated ${get("noteDate")}` : ""}${get("notePlace") ? ` at ${get("notePlace")}` : ""}${nz(d.face) ? ` for ${amt("face")}` : ""}.${get("terms") ? ` Terms: ${get("terms")}.` : ""} Under Sections 4 and 32 of the Negotiable Instruments Act, 1881, you are legally bound to honour the amount due thereunder.`
-        : `आपण${get("noteDate") ? ` दिनांक ${get("noteDate")} रोजी` : ""}${get("notePlace") ? ` ${get("notePlace")} येथे` : ""}${nz(d.face) ? ` ${amt("face")} रकमेची` : ""} वचनचिठ्ठी लिहून दिली आहे.${get("terms") ? ` देयतेच्या अटी: ${get("terms")}.` : ""} परक्राम्य संलेख अधिनियम, १८८१ च्या कलम ४ व ३२ अन्वये दस्तऐवजाच्या अटींनुसार संपूर्ण रक्कम अदा करणे आपल्यावर बंधनकारक आहे.`;
+        ? `That you executed a Promissory Note${get("noteDate") ? ` dated ${get("noteDate")}` : ""}${get("notePlace") ? ` at ${get("notePlace")}` : ""}${amt("face") ? ` for ${amt("face")}` : ""}.${get("terms") ? ` Terms: ${get("terms")}.` : ""} Under Sections 4 and 32 of the Negotiable Instruments Act, 1881, you are legally bound to honour the amount due thereunder.`
+        : `आपण${get("noteDate") ? ` दिनांक ${get("noteDate")} रोजी` : ""}${get("notePlace") ? ` ${get("notePlace")} येथे` : ""}${amt("face") ? ` ${amt("face")} रकमेची` : ""} वचनचिठ्ठी लिहून दिली आहे.${get("terms") ? ` देयतेच्या अटी: ${get("terms")}.` : ""} परक्राम्य संलेख अधिनियम, १८८१ च्या कलम ४ व ३२ अन्वये दस्तऐवजाच्या अटींनुसार संपूर्ण रक्कम अदा करणे आपल्यावर बंधनकारक आहे.`;
     }
     if (d.kind === "summary37") {
       return en
@@ -310,8 +370,8 @@ export function documentHtml(d: Fields): string {
     }
     if (d.kind === "pledge") {
       return en
-        ? `That you pledged security${get("pledgeItem") ? `: <b>${get("pledgeItem")}</b>` : ""}${nz(d.pledgeValue) ? ` (approx. value ${amt("pledgeValue")})` : ""} against the said loan.${get("terms") ? ` Terms: ${get("terms")}.` : ""} Please take statutory notice under Section 176 of the Indian Contract Act, 1872 that failing repayment within the stipulated period, the pledged security shall be sold/realized towards the dues at your sole risk and cost.`
-        : `सदर कर्जापोटी आपण तारण ठेवलेली मालमत्ता${get("pledgeItem") ? `: <b>${get("pledgeItem")}</b>` : ""}${nz(d.pledgeValue) ? ` (अंदाजे मूल्य ${amt("pledgeValue")})` : ""} ही देयतेच्या सुरक्षेसाठी आहे.${get("terms") ? ` अटी: ${get("terms")}.` : ""} भारतीय करार अधिनियम, १८७२ च्या <b>कलम १७६</b> अन्वये स्पष्ट कायदेशीर सूचना देण्यात येते की, मुदतीत भरणा न केल्यास सदर तारण मालमत्तेची विक्री करून थकबाकी वसूल केली जाईल.`;
+        ? `That you pledged security${get("pledgeItem") ? `: <b>${get("pledgeItem")}</b>` : ""}${amt("pledgeValue") ? ` (approx. value ${amt("pledgeValue")})` : ""} against the said loan.${get("terms") ? ` Terms: ${get("terms")}.` : ""} Please take statutory notice under Section 176 of the Indian Contract Act, 1872 that failing repayment within the stipulated period, the pledged security shall be sold/realized towards the dues at your sole risk and cost.`
+        : `सदर कर्जापोटी आपण तारण ठेवलेली मालमत्ता${get("pledgeItem") ? `: <b>${get("pledgeItem")}</b>` : ""}${amt("pledgeValue") ? ` (अंदाजे मूल्य ${amt("pledgeValue")})` : ""} ही देयतेच्या सुरक्षेसाठी आहे.${get("terms") ? ` अटी: ${get("terms")}.` : ""} भारतीय करार अधिनियम, १८७२ च्या <b>कलम १७६</b> अन्वये स्पष्ट कायदेशीर सूचना देण्यात येते की, मुदतीत भरणा न केल्यास सदर तारण मालमत्तेची विक्री करून थकबाकी वसूल केली जाईल.`;
     }
     if (d.kind === "final") {
       return en
@@ -337,32 +397,41 @@ export function documentHtml(d: Fields): string {
 
   const tableRows: string[] = [];
   if (cheque) {
-    tableRows.push(`<tr><td>${en ? "Dishonoured Cheque Amount" : "न वटलेल्या धनादेशाची दर्शनी रक्कम"}</td><td style="text-align:right"><b>${sum}</b></td></tr>`);
+    const isBlankRow = demand <= 0n;
+    tableRows.push(`<tr class="${isBlankRow ? "ntBlankRow" : ""}"><td>${en ? "Dishonoured Cheque Amount" : "न वटलेल्या धनादेशाची दर्शनी रक्कम"}</td><td style="text-align:right"><b>${isBlankRow ? blockBlank("face") : sum}</b></td></tr>`);
   } else {
-    if (d.kind !== "interest" && toPaise(d.principal || "0") > 0n) {
-      const netP = toPaise(d.principal || "0") - toPaise(d.paidP || "0");
-      tableRows.push(`<tr><td>${en ? "Principal Due" : "देय मुद्दल"}${toPaise(d.paidP || "0") > 0n ? ` (${en ? "Less Paid" : "जमा वजा"} ${amt("paidP")})` : ""}</td><td style="text-align:right">${money(netP)}</td></tr>`);
+    const pVal = toPaise(d.principal || "0");
+    if (d.kind !== "interest" && (pVal > 0n || includeKey("principal"))) {
+      const netP = pVal - toPaise(d.paidP || "0");
+      const isBlankRow = pVal <= 0n;
+      tableRows.push(`<tr class="${isBlankRow ? "ntBlankRow" : ""}"><td>${en ? "Principal Due" : "देय मुद्दल"}${toPaise(d.paidP || "0") > 0n ? ` (${en ? "Less Paid" : "जमा वजा"} ${amt("paidP")})` : ""}</td><td style="text-align:right">${isBlankRow ? blockBlank("principal") : money(netP)}</td></tr>`);
     }
-    if (toPaise(d.interest || "0") > 0n) {
-      const netI = toPaise(d.interest || "0") - toPaise(d.paidI || "0");
+    const iVal = toPaise(d.interest || "0");
+    if (iVal > 0n || includeKey("interest")) {
+      const netI = iVal - toPaise(d.paidI || "0");
       const iMeta = [
         get("start") && get("end") ? `${get("start")} – ${get("end")}` : "",
         get("rate") ? `@ ${get("rate")}% p.a.` : "",
         toPaise(d.paidI || "0") > 0n ? `${en ? "Less Paid" : "जमा वजा"} ${amt("paidI")}` : ""
       ].filter(Boolean).join(" • ");
-      tableRows.push(`<tr><td>${en ? "Simple Interest Due" : "देय साधे व्याज"}${iMeta ? `<br><small>${iMeta}</small>` : ""}</td><td style="text-align:right">${money(netI)}</td></tr>`);
+      const isBlankRow = iVal <= 0n;
+      tableRows.push(`<tr class="${isBlankRow ? "ntBlankRow" : ""}"><td>${en ? "Simple Interest Due" : "देय साधे व्याज"}${iMeta ? `<br><small>${iMeta}</small>` : ""}</td><td style="text-align:right">${isBlankRow ? blockBlank("interest") : money(netI)}</td></tr>`);
     }
-    if (surety && nz(d.cap)) {
-      tableRows.push(`<tr><td>${en ? "Enforceable Guarantee Cap Applied" : "लागू हमी मर्यादा"}</td><td style="text-align:right">${amt("cap")}</td></tr>`);
+    if (surety && (has("cap") || includeKey("cap"))) {
+      const isBlankRow = !has("cap");
+      tableRows.push(`<tr class="${isBlankRow ? "ntBlankRow" : ""}"><td>${en ? "Enforceable Guarantee Cap Applied" : "लागू हमी मर्यादा"}</td><td style="text-align:right">${isBlankRow ? blockBlank("cap") : amt("cap")}</td></tr>`);
     }
   }
-  if (feePaise > 0n) {
-    tableRows.push(`<tr><td>${en ? "Legal Notice Charges" : "कायदेशीर नोटीस खर्च / वकील फी"}</td><td style="text-align:right">${money(feePaise)}</td></tr>`);
+  if (feePaise > 0n || (adv && includeKey("noticeFee"))) {
+    const isBlankRow = feePaise <= 0n;
+    tableRows.push(`<tr class="${isBlankRow ? "ntBlankRow" : ""}"><td>${en ? "Legal Notice Charges" : "कायदेशीर नोटीस खर्च / वकील फी"}</td><td style="text-align:right">${isBlankRow ? blockBlank("noticeFee") : money(feePaise)}</td></tr>`);
   }
-  tableRows.push(`<tr class="noticeTotalRow"><td><b>${en ? "TOTAL DEMAND PAYABLE" : "एकूण देय मागणी रक्कम"}</b></td><td style="text-align:right"><b>${money(grandTotal)}</b></td></tr>`);
+  tableRows.push(`<tr class="noticeTotalRow${hasAnyAmount ? "" : " ntBlankRow"}"><td><b>${en ? "TOTAL DEMAND PAYABLE" : "एकूण देय मागणी रक्कम"}</b></td><td style="text-align:right"><b>${hasAnyAmount ? money(grandTotal) : blockBlank("principal")}</b></td></tr>`);
 
   const acctTable = `<table class="noticeTbl"><thead><tr><th>${en ? "Particulars" : "तपशील"}</th><th style="text-align:right">${en ? "Amount (₹)" : "रक्कम (₹)"}</th></tr></thead><tbody>${tableRows.join("")}</tbody></table>` +
-    `<p class="noticeWords"><strong>${money(grandTotal)} • ${esc(amountWords(grandTotal > 0n ? grandTotal : 0n))}</strong></p>` +
+    (hasAnyAmount
+      ? `<p class="noticeWords"><strong>${money(grandTotal)} • ${esc(amountWords(grandTotal))}</strong></p>`
+      : `<p class="noticeWords"><strong>${en ? "Amount in Words:" : "अक्षरी रक्कम:"} ${blockBlank("extra")}</strong></p>`) +
     (!cheque ? p(`<small>${en ? "Note: Subject to Section 31 of the Maharashtra Money-Lending (Regulation) Act, 2014 wherever applicable. Compound interest is excluded." : "टीप: महाराष्ट्र सावकारी (नियमन) अधिनियम, २०१४ लागू असल्यास व्याज मागणी कलम ३१ च्या मर्यादेत आहे. चक्रवाढ व्याज वगळले आहे."}</small>`) : "");
 
   const demandPara = numP(
@@ -373,8 +442,8 @@ export function documentHtml(d: Fields): string {
           : `परक्राम्य संलेख अधिनियम, १८८१ च्या कलम १३८ च्या परंतुकातील खंड (ब) व (क) अन्वये ही वैधानिक मागणी आहे. ही नोटीस प्राप्त झाल्यापासून <b>१५ दिवसांच्या आत</b> धनादेशाची संपूर्ण रक्कम <b>${sum}</b> अदा करावी.`)
         : (en ? "Kindly clear the dishonoured cheque amount immediately. This reminder does not extend statutory limitation." : "कृपया धनादेशाची रक्कम तातडीने अदा करावी. या स्मरणपत्राने वैधानिक कालमर्यादेत बदल होत नाही."))
       : (en
-        ? `You are therefore hereby called upon to pay the total outstanding sum of <b>${money(grandTotal)}</b> within <b>${daysTxt} days</b> from the receipt of this Notice${get("payment") ? ` via ${get("payment")}` : ""}.`
-        : `सबब, ही नोटीस प्राप्त झाल्यापासून <b>${daysTxt} दिवसांच्या आत</b> एकूण देय रक्कम <b>${money(grandTotal)}</b> अदा करावी.${get("payment") ? ` भरण्याची पद्धत: ${get("payment")}.` : ""}`)
+        ? `You are therefore hereby called upon to pay the total outstanding sum of <b>${grandTxt}</b> within <b>${daysTxt} days</b> from the receipt of this Notice${get("payment") ? ` via ${get("payment")}` : ""}.`
+        : `सबब, ही नोटीस प्राप्त झाल्यापासून <b>${daysTxt} दिवसांच्या आत</b> एकूण देय रक्कम <b>${grandTxt}</b> अदा करावी.${get("payment") ? ` भरण्याची पद्धत: ${get("payment")}.` : ""}`)
   );
 
   const recoursePara = legal ? numP(
@@ -388,16 +457,33 @@ export function documentHtml(d: Fields): string {
   ) : "";
 
   const extraHtml = [
-    get("extra") ? numP(get("extra")) : "",
-    get("enclosures") ? p(`<b>${en ? "Enclosures:" : "सोबत कागदपत्रे:"}</b> ${get("enclosures")}`) : ""
+    getBlock("extra") ? numP(getBlock("extra")) : "",
+    getBlock("enclosures") ? p(`<b>${en ? "Enclosures:" : "सोबत कागदपत्रे:"}</b> ${getBlock("enclosures")}`) : ""
   ].join("");
 
+  const reserveHtml = showReservation
+    ? `<div class="ntReserveBox"><b>${en ? "Statutory Reservation & Office Record:" : "कायदेशीर हक्क राखीव व कार्यालयीन नोंद:"}</b> ${en
+        ? "A copy of this Legal Notice is retained in office record for future reference and production before the competent Court. Issued strictly without prejudice to all civil and criminal remedies."
+        : "या कायदेशीर नोटिशीची प्रत भविष्यातील संदर्भ व सक्षम न्यायालयात सादर करण्यासाठी कार्यालयीन अभिलेखात जतन ठेवली आहे. सर्व दिवाणी व फौजदारी कायदेशीर हक्क अबाधित ठेवले आहेत."}</div>`
+    : "";
+
+  const rpadHtml = showRpadBox
+    ? `<div class="ntRpadBox"><b>${en ? "RPAD / Speed Post Receipt" : "RPAD / स्पीड पोस्ट पावती"}</b><br><small>${en ? "Tracking No.:" : "ट्रॅकिंग क्र.:"} ${nz(d.tracking) ? esc(nz(d.tracking)) : "______________"}</small></div>`
+    : "";
+
+  const sealHtml = showSeal
+    ? `<div class="ntSealBox">${adv ? (en ? "Advocate<br>Seal" : "अ‍ॅडव्होकेट<br>शिक्का") : (en ? "Office<br>Seal" : "सावकार<br>शिक्का")}</div>`
+    : "";
+
   const signBlock = adv
-    ? `<div class="noticeFoot"><div><small>${en ? "Copy kept in my office record for future reference & legal action." : "कार्यालयीन नोंद व पुढील कायदेशीर कार्यवाहीसाठी प्रत जतन ठेवली आहे."}</small></div><div style="text-align:right"><b>${en ? "Yours faithfully," : "आपला विश्वासू,"}</b><br><br>______________________<br><b>${get("advName") || (en ? "Advocate" : "अ‍ॅडव्होकेट")}</b>${get("advBar") ? `<br><small>${get("advBar")}</small>` : ""}<br><small>${en ? "Advocate for" : "वकील तर्फे"} ${clientName}</small></div></div>`
-    : `<div class="noticeFoot"><div><small>${en ? "Please furnish receipt if already paid." : "भरणा केला असल्यास पावती पाठवावी."}</small></div><div style="text-align:right">______________________<br><b>${get("signer") || clientName}</b></div></div>`;
+    ? `<div class="noticeFoot"><div class="ntFootLeft">${rpadHtml}<div class="ntClientApprove"><div class="ntSignLine"></div><small>${en ? "Instructed & Approved by Client" : "अशील मान्यता स्वाक्षरी"}</small><br><small>(${clientName})</small></div></div><div class="ntFootRight">${sealHtml}<div class="ntSignCol"><b>${en ? "Yours faithfully," : "आपला विश्वासू,"}</b><div class="ntSignLine"></div><b>${get("advName") || (en ? "Advocate" : "अ‍ॅडव्होकेट")}</b>${get("advBar") ? `<br><small>${get("advBar")}</small>` : ""}<br><small>${en ? "Advocate for" : "वकील तर्फे"} ${clientName}</small></div></div></div>`
+    : `<div class="noticeFoot"><div class="ntFootLeft">${rpadHtml}<div><small>${en ? "Please furnish payment receipt if already paid." : "भरणा केला असल्यास पावती पाठवावी."}</small></div></div><div class="ntFootRight">${sealHtml}<div class="ntSignCol"><div class="ntSignLine"></div><b>${get("signer") || clientName}</b></div></div></div>`;
 
-  const first = header + dispatchLine + metaHtml + toBlock + subjBlock + salutation + para1 + para2;
-  const second = `<h3>${en ? "STATEMENT OF ACCOUNT & DEMAND" : "हिशेब तक्ता व एकूण मागणी"}</h3>` + acctTable + demandPara + recoursePara + extraHtml + signBlock;
+  const bottomStrip = `<div class="ntBottomStrip"><span>${esc(noticeRef)}</span><span>${en ? "Sender Initials: ________" : "स्वाक्षरी लघुखूण: ________"}</span><span>${en ? "Page 1 / 1" : "पान १ / १"}</span></div>`;
 
-  return `<article class="noticePaper ${legal ? "formal" : "short"}"><section>${first}${second}</section></article>`;
+  const bodyHtml = topWrap + dispatchLine + metaHtml + toBlock + subjBlock + salutation + para1 + para2 +
+    `<h3>${en ? "STATEMENT OF ACCOUNT & DEMAND" : "हिशेब तक्ता व एकूण मागणी"}</h3>` +
+    acctTable + demandPara + recoursePara + extraHtml;
+
+  return `<article class="noticePaper ${legal ? "formal" : "short"}${showBorder ? " ntFramed" : ""}"><section><div class="ntBody">${bodyHtml}</div><footer class="ntFoot">${reserveHtml}${signBlock}${bottomStrip}</footer></section></article>`;
 }
