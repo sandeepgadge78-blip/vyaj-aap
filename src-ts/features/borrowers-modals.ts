@@ -621,7 +621,7 @@ export function openDocsModal(b: Borrower): void {
     if (!grid) return;
     grid.innerHTML = `<div class="muted">लोड होत आहे...</div>`;
     try {
-      const docs = await listBorrowerDocuments(uid, b.id || "");
+      const docs = (await listBorrowerDocuments(uid, b.id || "")).filter(d => !/^paper1_[a-f0-9]{64}$/.test(d.id));
       if (!docs.length) { grid.innerHTML = `<div class="muted">अजून कोणतेही डॉक्युमेंट नाही.</div>`; return; }
       grid.innerHTML = docs.map((doc: any) => {
         const rawSrc = doc.dataUrl || doc.payload || "";
@@ -1124,7 +1124,7 @@ export async function renderBorrowerDocsTab(hostEl: HTMLElement | null, b: Borro
 
   hostEl.innerHTML = `<div class="muted" style="padding:14px; text-align:center;">⏳ कागदपत्रे लोड होत आहेत...</div>`;
   try {
-    const docs = await listBorrowerDocuments(uid, b.id);
+    const docs = (await listBorrowerDocuments(uid, b.id)).filter(d => !/^paper1_[a-f0-9]{64}$/.test(d.id));
     const byCode = new Map<string, Record<string, any>>();
     const legacyDocs: Array<Record<string, any>> = [];
 

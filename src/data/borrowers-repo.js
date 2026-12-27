@@ -1533,3 +1533,29 @@ export async function deleteBorrowerDocument(uid, borrower, docId, docName = "",
     });
     await appendAuditLog(uid, "DOC_DELETED", `${borrower.name || borrower.id}: ${docName || docId}`, userEmail);
 }
+export async function saveLoanPaper(uid, b, payload, dataUrl, active) {
+    requireAccount(uid);
+    if (!b.id || !active() || payload.length > 40000 || dataUrl.length > 350000 ||
+        (dataUrl && !/^data:(application\/pdf|image\/(png|jpeg|webp));base64,[a-zA-Z0-9+/=]+$/.test(dataUrl)))
+        throw Error("Invalid paper");
+    const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([payload, dataUrl])));
+    const id = "paper1_" + Array.from(new Uint8Array(hash), x => x.toString(16).padStart(2, "0")).join("");
+    const paths = getUserPaths(uid), ref = paths.borrowerDocs(b.id).doc(id);
+    const saved = await db.runTransaction(async (tx) => {
+        const account = await tx.get(paths.borrowerDoc(b.id));
+        const existing = await tx.get(ref);
+        requireAccount(uid);
+        if (!active() || !account.exists || account.data().isDeleted)
+            throw Error("Inactive account");
+        assertNoVersionConflict(b, account.data());
+        if (existing.exists)
+            return false;
+        tx.set(ref, { docName: "Loan papers v1", payload, dataUrl, uploadedAt: new Date().toISOString() });
+        writeAtomicAuditLog(tx, uid, "DOC_ADDED", b.id + " / " + id);
+        return true;
+    });
+    if (saved && active())
+        await paths.ledgerRevision.set({ version: crypto.randomUUID() }, { merge: true })
+            .catch(() => console.warn("Document backup revision hint unavailable"));
+    return saved;
+}
