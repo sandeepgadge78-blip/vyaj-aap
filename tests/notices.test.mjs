@@ -13,7 +13,7 @@ for(const kind of Object.keys(titles)) for(const variant of ["A","B"]) test("not
   assert.equal(problem(d,day),"");
   const html=documentHtml(d);
   assert.ok(!html.includes("<img onerror"));
-  assert.equal(html.match(/<section>/g).length,variant==="A"?1:2);
+  assert.equal(html.match(/<section>/g).length,1);
   assert.equal(claim(d),({guarantee:500020n,cheque:2500000n,interest:10035n})[kind]??2009026n);
   assert.ok(problem({...d,borrower:" ",drawer:" ",surety:" "},day));
 });

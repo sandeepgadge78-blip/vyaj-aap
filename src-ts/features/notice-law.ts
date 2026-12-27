@@ -399,5 +399,5 @@ export function documentHtml(d: Fields): string {
   const first = header + dispatchLine + metaHtml + toBlock + subjBlock + salutation + para1 + para2;
   const second = `<h3>${en ? "STATEMENT OF ACCOUNT & DEMAND" : "हिशेब तक्ता व एकूण मागणी"}</h3>` + acctTable + demandPara + recoursePara + extraHtml + signBlock;
 
-  return `<article class="noticePaper ${legal ? "formal" : "short"}"><section>${first}${legal ? `</section><section>${metaHtml}` : ""}${second}</section></article>`;
+  return `<article class="noticePaper ${legal ? "formal" : "short"}"><section>${first}${second}</section></article>`;
 }
