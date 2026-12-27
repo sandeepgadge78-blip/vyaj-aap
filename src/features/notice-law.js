@@ -237,7 +237,7 @@ export function documentHtml(d) {
     const has = (k) => Boolean(nz(d[k]));
     const includeKey = (k) => (hasExplicitInc ? incSet.has(k) : (blanks || has(k)));
     const inlineBlank = `<span class="ntInlineBlank">&nbsp;</span>`;
-    const blockBlank = (k) => `<span class="ntWriteSpace${tallNoticeKeys.has(k) ? " ntWriteTall" : ""}">&nbsp;</span>`;
+    const blockBlank = (k) => tallNoticeKeys.has(k) ? `<span class="ntWriteLines"><span class="ntWriteLine">&nbsp;</span><span class="ntWriteLine">&nbsp;</span></span>` : `<span class="ntWriteSpace">&nbsp;</span>`;
     const get = (k) => {
         const v = nz(d[k]);
         if (!v)

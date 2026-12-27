@@ -249,7 +249,7 @@ export function documentHtml(d: Fields): string {
   const includeKey = (k: string) => (hasExplicitInc ? incSet.has(k) : (blanks || has(k)));
 
   const inlineBlank = `<span class="ntInlineBlank">&nbsp;</span>`;
-  const blockBlank = (k: string) => `<span class="ntWriteSpace${tallNoticeKeys.has(k) ? " ntWriteTall" : ""}">&nbsp;</span>`;
+  const blockBlank = (k: string) => tallNoticeKeys.has(k) ? `<span class="ntWriteLines"><span class="ntWriteLine">&nbsp;</span><span class="ntWriteLine">&nbsp;</span></span>` : `<span class="ntWriteSpace">&nbsp;</span>`;
 
   const get = (k: string): string => {
     const v = nz(d[k]);

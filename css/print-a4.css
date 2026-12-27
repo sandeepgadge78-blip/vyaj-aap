@@ -7,7 +7,7 @@
 @media print {
   @page {
     size: A4 portrait;
-    margin: 9mm 7mm;
+    margin: 7mm 7mm;
   }
 
   html, body {
@@ -225,9 +225,10 @@
 .noticePaper table.noticeTbl tr.ntBlankRow td {height:12mm;vertical-align:bottom;padding-bottom:4px}
 .noticePaper .ntInlineBlank {display:inline-block;min-width:30mm;border-bottom:1.2px solid #222;vertical-align:baseline}
 .noticePaper .ntWriteSpace {display:block;width:100%;min-height:9mm;border-bottom:1.2px dotted #333}
-.noticePaper .ntWriteTall {min-height:15mm}
-.noticePaper footer.ntFoot {position:static;display:block;margin-top:auto;padding-top:7mm;break-inside:avoid;page-break-inside:avoid}
-.noticePaper .ntReserveBox {font-size:8.8pt;line-height:1.45;padding:5.5px 8px;border:1px solid #444;margin-bottom:7mm;background:#f8fafc}
+.noticePaper .ntWriteLines {display:flex;flex-direction:column;gap:0;width:100%}
+.noticePaper .ntWriteLine {display:block;width:100%;min-height:8.5mm;border-bottom:1.1px dotted #444}
+.noticePaper footer.ntFoot {position:static;display:block;margin-top:auto;padding-top:5mm;break-inside:avoid;page-break-inside:avoid}
+.noticePaper .ntReserveBox {font-size:8.8pt;line-height:1.45;padding:5.5px 8px;border:1px solid #444;margin-bottom:5mm;background:#f8fafc}
 .noticePaper .noticeFoot {display:flex;justify-content:space-between;align-items:flex-end;gap:14px;break-inside:avoid}
 .noticePaper .ntFootLeft {display:flex;flex-direction:column;gap:8px;max-width:48%}
 .noticePaper .ntFootRight {display:flex;align-items:flex-end;gap:10px;text-align:center}
@@ -243,7 +244,7 @@
 }
 @media print {
   .noticePaper {font-family:"Noto Serif Devanagari","Noto Sans Devanagari",Georgia,serif !important;font-size:11pt;line-height:1.52;white-space:normal}
-  .noticePaper section {padding:4mm 5mm !important;margin:0 !important;min-height:272mm}
+  .noticePaper section {padding:4mm 5mm !important;margin:0 !important;min-height:252mm}
   .noticePaper.ntFramed section {padding:6mm 7mm !important;border:1.8px solid #111 !important;outline:0.7px solid #333 !important;outline-offset:-3.5px !important}
   .noticePaper section + section {break-before:page}
   .noticePaper .ntQrSvg rect[fill="#ffffff"] {fill:#ffffff !important}
@@ -289,9 +290,10 @@
 .lpSheet table.lpTbl.lpCompact th,.lpSheet table.lpTbl.lpCompact td {padding:4.8px 8px;font-size:10pt}
 .lpSheet table.lpTbl tr.lpTotalRow th,.lpSheet table.lpTbl tr.lpTotalRow td {background:#f8fafc;font-size:11.2pt;border-top:2px solid #111}
 .lpSheet table.lpTbl tr.lpBlankRow td {height:12mm;vertical-align:bottom;padding-bottom:4px}
-.lpSheet table.lpTbl tr.lpBlankTallRow td {height:19mm;vertical-align:bottom;padding-bottom:4px}
+.lpSheet table.lpTbl tr.lpBlankTallRow td {height:18mm;vertical-align:middle;padding:3px 9px}
 .lpSheet .lpWriteSpace {display:block;width:100%;min-height:9mm;border-bottom:1.2px dotted #333}
-.lpSheet .lpWriteTall {min-height:16mm}
+.lpSheet .lpWriteLines {display:flex;flex-direction:column;gap:0;width:100%}
+.lpSheet .lpWriteLine {display:block;width:100%;min-height:8.5mm;border-bottom:1.1px dotted #444}
 .lpSheet .lpInlineBlank {display:inline-block;min-width:34mm;border-bottom:1.2px solid #222;vertical-align:baseline}
 .lpSheet .lpPromiseBox {display:flex;gap:12px;align-items:flex-start;margin:9px 0;padding:9px 10px;border:1.5px solid #111;break-inside:avoid}
 .lpSheet .lpPromiseBox p {margin:0;flex:1}
@@ -299,17 +301,18 @@
 .lpSheet .lpNote {font-size:9.6pt;line-height:1.5;margin:7px 0;padding:6px 9px;border-left:3.5px solid #111;background:#f8fafc}
 .lpSheet .lpReleaseBox {font-size:10.4pt;line-height:1.55;margin:9px 0;padding:8px 9px;border:1.2px dashed #222;break-inside:avoid}
 .lpSheet .lpStampGuide {border:1.5px dashed #94a3b8;color:#475569;text-align:center;font-size:9pt;padding:20px 8px;margin-bottom:8px;border-radius:4px}
-.lpSheet footer.lpFoot {position:static;display:block;margin-top:auto;padding-top:9mm;break-inside:avoid;page-break-inside:avoid}
-.lpSheet .lpReadOver {font-size:9.2pt;line-height:1.48;padding:6px 9px;border:1px solid #444;margin-bottom:8mm;background:#f8fafc}
+.lpSheet footer.lpFoot {position:static;display:block;margin-top:auto;padding-top:5mm;break-inside:avoid;page-break-inside:avoid}
+.lpSheet .lpReadOver {font-size:9pt;line-height:1.44;padding:5px 8px;border:1px solid #444;margin-bottom:5mm;background:#f8fafc}
 .lpSheet .lpSignGrid {display:flex;justify-content:space-between;align-items:flex-end;gap:12px;text-align:center}
 .lpSheet .lpSignCell {flex:1;min-width:0;font-size:9.8pt}
 .lpSheet .lpSignRow {display:flex;align-items:flex-end;justify-content:center;gap:6px}
 .lpSheet .lpSignCol {flex:1;min-width:0}
-.lpSheet .lpSignLine {min-height:15mm;border-bottom:1.2px solid #111;margin-bottom:4px}
+.lpSheet .lpSignLine {min-height:13mm;border-bottom:1.2px solid #111;margin-bottom:3px}
 .lpSheet .lpSignName {display:block;font-size:8.6pt;font-weight:400;margin-top:2px}
 .lpSheet .lpThumbBox {width:14mm;height:17mm;border:1.1px dashed #333;font-size:7pt;line-height:1.15;display:flex;align-items:center;justify-content:center;flex-shrink:0;margin-bottom:2px}
 .lpSheet .lpSealBox {width:17mm;height:17mm;border:1.1px dashed #333;border-radius:50%;font-size:7pt;line-height:1.15;display:flex;align-items:center;justify-content:center;flex-shrink:0;margin-bottom:2px}
-.lpSheet .lpWitnessGrid {display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:7mm;padding-top:5mm;border-top:1px dotted #666;font-size:9.4pt;break-inside:avoid}
+.lpSheet .lpWitnessGrid {display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:5mm;padding-top:4mm;border-top:1px dotted #666;font-size:9.2pt;break-inside:avoid}
+.lpSheet .lpWitnessGrid.lpWitSingle {grid-template-columns:minmax(0,1fr)}
 .lpSheet .lpWitLine {min-height:9mm}
 .lpSheet .lpBottomStrip {display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:6mm;padding-top:4px;border-top:1.2px solid #222;font-size:8.4pt;font-weight:600}
 .lpSheet + .lpSheet {break-before:page;page-break-before:always}
@@ -317,9 +320,9 @@
   .lpSheet {margin:12px 0;border:1px solid #aaa;border-radius:4px;min-height:255mm}
 }
 @media print {
-  .lpSheet {padding:4mm 5mm !important;font-family:"Noto Serif Devanagari","Noto Sans Devanagari",Georgia,serif !important;font-size:11.4pt;line-height:1.58;min-height:272mm}
+  .lpSheet {padding:4mm 5mm !important;font-family:"Noto Serif Devanagari","Noto Sans Devanagari",Georgia,serif !important;font-size:11.4pt;line-height:1.58;min-height:252mm}
   .lpSheet.lpFramed {padding:6mm 7mm !important;border:1.8px solid #111 !important;outline:0.7px solid #333 !important;outline-offset:-3.5px !important}
-  .lpSheet.lpStampPaper {padding-top:58mm !important;min-height:272mm}
+  .lpSheet.lpStampPaper {padding-top:58mm !important;min-height:252mm}
   .lpSheet.lpStampPaper.lpFramed {border-top:none !important;outline:none !important}
   .lpSheet .lpStampGuide {display:none !important}
   .lpSheet .lpQrSvg rect[fill="#ffffff"] {fill:#ffffff !important}

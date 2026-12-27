@@ -44,7 +44,8 @@ test("r92 per-field incKeys, pen-writable blank spaces, border frame, QR, seal, 
   });
   assert.ok(blankDeed.includes("ntFramed"));
   assert.ok(blankDeed.includes('class="ntInlineBlank"'));
-  assert.ok(blankDeed.includes('class="ntWriteSpace'));
+  assert.ok(blankDeed.includes('class="ntWriteLines"'));
+  assert.ok(blankDeed.includes('class="ntWriteLine"'));
   assert.ok(blankDeed.includes("ntBlankRow"));
   assert.ok(blankDeed.includes('class="ntQrSvg"'));
   assert.ok(blankDeed.includes('class="ntSealBox"'));

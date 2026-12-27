@@ -231,7 +231,7 @@ export function paperHtml(d: Fields, types: string[], passbookRowsHtml = ""): st
   const has = (k: string) => Boolean(raw(k));
   const includeKey = (k: string) => (hasExplicitInc ? incSet.has(k) : (blanks || has(k)));
 
-  const penBlank = (k: string) => `<span class="lpWriteSpace${tallKeys.has(k) ? " lpWriteTall" : ""}">&nbsp;</span>`;
+  const penBlank = (k: string) => tallKeys.has(k) ? `<span class="lpWriteLines"><span class="lpWriteLine">&nbsp;</span><span class="lpWriteLine">&nbsp;</span></span>` : `<span class="lpWriteSpace">&nbsp;</span>`;
   const inlineBlank = `<span class="lpInlineBlank">&nbsp;</span>`;
 
   const val = (k: string) => {
@@ -323,21 +323,27 @@ export function paperHtml(d: Fields, types: string[], passbookRowsHtml = ""): st
 
     if (t === "form") {
       const fRows: string[] = [];
-      if (includeKey("borrower") || includeKey("address")) fRows.push(row(en ? "1. Borrower Name & Address" : "१. कर्जदाराचे नाव व पत्ता", `<b>${val("borrower")}</b>${includeKey("address") ? `<br>${val("address")}` : ""}`, !has("borrower") && !has("address"), true));
-      if (includeKey("amount")) fRows.push(row(en ? "2. Loan Amount (Figures & Words)" : "२. कर्जाची रक्कम (अंकी व अक्षरी)", `<b>${amtText}</b>`, !has("amount")));
-      if (includeKey("loan")) fRows.push(row(en ? "3. Date of Loan" : "३. कर्ज दिल्याचा दिनांक", val("loan"), !has("loan")));
-      if (includeKey("due")) fRows.push(row(en ? "4. Due Date of Repayment" : "४. परतफेडीचा दिनांक", val("due"), !has("due")));
-      if (includeKey("rate")) fRows.push(row(en ? "5. Rate of Simple Interest" : "५. साध्या व्याजाचा वार्षिक दर", val("rate"), !has("rate")));
+      let fNo = 1;
+      const numLbl = (enTxt: string, mrTxt: string) => {
+        const n = fNo++;
+        const prefix = en ? `${n}. ` : String(n).replace(/\d/g, (c) => "०१२३४५६७८९"[Number(c)]) + ". ";
+        return prefix + (en ? enTxt : mrTxt);
+      };
+      if (includeKey("borrower") || includeKey("address")) fRows.push(row(numLbl("Borrower Name & Address", "कर्जदाराचे नाव व पत्ता"), `<b>${val("borrower")}</b>${includeKey("address") ? `<br>${val("address")}` : ""}`, !has("borrower") && !has("address"), true));
+      if (includeKey("amount")) fRows.push(row(numLbl("Loan Amount (Figures & Words)", "कर्जाची रक्कम (अंकी व अक्षरी)"), `<b>${amtText}</b>`, !has("amount")));
+      if (includeKey("loan")) fRows.push(row(numLbl("Date of Loan", "कर्ज दिल्याचा दिनांक"), val("loan"), !has("loan")));
+      if (includeKey("due")) fRows.push(row(numLbl("Due Date of Repayment", "परतफेडीचा दिनांक"), val("due"), !has("due")));
+      if (includeKey("rate")) fRows.push(row(numLbl("Rate of Simple Interest", "साध्या व्याजाचा वार्षिक दर"), val("rate"), !has("rate")));
       if (includeKey("business") || includeKey("type")) {
         const bt = [has("business") ? esc(raw("business")) : "", has("type") ? esc(raw("type")) : ""].filter(Boolean).join(" • ");
-        fRows.push(row(en ? "6. Purpose & Security Type" : "६. व्यवसायाचा प्रकार व कर्जाचा प्रकार", bt || penBlank("type"), !bt));
+        fRows.push(row(numLbl("Purpose & Security Type", "व्यवसायाचा प्रकार व कर्जाचा प्रकार"), bt || penBlank("type"), !bt));
       }
-      if (includeKey("security")) fRows.push(row(en ? "7. Particulars of Security / Pledge" : "७. तारणाचा तपशील, वजन व अंदाजित मूल्य", val("security"), !has("security"), true));
-      if (includeKey("papers")) fRows.push(row(en ? "8. Documents Executed" : "८. करून घेतलेल्या कागदपत्रांचा तपशील", val("papers"), !has("papers"), true));
-      if (includeKey("terms")) fRows.push(row(en ? "9. Special Terms (if any)" : "९. विशेष अटी", val("terms"), !has("terms"), true));
-      if (includeKey("other")) fRows.push(row(en ? "10. Other Particulars" : "१०. इतर संबंधित माहिती", val("other"), !has("other"), true));
+      if (includeKey("security")) fRows.push(row(numLbl("Particulars of Security / Pledge", "तारणाचा तपशील, वजन व अंदाजित मूल्य"), val("security"), !has("security"), true));
+      if (includeKey("papers")) fRows.push(row(numLbl("Documents Executed", "करून घेतलेल्या कागदपत्रांचा तपशील"), val("papers"), !has("papers"), true));
+      if (includeKey("terms")) fRows.push(row(numLbl("Special Terms (if any)", "विशेष अटी"), val("terms"), !has("terms"), true));
+      if (includeKey("other")) fRows.push(row(numLbl("Other Particulars", "इतर संबंधित माहिती"), val("other"), !has("other"), true));
       if (includeKey("lender") || includeKey("office") || includeKey("licence")) {
-        fRows.push(row(en ? "11. Money-Lender Details & Licence" : "११. सावकाराचे नाव, पत्ता व परवाना क्र.", `${val("lender")}${has("office") ? `, ${esc(raw("office"))}` : ""}${has("licence") ? ` (परवाना क्र.: ${esc(raw("licence"))})` : ""}`, !has("lender"), true));
+        fRows.push(row(numLbl("Money-Lender Details & Licence", "सावकाराचे नाव, पत्ता व परवाना क्र."), `${val("lender")}${has("office") ? `, ${esc(raw("office"))}` : ""}${has("licence") ? ` (परवाना क्र.: ${esc(raw("licence"))})` : ""}`, !has("lender"), true));
       }
       body = `<div class="lpSubBanner">${en ? "See Section 24(2)(a) & Rule 18 — Statement Showing Particulars of Loan Terms" : "कलम २४(२)(अ) व नियम १८ पहा — कर्जाच्या अटींचा तपशील दर्शविणारे वैधानिक विवरणपत्र"}</div>` +
         (fRows.length ? `<table class="lpTbl"><tbody>${fRows.join("")}</tbody></table>` : "") +
@@ -498,7 +504,7 @@ export function paperHtml(d: Fields, types: string[], passbookRowsHtml = ""): st
       body = `<div class="lpSubBanner">${en ? "FULL LOAN SATISFACTION, DISCHARGE & NO OBJECTION CERTIFICATE" : "संपूर्ण कर्ज पूर्णफेड, मुक्तता व ना-हरकत प्रमाणपत्र (NOC)"}</div>` +
         partyBox +
         loanSummaryLine +
-        tableFromKeys(groups.noc) +
+        tableFromKeys("closureDate mode ref returnedDocs") +
         `<p class="lpPara">${en
           ? `This is to certify that <b>${inlineVal("borrower")}</b> has fully repaid the principal and accrued simple interest against the above loan${includeKey("closureDate") ? ` on <b>${inlineVal("closureDate")}</b>` : ""}. No amount remains due or payable in respect of this account. All original promissory notes / securities / pledged articles${includeKey("returnedDocs") ? ` (${inlineVal("returnedDocs")})` : ""} have been duly cancelled and returned.`
           : `याद्वारे प्रमाणित करण्यात येते की, कर्जदार <b>${inlineVal("borrower")}</b> यांनी वरील कर्जाची संपूर्ण मुद्दल व देय साधे व्याज${includeKey("closureDate") ? ` दिनांक <b>${inlineVal("closureDate")}</b> रोजी` : ""} पूर्णपणे अदा केले आहे. सदर खात्यापोटी कोणतीही रक्कम बाकी नाही. संबंधित मूळ वचनचिठ्ठी / कागदपत्रे / तारण वस्तू${includeKey("returnedDocs") ? ` (${inlineVal("returnedDocs")})` : ""} रद्द करून परत करण्यात आल्या आहेत.`}</p>`;
@@ -520,9 +526,10 @@ export function paperHtml(d: Fields, types: string[], passbookRowsHtml = ""): st
       return `<div class="lpSignCell"><div class="lpSignRow">${thumbBox}<div class="lpSignCol"><div class="lpSignLine"></div><b>${esc(r.label)}</b>${r.name ? `<span class="lpSignName">(${esc(r.name)})</span>` : ""}</div>${sealBox}</div></div>`;
     }).join("");
 
-    const showWitnesses = ["note", "guarantee", "form12", "noc"].includes(t) || includeKey("witness") || includeKey("second");
-    const witnessHtml = showWitnesses
-      ? `<div class="lpWitnessGrid"><div><b>${en ? "Witness 1:" : "साक्षीदार १:"}</b> ${has("witness") ? esc(raw("witness")) : '<span class="lpInlineBlank">&nbsp;</span>'}<div class="lpSignLine lpWitLine"></div><small>${en ? "Signature & Date" : "स्वाक्षरी व दिनांक"}</small></div><div><b>${en ? "Witness 2:" : "साक्षीदार २:"}</b> ${has("second") ? esc(raw("second")) : '<span class="lpInlineBlank">&nbsp;</span>'}<div class="lpSignLine lpWitLine"></div><small>${en ? "Signature & Date" : "स्वाक्षरी व दिनांक"}</small></div></div>`
+    const showW1 = includeKey("witness");
+    const showW2 = includeKey("second");
+    const witnessHtml = (showW1 || showW2)
+      ? `<div class="lpWitnessGrid${showW1 && showW2 ? "" : " lpWitSingle"}">${showW1 ? `<div><b>${en ? "Witness 1:" : "साक्षीदार १:"}</b> ${has("witness") ? esc(raw("witness")) : '<span class="lpInlineBlank">&nbsp;</span>'}<div class="lpSignLine lpWitLine"></div><small>${en ? "Signature & Date" : "स्वाक्षरी व दिनांक"}</small></div>` : ""}${showW2 ? `<div><b>${en ? "Witness 2:" : "साक्षीदार २:"}</b> ${has("second") ? esc(raw("second")) : '<span class="lpInlineBlank">&nbsp;</span>'}<div class="lpSignLine lpWitLine"></div><small>${en ? "Signature & Date" : "स्वाक्षरी व दिनांक"}</small></div>` : ""}</div>`
       : "";
 
     const bottomStrip = `<div class="lpBottomStrip"><span>${esc(docId)}</span><span>${en ? "Borrower Initials: ________  |  Lender: ________" : "कर्जदार लघुस्वाक्षरी: ________  |  सावकार: ________"}</span><span>${en ? "Document" : "दस्तऐवज"} ${i + 1} / ${types.length}</span></div>`;
