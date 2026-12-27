@@ -1,3 +1,4 @@
+import { openLoanPapers } from "./loan-papers.js";
 import { getState, updateFilters, getUnifiedMonthReport } from "../core/store.js";
 import { isFeatureEnabled } from "../core/feature-flags.js";
 import { formatRupeesInr, formatPaiseInr, fmtYmMr, getIstTodayIso, getIstCurrentYm, getIstParts, parseStrictDate, nextYm, prevYm, MONTHS_MR, evaluateCompound, toPaise, paiseToRupees, calcInterestPaise, daysInMonth } from "../core/ledger-v16.js";
@@ -746,7 +747,7 @@ function buildExpandedTabsHtml(b, ledger, activeYm, tab, promises, hide, risk = 
     `;
     }
     else if (tab === "docs") {
-        paneHtml = `<div id="bDocsHost_${esc(bId)}" data-docs-host="${esc(bId)}"><div class="muted" style="padding:12px; text-align:center;">⏳ कागदपत्रे लोड होत आहेत...</div></div>`;
+        paneHtml = `<button type="button" class="primary sm" data-act="papers" data-id="${esc(bId)}">📄 कर्ज कागदपत्रे</button><div id="bDocsHost_${esc(bId)}" data-docs-host="${esc(bId)}"><div class="muted" style="padding:12px; text-align:center;">⏳ कागदपत्रे लोड होत आहेत...</div></div>`;
     }
     else {
         paneHtml = `
@@ -757,6 +758,7 @@ function buildExpandedTabsHtml(b, ledger, activeYm, tab, promises, hide, risk = 
           <button type="button" class="primary sm" data-act="passbook" data-id="${esc(bId)}">📖 Passbook</button>
           <button type="button" class="success sm" data-act="receipt" data-id="${esc(bId)}">🧾 QR पावती</button>
           <button type="button" class="warn sm" data-act="vachan" data-id="${esc(bId)}">📄 वचनचिट्ठी</button>
+          <button type="button" class="primary sm" data-act="papers" data-id="${esc(bId)}">📄 कर्ज कागदपत्रे</button>
           <button type="button" class="teal sm" data-act="foreclose" data-id="${esc(bId)}">🧮 आजचा बंद हिशोब</button>
           <button type="button" class="success sm" data-act="no-dues-pdf" data-id="${esc(bId)}">📄 No-Dues पावती</button>
           <button type="button" class="danger sm" data-act="close-acc" data-id="${esc(bId)}">✅ खाते बंद</button>
@@ -1286,6 +1288,10 @@ function bindListEvents(listEl, rows, activeYm) {
                 }
                 if (act === "receipt") {
                     openDigitalReceiptModal(b, ledger, activeYm);
+                    return;
+                }
+                if (act === "papers") {
+                    openLoanPapers(b);
                     return;
                 }
                 if (act === "vachan") {

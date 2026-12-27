@@ -1,5 +1,6 @@
 // व्याज Infinity X - 4-Tab Fintech ग्राहक कार्ड, Smart Diff + Typing Protection, BigInt पेमेंट, V16 बँकिंग कंट्रोल्स, Customer Risk बॅज, 1-Click Rate Sync, Offline UPI QR, Passbook व स्मार्ट वायदा Modal (src-ts/features/borrowers.ts)
 
+import { openLoanPapers } from "./loan-papers.js";
 import type { Borrower, LedgerResult } from "../types/domain.js";
 import { getState, updateFilters, getUnifiedMonthReport } from "../core/store.js";
 import { isFeatureEnabled } from "../core/feature-flags.js";
@@ -812,7 +813,7 @@ function buildExpandedTabsHtml(
       </div>
     `;
   } else if (tab === "docs") {
-    paneHtml = `<div id="bDocsHost_${esc(bId)}" data-docs-host="${esc(bId)}"><div class="muted" style="padding:12px; text-align:center;">⏳ कागदपत्रे लोड होत आहेत...</div></div>`;
+    paneHtml = `<button type="button" class="primary sm" data-act="papers" data-id="${esc(bId)}">📄 कर्ज कागदपत्रे</button><div id="bDocsHost_${esc(bId)}" data-docs-host="${esc(bId)}"><div class="muted" style="padding:12px; text-align:center;">⏳ कागदपत्रे लोड होत आहेत...</div></div>`;
   } else {
     paneHtml = `
       <div class="b-block">
@@ -822,6 +823,7 @@ function buildExpandedTabsHtml(
           <button type="button" class="primary sm" data-act="passbook" data-id="${esc(bId)}">📖 Passbook</button>
           <button type="button" class="success sm" data-act="receipt" data-id="${esc(bId)}">🧾 QR पावती</button>
           <button type="button" class="warn sm" data-act="vachan" data-id="${esc(bId)}">📄 वचनचिट्ठी</button>
+          <button type="button" class="primary sm" data-act="papers" data-id="${esc(bId)}">📄 कर्ज कागदपत्रे</button>
           <button type="button" class="teal sm" data-act="foreclose" data-id="${esc(bId)}">🧮 आजचा बंद हिशोब</button>
           <button type="button" class="success sm" data-act="no-dues-pdf" data-id="${esc(bId)}">📄 No-Dues पावती</button>
           <button type="button" class="danger sm" data-act="close-acc" data-id="${esc(bId)}">✅ खाते बंद</button>
@@ -1322,6 +1324,7 @@ function bindListEvents(listEl: HTMLElement, rows: Array<{ b: Borrower; ledger: 
         if (act === "full-edit") { openEditBorrowerModal(b); return; }
         if (act === "passbook") { openPassbookModal(b); return; }
         if (act === "receipt") { openDigitalReceiptModal(b, ledger, activeYm); return; }
+        if (act === "papers") { openLoanPapers(b); return; }
         if (act === "vachan") { openVachanChitthiModal(b); return; }
         if (act === "docs") { openDocsModal(b); return; }
         if (act === "foreclose") { openForeclosureModal(b); return; }

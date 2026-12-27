@@ -1,5 +1,5 @@
 // Pin the module graph to one verified release until all previous clients have closed.
-const CACHE_NAME = "vyaj-infinity-cache-v3-5-3-r87-notice-print-1page";
+const CACHE_NAME = "vyaj-infinity-cache-v3-5-3-r88-loan-papers";
 const SDK_ASSETS = ["app", "auth", "firestore", "messaging", "app-check"].map(
   (name) => "https://www.gstatic.com/firebasejs/11.10.0/firebase-" + name + "-compat.js"
 );
@@ -57,6 +57,7 @@ const CORE_ASSETS = [
   "./src/features/borrowers.js",
   "./src/features/borrowers-modals.js",
   "./src/features/vachan-print.js",
+  "./src/features/loan-papers.js",
   "./src/features/udhaari.js",
   "./src/features/month-activity.js",
   "./src/features/pdf-reports.js",
