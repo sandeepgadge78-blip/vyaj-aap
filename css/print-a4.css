@@ -233,17 +233,40 @@
 .noticePaper .noticeFoot {display:flex;justify-content:space-between;align-items:flex-end;gap:14px;margin-top:20px;break-inside:avoid}
 
 #loanPapers .lpGrid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:10px}
-#loanPapers .lpGrid label {display:block;min-width:0;font-size:.92rem}
-#loanPapers input:not([type=checkbox]),#loanPapers select {width:100%;min-height:42px}
-#loanPapers input[type=checkbox] {width:18px;height:18px;vertical-align:middle}
-#loanPapers .lpBar {display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:14px 0}
+#loanPapers .lpGrid label {display:block;min-width:0;font-size:.88rem}
+#loanPapers .lpChkCard {display:flex !important;align-items:flex-start;gap:7px;padding:7px 9px;border:1px solid rgba(148,163,184,.28);border-radius:10px;background:rgba(148,163,184,.06);cursor:pointer}
+#loanPapers input:not([type=checkbox]),#loanPapers select {width:100%;min-height:40px}
+#loanPapers input[type=checkbox] {width:18px;height:18px;vertical-align:middle;flex-shrink:0;margin-top:2px}
+#loanPapers .lpBar {display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:10px 0}
 #loanPapers .lpBar button {white-space:normal;overflow-wrap:anywhere}
-#loanPapers .lpStatus:not(:empty) {padding:12px;border-inline-start:4px solid #d89416;background:#d8941615}
-.lpSheet {background:white;color:#111;font:normal 11pt/1.6 "Noto Sans Devanagari",sans-serif;overflow-wrap:anywhere;padding:5mm;text-align:left}
-.lpSheet h2 {text-align:center;font-size:16pt;margin:0 0 4mm;border-bottom:2px solid #222}
-.lpSheet .lpLine {padding:1.2mm 0;border-bottom:1px solid #bbb;break-inside:avoid}
-.lpSheet .lpLine b {display:inline-block;min-width:38%;margin-right:4mm}
-.lpSheet footer {position:static;display:block;margin:12mm 0 3mm;break-inside:avoid}
-.lpSheet small {display:block;text-align:right}
-.lpSheet + .lpSheet {break-before:page}
-@media screen {.lpSheet {margin:12px 0;border:1px solid #aaa}}
+#loanPapers .lpStatus:not(:empty) {padding:10px 12px;border-inline-start:4px solid #d89416;background:#d8941615;font-size:.85rem;border-radius:6px}
+.lpSheet {background:white;color:#111;font:normal 10.2pt/1.5 "Noto Sans Devanagari",sans-serif;overflow-wrap:anywhere;padding:4mm 5mm;text-align:left}
+.lpSheet .lpActHead {text-align:center;font-size:8.6pt;font-weight:700;letter-spacing:.3px;text-transform:uppercase;margin-bottom:2px}
+.lpSheet h2 {text-align:center;font-size:13.5pt;margin:0 0 4px;padding-bottom:4px;border-bottom:2.5px double #111}
+.lpSheet .lpLenderMeta {text-align:center;font-size:9.2pt;margin:2px 0 4px}
+.lpSheet .lpMetaBar {text-align:right;font-size:9.2pt;margin:2px 0 6px;border-bottom:1px solid #888;padding-bottom:3px}
+.lpSheet .lpSubBanner {text-align:center;font-size:9.5pt;font-weight:700;padding:4px 6px;margin:4px 0 6px;border:1px solid #222;background:#f8fafc}
+.lpSheet .lpLead {margin:5px 0;font-size:10pt}
+.lpSheet .lpSecTitle {font-size:10.5pt;margin:8px 0 4px;break-after:avoid}
+.lpSheet table.lpTbl {width:100%;border-collapse:collapse;margin:6px 0;font-size:9.6pt;break-inside:avoid}
+.lpSheet table.lpTbl th,.lpSheet table.lpTbl td {border:1px solid #333;padding:4.5px 7px;vertical-align:top;text-align:left}
+.lpSheet table.lpTbl th {width:38%;font-weight:700;background:#f1f5f9}
+.lpSheet table.lpTbl.lpCompact th,.lpSheet table.lpTbl.lpCompact td {padding:3.5px 6px;font-size:9.2pt}
+.lpSheet table.lpTbl tr.lpTotalRow th,.lpSheet table.lpTbl tr.lpTotalRow td {background:#f8fafc;font-size:10pt;border-top:2px solid #111}
+.lpSheet .lpPromiseBox {display:flex;gap:12px;align-items:flex-start;margin:8px 0;padding:8px;border:1.5px solid #111;break-inside:avoid}
+.lpSheet .lpPromiseBox p {margin:0;flex:1}
+.lpSheet .lpStampBox {width:24mm;min-height:20mm;border:1.5px dashed #333;text-align:center;font-size:7.8pt;display:flex;align-items:center;justify-content:center;padding:3px;flex-shrink:0}
+.lpSheet .lpNote {font-size:8.8pt;margin:6px 0;padding:5px 7px;border-left:3px solid #222;background:#f8fafc}
+.lpSheet .lpReleaseBox {font-size:9.2pt;margin:8px 0;padding:7px;border:1px dashed #222;break-inside:avoid}
+.lpSheet footer.lpFoot {position:static;display:block;margin:12mm 0 2mm;break-inside:avoid;page-break-inside:avoid}
+.lpSheet .lpSignGrid {display:flex;justify-content:space-between;gap:14px;text-align:center}
+.lpSheet .lpSignCell {flex:1;min-width:0;font-size:9.2pt}
+.lpSheet .lpSignLine {min-height:11mm;border-bottom:1px solid #111;margin-bottom:4px}
+.lpSheet .lpWitnessGrid {display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:8mm;font-size:9pt;break-inside:avoid}
+.lpSheet small.lpPageNum {display:block;text-align:right;font-size:8.5pt;margin-top:4px}
+.lpSheet + .lpSheet {break-before:page;page-break-before:always}
+@media screen {.lpSheet {margin:12px 0;border:1px solid #aaa;border-radius:4px}}
+@media print {
+  .lpSheet {padding:1mm 2mm !important;font-size:9.8pt;line-height:1.45}
+  .lpSheet footer.lpFoot {margin-top:9mm}
+}
