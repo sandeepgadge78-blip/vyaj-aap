@@ -359,3 +359,5 @@ body.light-mode .lpSignPadCard{background:#fff;color:#0f172a;border-color:#cbd5e
 .lpSignPadTools{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:9px;font-size:.76rem}
 .lpSignPadTools button.is-act{outline:2px solid #22c55e;font-weight:800}
 .lpSignPadFoot{display:flex;justify-content:flex-end;gap:8px;margin-top:10px}
+
+.lpStampBox button.is-act{outline:2px solid #22c55e!important;font-weight:800!important}

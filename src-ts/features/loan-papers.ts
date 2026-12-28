@@ -886,15 +886,15 @@ export function openLoanPapers(record: Borrower): void {
           (curStamp ? btn("stampClear", "🗑️ शिक्का काढा", "xs") : "") +
           `</div>` +
           (curStamp ? `<div class="lpBar">` +
-            (curStamp.mode !== "image" ? `<span style="font-size:.74rem;">शिक्का शाई:</span>${btn("stampInk:blue", "निळी", "xs")}${btn("stampInk:purple", "जांभळी", "xs")}${btn("stampInk:black", "काळी", "xs")}` : "") +
-            `<span style="font-size:.74rem;">शिक्का साइज:</span>${btn("stampSize:sm", "लहान", "xs")}${btn("stampSize:md", "मध्यम", "xs")}${btn("stampSize:lg", "मोठा", "xs")}` +
+            (curStamp.mode !== "image" ? `<span style="font-size:.74rem;">शिक्का शाई:</span>${btn("stampInk:blue", "निळी", curStamp.ink === "blue" || !curStamp.ink ? "xs is-act" : "xs")}${btn("stampInk:purple", "जांभळी", curStamp.ink === "purple" ? "xs is-act" : "xs")}${btn("stampInk:black", "काळी", curStamp.ink === "black" ? "xs is-act" : "xs")}` : "") +
+            `<span style="font-size:.74rem;">शिक्का साइज:</span>${btn("stampSize:sm", "लहान", curStamp.size === "sm" ? "xs is-act" : "xs")}${btn("stampSize:md", "मध्यम", !curStamp.size || curStamp.size === "md" ? "xs is-act" : "xs")}${btn("stampSize:lg", "मोठा", curStamp.size === "lg" ? "xs is-act" : "xs")}` +
           `</div>` : "") +
           `<div class="lpBar" style="margin-top:6px;padding-top:6px;border-top:1px dashed rgba(148,163,184,.35);">` +
           btn("signPad", "✍️ बोटाने सही करा (Signature Pad)", "sm") +
           btn("signUpload", "📤 सही फोटो जतन करा (ऑटो-क्लीन)", "xs") +
           (curSig ? btn("signClear", "🗑️ सही काढा", "xs") : "") +
           `</div>` +
-          (curSig ? `<div class="lpBar"><span style="font-size:.74rem;">सही साइज:</span>${btn("signSize:sm", "लहान", "xs")}${btn("signSize:md", "मध्यम", "xs")}${btn("signSize:lg", "मोठी", "xs")}</div>` : "") +
+          (curSig ? `<div class="lpBar"><span style="font-size:.74rem;">सही साइज:</span>${btn("signSize:sm", "लहान", curSig.size === "sm" ? "xs is-act" : "xs")}${btn("signSize:md", "मध्यम", !curSig.size || curSig.size === "md" ? "xs is-act" : "xs")}${btn("signSize:lg", "मोठी", curSig.size === "lg" ? "xs is-act" : "xs")}</div>` : "") +
           `</div>`;
         const signedUi = demo ? "" : `<div class="lpBar"><label style="font-size:.82rem;">स्वाक्षरी केलेली प्रत • PDF ≤ 250 KB किंवा फोटो<input type="file" accept="application/pdf,image/png,image/jpeg,image/webp"></label>${btn("signed", "📎 स्वाक्षरीची प्रत जतन करा", "sm")}</div>`;
         return stampUi + signedUi;

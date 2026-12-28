@@ -118,39 +118,73 @@ export async function processStampImageFile(file, maxDim = 360) {
         URL.revokeObjectURL(url);
     }
 }
+let _svgSeq = 0;
+const STAMP_SIZE_PX = {
+    sm: { round: 64, rectW: 116, rectH: 42, imgW: 96, imgH: 40 },
+    md: { round: 88, rectW: 154, rectH: 56, imgW: 136, imgH: 56 },
+    lg: { round: 114, rectW: 196, rectH: 70, imgW: 180, imgH: 76 }
+};
+const SIGN_SIZE_PX = {
+    sm: { w: 96, h: 30 },
+    md: { w: 138, h: 44 },
+    lg: { w: 186, h: 60 }
+};
 export function renderAutoLenderStampSvg(opts) {
     const color = INK_COLORS[opts.ink || "blue"] || INK_COLORS.blue;
-    const biz = escXml((opts.bizName || "परवानाधारक सावकार").trim().slice(0, 34));
-    const lic = escXml((opts.licenceNo || "परवाना क्र.").trim().slice(0, 26));
-    const area = escXml((opts.area || "महाराष्ट्र").trim().slice(0, 22));
+    const sz = opts.size === "sm" || opts.size === "lg" ? opts.size : "md";
+    const dim = STAMP_SIZE_PX[sz];
+    const rawBiz = (opts.bizName || "परवानाधारक सावकार").trim();
+    const rawLic = (opts.licenceNo || "परवाना क्र.").trim();
+    const rawArea = (opts.area || "महाराष्ट्र").trim();
+    const biz = escXml(rawBiz.slice(0, 32));
+    const lic = escXml(rawLic.slice(0, 28));
+    const area = escXml(rawArea.slice(0, 20));
     if (opts.shape === "auto-rect") {
-        return `<svg class="lpStampSvg lpStampSvgRect" viewBox="0 0 220 78" width="150" height="53" role="img" aria-label="सावकारी परवाना शिक्का">` +
+        const bizFs = rawBiz.length > 24 ? 11 : 13;
+        const licFs = (rawLic.length + rawArea.length) > 28 ? 8.6 : 9.8;
+        return `<svg class="lpStampSvg lpStampSvgRect" viewBox="0 0 220 78" width="${dim.rectW}" height="${dim.rectH}" style="width:${dim.rectW}px;height:${dim.rectH}px" role="img" aria-label="सावकारी परवाना शिक्का">` +
             `<rect x="2" y="2" width="216" height="74" rx="5" fill="none" stroke="${color}" stroke-width="2.6"/>` +
             `<rect x="6" y="6" width="208" height="66" rx="3" fill="none" stroke="${color}" stroke-width="1"/>` +
-            `<text x="110" y="21" text-anchor="middle" fill="${color}" font-size="9.5" font-weight="800" font-family="serif">परवानाधारक सावकार • LICENSED MONEY-LENDER</text>` +
-            `<text x="110" y="39" text-anchor="middle" fill="${color}" font-size="13" font-weight="900" font-family="serif">${biz}</text>` +
+            `<text x="110" y="21" text-anchor="middle" fill="${color}" font-size="9.2" font-weight="800" font-family="serif">परवानाधारक सावकार • LICENSED MONEY-LENDER</text>` +
+            `<text x="110" y="39" text-anchor="middle" fill="${color}" font-size="${bizFs}" font-weight="900" font-family="serif">${biz}</text>` +
             `<line x1="16" y1="46" x2="204" y2="46" stroke="${color}" stroke-width="0.9" stroke-dasharray="3,2"/>` +
-            `<text x="110" y="60" text-anchor="middle" fill="${color}" font-size="10" font-weight="800" font-family="serif">परवाना क्र.: ${lic}${area ? ` • ${area}` : ""}</text>` +
+            `<text x="110" y="61" text-anchor="middle" fill="${color}" font-size="${licFs}" font-weight="800" font-family="serif">परवाना क्र.: ${lic}${area ? ` • ${area}` : ""}</text>` +
             `</svg>`;
     }
-    return `<svg class="lpStampSvg lpStampSvgRound" viewBox="0 0 132 132" width="84" height="84" role="img" aria-label="सावकारी परवाना गोल शिक्का">` +
-        `<circle cx="66" cy="66" r="62" fill="none" stroke="${color}" stroke-width="3"/>` +
-        `<circle cx="66" cy="66" r="56" fill="none" stroke="${color}" stroke-width="1.2"/>` +
-        `<circle cx="66" cy="66" r="39" fill="none" stroke="${color}" stroke-width="1" stroke-dasharray="2.5,2"/>` +
-        `<text x="66" y="22" text-anchor="middle" fill="${color}" font-size="8.2" font-weight="800" font-family="serif">★ परवानाधारक सावकार ★</text>` +
-        `<text x="66" y="56" text-anchor="middle" fill="${color}" font-size="9.8" font-weight="900" font-family="serif">${biz.slice(0, 20)}</text>` +
-        `<line x1="30" y1="63" x2="102" y2="63" stroke="${color}" stroke-width="0.9"/>` +
-        `<text x="66" y="75" text-anchor="middle" fill="${color}" font-size="8.6" font-weight="800" font-family="serif">${lic}</text>` +
-        `<text x="66" y="88" text-anchor="middle" fill="${color}" font-size="8" font-weight="700" font-family="serif">${area}</text>` +
-        `<text x="66" y="114" text-anchor="middle" fill="${color}" font-size="7.5" font-weight="800" font-family="serif">LICENSED MONEY-LENDER</text>` +
+    const uid = (++_svgSeq).toString(36);
+    const topId = `lpArcTop_${uid}`;
+    const botId = `lpArcBot_${uid}`;
+    const topFs = rawBiz.length > 22 ? 8.6 : rawBiz.length > 16 ? 9.6 : 10.6;
+    const licFs = rawLic.length > 18 ? 7.2 : rawLic.length > 12 ? 8.2 : 9.2;
+    return `<svg class="lpStampSvg lpStampSvgRound" viewBox="0 0 160 160" width="${dim.round}" height="${dim.round}" style="width:${dim.round}px;height:${dim.round}px" role="img" aria-label="सावकारी परवाना गोल शिक्का">` +
+        `<defs>` +
+        `<path id="${topId}" d="M 22,80 A 58,58 0 1,1 138,80"/>` +
+        `<path id="${botId}" d="M 18,84 A 62,62 0 0,0 142,84"/>` +
+        `</defs>` +
+        `<circle cx="80" cy="80" r="75" fill="none" stroke="${color}" stroke-width="3.2"/>` +
+        `<circle cx="80" cy="80" r="69" fill="none" stroke="${color}" stroke-width="1.2"/>` +
+        `<circle cx="80" cy="80" r="46" fill="none" stroke="${color}" stroke-width="1.3"/>` +
+        `<circle cx="80" cy="80" r="42" fill="none" stroke="${color}" stroke-width="0.7" stroke-dasharray="2.5,2"/>` +
+        `<text fill="${color}" font-size="${topFs}" font-weight="900" font-family="serif" letter-spacing="0.5">` +
+        `<textPath href="#${topId}" startOffset="50%" text-anchor="middle">★ ${biz} ★</textPath>` +
+        `</text>` +
+        `<text fill="${color}" font-size="8.4" font-weight="800" font-family="serif" letter-spacing="0.4">` +
+        `<textPath href="#${botId}" startOffset="50%" text-anchor="middle">परवानाधारक सावकार • LICENSED</textPath>` +
+        `</text>` +
+        `<text x="80" y="62" text-anchor="middle" fill="${color}" font-size="7.8" font-weight="800" font-family="serif">परवाना क्र.</text>` +
+        `<line x1="46" y1="68" x2="114" y2="68" stroke="${color}" stroke-width="0.9"/>` +
+        `<text x="80" y="83" text-anchor="middle" fill="${color}" font-size="${licFs}" font-weight="900" font-family="serif">${lic}</text>` +
+        `<line x1="46" y1="90" x2="114" y2="90" stroke="${color}" stroke-width="0.9"/>` +
+        `<text x="80" y="104" text-anchor="middle" fill="${color}" font-size="8.4" font-weight="800" font-family="serif">${area}</text>` +
         `</svg>`;
 }
 export function renderLenderStampMarkup(stamp, info) {
     if (!stamp || stamp.enabled === false)
         return "";
     const sz = stamp.size === "sm" || stamp.size === "lg" ? stamp.size : "md";
+    const dim = STAMP_SIZE_PX[sz];
     if (stamp.mode === "image" && stamp.dataUrl && VALID_IMG_RE.test(stamp.dataUrl)) {
-        return `<div class="lpSavedStamp lpStamp-${sz}"><img class="lpStampImg" src="${stamp.dataUrl}" alt="सावकारी परवाना शिक्का"></div>`;
+        return `<div class="lpSavedStamp lpStamp-${sz}"><img class="lpStampImg" src="${stamp.dataUrl}" style="max-width:${dim.imgW}px;max-height:${dim.imgH}px" alt="सावकारी परवाना शिक्का"></div>`;
     }
     if (stamp.mode === "auto-round" || stamp.mode === "auto-rect") {
         return `<div class="lpSavedStamp lpStamp-${sz}">${renderAutoLenderStampSvg({
@@ -158,7 +192,8 @@ export function renderLenderStampMarkup(stamp, info) {
             licenceNo: info.licenceNo,
             area: info.area,
             shape: stamp.mode,
-            ink: stamp.ink
+            ink: stamp.ink,
+            size: sz
         })}</div>`;
     }
     return "";
@@ -306,8 +341,9 @@ export function renderLenderSealAndSignMarkup(stamp, sig, info) {
     if (!stampHtml && !hasSig)
         return "";
     const sigSz = sig?.size === "sm" || sig?.size === "lg" ? sig.size : "md";
+    const sigDim = SIGN_SIZE_PX[sigSz];
     const sigHtml = hasSig
-        ? `<div class="lpSavedSign lpSign-${sigSz}"><img class="lpSignImg" src="${sig.dataUrl}" alt="सावकाराची डिजिटल स्वाक्षरी"></div>`
+        ? `<div class="lpSavedSign lpSign-${sigSz}"><img class="lpSignImg" src="${sig.dataUrl}" style="max-width:${sigDim.w}px;max-height:${sigDim.h}px" alt="सावकाराची डिजिटल स्वाक्षरी"></div>`
         : "";
     if (stampHtml && sigHtml) {
         return `<div class="lpSealSignStack">${stampHtml}${sigHtml}</div>`;

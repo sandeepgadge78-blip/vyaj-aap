@@ -545,7 +545,12 @@ export function closeAllModals(): void {
 }
 
 
-export function printPureWhiteA4(htmlContent: string, immediate = false): void {
+let _printInFlight = false;
+
+export function printPureWhiteA4(htmlContent: string, _immediate = false): void {
+  if (_printInFlight) return;
+  _printInFlight = true;
+
   let printArea = document.getElementById("printArea");
   if (!printArea) {
     printArea = document.createElement("div");
@@ -554,32 +559,33 @@ export function printPureWhiteA4(htmlContent: string, immediate = false): void {
   }
   printArea.innerHTML = htmlContent;
 
-  const oldScheme = document.documentElement.style.colorScheme;
-  const wasLight = document.body.classList.contains("light-mode");
-  document.documentElement.style.colorScheme = "light";
-  if (!wasLight) document.body.classList.add("light-mode");
-
-  let restored = false;
-  const restoreTheme = () => {
-    if (restored) return;
-    restored = true;
-    window.removeEventListener("afterprint", restoreTheme);
-    document.documentElement.style.colorScheme = oldScheme;
-    if (!wasLight) document.body.classList.remove("light-mode");
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    _printInFlight = false;
+    window.removeEventListener("afterprint", cleanup);
+    const pa = document.getElementById("printArea");
+    if (pa) pa.innerHTML = "";
   };
 
-  window.addEventListener("afterprint", restoreTheme, { once: true });
-  const launchPrint = () => {
+  window.addEventListener("afterprint", cleanup, { once: true });
+  const trigger = () => {
     try {
       window.print();
     } catch {
       showToast("प्रिंट उघडता आली नाही. पुन्हा प्रयत्न करा.", "err");
-    } finally {
-      setTimeout(restoreTheme, 1800);
+      cleanup();
+      return;
     }
+    setTimeout(() => { _printInFlight = false; }, 1200);
+    setTimeout(cleanup, 12000);
   };
-  if (immediate) launchPrint();
-  else setTimeout(launchPrint, 60);
+  if (typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(() => setTimeout(trigger, 40));
+  } else {
+    setTimeout(trigger, 40);
+  }
 }
 
 const RING_CIRC = 113.1;

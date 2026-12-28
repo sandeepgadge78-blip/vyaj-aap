@@ -61,3 +61,15 @@ test("lender-sign: save, load, clear, reject unsafe URLs, and render layered Sta
   clearLenderSignature("u1");
   assert.equal(getSavedLenderSignature("u1"), null);
 });
+
+test("r100: round stamp uses curved SVG textPath and distinct inline dimensions for sm/md/lg", () => {
+  const sm = renderAutoLenderStampSvg({ shape: "auto-round", bizName: "Shiv Narayan Finance", licenceNo: "REB-1482", area: "MUMBAI", ink: "blue", size: "sm" });
+  const lg = renderAutoLenderStampSvg({ shape: "auto-round", bizName: "Shiv Narayan Finance", licenceNo: "REB-1482", area: "MUMBAI", ink: "blue", size: "lg" });
+  assert.ok(sm.includes("<textPath") && sm.includes("width:64px;height:64px") && lg.includes("width:114px;height:114px"));
+});
+
+test("r100: printPureWhiteA4 does not mutate body.light-mode", () => {
+  const duSrc = fs.readFileSync(path.join(process.cwd(), "src-ts/ui/dom-utils.ts"), "utf8");
+  const fnBody = duSrc.slice(duSrc.indexOf("export function printPureWhiteA4"), duSrc.indexOf("export function printPureWhiteA4") + 1200);
+  assert.ok(!fnBody.includes('classList.add("light-mode")') && fnBody.includes("_printInFlight"));
+});
