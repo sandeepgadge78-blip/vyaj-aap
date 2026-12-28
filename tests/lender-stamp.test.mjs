@@ -71,5 +71,5 @@ test("r100: round stamp uses curved SVG textPath and distinct inline dimensions 
 test("r100: printPureWhiteA4 does not mutate body.light-mode", () => {
   const duSrc = fs.readFileSync(path.join(process.cwd(), "src-ts/ui/dom-utils.ts"), "utf8");
   const fnBody = duSrc.slice(duSrc.indexOf("export function printPureWhiteA4"), duSrc.indexOf("export function printPureWhiteA4") + 1200);
-  assert.ok(!fnBody.includes('classList.add("light-mode")') && fnBody.includes("_printInFlight"));
+  assert.ok(!fnBody.includes('classList.add("light-mode")') && !fnBody.includes('colorScheme = "light"'));
 });

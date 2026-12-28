@@ -545,12 +545,7 @@ export function closeAllModals(): void {
 }
 
 
-let _printInFlight = false;
-
-export function printPureWhiteA4(htmlContent: string, _immediate = false): void {
-  if (_printInFlight) return;
-  _printInFlight = true;
-
+export function printPureWhiteA4(htmlContent: string, immediate = false): void {
   let printArea = document.getElementById("printArea");
   if (!printArea) {
     printArea = document.createElement("div");
@@ -559,33 +554,15 @@ export function printPureWhiteA4(htmlContent: string, _immediate = false): void 
   }
   printArea.innerHTML = htmlContent;
 
-  let cleaned = false;
-  const cleanup = () => {
-    if (cleaned) return;
-    cleaned = true;
-    _printInFlight = false;
-    window.removeEventListener("afterprint", cleanup);
-    const pa = document.getElementById("printArea");
-    if (pa) pa.innerHTML = "";
-  };
-
-  window.addEventListener("afterprint", cleanup, { once: true });
-  const trigger = () => {
+  const launchPrint = () => {
     try {
       window.print();
     } catch {
       showToast("प्रिंट उघडता आली नाही. पुन्हा प्रयत्न करा.", "err");
-      cleanup();
-      return;
     }
-    setTimeout(() => { _printInFlight = false; }, 1200);
-    setTimeout(cleanup, 12000);
   };
-  if (typeof requestAnimationFrame === "function") {
-    requestAnimationFrame(() => setTimeout(trigger, 40));
-  } else {
-    setTimeout(trigger, 40);
-  }
+  if (immediate) launchPrint();
+  else setTimeout(launchPrint, 40);
 }
 
 const RING_CIRC = 113.1;
