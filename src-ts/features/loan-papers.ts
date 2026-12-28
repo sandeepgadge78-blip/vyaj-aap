@@ -21,6 +21,7 @@ export const titles: Fields = {
   guarantee: "जामीनदार हमीपत्र (कलम १२६/१२८)",
   info: "जामीनदार माहिती व KYC अर्ज",
   consent: "जामीनदार संमतीपत्र",
+  guarantorNotice: "⚖️ जामीनदारास अंतिम कायदेशीर मागणी नोटीस (कलम १२६–१२८)",
   terms: "कर्ज अटी व व्याजदर मान्यतापत्र",
   receipt: "कागदपत्रे प्राप्ती पोचपावती",
   balance: "विद्यमान कर्जाचे हिशोबपत्र",
@@ -37,6 +38,7 @@ const titlesEn: Fields = {
   guarantee: "DEED OF GUARANTEE / SURETY (Sec. 126 & 128, Contract Act)",
   info: "GUARANTOR INFORMATION & KYC FORM",
   consent: "GUARANTOR CONSENT LETTER",
+  guarantorNotice: "FINAL LEGAL DEMAND NOTICE TO GUARANTOR (Sec. 126–128, Contract Act)",
   terms: "LOAN TERMS & INTEREST ACCEPTANCE",
   receipt: "DOCUMENT COPY ACKNOWLEDGEMENT RECEIPT",
   balance: "EXISTING LOAN BALANCE STATEMENT",
@@ -45,7 +47,7 @@ const titlesEn: Fields = {
 
 const docCodes: Fields = {
   form: "F10", note: "DPN", form11: "F11", form12: "F12", form14: "F14", form15: "F15",
-  guarantee: "GUA", info: "KYC", consent: "CON", terms: "TRM", receipt: "RCP", balance: "BAL", noc: "NOC"
+  guarantee: "GUA", info: "KYC", consent: "CON", guarantorNotice: "GNL", terms: "TRM", receipt: "RCP", balance: "BAL", noc: "NOC"
 };
 
 const labels: Fields = {
@@ -105,7 +107,27 @@ const labels: Fields = {
   closureDate: "कर्ज पूर्णफेड दिनांक",
   returnedDocs: "परत केलेली कागदपत्रे / तारण वस्तू",
   delivered: "प्रत दिल्याचा दिनांक",
-  ack: "पोच क्रमांक / पुरावा"
+  ack: "पोच क्रमांक / पुरावा",
+  noticeNo: "नोटीस क्र.",
+  contact: "सावकाराचा संपर्क / मोबाईल",
+  dispatchMode: "पाठविण्याची पद्धत (स्पीड पोस्ट / RPAD)",
+  guaranteeDate: "हमीपत्राचा दिनांक",
+  guaranteeClause: "संबंधित अट / परिच्छेद क्र.",
+  monthlyDueDay: "दर महिन्याची व्याज देय तारीख",
+  overdueFrom: "थकीत व्याजाचा कालावधी (पासून)",
+  overdueTo: "थकीत व्याजाचा कालावधी (पर्यंत)",
+  lastPayDate: "शेवटचा भरणा दिनांक (असल्यास)",
+  lastPayAmt: "शेवटचा भरणा रक्कम ₹",
+  followupDates: "पाठपुरावा केलेल्या तारखा",
+  noticeDays: "उत्तराची / भरण्याची मुदत (दिवस)",
+  bankHolder: "खातेदाराचे नाव (बँक)",
+  bankBranch: "बँक व शाखा",
+  bankAcc: "बँक खाते क्र.",
+  bankIfsc: "आयएफएससी (IFSC)",
+  enclosures: "सोबत जोडलेल्या प्रती",
+  rpadNo: "स्पीड पोस्ट / RPAD ट्रॅकिंग क्र.",
+  advName: "अ‍ॅडव्होकेट नाव (वकिलामार्फत नोटीससाठी)",
+  advBar: "बार कौन्सिल क्र. (वकिलामार्फत असल्यास)"
 };
 
 const common = "borrower address lender office licence licenceArea jurisdiction folio amount loan rate date place copy";
@@ -119,6 +141,7 @@ const groups: Fields = {
   guarantee: "surety residence phone cap until due witness second",
   info: "surety residence phone years job company income relation",
   consent: "surety residence cap until",
+  guarantorNotice: "noticeNo contact dispatchMode surety residence phone guaranteeDate guaranteeClause cap monthlyDueDay due overdueFrom overdueTo lastPayDate lastPayAmt followupDates balance interest noticeDays bankHolder bankBranch bankAcc bankIfsc enclosures rpadNo advName advBar",
   terms: "due mode ref security terms",
   receipt: "recipient received",
   balance: "balance interest stop",
@@ -126,13 +149,14 @@ const groups: Fields = {
 };
 
 const metaKeys = ["lang", "showBlanks", "stampMode", "showQr", "showThumb", "showSeal", "showPhoto", "showReadOver", "showBorder", "incKeys"];
-const dates = new Set("loan date until stop due delivered closureDate".split(" "));
-const tallKeys = new Set("address office residence security papers terms other company received returnedDocs witness second".split(" "));
-const moneyKeys = new Set("amount cap income balance interest paidPrincipal paidInterest pledgeValue openPrincipal openInterest yearAdvances yearRepaidP yearRepaidI".split(" "));
+const dates = new Set("loan date until stop due delivered closureDate guaranteeDate overdueFrom overdueTo lastPayDate".split(" "));
+const tallKeys = new Set("address office residence security papers terms other company received returnedDocs witness second followupDates enclosures".split(" "));
+const moneyKeys = new Set("amount cap income balance interest paidPrincipal paidInterest pledgeValue openPrincipal openInterest yearAdvances yearRepaidP yearRepaidI lastPayAmt".split(" "));
 const choices: Record<string, string[]> = {
   business: ["शेती", "बिगरशेती"],
   type: ["तारणासह", "विनातारण"],
   mode: ["रोख", "बँक", "UPI", "धनादेश"],
+  dispatchMode: ["पोहोच पुराव्यासह स्पीड पोस्टद्वारे", "रजिस्टर्ड पोस्ट (RPAD) द्वारे", "स्पीड पोस्ट + WhatsApp / ईमेल द्वारे", "हातोहात पोचपावतीसह"],
   copy: ["मूळ प्रत (ORIGINAL)", "कर्जदार प्रत", "जामीनदार प्रत", "कार्यालय प्रत", "सहायक निबंधक प्रत", "कर्जदार", "जामीनदार", "कार्यालय", "सहायक निबंधक"]
 };
 
@@ -209,6 +233,7 @@ export function paperWarnings(d: Fields, types: string[], today = getIstTodayIso
   if (types.includes("form") && d.type === "तारणासह" && !d.security) w.push("तारणासह कर्जासाठी तारणाचा तपशील भरणे उपयुक्त राहील.");
   if (types.includes("guarantee") && d.loan && d.date && d.loan !== d.date) w.push("जुन्या कर्जाच्या हमीसाठी प्रतिफळ व अटी वकिलाकडून तपासा.");
   if (types.includes("note") && d.loan && d.date && d.loan !== d.date) w.push("कलम ४२ सूचना: वचनचिठ्ठीवर कधीही कोरी सही घेऊ नये; संपूर्ण तपशील भरूनच स्वाक्षरी घ्यावी.");
+  if (types.includes("guarantorNotice") && !d.surety?.trim()) w.push("जामीनदार अंतिम नोटीससाठी जामीनदाराचे नाव भरा (किंवा हाताने लिहिण्यासाठी कोरे ठेवा).");
   return w;
 }
 
@@ -513,9 +538,116 @@ export function paperHtml(d: Fields, types: string[], passbookRowsHtml = "", sta
         { label: en ? "Borrower (Docs Received)" : "कर्जदार (कागदपत्रे परत मिळाली)", name: raw("borrower"), thumb: true },
         { label: en ? "Licensed Money-Lender" : "परवानाधारक सावकाराची स्वाक्षरी", name: raw("lender"), seal: true }
       ];
+    } else if (t === "guarantorNotice") {
+      const adv = Boolean(raw("advName"));
+      const nDays = raw("noticeDays") || "15";
+      const balPaise = price(raw("balance")) ? toPaise(raw("balance")) : 0n;
+      const intPaise = price(raw("interest")) ? toPaise(raw("interest")) : 0n;
+      const totPaise = balPaise + intPaise;
+      const hasTotals = price(raw("balance")) || price(raw("interest"));
+      const totStr = hasTotals ? formatPaiseInr(totPaise) : "";
+      const totWords = hasTotals ? amountWords(totPaise) : "";
+      const dispatchTxt = raw("dispatchMode") || (en ? "BY SPEED POST WITH A.D. / RPAD" : "पोहोच पुराव्यासह स्पीड पोस्टद्वारे");
+      const noticeNoTxt = raw("noticeNo") || docId;
+      const nRow = (lbl: string, k: string, suffix = "") => {
+        if (!includeKey(k)) return "";
+        return `<tr><th>${esc(lbl)}</th><td>${val(k)}${has(k) ? suffix : ""}</td></tr>`;
+      };
+      const ovPeriod = (includeKey("overdueFrom") || includeKey("overdueTo"))
+        ? `<tr><th>${en ? "Overdue Interest Period" : "थकीत व्याजाचा कालावधी"}</th><td>${has("overdueFrom") ? esc(fmtDate(raw("overdueFrom"))) : "____ / ____ / ______"} ${en ? "to" : "ते"} ${has("overdueTo") ? esc(fmtDate(raw("overdueTo"))) : "____ / ____ / ______"}</td></tr>`
+        : "";
+      const lastPayRow = (includeKey("lastPayDate") || includeKey("lastPayAmt"))
+        ? `<tr><th>${en ? "Last Payment (if any)" : "शेवटचा भरणा, असल्यास"}</th><td>${en ? "Date:" : "दिनांक:"} ${has("lastPayDate") ? esc(fmtDate(raw("lastPayDate"))) : "____ / ____ / ______"} &nbsp;|&nbsp; ${en ? "Amount:" : "रक्कम:"} ${has("lastPayAmt") ? esc(money(raw("lastPayAmt"))) : "₹ ______________"}</td></tr>`
+        : "";
+      const bankRows = [
+        nRow(en ? "Account Holder Name" : "खातेदाराचे नाव", "bankHolder"),
+        nRow(en ? "Bank & Branch" : "बँक व शाखा", "bankBranch"),
+        nRow(en ? "Account No." : "खाते क्र.", "bankAcc"),
+        nRow(en ? "IFSC Code" : "आयएफएससी (IFSC)", "bankIfsc")
+      ].filter(Boolean).join("");
+      const encTxt = has("enclosures")
+        ? esc(raw("enclosures"))
+        : (en ? "Copy of Written Deed of Guarantee, Loan Account Ledger Extract & Month-wise Simple Interest Statement." : "लेखी हमीपत्र, कर्ज खाते उतारा व महिनानिहाय व्याजाचा हिशोब.");
+
+      body =
+        `<div class="lpLegalBanner">${en ? "STATUTORY LEGAL DEMAND NOTICE • WITHOUT PREJUDICE • ALL LEGAL RIGHTS RESERVED" : "कायदेशीर मागणी नोटीस • WITHOUT PREJUDICE • सर्व कायदेशीर हक्क अबाधित"}</div>` +
+        `<div class="lpLegalDispatch"><span>📮 ${esc(dispatchTxt)}</span><span><b>${en ? "Notice No.:" : "नोटीस क्र.:"}</b> ${esc(noticeNoTxt)}${includeKey("contact") && has("contact") ? ` &nbsp;|&nbsp; <b>${en ? "Contact:" : "संपर्क:"}</b> ${esc(raw("contact"))}` : ""}</span></div>` +
+        `<div class="lpLegalTo">` +
+          `<div><b>${en ? "To, Shri / Smt.:" : "प्रति, श्री. / सौ.:"}</b> ${inlineVal("surety")}</div>` +
+          (includeKey("residence") ? `<div><b>${en ? "Address:" : "पत्ता:"}</b> ${inlineVal("residence")}</div>` : "") +
+          (includeKey("phone") ? `<div><b>${en ? "Mobile:" : "मोबाईल क्र.:"}</b> ${inlineVal("phone")}</div>` : "") +
+        `</div>` +
+        `<div class="lpLegalSubj"><b>${en ? "Subject:" : "विषय –"}</b> ${en ? "Final Legal Demand for Repayment of Due Principal & Overdue Simple Interest under Written Deed of Guarantee (Sections 126, 127 & 128, Indian Contract Act, 1872)" : "लेखी हमीपत्रानुसार देय मुद्दल व थकीत व्याजाच्या परतफेडीची अंतिम कायदेशीर मागणी"}</div>` +
+        `<p class="lpPara">${en ? "Sir / Madam," : "महोदय / महोदया,"}</p>` +
+        `<div class="lpLegalSec">${en ? "1. Loan Transaction & Written Guarantee" : "१. कर्ज व्यवहार व लेखी हमी"}</div>` +
+        `<p class="lpPara">${adv
+          ? (en
+              ? `Under instructions from and on behalf of my client <b>${inlineVal("lender")}</b> (Licensed Money-Lender${has("licence") ? `, Licence No. ${esc(raw("licence"))}` : ""}), I hereby serve upon you this Final Legal Demand Notice. My client advanced a loan to the Borrower named below relying upon your written Guarantee. At the time of disbursement, you executed the Deed of Guarantee as Guarantor / Surety and accepted personal liability to repay principal and lawful simple interest upon default by the Borrower.`
+              : `माझे अशील <b>${inlineVal("lender")}</b> (परवानाधारक सावकार${has("licence") ? `, परवाना क्र. ${esc(raw("licence"))}` : ""}) यांच्या स्पष्ट सूचना व अधिकारावरून आपणास ही अंतिम कायदेशीर मागणी नोटीस देण्यात येत आहे. माझ्या अशिलांनी खाली नमूद केलेल्या कर्जदारास आपल्या लेखी हमीच्या आधारे कर्ज दिले. कर्ज देतानाच आपण जामीनदार म्हणून हमीपत्रावर स्वाक्षरी केली असून, कर्जदाराने देय रक्कम वेळेत न भरल्यास हमीपत्रातील अटींनुसार मुद्दल व व्याज भरण्याची वैयक्तिक जबाबदारी आपण स्वीकारली आहे.`)
+          : (en
+              ? `I advanced a loan to the Borrower named below relying upon your written Guarantee. At the time of advancing the loan, you signed the Deed of Guarantee as Guarantor / Surety and accepted personal liability to repay the due principal and lawful simple interest in terms of the Guarantee upon the Borrower's failure to pay on time.`
+              : `मी खाली नमूद केलेल्या कर्जदारास आपल्या लेखी हमीच्या आधारे कर्ज दिले. कर्ज देतानाच आपण जामीनदार म्हणून हमीपत्रावर स्वाक्षरी केली. कर्जदाराने देय रक्कम वेळेत न भरल्यास हमीपत्रातील अटींनुसार मुद्दल व व्याज भरण्याची वैयक्तिक जबाबदारी आपण स्वीकारली आहे.`)
+        }</p>` +
+        `<table class="lpTbl">${[
+          nRow(en ? "Borrower Full Name" : "कर्जदाराचे पूर्ण नाव", "borrower"),
+          nRow(en ? "Borrower Address" : "कर्जदाराचा पत्ता", "address"),
+          nRow(en ? "Loan Account / Folio No." : "कर्ज खाते क्र.", "folio"),
+          nRow(en ? "Date of Loan" : "कर्ज दिल्याचा दिनांक", "loan"),
+          nRow(en ? "Original Principal ₹" : "मूळ कर्ज ₹", "amount"),
+          nRow(en ? "Annual Simple Interest Rate" : "वार्षिक साधा व्याजदर", "rate"),
+          nRow(en ? "Date of Guarantee Deed" : "हमीपत्राचा दिनांक", "guaranteeDate"),
+          nRow(en ? "Relevant Clause / Para No." : "संबंधित अट / परिच्छेद क्र.", "guaranteeClause"),
+          nRow(en ? "Scope & Maximum Cap of Guarantee" : "हमीची व्याप्ती व कमाल मर्यादा, असल्यास", "cap"),
+          nRow(en ? "Monthly Interest Due Date" : "दर महिन्याची व्याज देय तारीख", "monthlyDueDay"),
+          nRow(en ? "Principal Repayment Due Date" : "मुद्दलाची देय तारीख", "due")
+        ].filter(Boolean).join("")}</table>` +
+        `<div class="lpLegalSec">${en ? "2. Default Committed by the Borrower" : "२. कर्जदाराकडून झालेली थकबाकी"}</div>` +
+        `<p class="lpPara">${en
+          ? "The Borrower has failed to pay interest on the agreed due dates. Despite repeated follow-ups and reminders, the due interest for the period stated below has not been received. Consequently, relying upon your written Guarantee, this formal legal demand is hereby made upon you."
+          : "कर्जदाराने ठरलेल्या तारखांना व्याज भरलेले नाही. वारंवार पाठपुरावा करूनही खाली नमूद केलेल्या कालावधीचे देय व्याज प्राप्त झालेले नाही. त्यामुळे आपल्या लेखी हमीचा आधार घेऊन ही कायदेशीर मागणी करीत आहे."}</p>` +
+        ((ovPeriod || lastPayRow || includeKey("followupDates"))
+          ? `<table class="lpTbl">${ovPeriod}${lastPayRow}${nRow(en ? "Follow-up / Reminder Dates" : "पाठपुरावा केलेल्या तारखा", "followupDates")}</table>`
+          : "") +
+        `<div class="lpLegalSec">${en ? "3. Statement of Due Amount & Enforcement of Guarantee" : "३. देय रकमेचा तपशील व हमीची अंमलबजावणी"}</div>` +
+        `<p class="lpPara">${en
+          ? "Under Sections 126, 127 and 128 of the Indian Contract Act, 1872, unless otherwise provided in the contract of guarantee, the liability of the surety is co-extensive with that of the principal debtor. Having regard to the terms and limit of your Guarantee and after deducting all amounts received, the following legally due amount is demanded from you:"
+          : "भारतीय करार अधिनियम, १८७२ च्या कलम १२६, १२७ व १२८ नुसार, हमी करारात वेगळी तरतूद नसल्यास जामीनदाराचे दायित्व मूळ कर्जदाराच्या दायित्वाइतके (co-extensive) असते. आपल्या हमीपत्रातील अटी व मर्यादा विचारात घेऊन, सर्व प्राप्त रकमा वजा केल्यानंतर आपल्याकडून पुढील रकमेची मागणी करीत आहे:"}</p>` +
+        `<table class="lpTbl lpLegalDemandTbl">` +
+          `<tr><th>${en ? "Calculation Date" : "हिशोबाचा दिनांक"}</th><td>${has("date") ? esc(fmtDate(raw("date"))) : "____ / ____ / ______"}</td></tr>` +
+          `<tr><th>${en ? "A. Due & Overdue Principal under Guarantee" : "अ. हमीअंतर्गत सध्या देय व थकीत मुद्दल"}</th><td><b>${has("balance") ? esc(money(raw("balance"))) : "₹ __________________"}</b></td></tr>` +
+          `<tr><th>${en ? "B. Lawfully Due Overdue Simple Interest" : "ब. हमीअंतर्गत कायदेशीररीत्या देय थकीत साधे व्याज"}</th><td><b>${has("interest") ? esc(money(raw("interest"))) : "₹ __________________"}</b></td></tr>` +
+          `<tr class="lpLegalTotalRow"><th>${en ? "Total Legal Demand from You (A + B)" : "आपल्याकडून एकूण कायदेशीर मागणी (अ + ब)"}</th><td><b>${totStr ? esc(totStr) : "₹ __________________"}</b></td></tr>` +
+          `<tr><th>${en ? "Amount in Words" : "अक्षरी रुपये"}</th><td>${totWords ? `<b>${esc(totWords)}</b>` : inlineBlank}</td></tr>` +
+        `</table>` +
+        `<p class="lpNote">${en
+          ? "Statutory Note: Interest is claimed strictly within the statutory limits of Section 31 of the Maharashtra Money-Lending (Regulation) Act, 2014 (simple interest only, no compound interest). Principal not yet due is not included in this demand."
+          : "वैधानिक नोंद: महाराष्ट्र सावकारी (नियमन) अधिनियम, २०१४ च्या कलम ३१ मधील मर्यादांच्या अधीन राहून केवळ साध्या व्याजाची मागणी केली आहे. अद्याप देय न झालेले मुद्दल या मागणीत समाविष्ट केलेले नाही."}</p>` +
+        `<div class="lpLegalSec">${en ? "4. Final Demand & Time Limit for Payment / Reply" : "४. अंतिम मागणी व उत्तराची मुदत"}</div>` +
+        `<p class="lpPara">${en
+          ? `You are hereby called upon to deposit the above total demanded amount within <b>${esc(nDays)} days</b> from receipt of this Notice into the bank account stated below, furnish transaction proof, and obtain a formal payment receipt.`
+          : `ही नोटीस प्राप्त झाल्यापासून <b>${esc(nDays)} दिवसांच्या आत</b> वरील एकूण मागणीची रक्कम खालील खात्यात जमा करून व्यवहाराचा पुरावा पाठवावा व भरण्याची रीतसर पावती घ्यावी.`}</p>` +
+        (bankRows ? `<table class="lpTbl">${bankRows}</table>` : "") +
+        `<p class="lpPara">${en
+          ? "If you have any objection regarding the account calculation or scope of guarantee, send a written reply with supporting documents within the same period to the address above. If any payment has already been made, furnish its date, amount, and receipt so it can be verified and adjusted."
+          : "हिशोबाबाबत किंवा हमीच्या व्याप्तीबाबत आक्षेप असल्यास त्याच मुदतीत पुराव्यांसह लेखी उत्तर वरील पत्त्यावर पाठवावे. यापूर्वी भरणा केला असल्यास त्याची तारीख, रक्कम व पावती कळवावी; पडताळणीनंतर संबंधित रकमेचे समायोजन केले जाईल."}</p>` +
+        `<div class="lpLegalSec">${en ? "5. Civil Legal Action & Reservation of Rights" : "५. दिवाणी कार्यवाही व हक्क अबाधित"}</div>` +
+        `<p class="lpPara">${en
+          ? `Failing payment within the stipulated period, after considering any reply and documents received, ${adv ? "my client reserves the right" : "I reserve the right"} to institute appropriate civil recovery proceedings (including a Summary Suit under Order XXXVII of the Code of Civil Procedure, 1908, where applicable) before the competent Civil Court at <b>${esc(jurisTxt)}</b> to enforce your written Guarantee and recover the dues, together with pendente lite & future lawful interest and costs of litigation.`
+          : `वरील मुदतीत देय रकमेचा भरणा न झाल्यास, प्राप्त उत्तर व पुरावे विचारात घेऊन, आपल्या लेखी हमीच्या अंमलबजावणीसाठी आणि थकबाकीच्या वसुलीसाठी <b>${esc(jurisTxt)}</b> येथील सक्षम दिवाणी न्यायालयात (दिवाणी प्रक्रिया संहिता, १९०८ अंतर्गत) आपल्याविरुद्ध दिवाणी दावा दाखल करण्याचा हक्क राखून ठेवला आहे. दाव्यात कायद्यानुसार अनुज्ञेय व्याज व न्यायालयीन खर्चाचीही मागणी केली जाईल, ज्याचा निर्णय न्यायालयाच्या अधीन राहील.`}</p>` +
+        `<p class="lpPara"><b>${en ? "This Final Legal Notice is issued without prejudice to all other legal rights and remedies." : "माझे अन्य सर्व कायदेशीर हक्क व उपाय अबाधित ठेवून ही अंतिम कायदेशीर नोटीस देत आहे."}</b></p>` +
+        `<div class="lpRpadStrip"><div><b>${en ? "Enclosures:" : "सोबत जोडलेल्या प्रती:"}</b> ${encTxt}</div><div><b>${en ? "RPAD / Speed Post Tracking No.:" : "स्पीड पोस्ट / RPAD क्र.:"}</b> ${has("rpadNo") ? esc(raw("rpadNo")) : "____________________"}</div></div>`;
+
+      signRoles = adv
+        ? [
+            { label: en ? "Instructed & Approved by Client" : "अशील मान्यता स्वाक्षरी", name: raw("lender"), seal: true },
+            { label: en ? "Advocate Signature" : "अ‍ॅडव्होकेट स्वाक्षरी", name: [raw("advName"), raw("advBar")].filter(Boolean).join(" • ") }
+          ]
+        : [
+            { label: en ? "Licensed Money-Lender Signature" : "परवानाधारक सावकाराची स्वाक्षरी", name: raw("lender"), seal: true }
+          ];
     }
 
-    const readOverHtml = showReadOver
+    const readOverHtml = (showReadOver && t !== "guarantorNotice")
       ? `<div class="lpReadOver"><b>${en ? "Read-Over & Jurisdiction:" : "वाचून दाखविल्याचे प्रमाणपत्र व न्यायक्षेत्र:"}</b> ${en
           ? `The above contents were read over and explained in a language understood by the executant(s) and signed voluntarily. Subject to exclusive jurisdiction of competent Courts at <b>${esc(jurisTxt)}</b>.`
           : `वरील संपूर्ण मजकूर व रक्कम मला माझ्या समजणाऱ्या भाषेत वाचून दाखवून समजावून सांगण्यात आली असून ती मला पूर्णपणे मान्य आहे. या व्यवहारासंबंधी कोणताही वाद उद्भवल्यास केवळ <b>${esc(jurisTxt)}</b> येथील सक्षम न्यायालयाचे न्यायक्षेत्र लागू राहील.`}</div>`
@@ -652,7 +784,19 @@ export function openLoanPapers(record: Borrower): void {
     openInterest: moneyFromPaise(ledger.pastDuePaise),
     finYear: fyYear,
     receiptNo: "R-" + today.replace(/-/g, "").slice(2) + "-" + String(b.ledgerNo || "01").slice(0, 4),
-    copy: "मूळ प्रत (ORIGINAL)"
+    copy: "मूळ प्रत (ORIGINAL)",
+    noticeNo: "GN-" + today.replace(/-/g, "").slice(2) + "-" + String(b.ledgerNo || "01").slice(0, 4),
+    contact: String(pr.phone || pr.selfWaNumber || ""),
+    dispatchMode: "पोहोच पुराव्यासह स्पीड पोस्टद्वारे",
+    guaranteeDate: p.loanDate,
+    monthlyDueDay: p.loanDate && p.loanDate.length >= 10 ? ("दरमहा " + p.loanDate.slice(8, 10) + " तारीख") : "",
+    overdueTo: today,
+    noticeDays: "15",
+    bankHolder: String(pr.bizName || pr.ownerName || ""),
+    bankBranch: String(pr.bankName || ""),
+    bankAcc: String(pr.bankAcc || ""),
+    bankIfsc: String(pr.bankIfsc || ""),
+    enclosures: "लेखी हमीपत्र, कर्ज खाते उतारा व महिनानिहाय व्याजाचा हिशोब."
   };
 
   const loans = [{ loan: base.loan, amount: base.amount }, ...(b.extraPrincipals || []).filter((e) => !e.isCompound && e.amount && toPaise(e.amount) > 0n)
@@ -711,7 +855,7 @@ export function openLoanPapers(record: Borrower): void {
       chk("showReadOver", "⚖️ वाचून दाखवल्याचे घोषणापत्र") +
       `</div>` +
       `<div class="lpGrid">${Object.entries(titles).map(([k, v]) => `<label class="lpChkCard"><input type="checkbox" data-type="${k}" ${types.includes(k) ? "checked" : ""}> <span>${esc(v)}</span></label>`).join("")}</div>` +
-      `<div class="lpBar">${btn("all", "सर्व १३ निवडा", "sm")}${btn("clear", "निवड साफ करा", "sm")}${btn("reset", "मूळ माहिती पुन्हा भरा", "sm")}</div>` +
+      `<div class="lpBar">${btn("all", "सर्व १४ निवडा", "sm")}${btn("clear", "निवड साफ करा", "sm")}${btn("reset", "मूळ माहिती पुन्हा भरा", "sm")}</div>` +
       `<div class="lpBar">${loans.map((l, i) => btn("loan:" + i, (transaction === i ? "✓ " : "") + (i ? "अतिरिक्त " + i : "मूळ कर्ज") + " • " + l.loan + " ₹" + l.amount, "sm")).join("")}</div>` +
       (activeKeys.includes("surety") ? `<div class="lpBar">${people.map((name, i) => btn("person:" + i, name, "sm")).join("")}${btn("person:-1", "+ नवीन जामीनदार", "sm")}</div>` : "") +
       `<div class="lpBar"><span style="font-size:.8rem;font-weight:700;">PDF मध्ये कोणते रकाने घ्यायचे:</span>${btn("incAll", "☑️ सर्व रकाने PDF मध्ये घ्या (हाताने भरण्यासाठी)", "xs")}${btn("incFilled", "📝 फक्त भरलेलेच रकाने घ्या", "xs")}</div>` +

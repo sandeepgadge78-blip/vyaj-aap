@@ -328,3 +328,13 @@
   .lpSheet .lpQrSvg rect[fill="#ffffff"] {fill:#ffffff !important}
   .lpSheet .lpQrSvg g[fill="#000000"] {fill:#000000 !important}
 }
+
+/* Guarantor Final Legal Demand Notice Pro (r98) */
+.lpLegalBanner{text-align:center;font-size:8.2pt;font-weight:800;letter-spacing:.4px;padding:3px 6px;border-top:1.5px solid #111;border-bottom:1.5px solid #111;background:#f3f4f6;margin:4px 0 6px;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.lpLegalDispatch{display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;font-size:8.8pt;font-weight:700;margin-bottom:7px;padding:3px 7px;border:1px dashed #333;background:#fafafa}
+.lpLegalTo{border:1px solid #222;padding:6px 8px;margin-bottom:7px;font-size:9.4pt;line-height:1.45;background:#fff}
+.lpLegalSubj{font-size:9.6pt;padding:5px 8px;border-left:3px solid #111;background:#f8fafc;margin-bottom:7px;line-height:1.4;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.lpLegalSec{font-size:10pt;font-weight:900;margin:8px 0 4px;padding-bottom:2px;border-bottom:1px solid #111;page-break-after:avoid;break-after:avoid}
+.lpLegalDemandTbl th{width:58%}
+.lpLegalTotalRow th,.lpLegalTotalRow td{border-top:2px solid #111!important;border-bottom:2px solid #111!important;background:#f3f4f6!important;font-size:10pt;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.lpRpadStrip{display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:8px;padding:6px 8px;border:1px solid #222;font-size:8.6pt;background:#fafafa;page-break-inside:avoid;break-inside:avoid}
