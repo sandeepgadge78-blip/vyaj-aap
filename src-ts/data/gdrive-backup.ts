@@ -317,7 +317,11 @@ export async function downloadAndDecryptDriveBackup({
 }) {
   const res = await driveFetch(`${DRIVE_API}/files/${encodeURIComponent(fileId)}?alt=media`, accessToken);
   const rawJson = await res.text();
-  return decryptBackupPayload(rawJson, passphrase);
+  try {
+    return await decryptBackupPayload(rawJson, passphrase);
+  } catch {
+    return unsealZeroKnowledgeBackup<Record<string, any>>(rawJson, passphrase);
+  }
 }
 
 interface WeeklyDrive {

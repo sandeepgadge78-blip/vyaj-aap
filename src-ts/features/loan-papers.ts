@@ -2,7 +2,7 @@ import type { Borrower } from "../types/domain.js";
 import { getState, isDemoSandboxActive, subscribeStore } from "../core/store.js";
 import { computeProRataForeclosurePaise, computeBorrowerLedger, formatPaiseInr, getIstTodayIso, parseStrictDate, toPaise } from "../core/ledger-v16.js";
 import { listBorrowerDocuments, saveLoanPaper } from "../data/borrowers-repo.js";
-import { compressImageFileToDataUrl, closeModal, esc, openModal, printPureWhiteA4, showToast } from "../ui/dom-utils.js";
+import { compressImageFileToDataUrl, closeModal, esc, openConfirmDialog, openModal, printPureWhiteA4, showToast } from "../ui/dom-utils.js";
 import { buildQrMatrix } from "../ui/qr-offline.js";
 import { getSavedLenderStamp, saveLenderStamp, clearLenderStamp, processStampImageFile, getSavedLenderSignature, saveLenderSignature, clearLenderSignature, processSignatureImageFile, renderLenderSealAndSignMarkup, openSignaturePadModal, type SavedLenderStamp, type SavedLenderSignature, type StampInk, type StampSize } from "../ui/lender-stamp.js";
 import { isPinEnabled, isUnlockedInSession } from "./security-pin.js";
@@ -1154,7 +1154,7 @@ export function openLoanPapers(record: Borrower): void {
           q(".lpStatus").textContent = "❌ NOC स्वतंत्र निवडा. मूळ खाते, पूर्णफेड आणि बंद दिनांक पडताळा.";
           return;
         }
-        if (!window.confirm("पूर्णफेडीची नोंद आणि शून्य बाकी तपासली आहे का?")) return;
+        if (!(await openConfirmDialog({ title: "पूर्णफेड खात्री (NOC)", message: "पूर्णफेडीची नोंद आणि शून्य बाकी तपासली आहे का?", confirmText: "होय, पुढे जा", cancelText: "रद्द करा" }))) return;
         if (!active()) return;
       }
       if (cmd === "printOne" && arg && Object.hasOwn(titles, arg)) {

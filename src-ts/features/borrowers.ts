@@ -1,6 +1,5 @@
 // व्याज Infinity X - 4-Tab Fintech ग्राहक कार्ड, Smart Diff + Typing Protection, BigInt पेमेंट, V16 बँकिंग कंट्रोल्स, Customer Risk बॅज, 1-Click Rate Sync, Offline UPI QR, Passbook व स्मार्ट वायदा Modal (src-ts/features/borrowers.ts)
 
-import { openLoanPapers } from "./loan-papers.js";
 import type { Borrower, LedgerResult } from "../types/domain.js";
 import { getState, updateFilters, getUnifiedMonthReport } from "../core/store.js";
 import { isFeatureEnabled } from "../core/feature-flags.js";
@@ -17,7 +16,6 @@ import {
 } from "../data/borrowers-repo.js";
 import { maybeAutoPostCashbook } from "../data/cashbook-repo.js";
 import { computeCustomerRisk, type CustomerRiskResult } from "../core/customer-risk.js";
-import { openForeclosureModal } from "./foreclosure.js";
 import {
   buildPassbookData, openPassbookModal, openDigitalReceiptModal,
   openVachanChitthiModal, openDocsModal, openDrillListModal, renderBorrowerDocsTab
@@ -1324,13 +1322,13 @@ function bindListEvents(listEl: HTMLElement, rows: Array<{ b: Borrower; ledger: 
         if (act === "full-edit") { openEditBorrowerModal(b); return; }
         if (act === "passbook") { openPassbookModal(b); return; }
         if (act === "receipt") { openDigitalReceiptModal(b, ledger, activeYm); return; }
-        if (act === "papers") { openLoanPapers(b); return; }
+        if (act === "papers") { void import("./loan-papers.js").then((m) => m.openLoanPapers(b)); return; }
         if (act === "vachan") { openVachanChitthiModal(b); return; }
         if (act === "docs") { openDocsModal(b); return; }
-        if (act === "foreclose") { openForeclosureModal(b); return; }
+        if (act === "foreclose") { void import("./foreclosure.js").then((m) => m.openForeclosureModal(b)); return; }
         if (act === "no-dues-pdf") { printNoDuesCertificate(getLiveB(), ledger); return; }
         if (act === "close-acc") {
-          openForeclosureModal(b);
+          void import("./foreclosure.js").then((m) => m.openForeclosureModal(b));
           return;
         }
         if (act === "reopen") {

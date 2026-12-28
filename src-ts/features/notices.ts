@@ -2,7 +2,7 @@ import { getState, subscribeStore, isDemoSandboxActive } from "../core/store.js"
 import { getIstTodayIso, computeBorrowerLedger, toPaise, formatPaiseInr as money } from "../core/ledger-v16.js";
 import { noticeKey, requireAccount } from "../data/account-image.js";
 import { encryptBackupPayload, decryptBackupPayload, loadLatestCloudBackup } from "../data/backup-vault.js";
-import { closeModal, openModal, showToast, esc, printPureWhiteA4 } from "../ui/dom-utils.js";
+import { closeModal, openConfirmDialog, openModal, showToast, esc, printPureWhiteA4 } from "../ui/dom-utils.js";
 import { getSavedLenderStamp, getSavedLenderSignature, renderLenderSealAndSignMarkup } from "../ui/lender-stamp.js";
 import { isPinEnabled, isUnlockedInSession } from "./security-pin.js";
 import { createPrintDraft } from "./vachan-print.js";
@@ -261,7 +261,7 @@ export function openNotices(borrowerId = "", kind = "", variant = "B") {
     syncIncKeys();
     const rest = history.filter((x) => x.id !== d.id);
     if (rest.some((x) => x.number.trim() === d.number.trim())) { showToast("नोटीस क्रमांक आधीच वापरला आहे.", "err"); return; }
-    if (rest.some((x) => x.kind === d.kind && x.borrower === d.borrower && x.reference === d.reference && x.status !== "5") && !confirm("याच व्यवहाराची नोटीस आहे. स्वतंत्र प्रत जतन करायची?")) return;
+    if (rest.some((x) => x.kind === d.kind && x.borrower === d.borrower && x.reference === d.reference && x.status !== "5") && !(await openConfirmDialog({ title: "स्वतंत्र प्रत खात्री", message: "याच व्यवहाराची नोटीस आहे. स्वतंत्र प्रत जतन करायची?" }))) return;
     await persist([{ ...d }, ...rest]);
   }
   async function restore() {
@@ -276,12 +276,12 @@ export function openNotices(borrowerId = "", kind = "", variant = "B") {
     if (!active()) return;
     const add = imported.filter((x) => !history.some((y) => y.number === x.number || y.id === x.id));
     if (!add.length) { showToast("नवीन नोंदी नाहीत. जुन्या नोंदी बदलल्या नाहीत.", "info"); return; }
-    if (confirm(add.length + " नवीन नोंदी जोडायच्या? विद्यमान नोंदी बदलणार नाहीत.")) await persist([...history, ...add]);
+    if (await openConfirmDialog({ title: "नोंदी आयात करा", message: add.length + " नवीन नोंदी जोडायच्या? विद्यमान नोंदी बदलणार नाहीत." })) await persist([...history, ...add]);
   }
   async function action(a: string) {
     const [cmd, arg] = a.split(":");
     if (cmd === "close") return closeModal(id);
-    if (cmd === "home") { if (!editing || confirm("जतन न केलेले बदल सोडायचे?")) home(); return; }
+    if (cmd === "home") { if (!editing || await openConfirmDialog({ title: "बदल सोडायचे?", message: "जतन न केलेले बदल सोडायचे?" })) home(); return; }
     if (cmd === "new") return start(arg);
     if (cmd === "unlock") { await unlock(); if (active()) home(); return; }
     if (cmd === "edit" || cmd === "copy") {
@@ -335,7 +335,7 @@ export function openNotices(borrowerId = "", kind = "", variant = "B") {
     } else if (trackingProblem(d)) return showToast("मसुद्यात पाठवणी किंवा भरणा नोंदवू नका.", "err");
     if (cmd === "save") return save();
     if (!saved && d.status !== "0" && toPaise(d.received || "0") > 0n) return showToast("प्रथम पाठवलेली नोंद जतन करा.", "err");
-    if (saved && !confirm("आधी पाठवलेल्या नोटिशीची प्रत तयार करायची?")) return;
+    if (saved && !(await openConfirmDialog({ title: "प्रत तयार करा", message: "आधी पाठवलेल्या नोटिशीची प्रत तयार करायची?" }))) return;
     if (demo) return showToast("डेमोमध्ये फक्त पूर्वदृश्य उपलब्ध.", "info");
     if (cmd === "print") {
       window.addEventListener("afterprint", () => document.querySelector("#printArea .noticePaper")?.remove(), { once: true });
@@ -413,8 +413,12 @@ export function openNotices(borrowerId = "", kind = "", variant = "B") {
       editor(); return;
     }
     if (el.id === "account") {
-      if (confirm("निवडलेल्या खात्याने फॉर्म पुन्हा भरायचा? जतन न केलेले बदल जातील.")) start(d.kind, el.value, d.variant);
-      else el.value = d.bid;
+      const nextBid = el.value;
+      void openConfirmDialog({ title: "खाते बदलायचे?", message: "निवडलेल्या खात्याने फॉर्म पुन्हा भरायचा? जतन न केलेले बदल जातील." }).then((ok) => {
+        if (!active()) return;
+        if (ok) start(d.kind, nextBid, d.variant);
+        else el.value = d.bid;
+      });
     }
     if (el.id === "variant" || el.id === "status" || el.id === "lang" || el.id === "copy") { d[el.id] = el.value; refresh(); }
     if (el.id === "advocateMode") { d.advocateMode = el.value; editor(); return; }

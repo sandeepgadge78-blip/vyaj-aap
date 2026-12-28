@@ -9,7 +9,6 @@ import { sha256HexFast } from "../core/wasm-engine.js";
 const DRIVE_API_BASE = "https://www.googleapis.com/drive/v3";
 const DRIVE_UPLOAD_BASE = "https://www.googleapis.com/upload/drive/v3";
 const BACKUP_FOLDER_NAME = "Vyaj-Hishob-Encrypted-Backups";
-const LEGACY_BACKUP_FOLDER_NAME = "Vyaj-Hishob-Backups";
 const DRIVE_META_KEY = "vyaj_google_drive_backup_meta_v1";
 
 function driveMetaStorageKey(uid?: string): string {
@@ -159,17 +158,13 @@ export async function unsealZeroKnowledgeBackup<T = unknown>(envelopeJson: strin
 }
 
 async function ensureBackupFolderId(accessToken: string): Promise<string> {
-  const names = [BACKUP_FOLDER_NAME, LEGACY_BACKUP_FOLDER_NAME];
-  for (const fname of names) {
-    const q = encodeURIComponent(`name='${fname}' and mimeType='application/vnd.google-apps.folder' and trashed=false`);
-    const listRes = await fetch(`${DRIVE_API_BASE}/files?q=${q}&fields=files(id,name)&spaces=drive`, {
-      headers: { Authorization: `Bearer ${accessToken}` }
-    });
-    if (!listRes.ok) throw new Error(`Drive folder query failed (${listRes.status})`);
-    const data = (await listRes.json()) as { files?: Array<{ id: string }> };
-    if (data.files && data.files.length > 0) return data.files[0].id;
-    break; // Create unified BACKUP_FOLDER_NAME if missing; legacy checked in restore list
-  }
+  const q = encodeURIComponent(`name='${BACKUP_FOLDER_NAME}' and mimeType='application/vnd.google-apps.folder' and trashed=false`);
+  const listRes = await fetch(`${DRIVE_API_BASE}/files?q=${q}&fields=files(id,name)&spaces=drive`, {
+    headers: { Authorization: `Bearer ${accessToken}` }
+  });
+  if (!listRes.ok) throw new Error(`Drive folder query failed (${listRes.status})`);
+  const data = (await listRes.json()) as { files?: Array<{ id: string }> };
+  if (data.files && data.files.length > 0) return data.files[0].id;
 
   const createRes = await fetch(`${DRIVE_API_BASE}/files`, {
     method: "POST",
@@ -272,7 +267,7 @@ export async function uploadEncryptedBackupToGoogleDrive({
           detail: `Synced ${rec.name} (${rec.sizeBytes} bytes)`
         });
         return rec;
-      }, { maxAttempts: 1, baseDelayMs: 300 }),
+      }, { maxAttempts: 3, baseDelayMs: 400 }),
     { failureThreshold: 3, cooldownMs: 60_000, layer: "sync" }
   );
 }

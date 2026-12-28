@@ -68,7 +68,7 @@ export function openSmartNotesModal(callbacks: { onJumpBorrower?: (id?: string) 
     openModal("smartNotesModal", `
       <div class="modal-head">
         <h3>${svgIcon("list", 16)} स्मार्ट नोंदी व करार अटी (${filtered.length})</h3>
-        <button type="button" id="snCloseBtn" class="sm">✕ बंद</button>
+        <button type="button" id="smartNotesCloseBtn" class="sm">✕ बंद</button>
       </div>
       <input id="snSearchInp" class="search-input" type="search" placeholder="नाव, जामीनदार, करार किंवा टीप शोधा..." value="${esc(query)}" />
       <div style="max-height:58vh;overflow-y:auto;">${listHtml}</div>
@@ -76,7 +76,7 @@ export function openSmartNotesModal(callbacks: { onJumpBorrower?: (id?: string) 
       maxWidth: "520px",
       onAfterRender: (card) => {
         if (!card) return;
-        card.querySelector("#snCloseBtn")?.addEventListener("click", () => closeModal("smartNotesModal"));
+        card.querySelector("#smartNotesCloseBtn")?.addEventListener("click", () => closeModal("smartNotesModal"));
         const inp = card.querySelector("#snSearchInp") as HTMLInputElement | null;
         inp?.addEventListener("input", () => {
           query = inp.value;

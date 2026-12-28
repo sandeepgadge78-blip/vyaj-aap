@@ -4,7 +4,6 @@ import { sha256HexFast } from "../core/wasm-engine.js";
 const DRIVE_API_BASE = "https://www.googleapis.com/drive/v3";
 const DRIVE_UPLOAD_BASE = "https://www.googleapis.com/upload/drive/v3";
 const BACKUP_FOLDER_NAME = "Vyaj-Hishob-Encrypted-Backups";
-const LEGACY_BACKUP_FOLDER_NAME = "Vyaj-Hishob-Backups";
 const DRIVE_META_KEY = "vyaj_google_drive_backup_meta_v1";
 function driveMetaStorageKey(uid) {
     const clean = String(uid || "").trim();
@@ -121,19 +120,15 @@ export async function unsealZeroKnowledgeBackup(envelopeJson, passkey) {
     return JSON.parse(plainText);
 }
 async function ensureBackupFolderId(accessToken) {
-    const names = [BACKUP_FOLDER_NAME, LEGACY_BACKUP_FOLDER_NAME];
-    for (const fname of names) {
-        const q = encodeURIComponent(`name='${fname}' and mimeType='application/vnd.google-apps.folder' and trashed=false`);
-        const listRes = await fetch(`${DRIVE_API_BASE}/files?q=${q}&fields=files(id,name)&spaces=drive`, {
-            headers: { Authorization: `Bearer ${accessToken}` }
-        });
-        if (!listRes.ok)
-            throw new Error(`Drive folder query failed (${listRes.status})`);
-        const data = (await listRes.json());
-        if (data.files && data.files.length > 0)
-            return data.files[0].id;
-        break;
-    }
+    const q = encodeURIComponent(`name='${BACKUP_FOLDER_NAME}' and mimeType='application/vnd.google-apps.folder' and trashed=false`);
+    const listRes = await fetch(`${DRIVE_API_BASE}/files?q=${q}&fields=files(id,name)&spaces=drive`, {
+        headers: { Authorization: `Bearer ${accessToken}` }
+    });
+    if (!listRes.ok)
+        throw new Error(`Drive folder query failed (${listRes.status})`);
+    const data = (await listRes.json());
+    if (data.files && data.files.length > 0)
+        return data.files[0].id;
     const createRes = await fetch(`${DRIVE_API_BASE}/files`, {
         method: "POST",
         headers: {
@@ -216,7 +211,7 @@ export async function uploadEncryptedBackupToGoogleDrive({ accessToken, payload,
             detail: `Synced ${rec.name} (${rec.sizeBytes} bytes)`
         });
         return rec;
-    }, { maxAttempts: 1, baseDelayMs: 300 }), { failureThreshold: 3, cooldownMs: 60_000, layer: "sync" });
+    }, { maxAttempts: 3, baseDelayMs: 400 }), { failureThreshold: 3, cooldownMs: 60_000, layer: "sync" });
 }
 export function getLastGoogleDriveBackupMeta(uid) {
     try {

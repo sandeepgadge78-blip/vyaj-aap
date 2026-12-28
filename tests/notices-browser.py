@@ -41,8 +41,8 @@ try:
         page.set_viewport_size({"width":360,"height":800})
         page.click("#noticeCenterBtn")
         page.click('[data-do="new:guarantee"]')
-        page.on("dialog",lambda x:x.accept())
         page.select_option('#account','abc')
+        page.click('#vcdOkBtn')
         assert page.input_value('[data-field=surety]')=='G'
         data=(ROOT/"tests/notices.test.mjs").read_text().split('const sample =')[1].split(';')[0]
         page.evaluate("""()=>{const day='2026-12-27';window.sample="""+data+""";for(const input of document.querySelectorAll('[data-field]'))if(sample[input.dataset.field]){input.value=sample[input.dataset.field];input.dispatchEvent(new Event('input',{bubbles:true}))}}""")

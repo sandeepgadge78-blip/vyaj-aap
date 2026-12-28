@@ -1,9 +1,9 @@
 import { getState, getUnifiedMonthReport } from "../core/store.js";
 import { getLanguage, setLanguage, SUPPORTED_LANGUAGES } from "../core/i18n.js";
 import { fetchCloudConfig, saveCloudConfig, probeGoogleCloudHealth, readCachedCloudConfig } from "../data/cloud-config-repo.js";
-import { requestGoogleDriveAccessToken, getCachedDriveToken, uploadEncryptedBackupToDrive, uploadBinaryReportToDrive, listDriveBackups } from "../data/gdrive-backup.js";
+import { requestGoogleDriveAccessToken, getCachedDriveToken, uploadEncryptedBackupToDrive, uploadBinaryReportToDrive, listDriveBackups, downloadAndDecryptDriveBackup } from "../data/gdrive-backup.js";
 import { buildMultiSheetXlsxBytes } from "./xlsx-exporter.js";
-import { esc, openModal, closeModal, showToast } from "../ui/dom-utils.js";
+import { esc, openConfirmDialog, openModal, openPromptDialog, closeModal, showToast } from "../ui/dom-utils.js";
 import { svgIcon } from "../ui/icons.js";
 export async function openCloudPlatformCenterModal(initialTab = "cloud") {
     const st = getState();
@@ -63,7 +63,14 @@ export async function openCloudPlatformCenterModal(initialTab = "cloud") {
         }
         else if (activeTab === "drive") {
             const fList = driveFiles.length
-                ? driveFiles.map((f) => `<div class="meta-box row-between" style="margin-bottom:4px;"><span>📄 ${esc(f.name)}</span><span class="muted">${esc(String(f.createdTime || "").slice(0, 10))}</span></div>`).join("")
+                ? driveFiles.map((f) => {
+                    const fname = String(f.name || "");
+                    const isEncryptedBkp = /\.(vyajbkp\.json|vyajenc)$/i.test(fname);
+                    return `<div class="meta-box row-between" style="margin-bottom:4px;gap:6px;">
+              <div style="min-width:0;flex:1;"><div>📄 ${esc(fname)}</div><div class="muted" style="font-size:0.7rem;">${esc(String(f.createdTime || "").slice(0, 10))}</div></div>
+              ${isEncryptedBkp ? `<button type="button" class="xs primary" data-gd-restore="${esc(f.id)}" data-gd-name="${esc(fname)}">♻️ रिस्टोअर</button>` : ""}
+            </div>`;
+                }).join("")
                 : `<div class="muted" style="text-align:center;padding:8px;">Google Drive कनेक्ट केल्यावर बॅकअप फाईल्स येथे दिसतील.</div>`;
             bodyHtml = `
         <div class="card-box">
@@ -216,6 +223,48 @@ export async function openCloudPlatformCenterModal(initialTab = "cloud") {
                     catch (err) {
                         showToast("❌ " + (err?.message || "एरर"), "err");
                     }
+                });
+                card.querySelectorAll("[data-gd-restore]").forEach((btn) => {
+                    btn.addEventListener("click", async () => {
+                        const fileId = btn.getAttribute("data-gd-restore") || "";
+                        const fileName = btn.getAttribute("data-gd-name") || "Drive Backup";
+                        if (!fileId)
+                            return;
+                        try {
+                            const passInput = card.querySelector("#gdPass")?.value?.trim() || "";
+                            let pass = passInput;
+                            if (!pass) {
+                                const pr = await openPromptDialog({
+                                    title: "Google Drive बॅकअप पासकी",
+                                    message: `"${fileName}" डिक्रिप्ट करण्यासाठी पासवर्ड टाका:`,
+                                    placeholder: "AES-256-GCM पासकी"
+                                });
+                                if (!pr)
+                                    return;
+                                pass = String(pr.value || "").trim();
+                            }
+                            if (!pass)
+                                return;
+                            const token = getCachedDriveToken() || await requestGoogleDriveAccessToken(cfg.googleDriveClientId);
+                            showToast("☁️ Drive बॅकअप डाउनलोड व डिक्रिप्ट होत आहे...", "info");
+                            const payload = await downloadAndDecryptDriveBackup({ fileId, accessToken: token, passphrase: pass });
+                            const ok = await openConfirmDialog({
+                                title: "Google Drive रिस्टोअर खात्री",
+                                message: `"${fileName}" मधून खातेवही रिस्टोअर करायची का? सध्याचा क्लाउड डेटा या बॅकअपप्रमाणे अपडेट होईल.`,
+                                confirmText: "होय, रिस्टोअर करा",
+                                cancelText: "रद्द करा",
+                                danger: true
+                            });
+                            if (!ok)
+                                return;
+                            const { restoreFromPayload } = await import("../data/backup-vault.js");
+                            await restoreFromPayload(uid, payload, curSt.user?.email || "", async () => true);
+                            showToast("✅ Google Drive मधून डेटा यशस्वीरित्या रिस्टोअर झाला!", "ok");
+                        }
+                        catch (err) {
+                            showToast("❌ Drive रिस्टोअर अयशस्वी: " + (err?.message || "पासकी किंवा कनेक्शन तपासा"), "err");
+                        }
+                    });
                 });
                 card.querySelectorAll("[data-set-lang]").forEach((btn) => {
                     btn.addEventListener("click", () => {

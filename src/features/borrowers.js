@@ -1,11 +1,9 @@
-import { openLoanPapers } from "./loan-papers.js";
 import { getState, updateFilters, getUnifiedMonthReport } from "../core/store.js";
 import { isFeatureEnabled } from "../core/feature-flags.js";
 import { formatRupeesInr, formatPaiseInr, fmtYmMr, getIstTodayIso, getIstCurrentYm, getIstParts, parseStrictDate, nextYm, prevYm, MONTHS_MR, evaluateCompound, toPaise, paiseToRupees, calcInterestPaise, daysInMonth } from "../core/ledger-v16.js";
 import { addBorrower, updateBorrower, syncInterestToCurrentRate, softDeleteBorrower, closeAccount, reopenAccount, collectMonthlyPayment, resetMonthPayment, payPastDueAmount, saveManualPastDue, deleteManualPastDue, addExtraPrincipal, reducePrincipal, saveHistoricalTerms, toggleOptInCompound, runOptInCompound, creditAdvanceWallet, applyAdvanceWalletToMonth, saveUnifiedPromises } from "../data/borrowers-repo.js";
 import { maybeAutoPostCashbook } from "../data/cashbook-repo.js";
 import { computeCustomerRisk } from "../core/customer-risk.js";
-import { openForeclosureModal } from "./foreclosure.js";
 import { buildPassbookData, openPassbookModal, openDigitalReceiptModal, openVachanChitthiModal, openDocsModal, openDrillListModal, renderBorrowerDocsTab } from "./borrowers-modals.js";
 import { esc, cleanMobile, fmtDateShort, prepareSmartSearch, showToast, triggerCall, openWhatsApp, openModal, closeModal, openConfirmDialog, openPromptDialog, printPureWhiteA4 } from "../ui/dom-utils.js";
 let openCardId = null;
@@ -1291,7 +1289,7 @@ function bindListEvents(listEl, rows, activeYm) {
                     return;
                 }
                 if (act === "papers") {
-                    openLoanPapers(b);
+                    void import("./loan-papers.js").then((m) => m.openLoanPapers(b));
                     return;
                 }
                 if (act === "vachan") {
@@ -1303,7 +1301,7 @@ function bindListEvents(listEl, rows, activeYm) {
                     return;
                 }
                 if (act === "foreclose") {
-                    openForeclosureModal(b);
+                    void import("./foreclosure.js").then((m) => m.openForeclosureModal(b));
                     return;
                 }
                 if (act === "no-dues-pdf") {
@@ -1311,7 +1309,7 @@ function bindListEvents(listEl, rows, activeYm) {
                     return;
                 }
                 if (act === "close-acc") {
-                    openForeclosureModal(b);
+                    void import("./foreclosure.js").then((m) => m.openForeclosureModal(b));
                     return;
                 }
                 if (act === "reopen") {

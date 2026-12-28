@@ -1,14 +1,9 @@
-import { weeklyDriveState, disableWeeklyDrive, weeklyDriveBackup } from "../data/gdrive-backup.js";
 import { auth } from "../core/firebase.js";
 import { getState, updateUi } from "../core/store.js";
 import { getFeatureState, setFeatureOverride } from "../core/feature-flags.js";
 import { saveBusinessProfile, saveAppSettings } from "../data/cashbook-repo.js";
-import { loadRecovery, performLiveBackup, loadLatestCloudBackup, openSnapshot, getLocalSnapshots, exportEncryptedBackupFile, restoreFromEncryptedText, restoreFromPayload, saveEmergencyLocalVault, saveMonthlyArchive, getWeeklyBackupReminderState, encryptBackupPayload, decryptBackupPayload, generateRecoveryPasskey, runZeroWriteRestoreDrill, getBackupHealthMeta, listIdbEncryptedSnapshots, computeBackupDiffPreview, restoreSingleBorrowerFromBackup } from "../data/backup-vault.js";
-import { uploadEncryptedBackupToGoogleDrive, getLastGoogleDriveBackupMeta } from "../data/google-drive-vault.js";
-import { readAccountImage, wipeAccountCloudData } from "../data/account-image.js";
 import { restoreBorrower, permanentDeleteBorrower } from "../data/borrowers-repo.js";
 import { esc, fmtDateShort, openModal, closeModal, openConfirmDialog, openPromptDialog, showToast } from "../ui/dom-utils.js";
-import { removeFcmTokenOnSignOut } from "./reminders-fcm.js";
 const PIN_HASH_KEY = "vyaj_aap_pin_hash_v1";
 const PIN_ENABLED_KEY = "vyaj_aap_pin_enabled_v1";
 const PIN_FAILS_KEY = "vyaj_aap_pin_fails_v1";
@@ -625,8 +620,10 @@ export function showPinOverlay({ mode = "unlock", title = "", onVerified } = {})
             sessionStorage.removeItem(secKey(SESSION_UNLOCKED_KEY));
         }
         catch { }
-        if (uid && uid !== "local")
+        if (uid && uid !== "local") {
+            const { removeFcmTokenOnSignOut } = await import("./reminders-fcm.js");
             await removeFcmTokenOnSignOut(uid);
+        }
         try {
             await auth.signOut();
         }
@@ -684,8 +681,10 @@ export async function secureSignOut() {
     const doLogout = async () => {
         const uid = getSecurityUid();
         sessionStorage.removeItem(secKey(SESSION_UNLOCKED_KEY));
-        if (uid && uid !== "local")
+        if (uid && uid !== "local") {
+            const { removeFcmTokenOnSignOut } = await import("./reminders-fcm.js");
             await removeFcmTokenOnSignOut(uid);
+        }
         try {
             await auth.signOut();
         }
@@ -1132,6 +1131,7 @@ export function openSettingsModal() {
                         if (btn)
                             btn.disabled = true;
                         try {
+                            const { wipeAccountCloudData } = await import("../data/account-image.js");
                             await wipeAccountCloudData(uid);
                         }
                         catch (err) {
@@ -1160,6 +1160,7 @@ async function runEncryptedExportAction({ btn, passInput, share = false, shaOutE
     if (btn)
         btn.disabled = true;
     try {
+        const { exportEncryptedBackupFile } = await import("../data/backup-vault.js");
         const r = await exportEncryptedBackupFile(passInput?.value || "", { share });
         if (shaOutEl)
             shaOutEl.textContent = `SHA-256: ${r.sha256}`;
@@ -1184,12 +1185,13 @@ function formatWeeklyStatusLine(wk) {
     return `शेवटचा मोबाईल डाउनलोड: ${wk.daysSince} दिवसांपूर्वी (${fmtDateShort(wk.lastExport.date)})`;
 }
 export function openWeeklyEncryptedBackupPrompt({ share = false, onComplete = null } = {}) {
-    const st = getState();
-    const wk = getWeeklyBackupReminderState(st.user?.uid);
-    const onlineHint = navigator.onLine
-        ? "तुम्ही ऑनलाइन आहात — कागदपत्रांसह १००% पूर्ण Encrypted फाईल तयार होईल."
-        : "तुम्ही ऑफलाइन आहात — सध्या फक्त स्थानिक नोंदी डाउनलोड होतील.";
-    openModal("weeklyBackupPromptModal", `
+    void import("../data/backup-vault.js").then(({ getWeeklyBackupReminderState }) => {
+        const st = getState();
+        const wk = getWeeklyBackupReminderState(st.user?.uid);
+        const onlineHint = navigator.onLine
+            ? "तुम्ही ऑनलाइन आहात — कागदपत्रांसह १००% पूर्ण Encrypted फाईल तयार होईल."
+            : "तुम्ही ऑफलाइन आहात — सध्या फक्त स्थानिक नोंदी डाउनलोड होतील.";
+        openModal("weeklyBackupPromptModal", `
     <div class="modal-head">
       <div>
         <h3>${share ? "📤 Drive / WhatsApp साप्ताहिक बॅकअप" : "⬇️ साप्ताहिक मोबाईल Encrypted बॅकअप"}</h3>
@@ -1208,48 +1210,59 @@ export function openWeeklyEncryptedBackupPrompt({ share = false, onComplete = nu
     </div>
     <div id="wkBvShaOut" class="muted" style="font-size:0.68rem; margin-top:7px; word-break:break-all;"></div>
   `, {
-        maxWidth: "460px",
-        onAfterRender: (card) => {
-            if (!card)
-                return;
-            const passInp = card.querySelector("#wkBvPass");
-            const shaOutEl = card.querySelector("#wkBvShaOut");
-            card.querySelector("#wkBvCloseBtn")?.addEventListener("click", () => closeModal("weeklyBackupPromptModal"));
-            const doneCb = (res) => {
-                onComplete?.(res);
-                setTimeout(() => closeModal("weeklyBackupPromptModal"), 350);
-            };
-            card.querySelector("#wkBvDlBtn")?.addEventListener("click", (ev) => runEncryptedExportAction({ btn: ev.currentTarget, passInput: passInp, share: false, shaOutEl, onDone: doneCb }));
-            card.querySelector("#wkBvShareBtn")?.addEventListener("click", (ev) => runEncryptedExportAction({ btn: ev.currentTarget, passInput: passInp, share: true, shaOutEl, onDone: doneCb }));
-            if (share)
-                card.querySelector("#wkBvShareBtn")?.focus();
-            else
-                passInp?.focus();
-        }
+            maxWidth: "460px",
+            onAfterRender: (card) => {
+                if (!card)
+                    return;
+                const passInp = card.querySelector("#wkBvPass");
+                const shaOutEl = card.querySelector("#wkBvShaOut");
+                card.querySelector("#wkBvCloseBtn")?.addEventListener("click", () => closeModal("weeklyBackupPromptModal"));
+                const doneCb = (res) => {
+                    onComplete?.(res);
+                    setTimeout(() => closeModal("weeklyBackupPromptModal"), 350);
+                };
+                card.querySelector("#wkBvDlBtn")?.addEventListener("click", (ev) => runEncryptedExportAction({ btn: ev.currentTarget, passInput: passInp, share: false, shaOutEl, onDone: doneCb }));
+                card.querySelector("#wkBvShareBtn")?.addEventListener("click", (ev) => runEncryptedExportAction({ btn: ev.currentTarget, passInput: passInp, share: true, shaOutEl, onDone: doneCb }));
+                if (share)
+                    card.querySelector("#wkBvShareBtn")?.focus();
+                else
+                    passInp?.focus();
+            }
+        });
     });
 }
 export function openBackupVaultModal(onVaultUpdated = null) {
-    const confirmChanges = (labels, payload) => openConfirmDialog({
-        title: "बॅकअप रिस्टोर खात्री",
-        message: (payload.noticeVault ? "नोटीस इतिहास स्वतंत्रपणे Notice Vault मधून आयात करा.\n" : "") + (payload.partial ? "अपूर्ण स्थानिक प्रत.\n" : "") + `बदलणाऱ्या नोंदी (${labels.length}):\n${labels.slice(0, 12).join("\n")}${labels.length > 12 ? `\n...आणखी ${labels.length - 12}` : ""}\nपूर्ण सुरक्षित प्रत पडताळून रिस्टोर करायची का?`,
-        confirmText: "हो, रिस्टोर करा",
-        danger: true
-    });
-    const formatRestoreToast = (res) => {
-        const parts = [`${res.restoredBorrowers} खाती`, `${res.restoredUdhaari} उधारी`];
-        if (res.restoredCashbook)
-            parts.push(`${res.restoredCashbook} कॅशबुक`);
-        if (res.restoredProfile)
-            parts.push("प्रोफाईल");
-        if (res.noticeRecoveryRequired)
-            parts.push("नोटीस इतिहासासाठी Notice Vault उघडा");
-        return `✅ ${parts.join(" + ")} रिस्टोर झाले!`;
-    };
-    const renderInner = () => {
-        const st = getState();
-        const snaps = getLocalSnapshots();
-        const snapRows = snaps.length
-            ? snaps.map((s, idx) => `
+    void Promise.all([
+        import("../data/backup-vault.js"),
+        import("../data/gdrive-backup.js"),
+        import("../data/google-drive-vault.js"),
+        import("../data/account-image.js")
+    ]).then(([bv, gd, gdv, ai]) => {
+        const { loadRecovery, performLiveBackup, loadLatestCloudBackup, openSnapshot, getLocalSnapshots, restoreFromEncryptedText, restoreFromPayload, saveEmergencyLocalVault, saveMonthlyArchive, getWeeklyBackupReminderState, encryptBackupPayload, decryptBackupPayload, generateRecoveryPasskey, runZeroWriteRestoreDrill, getBackupHealthMeta, listIdbEncryptedSnapshots, computeBackupDiffPreview, restoreSingleBorrowerFromBackup } = bv;
+        const { weeklyDriveState, disableWeeklyDrive, weeklyDriveBackup } = gd;
+        const { uploadEncryptedBackupToGoogleDrive, getLastGoogleDriveBackupMeta } = gdv;
+        const { readAccountImage } = ai;
+        const confirmChanges = (labels, payload) => openConfirmDialog({
+            title: "बॅकअप रिस्टोर खात्री",
+            message: (payload.noticeVault ? "नोटीस इतिहास स्वतंत्रपणे Notice Vault मधून आयात करा.\n" : "") + (payload.partial ? "अपूर्ण स्थानिक प्रत.\n" : "") + `बदलणाऱ्या नोंदी (${labels.length}):\n${labels.slice(0, 12).join("\n")}${labels.length > 12 ? `\n...आणखी ${labels.length - 12}` : ""}\nपूर्ण सुरक्षित प्रत पडताळून रिस्टोर करायची का?`,
+            confirmText: "हो, रिस्टोर करा",
+            danger: true
+        });
+        const formatRestoreToast = (res) => {
+            const parts = [`${res.restoredBorrowers} खाती`, `${res.restoredUdhaari} उधारी`];
+            if (res.restoredCashbook)
+                parts.push(`${res.restoredCashbook} कॅशबुक`);
+            if (res.restoredProfile)
+                parts.push("प्रोफाईल");
+            if (res.noticeRecoveryRequired)
+                parts.push("नोटीस इतिहासासाठी Notice Vault उघडा");
+            return `✅ ${parts.join(" + ")} रिस्टोर झाले!`;
+        };
+        const renderInner = () => {
+            const st = getState();
+            const snaps = getLocalSnapshots();
+            const snapRows = snaps.length
+                ? snaps.map((s, idx) => `
           <div class="meta-box row-between" style="margin-bottom:6px;">
             <div>
               <strong>#${idx + 1} • ${new Date(s.ts).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}</strong>
@@ -1261,8 +1274,8 @@ export function openBackupVaultModal(onVaultUpdated = null) {
             </div>
           </div>
         `).join("")
-            : `<div class="muted" style="text-align:center; padding:12px;">अजून कोणताही Snapshot नाही.</div>`;
-        openModal("backupVaultModal", `
+                : `<div class="muted" style="text-align:center; padding:12px;">अजून कोणताही Snapshot नाही.</div>`;
+            openModal("backupVaultModal", `
       <div class="modal-head">
         <h3>☁️ Backup Vault व Encrypted Restore</h3>
         <button type="button" class="sm" id="bvCloseBtn">✕ बंद</button>
@@ -1281,17 +1294,17 @@ export function openBackupVaultModal(onVaultUpdated = null) {
         <strong style="font-size:0.78rem; display:block; margin-bottom:2px;">🔐 AES-256-GCM v17 (600k + gzip + AAD) Vault</strong>
         <div class="muted" style="font-size:0.68rem; margin-bottom:4px;">${esc(formatWeeklyStatusLine(getWeeklyBackupReminderState(st.user?.uid)))}</div>
         ${(() => {
-            const hMeta = getBackupHealthMeta(st.user?.uid);
-            return hMeta
-                ? `<div class="ok" style="font-size:0.67rem; margin-bottom:6px;">${hMeta.partial ? "⚠️ अपूर्ण प्रत" : "🩺 फाइल तपासणी"} • कागदपत्रे ${Number(hMeta.counts?.documents || 0)} • महिने ${Number(hMeta.counts?.statements || 0)} • <strong>${Number(hMeta.healthScore || 0)}/100</strong> (v${hMeta.version || 17} • ${esc(hMeta.encoding || "raw")} • ${new Date(hMeta.verifiedAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })})</div>`
-                : `<div class="muted" style="font-size:0.67rem; margin-bottom:6px;">🩺 Backup Health: अजून Restore Drill तपासलेला नाही.</div>`;
-        })()}
+                const hMeta = getBackupHealthMeta(st.user?.uid);
+                return hMeta
+                    ? `<div class="ok" style="font-size:0.67rem; margin-bottom:6px;">${hMeta.partial ? "⚠️ अपूर्ण प्रत" : "🩺 फाइल तपासणी"} • कागदपत्रे ${Number(hMeta.counts?.documents || 0)} • महिने ${Number(hMeta.counts?.statements || 0)} • <strong>${Number(hMeta.healthScore || 0)}/100</strong> (v${hMeta.version || 17} • ${esc(hMeta.encoding || "raw")} • ${new Date(hMeta.verifiedAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })})</div>`
+                    : `<div class="muted" style="font-size:0.67rem; margin-bottom:6px;">🩺 Backup Health: अजून Restore Drill तपासलेला नाही.</div>`;
+            })()}
         ${(() => {
-            const gMeta = getLastGoogleDriveBackupMeta(st.user?.uid);
-            return gMeta
-                ? `<div class="ok" style="font-size:0.67rem; margin-bottom:6px;">☁️ Google Drive Sync: ${esc(gMeta.name)} (${new Date(gMeta.createdAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })})</div>`
-                : `<div class="muted" style="font-size:0.67rem; margin-bottom:6px;">☁️ Google Drive बॅकअप अजून पडताळलेला नाही.</div>`;
-        })()}
+                const gMeta = getLastGoogleDriveBackupMeta(st.user?.uid);
+                return gMeta
+                    ? `<div class="ok" style="font-size:0.67rem; margin-bottom:6px;">☁️ Google Drive Sync: ${esc(gMeta.name)} (${new Date(gMeta.createdAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })})</div>`
+                    : `<div class="muted" style="font-size:0.67rem; margin-bottom:6px;">☁️ Google Drive बॅकअप अजून पडताळलेला नाही.</div>`;
+            })()}
         <label class="muted"><input type="checkbox" id="bvWeeklyDrive" ${weeklyDriveState(st.user?.uid) ? "checked" : ""} />
           दर ७ दिवसांनी Drive प्रत अपडेट करा (अ‍ॅप उघडे आणि Drive जोडलेले असताना). पासकी या डिव्हाइसवर एन्क्रिप्ट होईल. सुरू करण्यासाठी Direct Drive दाबा.</label>
         <input type="password" id="bvPass" placeholder="Passkey (किमान ६ अक्षरे)" style="width:100%; margin-bottom:7px;" />
@@ -1317,331 +1330,37 @@ export function openBackupVaultModal(onVaultUpdated = null) {
       <strong style="font-size:0.78rem; display:block; margin-bottom:6px;">🕒 शेवटचे ३ सेफ्टी Snapshots (व्याज + उधारी + कॅशबुक)</strong>
       ${snapRows}
     `, {
-            onAfterRender: (card) => {
-                if (!card)
-                    return;
-                card.querySelector("#bvCloseBtn")?.addEventListener("click", () => closeModal("backupVaultModal"));
-                card.querySelector("#bvLiveBtn")?.addEventListener("click", async (ev) => {
-                    const btn = ev.currentTarget;
-                    if (btn?.disabled || !st.user?.uid)
+                onAfterRender: (card) => {
+                    if (!card)
                         return;
-                    btn.disabled = true;
-                    try {
-                        const res = await performLiveBackup(st.user.uid, { reason: "manual", userEmail: st.user.email });
-                        showToast(res.message, res.ok ? "ok" : "err");
-                        renderInner();
-                    }
-                    finally {
-                        btn.disabled = false;
-                    }
-                });
-                card.querySelector("#bvCloudResBtn")?.addEventListener("click", async (ev) => {
-                    const btn = ev.currentTarget;
-                    if (!st.user || btn?.disabled)
-                        return;
-                    if (!await openConfirmDialog({ title: "Cloud Backup Restore", message: "ताजा Cloud Backup रिस्टोर करायचा का? आधी सध्याच्या डेटाचा Local Safety Snapshot जतन केला जाईल.", confirmText: "पुढे चला" }))
-                        return;
-                    btn.disabled = true;
-                    try {
-                        showToast("⏳ Cloud Backup लोड होत आहे...", "info", 1600);
-                        const cloudPayload = await loadLatestCloudBackup(st.user.uid);
-                        const res = await restoreFromPayload(st.user.uid, cloudPayload, st.user.email, confirmChanges);
-                        showToast(formatRestoreToast(res), "ok");
-                        renderInner();
-                    }
-                    catch (err) {
-                        showToast("❌ " + (err?.message || "एरर आला"), "err");
-                    }
-                    finally {
-                        btn.disabled = false;
-                    }
-                });
-                const bvRecovery = card.querySelector("#bvRecovery");
-                if (bvRecovery)
-                    bvRecovery.onclick = async (ev) => {
+                    card.querySelector("#bvCloseBtn")?.addEventListener("click", () => closeModal("backupVaultModal"));
+                    card.querySelector("#bvLiveBtn")?.addEventListener("click", async (ev) => {
                         const btn = ev.currentTarget;
-                        if (btn?.disabled || !st.user)
+                        if (btn?.disabled || !st.user?.uid)
                             return;
                         btn.disabled = true;
                         try {
-                            const r = await restoreFromPayload(st.user.uid, await loadRecovery(st.user.uid), st.user.email, confirmChanges);
-                            showToast(formatRestoreToast(r), "ok");
-                        }
-                        catch (err) {
-                            showToast(err?.message || "एरर आला", "err");
+                            const res = await performLiveBackup(st.user.uid, { reason: "manual", userEmail: st.user.email });
+                            showToast(res.message, res.ok ? "ok" : "err");
+                            renderInner();
                         }
                         finally {
                             btn.disabled = false;
                         }
-                    };
-                card.querySelector("#bvArchBtn")?.addEventListener("click", async (ev) => {
-                    const btn = ev.currentTarget;
-                    if (!st.user || btn?.disabled)
-                        return;
-                    btn.disabled = true;
-                    try {
-                        await saveMonthlyArchive(st.user.uid, st.activeYm, st.user.email);
-                        showToast(`📦 ${st.activeYm} Archive सेव्ह झाले!`, "ok");
-                    }
-                    catch (err) {
-                        showToast(err?.message || "एरर आला", "err");
-                    }
-                    finally {
-                        btn.disabled = false;
-                    }
-                });
-                card.querySelector("#bvExpEncBtn")?.addEventListener("click", (ev) => runEncryptedExportAction({
-                    btn: ev.currentTarget,
-                    passInput: card.querySelector("#bvPass"),
-                    share: false,
-                    shaOutEl: card.querySelector("#bvShaOut"),
-                    onDone: () => { onVaultUpdated?.(); renderInner(); }
-                }));
-                card.querySelector("#bvShareEncBtn")?.addEventListener("click", (ev) => runEncryptedExportAction({
-                    btn: ev.currentTarget,
-                    passInput: card.querySelector("#bvPass"),
-                    share: true,
-                    shaOutEl: card.querySelector("#bvShaOut"),
-                    onDone: () => { onVaultUpdated?.(); renderInner(); }
-                }));
-                card.querySelector("#bvWeeklyDrive")?.addEventListener("change", ev => {
-                    if (st.user && !ev.target.checked) {
-                        disableWeeklyDrive(st.user.uid);
-                        showToast("साप्ताहिक Drive अपडेट बंद.", "info");
-                    }
-                });
-                card.querySelector("#bvDriveDirectBtn")?.addEventListener("click", async (ev) => {
-                    const btn = ev.currentTarget;
-                    if (btn?.disabled || !st.user)
-                        return;
-                    const passEl = card.querySelector("#bvPass");
-                    const pass = String(passEl?.value || "").trim();
-                    if (pass.length < 6) {
-                        showToast("Google Drive बॅकअपसाठी आधी किमान ६ अक्षरांची Passkey टाका.", "err");
-                        passEl?.focus();
-                        return;
-                    }
-                    if (!window.firebase?.auth?.GoogleAuthProvider || !auth.currentUser) {
-                        showToast("Google Sign-In उपलब्ध नाही.", "err");
-                        return;
-                    }
-                    const uid = st.user.uid;
-                    btn.disabled = true;
-                    try {
-                        showToast("Google Drive परवानगी तपासत आहे...", "info", 1800);
-                        const provider = new window.firebase.auth.GoogleAuthProvider();
-                        provider.addScope("https://www.googleapis.com/auth/drive.file");
-                        const cred = await auth.currentUser.reauthenticateWithPopup(provider);
-                        const accessToken = cred?.credential?.accessToken;
-                        if (!accessToken)
-                            throw new Error("Google Drive Access Token मिळाला नाही.");
-                        if (!navigator.onLine)
-                            throw new Error("पूर्ण Drive बॅकअपसाठी इंटरनेट आवश्यक आहे.");
-                        if (card.querySelector("#bvWeeklyDrive")?.checked) {
-                            const result = await weeklyDriveBackup(uid, { pass, token: accessToken });
-                            showToast(result === "unchanged" ? "Drive प्रत पडताळली. बदल नाहीत." : "साप्ताहिक Drive प्रत पडताळली.", "ok");
-                            renderInner();
-                            return;
-                        }
-                        const payload = await readAccountImage(uid);
-                        const rec = await uploadEncryptedBackupToGoogleDrive({
-                            accessToken,
-                            payload: payload,
-                            passkey: pass,
-                            uid,
-                            mode: "visible_folder"
-                        });
-                        const shaOutEl = card.querySelector("#bvShaOut");
-                        if (shaOutEl)
-                            shaOutEl.textContent = `☁️ Google Drive Synced: ${rec.name} | SHA-256: ${rec.sha256}`;
-                        showToast(`☁️ Google Drive वर सुरक्षित AES-256 बॅकअप सेव्ह झाला!`, "ok");
-                        onVaultUpdated?.();
-                        renderInner();
-                    }
-                    catch (err) {
-                        showToast("❌ " + (err?.message || "Drive upload अयशस्वी"), "err");
-                    }
-                    finally {
-                        btn.disabled = false;
-                    }
-                });
-                if (st.user?.uid) {
-                    listIdbEncryptedSnapshots(st.user.uid).then((idbList) => {
-                        const el = card.querySelector("#bvIdbInfo");
-                        if (el) {
-                            el.textContent = idbList.length
-                                ? `💾 IndexedDB Unlimited Vault: ${idbList.length} एन्क्रिप्टेड प्रती जतन (${Math.round((idbList[0]?.bytes || 0) / 1024)} KB ताजी प्रत • ${idbList[0]?.encoding || "raw"})`
-                                : "💾 IndexedDB Unlimited Vault तयार आहे (5 MB मर्यादा मुक्त).";
-                        }
-                    }).catch(() => { });
-                }
-                card.querySelector("#bvGenKeyBtn")?.addEventListener("click", async () => {
-                    const key = generateRecoveryPasskey();
-                    const passEl = card.querySelector("#bvPass");
-                    if (passEl) {
-                        passEl.value = key;
-                        passEl.type = "text";
-                    }
-                    try {
-                        await navigator.clipboard?.writeText(key);
-                    }
-                    catch { }
-                    const out = card.querySelector("#bvShaOut");
-                    if (out)
-                        out.textContent = `🔑 नवीन Recovery Key (वहीत सुरक्षित लिहून ठेवा): ${key}`;
-                    showToast("🔑 मजबूत Recovery Key तयार व कॉपी झाली!", "ok");
-                });
-                card.querySelector("#bvDrillBtn")?.addEventListener("click", async (ev) => {
-                    const btn = ev.currentTarget;
-                    if (btn?.disabled)
-                        return;
-                    const pass = card.querySelector("#bvPass")?.value || "";
-                    if (pass.trim().length < 6) {
-                        showToast("Restore Drill साठी किमान ६ अक्षरांची Passkey टाका.", "err");
-                        return;
-                    }
-                    btn.disabled = true;
-                    try {
-                        const file = card.querySelector("#bvFileInp")?.files?.[0];
-                        let encJson = "";
-                        let savePct = "";
-                        if (file) {
-                            encJson = await file.text();
-                        }
-                        else {
-                            const liveSnap = { borrowers: st.borrowers || [], udhaari: st.udhaari || [], cashbook: st.cashbook || [], documents: [] };
-                            const enc = await encryptBackupPayload(liveSnap, pass);
-                            encJson = enc.jsonString;
-                            const ratio = enc.rawBytes > 0 ? Math.max(0, Math.round((1 - enc.compressedBytes / enc.rawBytes) * 100)) : 0;
-                            savePct = ` • साईज बचत ${ratio}%`;
-                        }
-                        const report = await runZeroWriteRestoreDrill(encJson, pass, st.user?.uid);
-                        const out = card.querySelector("#bvShaOut");
-                        if (out)
-                            out.textContent = `${report.partial ? "⚠️ अपूर्ण प्रत" : "🩺 फाइल तपासणी"} ${report.healthScore}/100 (v${report.version} • ${report.encoding}${savePct}) • खाती: ${report.counts.borrowers}, उधारी: ${report.counts.udhaari}, कॅशबुक: ${report.counts.cashbook}`;
-                        showToast(report.partial ? "अपूर्ण प्रत. ऑनलाइन पूर्ण बॅकअप घ्या." : `फाइल तपासणी ${report.healthScore}/100`, report.partial ? "err" : "ok");
-                        renderInner();
-                    }
-                    catch (err) {
-                        showToast("❌ Restore Drill अयशस्वी: " + (err?.message || "Passkey/फाईल तपासा"), "err");
-                    }
-                    finally {
-                        btn.disabled = false;
-                    }
-                });
-                card.querySelector("#bvDiffBtn")?.addEventListener("click", async (ev) => {
-                    const btn = ev.currentTarget;
-                    if (btn?.disabled || !st.user)
-                        return;
-                    const file = card.querySelector("#bvFileInp")?.files?.[0];
-                    const pass = card.querySelector("#bvPass")?.value || "";
-                    if (!file || pass.trim().length < 6) {
-                        showToast("Diff पाहण्यासाठी Encrypted फाईल निवडा व Passkey टाका.", "err");
-                        return;
-                    }
-                    btn.disabled = true;
-                    try {
-                        const decrypted = await decryptBackupPayload(await file.text(), pass);
-                        const diff = computeBackupDiffPreview(decrypted, st.borrowers || []);
-                        const changedItems = [...diff.added, ...diff.modified];
-                        const out = card.querySelector("#bvShaOut");
-                        if (out) {
-                            out.textContent = `🔍 Diff: नवीन ${diff.added.length} • बदललेली ${diff.modified.length} • सारखी ${diff.unchangedCount} (एकूण ${diff.totalInBackup} खाती)`;
-                        }
-                        if (!changedItems.length) {
-                            showToast("✅ बॅकअप आणि सध्याचा डेटा १००% सारखा आहे — कोणताही बदल नाही.", "ok");
-                            return;
-                        }
-                        const pick = await openPromptDialog({
-                            title: "🔍 Visual Diff — १ खाते Selective Restore",
-                            message: `बॅकअपमध्ये ${diff.added.length} नवीन व ${diff.modified.length} बदललेली खाती आढळली. फक्त एकच खाते रिस्टोर करण्यासाठी खालील यादीतून निवडा:`,
-                            selectLabel: "रिस्टोर करायचे खाते निवडा",
-                            selectOptions: changedItems.slice(0, 40).map((it) => ({
-                                value: it.id,
-                                label: `${it.kind === "added" ? "🆕" : "✏️"} ${it.name} — ${it.summary}`
-                            })),
-                            defaultValue: "YES",
-                            placeholder: "खात्रीसाठी YES ठेवा",
-                            confirmText: "♻️ फक्त हे १ खाते Restore करा"
-                        });
-                        if (!pick || typeof pick === "string" || !pick.selected)
-                            return;
-                        const res = await restoreSingleBorrowerFromBackup(st.user.uid, decrypted, pick.selected, st.user.email, confirmChanges);
-                        showToast(formatRestoreToast(res), "ok");
-                    }
-                    catch (err) {
-                        showToast("❌ " + (err?.message || "Diff तपासताना एरर आला"), "err");
-                    }
-                    finally {
-                        btn.disabled = false;
-                    }
-                });
-                card.querySelector("#bvVaultSaveBtn")?.addEventListener("click", async (ev) => {
-                    const btn = ev.currentTarget;
-                    if (btn?.disabled)
-                        return;
-                    btn.disabled = true;
-                    try {
-                        const vRes = await saveEmergencyLocalVault(card.querySelector("#bvPass")?.value || "");
-                        showToast(`🛡️ Emergency + IndexedDB Vault सेव्ह झाले! (${vRes.encoding})`, "ok");
-                        renderInner();
-                    }
-                    catch (err) {
-                        showToast("❌ " + (err?.message || "एरर आला"), "err");
-                    }
-                    finally {
-                        btn.disabled = false;
-                    }
-                });
-                card.querySelector("#bvImpEncBtn")?.addEventListener("click", async (ev) => {
-                    const btn = ev.currentTarget;
-                    if (btn?.disabled)
-                        return;
-                    const file = card.querySelector("#bvFileInp")?.files?.[0];
-                    const pass = card.querySelector("#bvPass")?.value || "";
-                    if (!file || !st.user) {
-                        showToast("कृपया फाईल व Passkey द्या.", "err");
-                        return;
-                    }
-                    if (!await openConfirmDialog({ title: "Encrypted Backup Restore", message: "Encrypted Backup रिस्टोर करायचा का? आधी सेफ्टी Snapshot जतन केला जाईल.", confirmText: "पुढे चला" }))
-                        return;
-                    btn.disabled = true;
-                    try {
-                        const res = await restoreFromEncryptedText(st.user.uid, await file.text(), pass, st.user.email, confirmChanges);
-                        showToast(formatRestoreToast(res), "ok");
-                    }
-                    catch (err) {
-                        showToast("❌ " + (err?.message || "एरर आला"), "err");
-                    }
-                    finally {
-                        btn.disabled = false;
-                    }
-                });
-                card.querySelectorAll("[data-sn-dl]").forEach((btn) => {
-                    btn.addEventListener("click", async () => {
-                        const snap = await openSnapshot(st.user?.uid || "", snaps[Number(btn.getAttribute("data-sn-dl"))]).catch(() => showToast("प्रत उघडता आली नाही.", "err"));
-                        if (!snap)
-                            return;
-                        const url = URL.createObjectURL(new Blob([JSON.stringify(snap, null, 2)], { type: "application/json" }));
-                        const a = document.createElement("a");
-                        a.href = url;
-                        a.download = `vyaj-snapshot-${new Date(Number(snap.ts) + 19_800_000).toISOString().slice(0, 10)}.json`;
-                        a.click();
-                        setTimeout(() => URL.revokeObjectURL(url), 1000);
                     });
-                });
-                card.querySelectorAll("[data-sn-res]").forEach((el) => {
-                    const btn = el;
-                    btn.addEventListener("click", async () => {
-                        if (btn.disabled)
+                    card.querySelector("#bvCloudResBtn")?.addEventListener("click", async (ev) => {
+                        const btn = ev.currentTarget;
+                        if (!st.user || btn?.disabled)
                             return;
-                        const snap = await openSnapshot(st.user?.uid || "", snaps[Number(btn.getAttribute("data-sn-res"))]).catch(() => showToast("प्रत उघडता आली नाही.", "err"));
-                        if (!snap || !st.user || !await openConfirmDialog({ title: "Snapshot Restore", message: `हा Snapshot (${snap.count} खाती) Restore करायचा का?`, confirmText: "हो, Restore करा" }))
+                        if (!await openConfirmDialog({ title: "Cloud Backup Restore", message: "ताजा Cloud Backup रिस्टोर करायचा का? आधी सध्याच्या डेटाचा Local Safety Snapshot जतन केला जाईल.", confirmText: "पुढे चला" }))
                             return;
                         btn.disabled = true;
                         try {
-                            const r = await restoreFromPayload(st.user.uid, snap, st.user.email, confirmChanges);
-                            showToast(formatRestoreToast(r), "ok");
+                            showToast("⏳ Cloud Backup लोड होत आहे...", "info", 1600);
+                            const cloudPayload = await loadLatestCloudBackup(st.user.uid);
+                            const res = await restoreFromPayload(st.user.uid, cloudPayload, st.user.email, confirmChanges);
+                            showToast(formatRestoreToast(res), "ok");
+                            renderInner();
                         }
                         catch (err) {
                             showToast("❌ " + (err?.message || "एरर आला"), "err");
@@ -1650,11 +1369,306 @@ export function openBackupVaultModal(onVaultUpdated = null) {
                             btn.disabled = false;
                         }
                     });
-                });
-            }
-        });
-    };
-    renderInner();
+                    const bvRecovery = card.querySelector("#bvRecovery");
+                    if (bvRecovery)
+                        bvRecovery.onclick = async (ev) => {
+                            const btn = ev.currentTarget;
+                            if (btn?.disabled || !st.user)
+                                return;
+                            btn.disabled = true;
+                            try {
+                                const r = await restoreFromPayload(st.user.uid, await loadRecovery(st.user.uid), st.user.email, confirmChanges);
+                                showToast(formatRestoreToast(r), "ok");
+                            }
+                            catch (err) {
+                                showToast(err?.message || "एरर आला", "err");
+                            }
+                            finally {
+                                btn.disabled = false;
+                            }
+                        };
+                    card.querySelector("#bvArchBtn")?.addEventListener("click", async (ev) => {
+                        const btn = ev.currentTarget;
+                        if (!st.user || btn?.disabled)
+                            return;
+                        btn.disabled = true;
+                        try {
+                            await saveMonthlyArchive(st.user.uid, st.activeYm, st.user.email);
+                            showToast(`📦 ${st.activeYm} Archive सेव्ह झाले!`, "ok");
+                        }
+                        catch (err) {
+                            showToast(err?.message || "एरर आला", "err");
+                        }
+                        finally {
+                            btn.disabled = false;
+                        }
+                    });
+                    card.querySelector("#bvExpEncBtn")?.addEventListener("click", (ev) => runEncryptedExportAction({
+                        btn: ev.currentTarget,
+                        passInput: card.querySelector("#bvPass"),
+                        share: false,
+                        shaOutEl: card.querySelector("#bvShaOut"),
+                        onDone: () => { onVaultUpdated?.(); renderInner(); }
+                    }));
+                    card.querySelector("#bvShareEncBtn")?.addEventListener("click", (ev) => runEncryptedExportAction({
+                        btn: ev.currentTarget,
+                        passInput: card.querySelector("#bvPass"),
+                        share: true,
+                        shaOutEl: card.querySelector("#bvShaOut"),
+                        onDone: () => { onVaultUpdated?.(); renderInner(); }
+                    }));
+                    card.querySelector("#bvWeeklyDrive")?.addEventListener("change", ev => {
+                        if (st.user && !ev.target.checked) {
+                            disableWeeklyDrive(st.user.uid);
+                            showToast("साप्ताहिक Drive अपडेट बंद.", "info");
+                        }
+                    });
+                    card.querySelector("#bvDriveDirectBtn")?.addEventListener("click", async (ev) => {
+                        const btn = ev.currentTarget;
+                        if (btn?.disabled || !st.user)
+                            return;
+                        const passEl = card.querySelector("#bvPass");
+                        const pass = String(passEl?.value || "").trim();
+                        if (pass.length < 6) {
+                            showToast("Google Drive बॅकअपसाठी आधी किमान ६ अक्षरांची Passkey टाका.", "err");
+                            passEl?.focus();
+                            return;
+                        }
+                        if (!window.firebase?.auth?.GoogleAuthProvider || !auth.currentUser) {
+                            showToast("Google Sign-In उपलब्ध नाही.", "err");
+                            return;
+                        }
+                        const uid = st.user.uid;
+                        btn.disabled = true;
+                        try {
+                            showToast("Google Drive परवानगी तपासत आहे...", "info", 1800);
+                            const provider = new window.firebase.auth.GoogleAuthProvider();
+                            provider.addScope("https://www.googleapis.com/auth/drive.file");
+                            const cred = await auth.currentUser.reauthenticateWithPopup(provider);
+                            const accessToken = cred?.credential?.accessToken;
+                            if (!accessToken)
+                                throw new Error("Google Drive Access Token मिळाला नाही.");
+                            if (!navigator.onLine)
+                                throw new Error("पूर्ण Drive बॅकअपसाठी इंटरनेट आवश्यक आहे.");
+                            if (card.querySelector("#bvWeeklyDrive")?.checked) {
+                                const result = await weeklyDriveBackup(uid, { pass, token: accessToken });
+                                showToast(result === "unchanged" ? "Drive प्रत पडताळली. बदल नाहीत." : "साप्ताहिक Drive प्रत पडताळली.", "ok");
+                                renderInner();
+                                return;
+                            }
+                            const payload = await readAccountImage(uid);
+                            const rec = await uploadEncryptedBackupToGoogleDrive({
+                                accessToken,
+                                payload: payload,
+                                passkey: pass,
+                                uid,
+                                mode: "visible_folder"
+                            });
+                            const shaOutEl = card.querySelector("#bvShaOut");
+                            if (shaOutEl)
+                                shaOutEl.textContent = `☁️ Google Drive Synced: ${rec.name} | SHA-256: ${rec.sha256}`;
+                            showToast(`☁️ Google Drive वर सुरक्षित AES-256 बॅकअप सेव्ह झाला!`, "ok");
+                            onVaultUpdated?.();
+                            renderInner();
+                        }
+                        catch (err) {
+                            showToast("❌ " + (err?.message || "Drive upload अयशस्वी"), "err");
+                        }
+                        finally {
+                            btn.disabled = false;
+                        }
+                    });
+                    if (st.user?.uid) {
+                        listIdbEncryptedSnapshots(st.user.uid).then((idbList) => {
+                            const el = card.querySelector("#bvIdbInfo");
+                            if (el) {
+                                el.textContent = idbList.length
+                                    ? `💾 IndexedDB Unlimited Vault: ${idbList.length} एन्क्रिप्टेड प्रती जतन (${Math.round((idbList[0]?.bytes || 0) / 1024)} KB ताजी प्रत • ${idbList[0]?.encoding || "raw"})`
+                                    : "💾 IndexedDB Unlimited Vault तयार आहे (5 MB मर्यादा मुक्त).";
+                            }
+                        }).catch(() => { });
+                    }
+                    card.querySelector("#bvGenKeyBtn")?.addEventListener("click", async () => {
+                        const key = generateRecoveryPasskey();
+                        const passEl = card.querySelector("#bvPass");
+                        if (passEl) {
+                            passEl.value = key;
+                            passEl.type = "text";
+                        }
+                        try {
+                            await navigator.clipboard?.writeText(key);
+                        }
+                        catch { }
+                        const out = card.querySelector("#bvShaOut");
+                        if (out)
+                            out.textContent = `🔑 नवीन Recovery Key (वहीत सुरक्षित लिहून ठेवा): ${key}`;
+                        showToast("🔑 मजबूत Recovery Key तयार व कॉपी झाली!", "ok");
+                    });
+                    card.querySelector("#bvDrillBtn")?.addEventListener("click", async (ev) => {
+                        const btn = ev.currentTarget;
+                        if (btn?.disabled)
+                            return;
+                        const pass = card.querySelector("#bvPass")?.value || "";
+                        if (pass.trim().length < 6) {
+                            showToast("Restore Drill साठी किमान ६ अक्षरांची Passkey टाका.", "err");
+                            return;
+                        }
+                        btn.disabled = true;
+                        try {
+                            const file = card.querySelector("#bvFileInp")?.files?.[0];
+                            let encJson = "";
+                            let savePct = "";
+                            if (file) {
+                                encJson = await file.text();
+                            }
+                            else {
+                                const liveSnap = { borrowers: st.borrowers || [], udhaari: st.udhaari || [], cashbook: st.cashbook || [], documents: [] };
+                                const enc = await encryptBackupPayload(liveSnap, pass);
+                                encJson = enc.jsonString;
+                                const ratio = enc.rawBytes > 0 ? Math.max(0, Math.round((1 - enc.compressedBytes / enc.rawBytes) * 100)) : 0;
+                                savePct = ` • साईज बचत ${ratio}%`;
+                            }
+                            const report = await runZeroWriteRestoreDrill(encJson, pass, st.user?.uid);
+                            const out = card.querySelector("#bvShaOut");
+                            if (out)
+                                out.textContent = `${report.partial ? "⚠️ अपूर्ण प्रत" : "🩺 फाइल तपासणी"} ${report.healthScore}/100 (v${report.version} • ${report.encoding}${savePct}) • खाती: ${report.counts.borrowers}, उधारी: ${report.counts.udhaari}, कॅशबुक: ${report.counts.cashbook}`;
+                            showToast(report.partial ? "अपूर्ण प्रत. ऑनलाइन पूर्ण बॅकअप घ्या." : `फाइल तपासणी ${report.healthScore}/100`, report.partial ? "err" : "ok");
+                            renderInner();
+                        }
+                        catch (err) {
+                            showToast("❌ Restore Drill अयशस्वी: " + (err?.message || "Passkey/फाईल तपासा"), "err");
+                        }
+                        finally {
+                            btn.disabled = false;
+                        }
+                    });
+                    card.querySelector("#bvDiffBtn")?.addEventListener("click", async (ev) => {
+                        const btn = ev.currentTarget;
+                        if (btn?.disabled || !st.user)
+                            return;
+                        const file = card.querySelector("#bvFileInp")?.files?.[0];
+                        const pass = card.querySelector("#bvPass")?.value || "";
+                        if (!file || pass.trim().length < 6) {
+                            showToast("Diff पाहण्यासाठी Encrypted फाईल निवडा व Passkey टाका.", "err");
+                            return;
+                        }
+                        btn.disabled = true;
+                        try {
+                            const decrypted = await decryptBackupPayload(await file.text(), pass);
+                            const diff = computeBackupDiffPreview(decrypted, st.borrowers || []);
+                            const changedItems = [...diff.added, ...diff.modified];
+                            const out = card.querySelector("#bvShaOut");
+                            if (out) {
+                                out.textContent = `🔍 Diff: नवीन ${diff.added.length} • बदललेली ${diff.modified.length} • सारखी ${diff.unchangedCount} (एकूण ${diff.totalInBackup} खाती)`;
+                            }
+                            if (!changedItems.length) {
+                                showToast("✅ बॅकअप आणि सध्याचा डेटा १००% सारखा आहे — कोणताही बदल नाही.", "ok");
+                                return;
+                            }
+                            const pick = await openPromptDialog({
+                                title: "🔍 Visual Diff — १ खाते Selective Restore",
+                                message: `बॅकअपमध्ये ${diff.added.length} नवीन व ${diff.modified.length} बदललेली खाती आढळली. फक्त एकच खाते रिस्टोर करण्यासाठी खालील यादीतून निवडा:`,
+                                selectLabel: "रिस्टोर करायचे खाते निवडा",
+                                selectOptions: changedItems.slice(0, 40).map((it) => ({
+                                    value: it.id,
+                                    label: `${it.kind === "added" ? "🆕" : "✏️"} ${it.name} — ${it.summary}`
+                                })),
+                                defaultValue: "YES",
+                                placeholder: "खात्रीसाठी YES ठेवा",
+                                confirmText: "♻️ फक्त हे १ खाते Restore करा"
+                            });
+                            if (!pick || typeof pick === "string" || !pick.selected)
+                                return;
+                            const res = await restoreSingleBorrowerFromBackup(st.user.uid, decrypted, pick.selected, st.user.email, confirmChanges);
+                            showToast(formatRestoreToast(res), "ok");
+                        }
+                        catch (err) {
+                            showToast("❌ " + (err?.message || "Diff तपासताना एरर आला"), "err");
+                        }
+                        finally {
+                            btn.disabled = false;
+                        }
+                    });
+                    card.querySelector("#bvVaultSaveBtn")?.addEventListener("click", async (ev) => {
+                        const btn = ev.currentTarget;
+                        if (btn?.disabled)
+                            return;
+                        btn.disabled = true;
+                        try {
+                            const vRes = await saveEmergencyLocalVault(card.querySelector("#bvPass")?.value || "");
+                            showToast(`🛡️ Emergency + IndexedDB Vault सेव्ह झाले! (${vRes.encoding})`, "ok");
+                            renderInner();
+                        }
+                        catch (err) {
+                            showToast("❌ " + (err?.message || "एरर आला"), "err");
+                        }
+                        finally {
+                            btn.disabled = false;
+                        }
+                    });
+                    card.querySelector("#bvImpEncBtn")?.addEventListener("click", async (ev) => {
+                        const btn = ev.currentTarget;
+                        if (btn?.disabled)
+                            return;
+                        const file = card.querySelector("#bvFileInp")?.files?.[0];
+                        const pass = card.querySelector("#bvPass")?.value || "";
+                        if (!file || !st.user) {
+                            showToast("कृपया फाईल व Passkey द्या.", "err");
+                            return;
+                        }
+                        if (!await openConfirmDialog({ title: "Encrypted Backup Restore", message: "Encrypted Backup रिस्टोर करायचा का? आधी सेफ्टी Snapshot जतन केला जाईल.", confirmText: "पुढे चला" }))
+                            return;
+                        btn.disabled = true;
+                        try {
+                            const res = await restoreFromEncryptedText(st.user.uid, await file.text(), pass, st.user.email, confirmChanges);
+                            showToast(formatRestoreToast(res), "ok");
+                        }
+                        catch (err) {
+                            showToast("❌ " + (err?.message || "एरर आला"), "err");
+                        }
+                        finally {
+                            btn.disabled = false;
+                        }
+                    });
+                    card.querySelectorAll("[data-sn-dl]").forEach((btn) => {
+                        btn.addEventListener("click", async () => {
+                            const snap = await openSnapshot(st.user?.uid || "", snaps[Number(btn.getAttribute("data-sn-dl"))]).catch(() => showToast("प्रत उघडता आली नाही.", "err"));
+                            if (!snap)
+                                return;
+                            const url = URL.createObjectURL(new Blob([JSON.stringify(snap, null, 2)], { type: "application/json" }));
+                            const a = document.createElement("a");
+                            a.href = url;
+                            a.download = `vyaj-snapshot-${new Date(Number(snap.ts) + 19_800_000).toISOString().slice(0, 10)}.json`;
+                            a.click();
+                            setTimeout(() => URL.revokeObjectURL(url), 1000);
+                        });
+                    });
+                    card.querySelectorAll("[data-sn-res]").forEach((el) => {
+                        const btn = el;
+                        btn.addEventListener("click", async () => {
+                            if (btn.disabled)
+                                return;
+                            const snap = await openSnapshot(st.user?.uid || "", snaps[Number(btn.getAttribute("data-sn-res"))]).catch(() => showToast("प्रत उघडता आली नाही.", "err"));
+                            if (!snap || !st.user || !await openConfirmDialog({ title: "Snapshot Restore", message: `हा Snapshot (${snap.count} खाती) Restore करायचा का?`, confirmText: "हो, Restore करा" }))
+                                return;
+                            btn.disabled = true;
+                            try {
+                                const r = await restoreFromPayload(st.user.uid, snap, st.user.email, confirmChanges);
+                                showToast(formatRestoreToast(r), "ok");
+                            }
+                            catch (err) {
+                                showToast("❌ " + (err?.message || "एरर आला"), "err");
+                            }
+                            finally {
+                                btn.disabled = false;
+                            }
+                        });
+                    });
+                }
+            });
+        };
+        renderInner();
+    });
 }
 export function openRecycleAndAuditModal(initialTab = "recycle") {
     let tab = initialTab;

@@ -279,7 +279,12 @@ export async function listDriveBackups(accessToken) {
 export async function downloadAndDecryptDriveBackup({ fileId, accessToken, passphrase }) {
     const res = await driveFetch(`${DRIVE_API}/files/${encodeURIComponent(fileId)}?alt=media`, accessToken);
     const rawJson = await res.text();
-    return decryptBackupPayload(rawJson, passphrase);
+    try {
+        return await decryptBackupPayload(rawJson, passphrase);
+    }
+    catch {
+        return unsealZeroKnowledgeBackup(rawJson, passphrase);
+    }
 }
 const weeklyKey = (uid) => "vyaj_weekly_drive_v1:" + uid;
 let weeklyBusy = false;

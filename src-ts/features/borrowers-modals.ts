@@ -609,7 +609,9 @@ export function openDigitalReceiptModal(b: Borrower, ledger: LedgerResult, activ
   });
 }
 
-export { openVachanChitthiModal } from "./vachan-print.js";
+export function openVachanChitthiModal(...args: any[]): void {
+  void import("./vachan-print.js").then((m) => (m.openVachanChitthiModal as any)(...args));
+}
 
 export function openDocsModal(b: Borrower): void {
   const st = getState();

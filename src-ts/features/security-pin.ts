@@ -1,22 +1,11 @@
 // व्याज Infinity X - ४-अंकी SHA-256 PIN + Fingerprint (Biometric) लॉक, 5-Attempt Lockout, Keyboard Unlock, Old-PIN Verification, प्रोफाईल, Settings, Cloud/Encrypted Backup Vault, Recycle Bin व Audit Log (src-ts/features/security-pin.ts)
 
-import { weeklyDriveState, disableWeeklyDrive, weeklyDriveBackup } from "../data/gdrive-backup.js";
 import { auth } from "../core/firebase.js";
 import { getState, updateUi } from "../core/store.js";
 import { getFeatureState, setFeatureOverride } from "../core/feature-flags.js";
 import { saveBusinessProfile, saveAppSettings } from "../data/cashbook-repo.js";
-import {
-  loadRecovery, performLiveBackup, loadLatestCloudBackup, openSnapshot, getLocalSnapshots, exportEncryptedBackupFile,
-  restoreFromEncryptedText, restoreFromPayload, saveEmergencyLocalVault, saveMonthlyArchive,
-  getWeeklyBackupReminderState, encryptBackupPayload, decryptBackupPayload, generateRecoveryPasskey,
-  runZeroWriteRestoreDrill, getBackupHealthMeta, listIdbEncryptedSnapshots, computeBackupDiffPreview,
-  restoreSingleBorrowerFromBackup
-} from "../data/backup-vault.js";
-import { uploadEncryptedBackupToGoogleDrive, getLastGoogleDriveBackupMeta } from "../data/google-drive-vault.js";
-import { readAccountImage, wipeAccountCloudData } from "../data/account-image.js";
 import { restoreBorrower, permanentDeleteBorrower } from "../data/borrowers-repo.js";
 import { esc, fmtDateShort, openModal, closeModal, openConfirmDialog, openPromptDialog, showToast } from "../ui/dom-utils.js";
-import { removeFcmTokenOnSignOut } from "./reminders-fcm.js";
 
 const PIN_HASH_KEY = "vyaj_aap_pin_hash_v1";
 const PIN_ENABLED_KEY = "vyaj_aap_pin_enabled_v1";
@@ -645,7 +634,7 @@ export function showPinOverlay({ mode = "unlock", title = "", onVerified }: { mo
     const uid = getSecurityUid();
     cleanupAndClose();
     try { sessionStorage.removeItem(secKey(SESSION_UNLOCKED_KEY)); } catch { /* ignore */ }
-    if (uid && uid !== "local") await removeFcmTokenOnSignOut(uid);
+    if (uid && uid !== "local") { const { removeFcmTokenOnSignOut } = await import("./reminders-fcm.js"); await removeFcmTokenOnSignOut(uid); }
     try { await auth.signOut(); } catch { /* ignore */ }
     showToast("🔒 खाते लॉगआउट झाले.", "ok");
   });
@@ -705,7 +694,7 @@ export async function secureSignOut(): Promise<void> {
   const doLogout = async () => {
     const uid = getSecurityUid();
     sessionStorage.removeItem(secKey(SESSION_UNLOCKED_KEY));
-    if (uid && uid !== "local") await removeFcmTokenOnSignOut(uid);
+    if (uid && uid !== "local") { const { removeFcmTokenOnSignOut } = await import("./reminders-fcm.js"); await removeFcmTokenOnSignOut(uid); }
     try { await auth.signOut(); } catch { /* ignore */ }
     showToast("🔒 सुरक्षित लॉगआउट झाले.", "ok");
   };
@@ -1128,7 +1117,7 @@ export function openSettingsModal(): void {
             const btn = ev.currentTarget as HTMLButtonElement | null;
             if (btn) btn.disabled = true;
             try {
-              await wipeAccountCloudData(uid);
+              const { wipeAccountCloudData } = await import("../data/account-image.js"); await wipeAccountCloudData(uid);
             } catch (err: any) {
               showToast("❌ डिलीट एरर: " + (err?.message || "अज्ञात त्रुटी"), "err");
             } finally {
@@ -1167,7 +1156,7 @@ async function runEncryptedExportAction({
   if (btn?.disabled) return;
   if (btn) btn.disabled = true;
   try {
-    const r = await exportEncryptedBackupFile(passInput?.value || "", { share });
+    const { exportEncryptedBackupFile } = await import("../data/backup-vault.js"); const r = await exportEncryptedBackupFile(passInput?.value || "", { share });
     if (shaOutEl) shaOutEl.textContent = `SHA-256: ${r.sha256}`;
     showToast(
       r.shared
@@ -1190,6 +1179,7 @@ function formatWeeklyStatusLine(wk: any): string {
 }
 
 export function openWeeklyEncryptedBackupPrompt({ share = false, onComplete = null }: { share?: boolean; onComplete?: ((res: any) => void) | null } = {}): void {
+  void import("../data/backup-vault.js").then(({ getWeeklyBackupReminderState }) => {
   const st = getState();
   const wk = getWeeklyBackupReminderState(st.user?.uid);
   const onlineHint = navigator.onLine
@@ -1233,9 +1223,26 @@ export function openWeeklyEncryptedBackupPrompt({ share = false, onComplete = nu
       else passInp?.focus();
     }
   });
+  });
 }
 
 export function openBackupVaultModal(onVaultUpdated: (() => void) | null = null): void {
+  void Promise.all([
+    import("../data/backup-vault.js"),
+    import("../data/gdrive-backup.js"),
+    import("../data/google-drive-vault.js"),
+    import("../data/account-image.js")
+  ]).then(([bv, gd, gdv, ai]) => {
+    const {
+      loadRecovery, performLiveBackup, loadLatestCloudBackup, openSnapshot, getLocalSnapshots,
+      restoreFromEncryptedText, restoreFromPayload, saveEmergencyLocalVault, saveMonthlyArchive,
+      getWeeklyBackupReminderState, encryptBackupPayload, decryptBackupPayload, generateRecoveryPasskey,
+      runZeroWriteRestoreDrill, getBackupHealthMeta, listIdbEncryptedSnapshots, computeBackupDiffPreview,
+      restoreSingleBorrowerFromBackup
+    } = bv;
+    const { weeklyDriveState, disableWeeklyDrive, weeklyDriveBackup } = gd;
+    const { uploadEncryptedBackupToGoogleDrive, getLastGoogleDriveBackupMeta } = gdv;
+    const { readAccountImage } = ai;
   const confirmChanges = (labels: string[], payload: Record<string, any>) => openConfirmDialog({
     title: "बॅकअप रिस्टोर खात्री",
     message: (payload.noticeVault ? "नोटीस इतिहास स्वतंत्रपणे Notice Vault मधून आयात करा.\n" : "") + (payload.partial ? "अपूर्ण स्थानिक प्रत.\n" : "") + `बदलणाऱ्या नोंदी (${labels.length}):\n${labels.slice(0, 12).join("\n")}${labels.length > 12 ? `\n...आणखी ${labels.length - 12}` : ""}\nपूर्ण सुरक्षित प्रत पडताळून रिस्टोर करायची का?`,
@@ -1590,11 +1597,9 @@ export function openBackupVaultModal(onVaultUpdated: (() => void) | null = null)
     });
   };
   renderInner();
+  });
 }
 
-// =========================================================================
-// ६. Recycle Bin व Audit Log Modal
-// =========================================================================
 export function openRecycleAndAuditModal(initialTab: "recycle" | "audit" = "recycle"): void {
   let tab = initialTab;
   const renderInner = () => {

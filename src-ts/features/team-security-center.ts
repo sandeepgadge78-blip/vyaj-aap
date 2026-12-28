@@ -246,7 +246,7 @@ export async function openTeamSecurityCenterModal(initialTab = "team"): Promise<
     openModal("teamSecurityModal", `
       <div class="modal-head">
         <h3>${svgIcon("users", 16)} टीम, रोल्स, ब्रांच व सुरक्षा केंद्र</h3>
-        <button type="button" id="tsCloseBtn" class="sm">✕ बंद</button>
+        <button type="button" id="teamSecCloseBtn" class="sm">✕ बंद</button>
       </div>
       <div class="pill-strip">
         <button type="button" class="pill-btn ${activeTab === "team" ? "active" : ""}" data-tstab="team">टीम (${members.length})</button>
@@ -261,7 +261,7 @@ export async function openTeamSecurityCenterModal(initialTab = "team"): Promise<
       onAfterRender: (card) => {
         if (!card) return;
         const valOf = (sel: string) => (card.querySelector(sel) as HTMLInputElement | HTMLSelectElement | null)?.value || "";
-        card.querySelector("#tsCloseBtn")?.addEventListener("click", () => closeModal("teamSecurityModal"));
+        card.querySelector("#teamSecCloseBtn")?.addEventListener("click", () => closeModal("teamSecurityModal"));
         card.querySelectorAll("[data-tstab]").forEach((btn) => {
           btn.addEventListener("click", () => {
             activeTab = btn.getAttribute("data-tstab") || "team";

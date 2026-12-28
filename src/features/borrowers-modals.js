@@ -578,7 +578,9 @@ export function openDigitalReceiptModal(b, ledger, activeYm) {
         }
     });
 }
-export { openVachanChitthiModal } from "./vachan-print.js";
+export function openVachanChitthiModal(...args) {
+    void import("./vachan-print.js").then((m) => m.openVachanChitthiModal(...args));
+}
 export function openDocsModal(b) {
     const st = getState();
     if (!st.user)
