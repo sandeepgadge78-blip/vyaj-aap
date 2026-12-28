@@ -31,7 +31,7 @@ export function parseBankSmsText(rawText: string, activeRows: Array<{ b: Borrowe
     .filter((x) => x.length >= 6);
   const lines = blocks.length > 1 ? blocks : [text];
 
-  return lines.map((line, idx) => {
+  return lines.filter(line => !/(?:\b(?:debit(?:ed)?|withdrawn|sent|spent|paid to|reversed|failed|declined|pending)\b|नावे टाकले|वजा झाले|पाठवले|डेबिट)/i.test(line)).map((line, idx) => {
     const lower = line.toLowerCase();
     let mode = "UPI";
     if (/(neft|rtgs|imps|a\/c|acct|account|bank|cheque|बँक)/i.test(lower) && !/upi/i.test(lower)) mode = "Bank";
@@ -76,6 +76,7 @@ export function parseBankSmsText(rawText: string, activeRows: Array<{ b: Borrowe
       if (amount > 0 && (toPaise(amount) === ledger.remainingThisMonthPaise || toPaise(amount) === ledger.monthlyInterestPaise || toPaise(amount) === ledger.totalPayablePaise)) {
         sc += 15;
       }
+      if (sc === bestScore && sc >= 30) matched = null;
       if (sc > bestScore && sc >= 30) {
         bestScore = sc;
         matched = { b, ledger };
@@ -201,19 +202,28 @@ export function openStatementParserModal(actions: { onJumpBorrower?: (id?: strin
             if (!found) { showToast("कृपया ग्राहक निवडा.", "err"); return; }
             if (!Number.isFinite(item.amount) || item.amount <= 0) { showToast("वैध रक्कम टाका.", "err"); return; }
 
+            const txId = item.utr ? "sms_" + item.utr.toUpperCase() : undefined;
+            if (txId && curSt.borrowers.some(b => b.paymentIds?.[txId] || b.paymentHistory?.some(p => p.txId === txId || p.id === txId))) {
+              showToast("हा UTR आधीच नोंदवला आहे.", "err"); return;
+            }
+            const confirmed = {amount:item.amount,mode:item.mode,id:item.borrowerId};
             const ok = await openConfirmDialog({
               title: "SMS वसुली जमा खात्री करा",
               message: `'${found.b.name}' यांच्या खात्यात ${fmtYmMr(report.ym)} साठी ₹${item.amount.toLocaleString("en-IN")} (${item.mode}) जमा करायचे का?`,
               confirmText: "हो, जमा करा"
             });
-            if (!ok) return;
+            if (!ok || btn.disabled || !btn.isConnected || confirmed.amount !== item.amount || confirmed.mode !== item.mode || confirmed.id !== item.borrowerId) return;
+            const latest = getState();
+            if (latest.user !== st.user || latest.activeYm !== report.ym || latest.borrowers !== st.borrowers) {
+              showToast("खाते किंवा महिना बदलला. पुन्हा तपासा.", "err"); return;
+            }
 
             btn.disabled = true;
             btn.textContent = "सेव्ह होत आहे...";
             try {
               const autoCashbook = Boolean(curSt.settings?.autoCashbookLink);
               const res = await collectMonthlyPayment(uid, found.b, {
-                ym: report.ym,
+                txId, ym: report.ym,
                 amount: item.amount,
                 mode: item.mode,
                 autoCashbook,

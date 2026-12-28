@@ -3,13 +3,12 @@
 
 import type { Borrower } from "../types/domain.js";
 import {
-  toPaise,
+  businessDay, receiptMovements, toPaise,
   paiseToRupees,
   divRoundHalfUp,
   parseStrictDate,
   diffDaysStrict,
-  getIstTodayIso,
-  extractYm
+  getIstTodayIso
 } from "./ledger-v16.js";
 
 export interface ChartAccountDef {
@@ -397,23 +396,14 @@ export function computeItrFinancialYearReport(borrowers: Borrower[] = [], journa
   for (const b of borrowers || []) {
     if (!b || b.isDeleted) continue;
     let custP = 0n;
-    for (const p of Array.isArray(b.paymentHistory) ? b.paymentHistory : []) {
-      if (!p || p.isReversed || p.type === "PAYMENT_REVERSAL" || p.type === "EXTRA_ADJUSTED" || p.type === "ADVANCE_CREDIT") continue;
-      if (String(p.mode || "").toLowerCase() === "advance wallet") continue;
-      const parsedDt = parseStrictDate(String(p.date || "").slice(0, 10));
-      const dt = parsedDt.valid ? parsedDt.iso : String(p.date || "").slice(0, 10);
-      if (dt >= fyStart && dt <= fyEnd) {
-        const rawAmtP = toPaise(p.amount || 0);
-        const walCredP = toPaise((p as Record<string, any>).walletAddedPaise ? Number((p as Record<string, any>).walletAddedPaise) / 100 : ((p as Record<string, any>).walletAdded || 0));
-        const amtP = rawAmtP > walCredP ? rawAmtP - walCredP : 0n;
-        if (amtP > 0n) {
-          custP += amtP;
-          const m = extractYm(dt) || dt.slice(0, 7);
-          monthlyBreakdown.set(m, (monthlyBreakdown.get(m) || 0n) + amtP);
-        }
-      }
+    for (const {p,interest} of receiptMovements(b)) {
+      const dt = businessDay(p.date);
+      if (!interest || dt < fyStart || dt > fyEnd) continue;
+      custP += interest;
+      const m = dt.slice(0,7);
+      monthlyBreakdown.set(m,(monthlyBreakdown.get(m) || 0n) + interest);
     }
-    if (custP > 0n) {
+    if (custP !== 0n) {
       grossInterestP += custP;
       customerTotals.push({ id: b.id, name: b.name || "ग्राहक", interestReceived: paiseToRupees(custP) });
     }

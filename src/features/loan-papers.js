@@ -1,5 +1,5 @@
 import { getState, isDemoSandboxActive, subscribeStore } from "../core/store.js";
-import { computeBorrowerLedger, formatPaiseInr, getIstTodayIso, parseStrictDate, toPaise } from "../core/ledger-v16.js";
+import { computeProRataForeclosurePaise, computeBorrowerLedger, formatPaiseInr, getIstTodayIso, parseStrictDate, toPaise } from "../core/ledger-v16.js";
 import { listBorrowerDocuments, saveLoanPaper } from "../data/borrowers-repo.js";
 import { compressImageFileToDataUrl, closeModal, esc, openModal, printPureWhiteA4, showToast } from "../ui/dom-utils.js";
 import { buildQrMatrix } from "../ui/qr-offline.js";
@@ -692,7 +692,7 @@ function field(k, d, incSet) {
     return `<div class="lpFieldBox${checked ? " is-inc" : ""}"><div class="lpFieldHead"><label class="lpFieldChk"><input type="checkbox" data-inc-key="${k}" ${checked ? "checked" : ""}> <span>${esc(labels[k] || k)}</span></label><span class="lpIncBadge">${checked ? (v ? "PDF ✓" : "हाताने लिहा ✍️") : "वगळले"}</span></div>${ctrl}</div>`;
 }
 async function attachment(f) {
-    if (f.type === "application/pdf" && f.size <= 250000 && await f.slice(0, 5).text() === "%PDF-") {
+    if (f.type === "application/pdf" && f.size <= 500000 && await f.slice(0, 5).text() === "%PDF-") {
         return new Promise((resolve, reject) => {
             const r = new FileReader();
             r.onload = () => resolve(String(r.result));
@@ -758,6 +758,7 @@ export function openLoanPapers(record) {
     const ledger = computeBorrowerLedger(b, today.slice(0, 7), { asOfIso: today });
     const fyYear = Number(today.slice(5, 7)) >= 4 ? `${today.slice(0, 4)}-${String(Number(today.slice(0, 4)) + 1).slice(2)}` : `${Number(today.slice(0, 4)) - 1}-${today.slice(2, 4)}`;
     const base = {
+        closureDate: b.settlement?.date || "",
         lang: "mr",
         showBlanks: "0",
         stampMode: "0",
@@ -898,7 +899,7 @@ export function openLoanPapers(record) {
                     `</div>` +
                     (curSig ? `<div class="lpBar"><span style="font-size:.74rem;">सही साइज:</span>${btn("signSize:sm", "लहान", curSig.size === "sm" ? "xs is-act" : "xs")}${btn("signSize:md", "मध्यम", !curSig.size || curSig.size === "md" ? "xs is-act" : "xs")}${btn("signSize:lg", "मोठी", curSig.size === "lg" ? "xs is-act" : "xs")}</div>` : "") +
                     `</div>`;
-                const signedUi = demo ? "" : `<div class="lpBar"><label style="font-size:.82rem;">स्वाक्षरी केलेली प्रत • PDF ≤ 250 KB किंवा फोटो<input type="file" accept="application/pdf,image/png,image/jpeg,image/webp"></label>${btn("signed", "📎 स्वाक्षरीची प्रत जतन करा", "sm")}</div>`;
+                const signedUi = demo ? "" : `<div class="lpBar"><label style="font-size:.82rem;">स्वाक्षरी केलेली प्रत • PDF ≤ 500 KB किंवा फोटो<input type="file" accept="application/pdf,image/png,image/jpeg,image/webp"></label>${btn("signed", "📎 स्वाक्षरीची प्रत जतन करा", "sm")}</div>`;
                 return stampUi + signedUi;
             })()}</div>`;
         summary();
@@ -1026,7 +1027,7 @@ export function openLoanPapers(record) {
                 return draw();
             }
             if (cmd === "all") {
-                types = Object.keys(titles);
+                types = Object.keys(titles).filter(t => t !== "noc" && !(ledger.isClosed && t === "guarantorNotice"));
                 return draw();
             }
             if (cmd === "clear") {
@@ -1206,6 +1207,22 @@ export function openLoanPapers(record) {
                 a.click();
                 return;
             }
+            const requested = cmd === "printOne" ? [arg] : types;
+            if (["printOne", "print", "preview", "share", "signed", "save"].includes(cmd) && requested.includes("noc")) {
+                const date = b.settlement?.date || "";
+                const settlement = b.settlement;
+                const due = validDate(date) ? computeProRataForeclosurePaise({ ...b, accountStatus: "active", settlement: undefined }, date) : null;
+                if (!ledger.isClosed || !due || date > today || requested.length !== 1 ||
+                    toPaise(settlement?.amount) < due.netSettlementPaise || d.closureDate !== date ||
+                    d.borrower !== base.borrower || d.amount !== base.amount || d.loan !== base.loan) {
+                    q(".lpStatus").textContent = "❌ NOC स्वतंत्र निवडा. मूळ खाते, पूर्णफेड आणि बंद दिनांक पडताळा.";
+                    return;
+                }
+                if (!window.confirm("पूर्णफेडीची नोंद आणि शून्य बाकी तपासली आहे का?"))
+                    return;
+                if (!active())
+                    return;
+            }
             if (cmd === "printOne" && arg && Object.hasOwn(titles, arg)) {
                 const errOne = paperProblem(d, [arg]);
                 if (errOne) {
@@ -1227,8 +1244,7 @@ export function openLoanPapers(record) {
             if (cmd === "print")
                 return printPureWhiteA4(renderHtml(types), true);
             if (cmd === "share") {
-                if (!q(".lpPreview").childElementCount)
-                    q(".lpPreview").innerHTML = renderHtml(types);
+                q(".lpPreview").innerHTML = renderHtml(types);
                 const text = q(".lpPreview").innerText;
                 if (navigator.share)
                     await navigator.share({ text });

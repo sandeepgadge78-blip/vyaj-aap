@@ -4,7 +4,7 @@ import type { AppState, Borrower, LedgerResult } from "../types/domain.js";
 import { getState, setState, getUnifiedMonthReport, type MonthReport } from "../core/store.js";
 import { getOperatingMode, setOperatingMode, isFeatureEnabled } from "../core/feature-flags.js";
 import {
-  formatRupeesInr, formatPaiseInr, divRoundHalfUp, fmtYmMr, getIstTodayIso, getIstParts, parseStrictDate, toPaise, paiseToRupees
+  receiptMovements, businessDay, formatRupeesInr, formatPaiseInr, divRoundHalfUp, fmtYmMr, getIstTodayIso, parseStrictDate, toPaise, paiseToRupees
 } from "../core/ledger-v16.js";
 import {
   getLastBackupMeta, getWeeklyBackupReminderState, dismissWeeklyBackupReminder
@@ -79,28 +79,7 @@ function getMemoizedDashboardMetrics(st: AppState, report: MonthReport, bkMeta: 
 }
 
 // कोणतीही तारीख किंवा UTC Timestamp अचूक IST तारखेत (YYYY-MM-DD) रूपांतरित करा
-function toIstDateIso(val: unknown): string {
-  if (!val) return "";
-  try {
-    if (typeof val === "object" && val !== null) {
-      const rec = val as Record<string, any>;
-      if (typeof rec.toDate === "function") return getIstParts(rec.toDate()).isoDate;
-      if (typeof rec.seconds === "number") return getIstParts(new Date(rec.seconds * 1000)).isoDate;
-    }
-    if (typeof val === "number" && val > 100000000000) {
-      return getIstParts(new Date(val)).isoDate;
-    }
-    const s = String(val).trim();
-    if (!s) return "";
-    const strict = parseStrictDate(s);
-    if (strict.valid) return strict.iso;
-    if (s.includes("T") || s.endsWith("Z")) {
-      const d = new Date(s);
-      if (!Number.isNaN(d.getTime())) return getIstParts(d).isoDate;
-    }
-  } catch { /* ignore */ }
-  return "";
-}
+const toIstDateIso = businessDay;
 
 // दिलेल्या तारखेत दिवस मागे किंवा पुढे करा
 function shiftIsoDate(iso: string, deltaDays: number): string {
@@ -149,7 +128,7 @@ interface DaySummaryItem {
 }
 
 // निवडलेल्या तारखेच्या सर्व नोंदी गोळा करा (Read-Only, Reversal वगळून)
-function collectDaySummary(st: AppState, requestedIso: string) {
+export function collectDaySummary(st: AppState, requestedIso: string) {
   const chk = parseStrictDate(requestedIso);
   const targetIso = chk.valid ? chk.iso : getIstTodayIso(0);
   const items: DaySummaryItem[] = [];
@@ -220,8 +199,9 @@ function collectDaySummary(st: AppState, requestedIso: string) {
       }
 
       // २. व्याज जमा (रद्द Reset नोंदी वगळून) + पावती दुरुस्ती
-      (Array.isArray(b.paymentHistory) ? b.paymentHistory : []).forEach((p: any) => {
-        if (!p || p.isReversed || p.type === "PAYMENT_REVERSAL" || toIstDateIso(p.date) !== targetIso) return;
+      const movements = receiptMovements(b);
+      movements.forEach(({p,interest,correction}) => {
+        if (correction || toIstDateIso(p.date) !== targetIso) return;
         const amtP = toPaise(p.amount || 0);
         if (amtP <= 0n) return;
         const isWalletApply = String(p.mode || "").toLowerCase() === "advance wallet";
@@ -240,10 +220,11 @@ function collectDaySummary(st: AppState, requestedIso: string) {
           });
         } else {
           inCashP += amtP;
-          interestInP += amtP;
+          interestInP += interest;
+          otherInP += amtP - interest;
           items.push({
             dir: "in",
-            tag: "व्याज जमा",
+            tag: interest === amtP ? "व्याज जमा" : "जमा (व्याज " + formatPaiseInr(interest) + ")",
             borrowerId: bId,
             name: bName,
             amount: paiseToRupees(amtP),
@@ -254,15 +235,13 @@ function collectDaySummary(st: AppState, requestedIso: string) {
         }
       });
 
-      (Array.isArray(b.receiptCorrections) ? b.receiptCorrections : []).forEach((c: any) => {
-        if (!c || c.isReversed || toIstDateIso(c.correctedAt || c.date) !== targetIso) return;
-        const dNum = Number(c.delta || 0);
-        if (!Number.isFinite(dNum) || dNum === 0) return;
-        const absP = toPaise(Math.abs(dNum));
-        if (absP <= 0n) return;
-        if (dNum > 0) {
-          inCashP += absP;
-          interestInP += absP;
+      movements.forEach(({p:c, cash, interest, correction}) => {
+        if (!correction || !cash || toIstDateIso(c.date) !== targetIso) return;
+        const absP = cash < 0n ? -cash : cash;
+        inCashP += cash;
+        interestInP += interest;
+        otherInP += cash - interest;
+        if (cash > 0n) {
           items.push({
             dir: "in",
             tag: "पावती दुरुस्ती (+)",
@@ -274,8 +253,7 @@ function collectDaySummary(st: AppState, requestedIso: string) {
             note: c.reason || "पावती वाढ दुरुस्ती"
           });
         } else {
-          inCashP = inCashP >= absP ? inCashP - absP : 0n;
-          interestInP = interestInP >= absP ? interestInP - absP : 0n;
+
           items.push({
             dir: "out",
             tag: "पावती दुरुस्ती (-)",
@@ -488,8 +466,8 @@ function collectDaySummary(st: AppState, requestedIso: string) {
           if (!Number.isFinite(rawNum) || rawNum === 0) return;
           if (rawNum < 0) {
             const absP = toPaise(-rawNum);
-            inCashP = inCashP >= absP ? inCashP - absP : 0n;
-            udRetInP = udRetInP >= absP ? udRetInP - absP : 0n;
+            inCashP -= absP;
+            udRetInP -= absP;
             items.push({
               dir: "out",
               tag: "उधारी पावती दुरुस्ती (-)",

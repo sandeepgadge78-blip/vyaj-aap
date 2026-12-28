@@ -48,6 +48,7 @@ function scaledDecimal(raw: string, places: number): bigint {
 }
 
 export function toPaise(val: unknown): bigint {
+  if (typeof val === "number" && Number.isSafeInteger(val)) return BigInt(val) * 100n;
   return typeof val === "bigint" ? val : scaledDecimal(String(val ?? "").replace(/[,₹\s]/g, ""), 2);
 }
 
@@ -110,7 +111,19 @@ export interface IstParts {
 }
 
 let istFormatter: Intl.DateTimeFormat | undefined;
+let cachedIstSecond = NaN;
+let cachedIstParts: IstParts | undefined;
 export function getIstParts(dateObj?: Date): IstParts {
+  const instant = dateObj ?? new Date();
+  const second = Math.floor(instant.getTime() / 1000);
+  if (cachedIstParts && second === cachedIstSecond) return { ...cachedIstParts };
+  const parts = formatIstParts(instant);
+  cachedIstSecond = second;
+  cachedIstParts = parts;
+  return { ...parts };
+}
+
+function formatIstParts(dateObj: Date): IstParts {
   const d = dateObj instanceof Date ? dateObj : new Date();
   try {
     const fmt = istFormatter ??= new Intl.DateTimeFormat("en-GB", {
@@ -504,6 +517,27 @@ export function getPrincipalEventsInMonth(b: Borrower, targetYm: string) {
   };
 }
 
+export function monthExtraInterest(entries: NonNullable<Borrower["extraOut"]>[string]) {
+  let paid = 0n;
+  for (const tr of entries) {
+    if (tr && tr.kind !== "past_custom" && tr.kind !== "wallet" && tr.kind !== "late_fee") paid += toPaise(tr.amount);
+  }
+  return paid;
+}
+
+export function netCashInterest(b: Borrower | null | undefined, ym: string, paid: bigint) {
+  for (const p of Array.isArray(b?.paymentHistory) ? b.paymentHistory : []) {
+    if (p?.ym !== ym || p.isReversed || p.mode !== "Advance Wallet" || p.type === "PAYMENT_REVERSAL") continue;
+    const wallet = /^\d+$/.test(p.walletAddedPaise || "") ? BigInt(p.walletAddedPaise!) : 0n;
+    const fee = /^\d+$/.test(p.lateFeePaidPaise || "") ? BigInt(p.lateFeePaidPaise!) : 0n;
+    paid -= toPaise(p.amount) - wallet - fee;
+  }
+  for (const c of Array.isArray(b?.receiptCorrections) ? b.receiptCorrections : []) {
+    if (c?.ym === ym && !c.isReversed && toPaise(c.delta) < 0n) paid += toPaise(c.delta);
+  }
+  return paid;
+}
+
 export function computeMonthCollectionBreakdown(borrower: Borrower | null | undefined, ym: string, monthlyIntPaise: bigint) {
   const paidMonths = borrower?.paidMonths || {};
   const partialPayments = borrower?.partialPayments || {};
@@ -522,10 +556,7 @@ export function computeMonthCollectionBreakdown(borrower: Borrower | null | unde
 
   const extraOutList = Array.isArray(extraOutMap[ym]) ? extraOutMap[ym] : [];
   const extraInList = Array.isArray(extraInMap[ym]) ? extraInMap[ym] : [];
-  const extraOutNonCustomPaise = extraOutList
-    .filter((x) => x && x.kind !== "past_custom")
-    .reduce((s, x) => s + toPaise(x.amount || 0), 0n);
-
+  const extraOutNonCustomPaise = monthExtraInterest(extraOutList);
   const extraInPaise = extraInList.reduce((s, x) => s + toPaise(x?.amount || 0), 0n);
   let directCurPaidP = 0n;
   if (paidEntry && typeof paidEntry === "object" && paidEntry.fromCompound) {
@@ -539,7 +570,7 @@ export function computeMonthCollectionBreakdown(borrower: Borrower | null | unde
   }
 
   const pastPaidInMonthPaise = toPaise(customCashPaid[ym] || 0) + toPaise(manualDueCollected[ym] || 0);
-  const collectedInMonthPaise = directCurPaidP + pastPaidInMonthPaise + extraOutNonCustomPaise;
+  const collectedInMonthPaise = netCashInterest(borrower, ym, directCurPaidP + pastPaidInMonthPaise + extraOutNonCustomPaise);
   return {
     paidThisMonthPaise,
     collectedInMonthPaise,
@@ -1115,4 +1146,48 @@ export function computeProRataForeclosurePaise(b: Borrower | null | undefined, t
     netSettlementPaise: netProRataP,
     fullMonthSettlementPaise: netFullP
   };
+}
+
+// ISO dates denote business days. Timestamps denote instants, including at FY rollover.
+export function businessDay(raw: any): string {
+  if (!raw) return "";
+  if (typeof raw === "string" && !raw.includes("T")) {
+    const parsed = parseStrictDate(raw);
+    if (parsed.valid) return parsed.iso;
+  }
+  const d = raw.toDate?.() ?? new Date(typeof raw.seconds === "number" ? raw.seconds * 1000 : raw);
+  return Number.isFinite(d.getTime()) ? getIstParts(d).isoDate : "";
+}
+
+// Corrections may also have an allocation row with the same id. Emit the delta once.
+export function receiptMovements(b: Record<string, any>) {
+  const changes = new Map<string, any>();
+  const corrections = Array.isArray(b.receiptCorrections) ? b.receiptCorrections : [];
+  for (const c of corrections) if (c?.id) changes.set(c.id, c);
+  const splits = new Map<string, bigint>();
+  const rows: {p:any; cash:bigint; interest:bigint; correction:boolean}[] = [];
+  for (const p of Array.isArray(b.paymentHistory) ? b.paymentHistory : []) {
+    if (!p || p.isReversed || p.type === "PAYMENT_REVERSAL") continue;
+    const id = p.txId || p.id;
+    const amount = toPaise(p.amount);
+    const nonCash = String(p.mode || "").trim().toLowerCase() === "advance wallet";
+    let excluded = p.type === "ADVANCE_CREDIT" ? amount : 0n;
+    if (p.walletAddedPaise != null || p.walletAdded != null || p.lateFeePaidPaise != null) {
+      excluded = (/^\d+$/.test(p.walletAddedPaise) ? BigInt(p.walletAddedPaise) : toPaise(p.walletAdded))
+        + (/^\d+$/.test(p.lateFeePaidPaise) ? BigInt(p.lateFeePaidPaise) : 0n);
+    } else if (p.type === "EXTRA_ADJUSTED") {
+      const transfers = b.extraOut?.[p.ym];
+      for (const t of Array.isArray(transfers) ? transfers : []) {
+        if (t?.ts && t.ts === p.date && ["wallet","late_fee"].includes(t.kind)) excluded += toPaise(t.amount);
+      }
+    }
+    if (changes.has(id)) { splits.set(id, excluded); continue; }
+    if (amount > 0n) rows.push({p,cash:nonCash ? 0n : amount,interest:nonCash || excluded >= amount ? 0n : amount - excluded,correction:false});
+  }
+  for (const c of corrections) {
+    if (!c || c.isReversed) continue;
+    const cash = toPaise(c.delta);
+    rows.push({p:{...c,date:c.correctedAt || c.date},cash,interest:cash - (splits.get(c.id) || 0n),correction:true});
+  }
+  return rows;
 }

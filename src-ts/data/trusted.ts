@@ -132,7 +132,7 @@ export function protectedOperation<A extends any[], R>(
             const txId = options.txId;
             const loan = name === "collectMonthlyPayment";
             const payload = loan
-              ? { ...options, borrowerId: args[0].id, borrowerName: args[0].name || "ग्राहक" }
+              ? { ...options, expectedVersion: Number(args[0].docVersion || 0), expectedUpdatedAt: args[0].updatedAt || "", borrowerId: args[0].id, borrowerName: args[0].name || "ग्राहक" }
               : { ...options, udhaariId: args[0].id, payAmount: args[1], activeYm: args[2] };
             payload.recordedAt ||= new Date().toISOString();
             await enqueueOfflineTx({ uid, txId, action: loan ? "COLLECT_PAYMENT" : "UDHAARI_RETURN", payload });

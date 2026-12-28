@@ -60,19 +60,28 @@ with sync_playwright() as pw:
     for k in ["mode","type","business"]:
         page.locator(f'[data-key="{k}"]').select_option(index=1 if k!="type" else 2)
     act("preview")
-    assert page.locator(".lpPreview article").count()==8,page.locator(".lpStatus").inner_text()
+    assert page.locator(".lpPreview article").count()==13,page.locator(".lpStatus").inner_text()
     assert page.locator(".lpPreview img").count()==0
+    assert not page.locator('.lpPreview [data-sheet-type="noc"]').count()
+    page.evaluate("Object.defineProperty(navigator,'share',{value:async ({text})=>window.shared=text})")
+    fill("place","KurlaNew")
+    act("share")
+    page.wait_for_function("window.shared?.includes('KurlaNew')")
     act("print")
     pdf=page.pdf(prefer_css_page_size=True)
-    assert len(re.findall(rb"/Type\s*/Page\b",pdf))==8
+    assert len(re.findall(rb"/Type\s*/Page\b",pdf))>=13
     act("save")
     page.locator('[data-paper="edit:0"]').wait_for()
     act("save")
     page.wait_for_function("!document.querySelector('.modal-card').inert")
     assert page.locator('[data-paper^="edit:"]').count()==1
     page.locator('input[type=file]').set_input_files({"name":"test.pdf","mimeType":"application/pdf","buffer":pdf})
+    assert 250000 < len(pdf) <= 500000
     act("signed")
     page.locator('[data-paper="file:0"]').wait_for()
+    with page.expect_download() as download:
+        act("file:0")
+    assert download.value.path().read_bytes()==pdf
     act("reset")
     assert page.locator('[data-key=amount]').input_value().startswith("50000")
     act("history")
@@ -85,6 +94,6 @@ with sync_playwright() as pw:
     assert page.evaluate("""async()=> (await (await import('/src/data/account-image.js')).readAccountImage('paper-test')).documents.filter(x=>x.borrowerId===store.getState().borrowers[0].id).length===2""")
     page.evaluate("store.setState({user:null})")
     assert page.locator(".lpGrid").count()==0
-    print("PASS: eight A4 pages, exact amounts, escaping, multi-surety, draft, dedupe, signed history, reset, validation, ledger isolation, backup, logout")
+    print("PASS: 13 non-NOC documents, exact amounts, escaping, multi-surety, draft, dedupe, signed history, reset, validation, ledger isolation, backup, logout")
     browser.close()
 server.shutdown()

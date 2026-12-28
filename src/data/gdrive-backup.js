@@ -295,7 +295,7 @@ export function weeklyDriveState(uid) {
 export function disableWeeklyDrive(uid) {
     localStorage.removeItem(weeklyKey(uid));
 }
-export async function weeklyDriveBackup(uid, setup) {
+export async function weeklyDriveBackup(uid, setup, scheduledImage) {
     const saved = weeklyDriveState(uid);
     if (!setup && (!saved || Date.now() - saved.checked < 7 * 86400000))
         return "idle";
@@ -318,7 +318,7 @@ export async function weeklyDriveBackup(uid, setup) {
         const pass = setup?.pass || (saved && new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: new Uint8Array(saved.iv), additionalData: encoder.encode(uid) }, key, new Uint8Array(saved.wrapped))));
         if (!pass)
             throw new Error("पासकी आवश्यक आहे.");
-        const image = await readAccountImage(uid);
+        const image = scheduledImage?.ownerUid === uid ? scheduledImage : await readAccountImage(uid);
         let fileId = saved?.fileId;
         let unchanged = false;
         if (fileId) {

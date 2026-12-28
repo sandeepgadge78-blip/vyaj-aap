@@ -1238,7 +1238,7 @@ export function openWeeklyEncryptedBackupPrompt({ share = false, onComplete = nu
 export function openBackupVaultModal(onVaultUpdated: (() => void) | null = null): void {
   const confirmChanges = (labels: string[], payload: Record<string, any>) => openConfirmDialog({
     title: "बॅकअप रिस्टोर खात्री",
-    message: (payload.partial ? "अपूर्ण स्थानिक प्रत.\n" : "") + `बदलणाऱ्या नोंदी (${labels.length}):\n${labels.slice(0, 12).join("\n")}${labels.length > 12 ? `\n...आणखी ${labels.length - 12}` : ""}\nपूर्ण सुरक्षित प्रत पडताळून रिस्टोर करायची का?`,
+    message: (payload.noticeVault ? "नोटीस इतिहास स्वतंत्रपणे Notice Vault मधून आयात करा.\n" : "") + (payload.partial ? "अपूर्ण स्थानिक प्रत.\n" : "") + `बदलणाऱ्या नोंदी (${labels.length}):\n${labels.slice(0, 12).join("\n")}${labels.length > 12 ? `\n...आणखी ${labels.length - 12}` : ""}\nपूर्ण सुरक्षित प्रत पडताळून रिस्टोर करायची का?`,
     confirmText: "हो, रिस्टोर करा",
     danger: true
   });
@@ -1246,6 +1246,7 @@ export function openBackupVaultModal(onVaultUpdated: (() => void) | null = null)
     const parts = [`${res.restoredBorrowers} खाती`, `${res.restoredUdhaari} उधारी`];
     if (res.restoredCashbook) parts.push(`${res.restoredCashbook} कॅशबुक`);
     if (res.restoredProfile) parts.push("प्रोफाईल");
+    if (res.noticeRecoveryRequired) parts.push("नोटीस इतिहासासाठी Notice Vault उघडा");
     return `✅ ${parts.join(" + ")} रिस्टोर झाले!`;
   };
 
@@ -1288,7 +1289,7 @@ export function openBackupVaultModal(onVaultUpdated: (() => void) | null = null)
         ${(() => {
           const hMeta: any = getBackupHealthMeta(st.user?.uid);
           return hMeta
-            ? `<div class="ok" style="font-size:0.67rem; margin-bottom:6px;">🩺 Backup Health: <strong>${Number(hMeta.healthScore || 0)}/100</strong> (v${hMeta.version || 17} • ${esc(hMeta.encoding || "raw")} • ${new Date(hMeta.verifiedAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })})</div>`
+            ? `<div class="ok" style="font-size:0.67rem; margin-bottom:6px;">${hMeta.partial ? "⚠️ अपूर्ण प्रत" : "🩺 फाइल तपासणी"} • कागदपत्रे ${Number(hMeta.counts?.documents || 0)} • महिने ${Number(hMeta.counts?.statements || 0)} • <strong>${Number(hMeta.healthScore || 0)}/100</strong> (v${hMeta.version || 17} • ${esc(hMeta.encoding || "raw")} • ${new Date(hMeta.verifiedAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })})</div>`
             : `<div class="muted" style="font-size:0.67rem; margin-bottom:6px;">🩺 Backup Health: अजून Restore Drill तपासलेला नाही.</div>`;
         })()}
         ${(() => {
@@ -1489,8 +1490,8 @@ export function openBackupVaultModal(onVaultUpdated: (() => void) | null = null)
             }
             const report = await runZeroWriteRestoreDrill(encJson, pass, st.user?.uid);
             const out = card.querySelector("#bvShaOut");
-            if (out) out.textContent = `🩺 Restore Drill पास: Health ${report.healthScore}/100 (v${report.version} • ${report.encoding}${savePct}) • खाती: ${report.counts.borrowers}, उधारी: ${report.counts.udhaari}, कॅशबुक: ${report.counts.cashbook}`;
-            showToast(`✅ Restore Drill पास! Health Score: ${report.healthScore}/100`, "ok");
+            if (out) out.textContent = `${report.partial ? "⚠️ अपूर्ण प्रत" : "🩺 फाइल तपासणी"} ${report.healthScore}/100 (v${report.version} • ${report.encoding}${savePct}) • खाती: ${report.counts.borrowers}, उधारी: ${report.counts.udhaari}, कॅशबुक: ${report.counts.cashbook}`;
+            showToast(report.partial ? "अपूर्ण प्रत. ऑनलाइन पूर्ण बॅकअप घ्या." : `फाइल तपासणी ${report.healthScore}/100`, report.partial ? "err" : "ok");
             renderInner();
           } catch (err: any) {
             showToast("❌ Restore Drill अयशस्वी: " + (err?.message || "Passkey/फाईल तपासा"), "err");

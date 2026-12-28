@@ -361,3 +361,8 @@ body.light-mode .lpSignPadCard{background:#fff;color:#0f172a;border-color:#cbd5e
 .lpSignPadFoot{display:flex;justify-content:flex-end;gap:8px;margin-top:10px}
 
 .lpStampBox button.is-act{outline:2px solid #22c55e!important;font-weight:800!important}
+
+@media screen and (max-width: 600px) {
+  .noticePaper .ntFoot, .noticePaper .ntFootRight { flex-wrap: wrap; min-width: 0; max-width: 100%; }
+  .noticePaper .ntSignCol { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+}
