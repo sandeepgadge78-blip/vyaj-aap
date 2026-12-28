@@ -1452,6 +1452,7 @@ function bootstrap(): void {
 }
 
 bootstrap();
+void import("./ui/marathi-assist.js").then((m) => m.initMarathiAssist()).catch(() => {});
 
 /* VYAJ_DOUBLE_BACK_GUARD */
 let vyajLastBackTs = 0;

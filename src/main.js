@@ -1442,6 +1442,7 @@ function bootstrap() {
     }, 2200);
 }
 bootstrap();
+void import("./ui/marathi-assist.js").then((m) => m.initMarathiAssist()).catch(() => { });
 let vyajLastBackTs = 0;
 document.addEventListener("pointerdown", () => { vyajLastBackTs = 0; }, true);
 if (!history.state?.vyajHomeGuard) {
