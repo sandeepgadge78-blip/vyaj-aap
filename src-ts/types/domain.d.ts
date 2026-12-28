@@ -68,6 +68,8 @@ export interface ExtraEntry {
 }
 
 export interface PaymentHistoryEntry {
+  walletAddedPaise?: string;
+  lateFeePaidPaise?: string;
   id?: string;
   txId?: TxId;
   ym?: Ym;

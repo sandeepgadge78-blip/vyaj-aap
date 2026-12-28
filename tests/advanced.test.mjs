@@ -688,3 +688,65 @@ test("first dated edit on a borrower without terms preserves the prior monthly a
   assert.equal(ledgerMod.computeMonthInterestDetails(after, "2026-04").interestRupees, 4500);
   assert.equal(after.v17OpeningPrincipal, 50000);
 });
+
+test("Dashboard and FY agree on split receipts, corrections and IST rollover", async () => {
+  const {collectDaySummary} = await import("../src/features/dashboard.js");
+  const {computeItrFinancialYearReport} = await import("../src/core/accounting-engine.js");
+  const date = "2026-03-31T20:00:00Z";
+  const totals = borrowers => collectDaySummary({borrowers}, "2026-04-01").totals;
+  const income = borrowers => computeItrFinancialYearReport(borrowers,[],2026).grossInterestIncome;
+  const base = {id:"audit",name:"Test",principal:10000,rate:2,startYm:"2026-04"};
+  const {newTransfers,updatePayload} = bRepo.buildPaymentAllocationPayload(base,{
+    targetYm:"2026-04",amtPaise:25000n,safeMode:"Cash",safeTxId:"test_split",sendExtraToWallet:true,nowIso:date
+  });
+  assert.equal(newTransfers[0].amount,50);
+  const row = {date,amount:250,ym:"2026-04",type:"EXTRA_ADJUSTED",mode:"Cash"};
+  const legacy = {...base,paymentHistory:[row],extraOut:{"2026-04":newTransfers},v16AdvanceWallet:updatePayload.v16AdvanceWallet};
+  for (const b of [legacy,{paymentHistory:[{...row,walletAddedPaise:"5000"}]}]) {
+    assert.equal(totals([b]).inCash,250);
+    assert.equal(totals([b]).interestIn,200);
+    assert.equal(income([b]),200);
+    assert.equal(computeItrFinancialYearReport([b],[],2025).grossInterestIncome,0);
+  }
+  const corrected = {paymentHistory:[{date,amount:100},{date,id:"fix",amount:50}],receiptCorrections:[{date,id:"fix",delta:50}]};
+  const reduced = {receiptCorrections:[{date,id:"sub",delta:-50.01}]};
+  assert.equal(totals([corrected]).interestIn,150);
+  for (const list of [[corrected,reduced],[reduced,corrected]]) {
+    assert.equal(totals(list).interestIn,99.99);
+    assert.equal(income(list),99.99);
+  }
+});
+
+test("SMS parser rejects outgoing debit and leaves equal matches unresolved", () => {
+  const people = ["a","b"].map(id=>({b:{id,name:"Prashant"},ledger:{monthlyInterestPaise:20000n}}));
+  assert.deepEqual(parserMod.parseBankSmsText("A/c debited INR 200 to Prashant",people),[]);
+  for (const rows of [people,[...people].reverse()]) {
+    assert.equal(parserMod.parseBankSmsText("INR 200 credited from Prashant",rows)[0].borrowerId,"");
+  }
+});
+
+test("Partial encrypted backup cannot receive complete coverage", async () => {
+  const data = {ownerUid:"U1",partial:true,borrowers:[{id:"b",name:"Test",principal:10000,rate:2,startYm:"2026-01"}],udhaari:[],cashbook:[]};
+  const enc = await vaultMod.encryptBackupPayload(data,"demo-pass-123");
+  const drill = await vaultMod.runZeroWriteRestoreDrill(enc.jsonString,"demo-pass-123","U1");
+  assert.ok(drill.partial && drill.healthScore < 100);
+  await assert.rejects(vaultMod.runZeroWriteRestoreDrill(enc.jsonString,"demo-pass-123","U2"));
+});
+
+test("OCR and speech require selection for ambiguous borrowers", async () => {
+  const {parseReceiptOcrText} = await import("../src/features/ocr-scanner.js");
+  const {parseMarathiVoiceCommand} = await import("../src/features/smart-suite.js");
+  const rows = ["a","b"].map(id=>({b:{id,name:"Prashant",mobile:"9876543210"},ledger:{}}));
+  assert.equal(parseReceiptOcrText("Prashant 9876543210 Rs.200",rows).matched,null);
+  assert.equal(parseReceiptOcrText("Prashant Rs.200",rows).matched,null);
+  assert.equal(parseMarathiVoiceCommand("Prashant 200",rows).matched,null);
+  assert.equal(parseMarathiVoiceCommand("Prashant 200",rows.slice(0,1)).matched.b.id,"a");
+});
+
+test("Month collection keeps wallet credits, applications and fees separate from cash interest",()=>{
+  const ym="2026-05";
+  const b={paidMonths:{[ym]:{amount:200}},extraOut:{[ym]:[{amount:50,kind:"wallet"},{amount:10,kind:"late_fee"}]}};
+  assert.equal(ledgerMod.computeMonthCollectionBreakdown(b,ym,20000n).collectedInMonthPaise,20000n);
+  b.paymentHistory=[{ym,amount:50,mode:"Advance Wallet"}];
+  assert.equal(ledgerMod.computeMonthCollectionBreakdown(b,ym,20000n).collectedInMonthPaise,15000n);
+});

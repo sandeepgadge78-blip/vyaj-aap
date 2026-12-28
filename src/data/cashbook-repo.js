@@ -1,7 +1,7 @@
 import { protectedOperation, isServerManagedAccount } from "./trusted.js";
 import { guardMonths } from "./month-control.js";
 import { db, getUserPaths, FieldValue } from "../core/firebase.js";
-import { getState, setState, noteServerSnapshot, isDemoSandboxActive } from "../core/store.js";
+import { getState, updateUi, setState, noteServerSnapshot, isDemoSandboxActive } from "../core/store.js";
 import { applyRemoteKillSwitches } from "../core/feature-flags.js";
 import { withCircuitBreaker } from "../core/resilience.js";
 import { getIstTodayIso, parseStrictDate, toPaise, paiseToRupees } from "../core/ledger-v16.js";
@@ -282,7 +282,9 @@ export async function maybeAutoPostCashbook({ uid, txId, kind = "borrower", type
         });
     }
     catch (err) {
-        console.warn("Auto-Cashbook Sync Warning:", err?.message || err);
+        if (getState().user?.uid === uid)
+            updateUi({ syncError: "जमा झाली. कॅशबुक नोंद अपूर्ण आहे. पावती ताळमेळ तपासा." });
+        console.warn("Auto-Cashbook Sync Warning:", err?.code || "write_failed");
         return null;
     }
 }

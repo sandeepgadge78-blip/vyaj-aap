@@ -78,6 +78,8 @@ if (typeof window !== "undefined") {
     };
 }
 let maintenanceDoneUid = "";
+let maintenanceInProgress = false;
+let maintenanceNext = 0;
 let lastNotifBorrowersRef = null;
 let lastNotifUdhaariRef = null;
 let lastNotifKey = "";
@@ -140,6 +142,8 @@ function scheduleBackgroundMaintenance() {
         return;
     if (!navigator.onLine || (isPinEnabled() && !isUnlockedInSession()) || !st.user || maintenanceDoneUid === st.user.uid)
         return;
+    if (maintenanceInProgress || !financialFeedsConfirmed())
+        return;
     if (!st.borrowers.length && !st.udhaari.length && !st.cashbook.length)
         return;
     if (maintenanceTimer)
@@ -150,11 +154,15 @@ function scheduleBackgroundMaintenance() {
         const runIdleMaint = async () => {
             if (typeof document !== "undefined" && document.hidden)
                 return;
+            if (maintenanceInProgress)
+                return;
+            maintenanceInProgress = true;
             try {
                 const cur = getState();
-                if (!navigator.onLine || (isPinEnabled() && !isUnlockedInSession()) || !cur.user || cur.user.uid !== owner || isDemoSandboxActive())
+                if (!navigator.onLine || (isPinEnabled() && !isUnlockedInSession()) || !cur.user || cur.user.uid !== owner || !financialFeedsConfirmed() || isDemoSandboxActive())
                     return;
                 maintenanceDoneUid = cur.user.uid;
+                maintenanceNext = Date.now() + 5 * 60000;
                 if (cur.borrowers.length) {
                     const { runAutoMigrationIfNeeded } = await import("./data/migration-engine.js");
                     const mig = await runAutoMigrationIfNeeded(cur.user.uid, cur.borrowers, cur.user.email);
@@ -165,7 +173,8 @@ function scheduleBackgroundMaintenance() {
                 if (getState().user?.uid !== owner || isDemoSandboxActive())
                     return;
                 const { maybeRunDailyAutoBackup } = await import("./data/backup-vault.js");
-                const bk = await maybeRunDailyAutoBackup(cur.user.uid);
+                let image;
+                const bk = await maybeRunDailyAutoBackup(cur.user.uid, value => { image = value; });
                 if (getState().user !== cur.user || isDemoSandboxActive() || (isPinEnabled() && !isUnlockedInSession()))
                     return;
                 if (bk.ran && bk.ok) {
@@ -173,13 +182,16 @@ function scheduleBackgroundMaintenance() {
                     renderAll(false);
                 }
                 const { weeklyDriveBackup } = await import("./data/gdrive-backup.js");
-                await weeklyDriveBackup(owner).then(status => {
+                await weeklyDriveBackup(owner, undefined, image).then(status => {
                     if (status === "connect" && getState().user?.uid === owner)
                         showToast("साप्ताहिक बॅकअपसाठी Direct Drive पुन्हा जोडा.", "info");
                 }).catch(() => showToast("Drive प्रत तपासा. Backup Vault उघडा.", "err"));
             }
             catch (err) {
                 captureAppError("BG_MAINTENANCE", err);
+            }
+            finally {
+                maintenanceInProgress = false;
             }
         };
         if (window.requestIdleCallback)
@@ -1222,7 +1234,15 @@ function bootstrap() {
                 run();
         }, 3200);
     };
+    const resumeBackups = () => {
+        if (document.hidden || Date.now() < maintenanceNext || maintenanceInProgress)
+            return;
+        maintenanceDoneUid = "";
+        scheduleBackgroundMaintenance();
+    };
+    document.addEventListener("visibilitychange", resumeBackups);
     setInterval(() => {
+        resumeBackups();
         if (typeof document !== "undefined" && document.hidden)
             return;
         try {

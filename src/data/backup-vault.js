@@ -15,7 +15,7 @@ const LAST_META_KEY = "vyaj_aap_settings_live_backup_meta_v2";
 const LOCAL_VAULT_KEY = "hishob_emergency_vault";
 const WEEKLY_EXPORT_META_KEY = "vyaj_aap_weekly_enc_export_v1";
 const WEEKLY_DISMISS_DATE_KEY = "vyaj_aap_weekly_enc_dismiss_v1";
-const BACKUP_HEALTH_KEY = "vyaj_aap_backup_health_v1";
+const BACKUP_HEALTH_KEY = "vyaj_aap_backup_health_v2";
 const PBKDF2_ITER_V16 = 150000;
 const PBKDF2_ITER_V17 = 600000;
 const WEEKLY_BACKUP_INTERVAL_DAYS = 7;
@@ -173,6 +173,9 @@ export function getBackupHealthMeta(uid = auth.currentUser?.uid) {
 export async function runZeroWriteRestoreDrill(encryptedJson, passkey, uid = auth.currentUser?.uid) {
     const meta = JSON.parse(encryptedJson);
     const decrypted = await decryptBackupPayload(encryptedJson, passkey);
+    if (uid && decrypted?.ownerUid && decrypted.ownerUid !== uid)
+        throw Error("ही प्रत दुसऱ्या खात्याची आहे.");
+    await checkImageDigest(decrypted);
     const verification = verifyBackupPayload(decrypted);
     if (!verification.valid)
         throw new Error(verification.errors[0]);
@@ -181,6 +184,9 @@ export async function runZeroWriteRestoreDrill(encryptedJson, passkey, uid = aut
     const borrowers = Array.isArray(decrypted?.borrowers) ? decrypted.borrowers.length : 0;
     const udhaari = Array.isArray(decrypted?.udhaari) ? decrypted.udhaari.length : 0;
     const cashbook = countCashbookEntries(decrypted);
+    const partial = Boolean(decrypted.partial) || decrypted.format !== 4 || !decrypted.ownerUid ||
+        !["borrowers", "udhaari", "cashbook", "documents", "statements", ...V4_COLLECTION_NAMES].every(k => Array.isArray(decrypted[k])) ||
+        !["profile", "settings", "capitalLedger", "cloudIntegrations"].every(k => Object.hasOwn(decrypted, k));
     let healthScore = 70;
     if (version >= 17)
         healthScore += 15;
@@ -191,11 +197,12 @@ export async function runZeroWriteRestoreDrill(encryptedJson, passkey, uid = aut
     const verifiedAt = new Date().toISOString();
     const report = {
         ok: true,
-        healthScore: Math.min(100, healthScore),
+        partial,
+        healthScore: Math.min(partial ? 60 : verification.warnings.length ? 85 : 100, healthScore),
         version,
         encoding,
         verifiedAt,
-        counts: { borrowers, udhaari, cashbook }
+        counts: { borrowers, udhaari, cashbook, documents: decrypted.documents?.length || 0, statements: decrypted.statements?.length || 0 }
     };
     if (uid) {
         try {
@@ -629,12 +636,14 @@ export function countCashbookEntries(image) {
     }
     return ids.size;
 }
-export async function performLiveBackup(uid, { reason = "manual" } = {}) {
+export async function performLiveBackup(uid, { reason = "manual", onImage } = {}) {
     let cloudOk = false, localOk = false, manifest, payload;
     try {
         requireAccount(uid);
         const online = navigator.onLine;
         const image = online ? await readAccountImage(uid) : localAccountImage(uid);
+        if (online)
+            onImage?.(image);
         const ts = Date.now();
         if (online && reason === "scheduled_auto" && getLastBackupMeta(uid)) {
             const previous = await loadLatestCloudBackup(uid).catch(() => null);
@@ -690,11 +699,11 @@ export async function loadLatestCloudBackup(uid) {
         throw new Error("Cloud बॅकअप सापडला नाही.");
     return readChunks(paths, snap.data());
 }
-export async function maybeRunDailyAutoBackup(uid) {
+export async function maybeRunDailyAutoBackup(uid, onImage) {
     const last = getLastBackupMeta(uid);
     if (last?.cloudOk && Date.now() >= (last.checkedAt || last.ts) && Date.now() - (last.checkedAt || last.ts) < 18000000)
         return { ran: false };
-    return { ran: true, ...(await performLiveBackup(uid, { reason: "scheduled_auto" })) };
+    return { ran: true, ...(await performLiveBackup(uid, { reason: "scheduled_auto", onImage })) };
 }
 async function currentExport() {
     const uid = auth.currentUser?.uid;
@@ -995,11 +1004,22 @@ function restoreOperations(paths, payload, current, verifiedCheck = null) {
     }
     records(payload.borrowers || [], check.cleanBorrowers, current.borrowers, paths.borrowers, "ग्राहक", true);
     records(payload.udhaari || [], check.cleanUdhaari, current.udhaari, paths.udhaari, "उधारी", false);
-    for (const { borrowerId, doc } of payload.documents || []) {
-        const owner = safeId(borrowerId);
-        if (!current.borrowers.some((b) => b.id === owner) && !payload.borrowers?.some((b) => b.id === owner))
+    const owners = new Set([...current.borrowers, ...(payload.borrowers || [])].map(b => b.id));
+    const byOwner = (items) => {
+        const groups = new Map();
+        for (const { borrowerId, doc } of items) {
+            const owner = safeId(borrowerId);
+            if (!groups.has(owner))
+                groups.set(owner, []);
+            groups.get(owner).push(doc);
+        }
+        return groups;
+    };
+    const liveDocs = byOwner(current.documents);
+    for (const [owner, docs] of byOwner(payload.documents || [])) {
+        if (!owners.has(owner))
             throw new Error("कागदपत्राचा ग्राहक सापडला नाही.");
-        records([doc], null, current.documents.filter((v) => v.borrowerId === owner).map((v) => v.doc), paths.borrowerDocs(owner), "कागदपत्र", false);
+        records(docs, null, liveDocs.get(owner) || [], paths.borrowerDocs(owner), "कागदपत्र", false);
     }
     for (const row of payload.statements || []) {
         const existing = current.statements.find((v) => v.id === row.id);
@@ -1154,7 +1174,7 @@ export async function restoreFromPayload(uid, payload, email = "", confirmChange
     }
     const current = await readAccountImage(uid);
     const ops = await prepareRestore(uid, payload, current);
-    const result = { restoredBorrowers: 0, restoredUdhaari: 0, restoredCashbook: 0, restoredProfile: false };
+    const result = { noticeRecoveryRequired: Boolean(payload.noticeVault), restoredBorrowers: 0, restoredUdhaari: 0, restoredCashbook: 0, restoredProfile: false };
     if (!ops.length)
         return result;
     if (!(await confirmChanges(ops.map((x) => x.label), payload)))

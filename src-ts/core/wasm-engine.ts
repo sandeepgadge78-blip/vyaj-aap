@@ -5,7 +5,7 @@ import {
   calcInterestPaise,
   compareYm,
   computeBorrowerLedger,
-  computeMonthCollectionBreakdown,
+  computeMonthCollectionBreakdown, monthExtraInterest, netCashInterest,
   computeMonthInterestDetails,
   extractYm,
   getAdvanceWalletBalancePaise,
@@ -327,9 +327,7 @@ export function encodeBorrowersBatchBinary(
     const extraOutMap = b.extraOut || {};
     const extraOutList = Array.isArray(extraOutMap[cleanYm]) ? extraOutMap[cleanYm] : [];
     const extraInList = Array.isArray(extraInMap[cleanYm]) ? extraInMap[cleanYm] : [];
-    const extraOutNonCustomP = extraOutList
-      .filter((x) => x && x.kind !== "past_custom")
-      .reduce((s, x) => s + toPaise(x.amount || 0), 0n);
+    const extraOutNonCustomP = monthExtraInterest(extraOutList);
     const pastPaidP =
       toPaise((b.customCashPaid || {})[cleanYm] || 0) +
       toPaise((b.manualDueCollected || {})[cleanYm] || 0);
@@ -345,44 +343,7 @@ export function encodeBorrowersBatchBinary(
           (paidMonths[cleanYm] as { fromExtra?: string }).fromExtra !== cleanYm))
     );
     if (extraInList.length > 0 || isSpecialPaid) {
-      // Compute current month interest quickly so clamping matches 100%
-      let matchedT: PreparedRecord["terms"][number] | null = null;
-      const sortedTerms = terms.slice().sort((a, c) => a.ymPacked - c.ymPacked);
-      for (const t of sortedTerms) {
-        if (t.ymPacked <= targetYmPacked) matchedT = t;
-        else break;
-      }
-      const lockCur = locks.find((l) => l.ymPacked === targetYmPacked);
-      const [ymY, ymM] = cleanYm.split("-").map(Number);
-      const ymDays = Number.isInteger(ymY) && Number.isInteger(ymM) && ymM >= 1 && ymM <= 12
-        ? new Date(Date.UTC(ymY, ymM, 0)).getUTCDate()
-        : 30;
-      let estIntP = 0n;
-      if (lockCur) estIntP = lockCur.interestPaise;
-      else if (matchedT) {
-        estIntP =
-          matchedT.fixedInterest > 0n
-            ? matchedT.fixedInterest
-            : calcInterestPaise({
-                principalPaise: matchedT.interestType === 1 ? matchedT.flatPrincipal : matchedT.principal,
-                rate: Number(matchedT.rateScaled) / 10000,
-                ratePeriod: matchedT.ratePeriod === 1 ? "daily" : matchedT.ratePeriod === 2 ? "yearly" : "monthly",
-                days: ymDays,
-                months: 1
-              });
-      } else {
-        estIntP =
-          baseFixedP > 0n
-            ? baseFixedP
-            : calcInterestPaise({
-                principalPaise: terms.length ? openingP : baseInterestType === 1 ? openingP : baseP,
-                rate: defaults?.rate || 0,
-                ratePeriod: String(defaults?.ratePeriod || "monthly"),
-                days: ymDays,
-                months: 1
-              });
-      }
-      directCurP = computeMonthCollectionBreakdown(b, cleanYm, estIntP).directCurPaidPaise;
+      directCurP = computeMonthCollectionBreakdown(b, cleanYm, computeMonthInterestDetails(b, cleanYm).interestPaise).directCurPaidPaise;
     } else {
       directCurP = 0n; // decoded post-WASM by adding paidThisMonthPaise once
     }
@@ -584,6 +545,9 @@ function runWasmBatchWithExports(
         collectedInMonthPaise += paidThisMonthPaise;
       }
 
+      if (b.accountStatus !== "closed" || (settledYm && settledYm >= ym)) {
+        collectedInMonthPaise = netCashInterest(b, ym, collectedInMonthPaise);
+      }
       rows[i] = {
         status,
         isLocked,

@@ -160,7 +160,10 @@ export function parseReceiptOcrText(rawText, activeRows = []) {
         detectedDate = dMatch[1];
     let matched = null;
     if (mobile.length === 10) {
-        matched = (activeRows || []).find(({ b }) => cleanMobile(b.mobile) === mobile) || null;
+        const hits = activeRows.filter(({ b }) => mobCandidates.includes(cleanMobile(b.mobile)));
+        if (hits.length > 1)
+            return { amount, amountCandidates, mobile, mode, utr, detectedDate, matched: null, rawText: text.trim() };
+        matched = hits[0] || null;
     }
     if (!matched) {
         const tokens = text
@@ -182,6 +185,8 @@ export function parseReceiptOcrText(rawText, activeRows = []) {
                         sc += 15;
                 });
             }
+            if (sc === bestScore && sc >= 45)
+                matched = null;
             if (sc > bestScore && sc >= 45) {
                 bestScore = sc;
                 matched = { b, ledger };
@@ -212,6 +217,7 @@ export function openOcrScannerModal(actions = {}) {
     let amountCandidates = [];
     let selectedMode = "UPI";
     let detectedMeta = "";
+    let receiptTxId;
     const renderInner = () => {
         if (modalClosed)
             return;
@@ -275,15 +281,23 @@ export function openOcrScannerModal(actions = {}) {
                     card.querySelector("#ocrFinalSaveBtn")?.addEventListener("click", async (ev) => {
                         const curSt = getState();
                         const uid = curSt.user?.uid;
-                        if (!uid)
+                        if (!uid || curSt.user !== st.user || curSt.activeYm !== report.ym || curSt.borrowers !== st.borrowers) {
+                            showToast("खाते किंवा महिना बदलला. पुन्हा तपासा.", "err");
                             return;
+                        }
                         const btn = ev.currentTarget;
+                        if (btn.disabled)
+                            return;
+                        if (receiptTxId && curSt.borrowers.some(b => b.paymentIds?.[receiptTxId] || b.paymentHistory?.some(p => p.txId === receiptTxId || p.id === receiptTxId))) {
+                            showToast("हा UTR आधीच नोंदवला आहे.", "err");
+                            return;
+                        }
                         btn.disabled = true;
                         btn.textContent = "सेव्ह होत आहे...";
                         try {
                             const autoCashbook = Boolean(curSt.settings?.autoCashbookLink);
                             const res = await collectMonthlyPayment(uid, chosen.b, {
-                                ym: report.ym,
+                                txId: receiptTxId, ym: report.ym,
                                 amount: amtNum,
                                 mode: selectedMode,
                                 autoCashbook,
@@ -435,6 +449,7 @@ export function openOcrScannerModal(actions = {}) {
                     selectedBorrowerId = "";
                     rawOcrText = "";
                     detectedMeta = "";
+                    receiptTxId = undefined;
                     try {
                         statusMsg = "फोटो तयार होत आहे...";
                         renderInner();
@@ -484,16 +499,19 @@ export function openOcrScannerModal(actions = {}) {
                         if (modalClosed || myRunId !== scanRunId)
                             return;
                         const parsed = parseReceiptOcrText(res?.data?.text || "", activeRows);
+                        if (getState().user !== st.user || getState().borrowers !== st.borrowers || getState().activeYm !== report.ym) {
+                            closeModal("ocrScannerModal");
+                            return;
+                        }
+                        receiptTxId = parsed.utr ? "sms_" + parsed.utr.toUpperCase() : undefined;
+                        selectedBorrowerId = "";
+                        selectedAmt = "";
                         rawOcrText = parsed.rawText;
                         selectedMode = parsed.mode;
                         amountCandidates = parsed.amountCandidates || [];
                         if (parsed.matched) {
                             selectedBorrowerId = parsed.matched.b.id || "";
-                            const due = parsed.matched.ledger.remainingThisMonth > 0
-                                ? parsed.matched.ledger.remainingThisMonth
-                                : parsed.matched.ledger.monthlyInterest;
-                            const bestDueMatch = amountCandidates.find((a) => due > 0 && Math.abs(a - due) <= Math.max(50, due * 0.25));
-                            selectedAmt = String(bestDueMatch || parsed.amount || due || "");
+                            selectedAmt = String(parsed.amount || "");
                         }
                         else if (parsed.amount > 0) {
                             selectedAmt = String(parsed.amount);

@@ -44,7 +44,7 @@ try:
         page.on("dialog",lambda x:x.accept())
         page.select_option('#account','abc')
         assert page.input_value('[data-field=surety]')=='G'
-        data=(ROOT/"tests/notices.test.mjs").read_text().split('const sample=')[1].split(';')[0]
+        data=(ROOT/"tests/notices.test.mjs").read_text().split('const sample =')[1].split(';')[0]
         page.evaluate("""()=>{const day='2026-12-27';window.sample="""+data+""";for(const input of document.querySelectorAll('[data-field]'))if(sample[input.dataset.field]){input.value=sample[input.dataset.field];input.dispatchEvent(new Event('input',{bubbles:true}))}}""")
         print(page.inner_text('#feedback'),page.eval_on_selector('.modal-card','e=>e.scrollWidth-e.clientWidth'))
         page.check('#checked')
@@ -61,7 +61,8 @@ try:
                 page.pdf(path=file,prefer_css_page_size=True)
                 count=re.search(r'Pages:\s+(\d+)',subprocess.check_output(['pdfinfo',file],text=True))[1]
                 print(kind,variant,count)
-                assert count==('1' if variant=='A' else '2')
+                assert count==('2' if variant=='B' and kind=='guarantee' else '1')
+                assert "N123" in subprocess.check_output(['pdftotext',file,'-'],text=True)
         page.evaluate("window.dispatchEvent(new Event('afterprint'))")
         for k in ['pass','repeat']:page.fill('#'+k,'example-test-password')
         page.click('[data-do=save]')

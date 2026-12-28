@@ -741,6 +741,8 @@ export function parseMarathiVoiceCommand(rawText, activeRows = []) {
                 if (matchesSmartSearch(b, tok))
                     sc += 30;
             });
+            if (sc === bestScore && sc > 0)
+                matchedBorrower = null;
             if (sc > bestScore) {
                 bestScore = sc;
                 matchedBorrower = { b, ledger };
@@ -752,7 +754,7 @@ export function parseMarathiVoiceCommand(rawText, activeRows = []) {
         amount,
         mode,
         matched: matchedBorrower,
-        confidence: bestScore >= 100 ? "high" : bestScore > 0 ? "medium" : "none"
+        confidence: !matchedBorrower ? "none" : bestScore >= 100 ? "high" : bestScore > 0 ? "medium" : "none"
     };
 }
 export function isVoiceSupported() {
@@ -862,9 +864,13 @@ export function openMarathiVoiceModal(actions = {}) {
                     card.querySelector("#vmFinalSaveBtn")?.addEventListener("click", async (ev) => {
                         const curSt = getState();
                         const uid = curSt.user?.uid;
-                        if (!uid)
+                        if (!uid || curSt.user !== st.user || curSt.activeYm !== report.ym || curSt.borrowers !== st.borrowers) {
+                            showToast("खाते किंवा महिना बदलला. पुन्हा तपासा.", "err");
                             return;
+                        }
                         const btn = ev.currentTarget;
+                        if (btn.disabled)
+                            return;
                         btn.disabled = true;
                         btn.textContent = "सेव्ह होत आहे...";
                         try {

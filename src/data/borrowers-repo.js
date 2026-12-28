@@ -644,7 +644,7 @@ export function buildPaymentAllocationPayload(liveBorrower, { targetYm, amtPaise
         }
     }
     if (extraLeftP > 0n && !sendExtraToWallet) {
-        const asOfDate = String(nowIso || "").slice(0, 10);
+        const asOfDate = getIstParts(new Date(nowIso)).isoDate;
         const prevLatePaidP = (Array.isArray(extraOut[targetYm]) ? extraOut[targetYm] : [])
             .filter((x) => x && x.kind === "late_fee")
             .reduce((s, x) => s + toPaise(x.amount || 0), 0n);
@@ -753,6 +753,10 @@ export function buildPaymentAllocationPayload(liveBorrower, { targetYm, amtPaise
         ym: targetYm,
         mode: safeMode,
         type: payType,
+        ...(newTransfers.length ? {
+            walletAddedPaise: toPaise(newTransfers.find(t => t.kind === "wallet")?.amount).toString(),
+            lateFeePaidPaise: toPaise(newTransfers.find(t => t.kind === "late_fee")?.amount).toString()
+        } : {}),
         amount: amtRupees,
         note: noteParts.length ? `${targetYm} जमा ₹${amtRupees} (${noteParts.join(", ")})` : `${targetYm} ${isNowFull ? "पूर्ण जमा" : "अर्धवट जमा"} (${safeMode})`
     });
@@ -776,6 +780,8 @@ async function collectMonthlyPaymentLocal(uid, borrower, { ym, amount, mode = "C
             txId: safeTxId,
             payload: {
                 recordedAt,
+                expectedVersion: Number(borrower.docVersion || 0),
+                expectedUpdatedAt: borrower.updatedAt || "",
                 borrowerId: borrower.id,
                 borrowerName: borrower.name || "",
                 ym: targetYm,
@@ -812,7 +818,7 @@ async function collectMonthlyPaymentLocal(uid, borrower, { ym, amount, mode = "C
             if (liveBorrower.isDeleted || liveBorrower.accountStatus === "closed") {
                 throw new Error("हे खाते बंद झाले आहे. पेमेंट सेव्ह करता येणार नाही.");
             }
-            if (!_fromOfflineQueue) {
+            if (!_fromOfflineQueue || borrower.docVersion !== undefined) {
                 assertNoVersionConflict(borrower, liveBorrower);
             }
             if (liveBorrower.startYm && targetYm < liveBorrower.startYm)
@@ -1466,10 +1472,10 @@ registerOfflineHandler("COLLECT_PAYMENT", async (payload) => {
     const uid = payload.uid;
     if (!borrowerId)
         throw new Error("ग्राहक ID उपलब्ध नाही.");
-    const res = await collectMonthlyPayment(uid, { id: borrowerId, name: borrowerName || "" }, {
+    const res = await collectMonthlyPayment(uid, { id: borrowerId, name: borrowerName || "", docVersion: payload.expectedVersion, updatedAt: payload.expectedUpdatedAt }, {
         ym, amount, mode, sendExtraToWallet, txId, userEmail, recordedAt: payload.recordedAt, _fromOfflineQueue: true
     });
-    if (res?.status === "committed") {
+    if (res?.status === "committed" || res?.status === "duplicate") {
         const dt = payload.recordedAt ? getIstParts(new Date(payload.recordedAt)).isoDate : getIstTodayIso();
         await maybeAutoPostCashbook({
             uid,
@@ -1496,7 +1502,13 @@ export async function listBorrowerDocuments(uid, borrowerId) {
     if (!uid || !borrowerId)
         throw new Error("अवैध ग्राहक ID.");
     const snap = await getUserPaths(uid).borrowerDocs(borrowerId).get();
-    return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    return snap.docs.map((d) => {
+        const doc = d.data();
+        if (/^paper1_[a-f0-9]{64}$/.test(d.id) && doc.docName === "Loan papers v2" && doc.data) {
+            doc.dataUrl = doc.dataUrl + doc.data;
+        }
+        return { ...doc, id: d.id };
+    });
 }
 export async function addBorrowerDocument(uid, borrower, { docName, dataUrl, userEmail = "" }) {
     requireAccount(uid);
@@ -1535,7 +1547,7 @@ export async function deleteBorrowerDocument(uid, borrower, docId, docName = "",
 }
 export async function saveLoanPaper(uid, b, payload, dataUrl, active) {
     requireAccount(uid);
-    if (!b.id || !active() || payload.length > 40000 || dataUrl.length > 350000 ||
+    if (!b.id || !active() || payload.length > 40000 || dataUrl.length > 670000 ||
         (dataUrl && !/^data:(application\/pdf|image\/(png|jpeg|webp));base64,[a-zA-Z0-9+/=]+$/.test(dataUrl)))
         throw Error("Invalid paper");
     const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([payload, dataUrl])));
@@ -1550,7 +1562,10 @@ export async function saveLoanPaper(uid, b, payload, dataUrl, active) {
         assertNoVersionConflict(b, account.data());
         if (existing.exists)
             return false;
-        tx.set(ref, { docName: "Loan papers v1", payload, dataUrl, uploadedAt: new Date().toISOString() });
+        const file = dataUrl.length > 350000
+            ? { docName: "Loan papers v2", dataUrl: dataUrl.slice(0, 340000), data: dataUrl.slice(340000) }
+            : { docName: "Loan papers v1", dataUrl };
+        tx.set(ref, { ...file, payload, uploadedAt: new Date().toISOString() });
         writeAtomicAuditLog(tx, uid, "DOC_ADDED", b.id + " / " + id);
         return true;
     });
