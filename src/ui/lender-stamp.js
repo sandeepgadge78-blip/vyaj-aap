@@ -163,3 +163,254 @@ export function renderLenderStampMarkup(stamp, info) {
     }
     return "";
 }
+const SIGN_KEY_PREFIX = "vyaj_lender_sign:";
+export function getSavedLenderSignature(uid) {
+    if (!uid)
+        return null;
+    try {
+        const raw = localStorage.getItem(SIGN_KEY_PREFIX + uid);
+        if (!raw)
+            return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== "object")
+            return null;
+        if (!parsed.dataUrl || !VALID_IMG_RE.test(parsed.dataUrl))
+            return null;
+        return {
+            dataUrl: parsed.dataUrl,
+            size: parsed.size === "sm" || parsed.size === "lg" ? parsed.size : "md",
+            enabled: parsed.enabled !== false,
+            updatedAt: Number(parsed.updatedAt) || 0
+        };
+    }
+    catch {
+        return null;
+    }
+}
+export function saveLenderSignature(uid, sig) {
+    if (!uid || !sig.dataUrl || !VALID_IMG_RE.test(sig.dataUrl))
+        return false;
+    const clean = {
+        dataUrl: sig.dataUrl,
+        size: sig.size === "sm" || sig.size === "lg" ? sig.size : "md",
+        enabled: sig.enabled !== false,
+        updatedAt: Date.now()
+    };
+    try {
+        localStorage.setItem(SIGN_KEY_PREFIX + uid, JSON.stringify(clean));
+        return true;
+    }
+    catch {
+        return false;
+    }
+}
+export function clearLenderSignature(uid) {
+    if (!uid)
+        return;
+    try {
+        localStorage.removeItem(SIGN_KEY_PREFIX + uid);
+    }
+    catch { }
+}
+function trimTransparentCanvas(src, pad = 6) {
+    const ctx = src.getContext("2d");
+    if (!ctx)
+        return src;
+    const { width: w, height: h } = src;
+    const data = ctx.getImageData(0, 0, w, h).data;
+    let minX = w, minY = h, maxX = -1, maxY = -1;
+    for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+            if (data[(y * w + x) * 4 + 3] > 18) {
+                if (x < minX)
+                    minX = x;
+                if (x > maxX)
+                    maxX = x;
+                if (y < minY)
+                    minY = y;
+                if (y > maxY)
+                    maxY = y;
+            }
+        }
+    }
+    if (maxX < minX || maxY < minY)
+        return src;
+    const x0 = Math.max(0, minX - pad);
+    const y0 = Math.max(0, minY - pad);
+    const cw = Math.min(w - x0, maxX - minX + 1 + pad * 2);
+    const ch = Math.min(h - y0, maxY - minY + 1 + pad * 2);
+    const out = document.createElement("canvas");
+    out.width = Math.max(1, cw);
+    out.height = Math.max(1, ch);
+    out.getContext("2d")?.drawImage(src, x0, y0, cw, ch, 0, 0, cw, ch);
+    return out;
+}
+export async function processSignatureImageFile(file, maxDim = 420) {
+    if (!/^image\/(png|jpeg|webp)$/.test(file.type) || file.size > 10_000_000) {
+        throw new Error("कृपया PNG, JPG किंवा WebP फोटो निवडा.");
+    }
+    const url = URL.createObjectURL(file);
+    try {
+        const img = await new Promise((resolve, reject) => {
+            const el = new Image();
+            el.onload = () => resolve(el);
+            el.onerror = () => reject(new Error("सहीचा फोटो वाचता आला नाही."));
+            el.src = url;
+        });
+        const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+        const w = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
+        const h = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        if (!ctx)
+            throw new Error("Canvas unavailable");
+        ctx.drawImage(img, 0, 0, w, h);
+        const imgData = ctx.getImageData(0, 0, w, h);
+        const d = imgData.data;
+        for (let i = 0; i < d.length; i += 4) {
+            const r = d[i], g = d[i + 1], b = d[i + 2], a = d[i + 3];
+            if (a === 0)
+                continue;
+            const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+            const sat = Math.max(r, g, b) - Math.min(r, g, b);
+            if (lum > 195 && sat < 34) {
+                d[i + 3] = 0;
+            }
+            else if (lum > 155 && sat < 42) {
+                const factor = (195 - lum) / 40;
+                d[i + 3] = Math.max(0, Math.min(255, Math.round(a * factor)));
+            }
+            else {
+                d[i] = Math.round(r * 0.78);
+                d[i + 1] = Math.round(g * 0.78);
+                d[i + 2] = Math.round(b * 0.85);
+            }
+        }
+        ctx.putImageData(imgData, 0, 0);
+        const trimmed = trimTransparentCanvas(canvas, 6);
+        const out = trimmed.toDataURL("image/png");
+        if (!VALID_IMG_RE.test(out) || out.length > 220_000) {
+            throw new Error("सही फाईल खूप मोठी आहे. कृपया क्रॉप केलेला फोटो निवडा.");
+        }
+        return out;
+    }
+    finally {
+        URL.revokeObjectURL(url);
+    }
+}
+export function renderLenderSealAndSignMarkup(stamp, sig, info) {
+    const stampHtml = renderLenderStampMarkup(stamp, info);
+    const hasSig = Boolean(sig && sig.enabled !== false && sig.dataUrl && VALID_IMG_RE.test(sig.dataUrl));
+    if (!stampHtml && !hasSig)
+        return "";
+    const sigSz = sig?.size === "sm" || sig?.size === "lg" ? sig.size : "md";
+    const sigHtml = hasSig
+        ? `<div class="lpSavedSign lpSign-${sigSz}"><img class="lpSignImg" src="${sig.dataUrl}" alt="सावकाराची डिजिटल स्वाक्षरी"></div>`
+        : "";
+    if (stampHtml && sigHtml) {
+        return `<div class="lpSealSignStack">${stampHtml}${sigHtml}</div>`;
+    }
+    return stampHtml || sigHtml;
+}
+export function openSignaturePadModal(onSave) {
+    const existing = document.getElementById("lpSignPadOverlay");
+    if (existing)
+        existing.remove();
+    const overlay = document.createElement("div");
+    overlay.id = "lpSignPadOverlay";
+    overlay.className = "lpSignPadOverlay";
+    overlay.innerHTML =
+        `<div class="lpSignPadCard" role="dialog" aria-modal="true" aria-label="सावकाराची डिजिटल सही पॅड">` +
+            `<div class="lpSignPadHead"><b>✍️ सावकाराची डिजिटल सही काढा</b><button type="button" data-sp="close" class="xs">✕ बंद</button></div>` +
+            `<p class="lpSignPadHint">बोटाने किंवा माऊसने खालील पांढऱ्या चौकोनात स्वाक्षरी करा (PDF वर पारदर्शक शाईत बसेल).</p>` +
+            `<div class="lpSignPadWrap"><canvas class="lpSignPadCanvas" width="520" height="190"></canvas><div class="lpSignPadBaseLine">येथे स्वाक्षरी करा</div></div>` +
+            `<div class="lpSignPadTools">` +
+            `<span>शाई:</span>` +
+            `<button type="button" data-sp="ink:#1e3a8a" class="xs is-act">निळी पेन</button>` +
+            `<button type="button" data-sp="ink:#111827" class="xs">काळी पेन</button>` +
+            `<button type="button" data-sp="ink:#1d4ed8" class="xs">रॉयल ब्लू</button>` +
+            `<span>जाडी:</span>` +
+            `<button type="button" data-sp="w:2.2" class="xs">बारीक</button>` +
+            `<button type="button" data-sp="w:3.2" class="xs is-act">मध्यम</button>` +
+            `<button type="button" data-sp="w:4.5" class="xs">जाड</button>` +
+            `</div>` +
+            `<div class="lpSignPadFoot">` +
+            `<button type="button" data-sp="clear" class="sm">🧹 साफ करा</button>` +
+            `<button type="button" data-sp="save" class="primary">✅ सही जतन करा</button>` +
+            `</div>` +
+            `</div>`;
+    document.body.appendChild(overlay);
+    const canvas = overlay.querySelector(".lpSignPadCanvas");
+    const ctx = canvas.getContext("2d");
+    let drawing = false;
+    let hasStroke = false;
+    let strokeColor = "#1e3a8a";
+    let strokeWidth = 3.2;
+    const getPt = (ev) => {
+        const r = canvas.getBoundingClientRect();
+        return {
+            x: ((ev.clientX - r.left) / (r.width || 1)) * canvas.width,
+            y: ((ev.clientY - r.top) / (r.height || 1)) * canvas.height
+        };
+    };
+    canvas.addEventListener("pointerdown", (ev) => {
+        ev.preventDefault();
+        canvas.setPointerCapture(ev.pointerId);
+        drawing = true;
+        hasStroke = true;
+        const pt = getPt(ev);
+        ctx.beginPath();
+        ctx.moveTo(pt.x, pt.y);
+        ctx.strokeStyle = strokeColor;
+        ctx.lineWidth = strokeWidth;
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+    });
+    canvas.addEventListener("pointermove", (ev) => {
+        if (!drawing)
+            return;
+        ev.preventDefault();
+        const pt = getPt(ev);
+        ctx.lineTo(pt.x, pt.y);
+        ctx.stroke();
+    });
+    const endDraw = () => { drawing = false; };
+    canvas.addEventListener("pointerup", endDraw);
+    canvas.addEventListener("pointercancel", endDraw);
+    overlay.addEventListener("click", (ev) => {
+        const btn = ev.target?.closest("button[data-sp]");
+        if (!btn) {
+            if (ev.target === overlay)
+                overlay.remove();
+            return;
+        }
+        const act = btn.dataset.sp || "";
+        if (act === "close")
+            return overlay.remove();
+        if (act === "clear") {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            hasStroke = false;
+            return;
+        }
+        if (act.startsWith("ink:")) {
+            strokeColor = act.slice(4);
+            overlay.querySelectorAll('button[data-sp^="ink:"]').forEach((b) => b.classList.toggle("is-act", b === btn));
+            return;
+        }
+        if (act.startsWith("w:")) {
+            strokeWidth = Number(act.slice(2)) || 3.2;
+            overlay.querySelectorAll('button[data-sp^="w:"]').forEach((b) => b.classList.toggle("is-act", b === btn));
+            return;
+        }
+        if (act === "save") {
+            if (!hasStroke)
+                return;
+            const trimmed = trimTransparentCanvas(canvas, 8);
+            const dataUrl = trimmed.toDataURL("image/png");
+            overlay.remove();
+            onSave(dataUrl);
+        }
+    });
+}

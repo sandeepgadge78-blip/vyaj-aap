@@ -338,3 +338,24 @@
 .lpLegalDemandTbl th{width:58%}
 .lpLegalTotalRow th,.lpLegalTotalRow td{border-top:2px solid #111!important;border-bottom:2px solid #111!important;background:#f3f4f6!important;font-size:10pt;-webkit-print-color-adjust:exact;print-color-adjust:exact}
 .lpRpadStrip{display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:8px;padding:6px 8px;border:1px solid #222;font-size:8.6pt;background:#fafafa;page-break-inside:avoid;break-inside:avoid}
+
+/* Lender Digital Signature + Stamp Overlap & Touch Signature Pad (r99) */
+.lpSealSignStack{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;margin-bottom:-6px;pointer-events:none}
+.lpSealSignStack .lpSavedStamp{margin-bottom:0}
+.lpSealSignStack .lpSavedSign{margin-top:-26px;position:relative;z-index:2}
+.lpSavedSign{display:flex;justify-content:center;align-items:flex-end;margin-bottom:-5px;pointer-events:none;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.lpSavedSign .lpSignImg{max-width:136px;max-height:44px;object-fit:contain;mix-blend-mode:multiply}
+.lpSavedSign.lpSign-sm .lpSignImg{max-width:102px;max-height:32px}
+.lpSavedSign.lpSign-lg .lpSignImg{max-width:170px;max-height:56px}
+.lpSignCol:has(.lpSavedSign) .lpSignLine,.lpSignCol:has(.lpSealSignStack) .lpSignLine,.ntSignCol:has(.lpSavedSign) .ntSignLine,.ntSignCol:has(.lpSealSignStack) .ntSignLine{margin-top:4px!important}
+.lpSignPadOverlay{position:fixed;inset:0;z-index:10050;background:rgba(2,6,23,.76);display:flex;align-items:center;justify-content:center;padding:12px}
+.lpSignPadCard{width:min(540px,96vw);background:#0f172a;color:#f8fafc;border:1px solid rgba(148,163,184,.35);border-radius:14px;padding:14px;box-shadow:0 20px 50px rgba(0,0,0,.45)}
+body.light-mode .lpSignPadCard{background:#fff;color:#0f172a;border-color:#cbd5e1}
+.lpSignPadHead{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;font-size:.95rem}
+.lpSignPadHint{margin:0 0 8px;font-size:.78rem;opacity:.82}
+.lpSignPadWrap{position:relative;background:#fff;border:2px dashed #64748b;border-radius:10px;overflow:hidden}
+.lpSignPadCanvas{display:block;width:100%;height:185px;touch-action:none;cursor:crosshair}
+.lpSignPadBaseLine{position:absolute;left:14px;right:14px;bottom:28px;border-bottom:1px dashed #94a3b8;font-size:.68rem;color:#94a3b8;text-align:right;pointer-events:none}
+.lpSignPadTools{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:9px;font-size:.76rem}
+.lpSignPadTools button.is-act{outline:2px solid #22c55e;font-weight:800}
+.lpSignPadFoot{display:flex;justify-content:flex-end;gap:8px;margin-top:10px}

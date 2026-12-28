@@ -11,7 +11,7 @@ globalThis.localStorage = {
   clear: () => { memStore.clear(); },
 };
 
-import { getSavedLenderStamp, saveLenderStamp, clearLenderStamp, renderAutoLenderStampSvg, renderLenderStampMarkup } from "../src/ui/lender-stamp.js";
+import { getSavedLenderStamp, saveLenderStamp, clearLenderStamp, renderAutoLenderStampSvg, renderLenderStampMarkup, getSavedLenderSignature, saveLenderSignature, clearLenderSignature, renderLenderSealAndSignMarkup } from "../src/ui/lender-stamp.js";
 import { documentHtml } from "../src/features/notice-law.js";
 
 test("lender-stamp: save, load, clear and reject unsafe image URLs", () => {
@@ -44,4 +44,20 @@ test("lender-stamp: loan-papers wires stamp directly above lpSignLine with singl
   const src = fs.readFileSync(path.join(process.cwd(), "src-ts/features/loan-papers.ts"), "utf8");
   assert.ok(src.includes('${stampAbove}<div class="lpSignLine"></div>'));
   assert.equal((src.match(/type="file"/g) || []).length, 1);
+});
+
+test("lender-sign: save, load, clear, reject unsafe URLs, and render layered Stamp+Signature stack", () => {
+  memStore.clear();
+  assert.equal(getSavedLenderSignature("u1"), null);
+  const okPng = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  assert.equal(saveLenderSignature("u1", { dataUrl: okPng, size: "lg", enabled: true }), true);
+  assert.equal(saveLenderSignature("u2", { dataUrl: "javascript:alert(1)", size: "md", enabled: true }), false);
+  const combined = renderLenderSealAndSignMarkup(
+    { mode: "auto-round", ink: "blue", size: "md", enabled: true },
+    getSavedLenderSignature("u1"),
+    { bizName: "Shiv Narayan Finance", licenceNo: "REB-1482", area: "MUMBAI" }
+  );
+  assert.ok(combined.includes("lpSealSignStack") && combined.includes("lpSavedStamp") && combined.includes("lpSavedSign"));
+  clearLenderSignature("u1");
+  assert.equal(getSavedLenderSignature("u1"), null);
 });

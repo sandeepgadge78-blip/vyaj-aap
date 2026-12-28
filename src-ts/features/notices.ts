@@ -3,7 +3,7 @@ import { getIstTodayIso, computeBorrowerLedger, toPaise, formatPaiseInr as money
 import { noticeKey, requireAccount } from "../data/account-image.js";
 import { encryptBackupPayload, decryptBackupPayload, loadLatestCloudBackup } from "../data/backup-vault.js";
 import { closeModal, openModal, showToast, esc, printPureWhiteA4 } from "../ui/dom-utils.js";
-import { getSavedLenderStamp, renderLenderStampMarkup } from "../ui/lender-stamp.js";
+import { getSavedLenderStamp, getSavedLenderSignature, renderLenderSealAndSignMarkup } from "../ui/lender-stamp.js";
 import { isPinEnabled, isUnlockedInSession } from "./security-pin.js";
 import { createPrintDraft } from "./vachan-print.js";
 import { advocateKeys, claim, copyTypes, dates, documentHtml, keys, labels, plusDays, problem, specific, titles, warnings, type Fields } from "./notice-law.js";
@@ -47,7 +47,8 @@ const safeImage = (s: string) => /^data:image\/(png|jpeg|webp);base64,[a-zA-Z0-9
 function paper(d: Fields) {
   const uid = getState().user?.uid || "guest";
   const savedStamp = getSavedLenderStamp(uid);
-  const stampHtml = renderLenderStampMarkup(savedStamp, {
+  const savedSig = getSavedLenderSignature(uid);
+  const stampHtml = renderLenderSealAndSignMarkup(savedStamp, savedSig, {
     bizName: d.sender || d.signer || "",
     licenceNo: d.license || "",
     area: d.place || "",
