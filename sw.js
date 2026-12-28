@@ -1,5 +1,5 @@
 // Pin the module graph to one verified release until all previous clients have closed.
-const CACHE_NAME = "vyaj-infinity-cache-v3-5-3-r104-tier2-ultrafast-bundle";
+const CACHE_NAME = "vyaj-infinity-cache-v3-5-3-r105-tier3-instant-boot";
 const SDK_ASSETS = ["app", "auth", "firestore", "messaging", "app-check"].map(
   (name) => "https://www.gstatic.com/firebasejs/11.10.0/firebase-" + name + "-compat.js"
 );
@@ -21,6 +21,7 @@ const CORE_ASSETS = [
   "./src/core/firebase.js",
   "./src/core/feature-flags.js",
   "./src/core/ledger-v16.js",
+  "./src/core/passbook-engine.js",
   "./src/core/store.js",
   "./src/core/customer-risk.js",
   "./src/core/background.js",

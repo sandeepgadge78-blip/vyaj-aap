@@ -52,7 +52,39 @@ const openUniversalSearchModal = (...a) => runLazy("analytics", "ग्लोब
 import { openCustomDashboardModal, openBusinessHealthModal, buildSmartNotifications, openSmartNotificationCenterModal, openMarathiVoiceModal } from "./features/smart-suite.js";
 const openOcrScannerModal = (...a) => runLazy("ocr", "OCR स्कॅनर", () => import("./features/ocr-scanner.js"), m => m.openOcrScannerModal(...a));
 import { isPinEnabled, isUnlockedInSession, showPinOverlay, dismissPinOverlay, initSecurityWatcher, resetAutoLockTimer, secureSignOut, openProfileModal, openSettingsModal, openBackupVaultModal, openWeeklyEncryptedBackupPrompt, openRecycleAndAuditModal } from "./features/security-pin.js";
-import { initAutoPushScheduler, stopAutoPushScheduler, openRemindersModal } from "./features/reminders-fcm.js";
+const openRemindersModal = (...a) => runLazy("reminders", "रिमाइंडर", () => import("./features/reminders-fcm.js"), m => m.openRemindersModal(...a));
+let _stopAutoPushRef = null;
+const initAutoPushScheduler = (getUid) => {
+    void import("./features/reminders-fcm.js").then((m) => {
+        _stopAutoPushRef = m.stopAutoPushScheduler;
+        m.initAutoPushScheduler(getUid);
+    }).catch(() => { });
+};
+const stopAutoPushScheduler = () => { _stopAutoPushRef?.(); };
+let _idlePrefetchDone = false;
+function scheduleIdleChunkPrefetch() {
+    if (_idlePrefetchDone || typeof window === "undefined")
+        return;
+    _idlePrefetchDone = true;
+    const conn = navigator?.connection;
+    if (conn?.saveData || conn?.effectiveType === "slow-2g" || conn?.effectiveType === "2g")
+        return;
+    const run = () => {
+        const chunks = [
+            () => import("./features/borrowers-modals.js"),
+            () => import("./features/udhaari.js"),
+            () => import("./features/tools-suite.js"),
+            () => import("./features/pdf-reports.js")
+        ];
+        chunks.forEach((load, i) => { setTimeout(() => { void load().catch(() => { }); }, i * 250); });
+    };
+    if (typeof window.requestIdleCallback === "function") {
+        window.requestIdleCallback(run, { timeout: 4000 });
+    }
+    else {
+        setTimeout(run, 3200);
+    }
+}
 const openRecoveryQueueModal = (...a) => runLazy("recovery", "वसुली रांग", () => import("./features/recovery-queue.js"), m => m.openRecoveryQueueModal(...a));
 const openStatementParserModal = (...a) => runLazy("smsparse", "SMS पार्सर", () => import("./features/statement-parser.js"), m => m.openStatementParserModal(...a));
 const openDailyLedger = (...a) => runLazy("ledgerControls", "रोजचा ताळमेळ", () => import("./features/ledger-controls.js"), m => m.openDailyLedger(...a));
@@ -1350,6 +1382,7 @@ function bootstrap() {
         if (navigator.onLine)
             syncPendingQueue(authUser.uid);
         initAutoPushScheduler(() => getState().user?.uid);
+        scheduleIdleChunkPrefetch();
     };
     auth.onAuthStateChanged(async (user) => {
         if (isDemoSandboxActive()) {

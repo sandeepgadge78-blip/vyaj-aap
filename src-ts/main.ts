@@ -58,7 +58,37 @@ import {
   openProfileModal, openSettingsModal, openBackupVaultModal, openWeeklyEncryptedBackupPrompt,
   openRecycleAndAuditModal
 } from "./features/security-pin.js";
-import { initAutoPushScheduler, stopAutoPushScheduler, openRemindersModal } from "./features/reminders-fcm.js";
+const openRemindersModal = (...a: any[]) => runLazy("reminders", "रिमाइंडर", () => import("./features/reminders-fcm.js"), m => (m.openRemindersModal as any)(...a));
+let _stopAutoPushRef: (() => void) | null = null;
+const initAutoPushScheduler = (getUid: () => string | undefined) => {
+  void import("./features/reminders-fcm.js").then((m) => {
+    _stopAutoPushRef = m.stopAutoPushScheduler;
+    m.initAutoPushScheduler(getUid);
+  }).catch(() => {});
+};
+const stopAutoPushScheduler = () => { _stopAutoPushRef?.(); };
+
+let _idlePrefetchDone = false;
+function scheduleIdleChunkPrefetch(): void {
+  if (_idlePrefetchDone || typeof window === "undefined") return;
+  _idlePrefetchDone = true;
+  const conn = (navigator as any)?.connection;
+  if (conn?.saveData || conn?.effectiveType === "slow-2g" || conn?.effectiveType === "2g") return;
+  const run = () => {
+    const chunks = [
+      () => import("./features/borrowers-modals.js"),
+      () => import("./features/udhaari.js"),
+      () => import("./features/tools-suite.js"),
+      () => import("./features/pdf-reports.js")
+    ];
+    chunks.forEach((load, i) => { setTimeout(() => { void load().catch(() => {}); }, i * 250); });
+  };
+  if (typeof (window as any).requestIdleCallback === "function") {
+    (window as any).requestIdleCallback(run, { timeout: 4000 });
+  } else {
+    setTimeout(run, 3200);
+  }
+}
 const openRecoveryQueueModal = (...a: any[]) => runLazy("recovery", "वसुली रांग", () => import("./features/recovery-queue.js"), m => (m.openRecoveryQueueModal as any)(...a));
 const openStatementParserModal = (...a: any[]) => runLazy("smsparse", "SMS पार्सर", () => import("./features/statement-parser.js"), m => (m.openStatementParserModal as any)(...a));
 const openDailyLedger = (...a: any[]) => runLazy("ledgerControls", "रोजचा ताळमेळ", () => import("./features/ledger-controls.js"), m => (m.openDailyLedger as any)(...a));
@@ -1349,6 +1379,7 @@ function bootstrap(): void {
     await refreshPendingCount(authUser.uid);
     if (navigator.onLine) syncPendingQueue(authUser.uid);
     initAutoPushScheduler(() => getState().user?.uid);
+    scheduleIdleChunkPrefetch();
   };
 
   auth.onAuthStateChanged(async (user: { uid: string; email?: string } | null) => {

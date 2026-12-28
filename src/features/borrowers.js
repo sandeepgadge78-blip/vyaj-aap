@@ -5,7 +5,15 @@ import { addBorrower, updateBorrower, syncInterestToCurrentRate, softDeleteBorro
 import { maybeAutoPostCashbook } from "../data/cashbook-repo.js";
 import { computeCustomerRisk } from "../core/customer-risk.js";
 import { computeVirtualWindow } from "../ui/virtual-list.js";
-import { buildPassbookData, openPassbookModal, openDigitalReceiptModal, openVachanChitthiModal, openDocsModal, openDrillListModal, renderBorrowerDocsTab } from "./borrowers-modals.js";
+import { buildPassbookData } from "../core/passbook-engine.js";
+let _bmModPromise = null;
+const loadBorrowersModals = () => (_bmModPromise ??= import("./borrowers-modals.js"));
+const openPassbookModal = (...a) => { void loadBorrowersModals().then((m) => m.openPassbookModal(...a)); };
+const openDigitalReceiptModal = (...a) => { void loadBorrowersModals().then((m) => m.openDigitalReceiptModal(...a)); };
+const openVachanChitthiModal = (...a) => { void loadBorrowersModals().then((m) => m.openVachanChitthiModal(...a)); };
+const openDocsModal = (...a) => { void loadBorrowersModals().then((m) => m.openDocsModal(...a)); };
+const openDrillListModal = (...a) => { void loadBorrowersModals().then((m) => m.openDrillListModal(...a)); };
+const renderBorrowerDocsTab = (...a) => { void loadBorrowersModals().then((m) => m.renderBorrowerDocsTab(...a)); };
 import { esc, cleanMobile, fmtDateShort, prepareSmartSearch, showToast, triggerCall, openWhatsApp, openModal, closeModal, openConfirmDialog, openPromptDialog, printPureWhiteA4 } from "../ui/dom-utils.js";
 let openCardId = null;
 const activeTabByCard = new Map();

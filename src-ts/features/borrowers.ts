@@ -17,10 +17,15 @@ import {
 import { maybeAutoPostCashbook } from "../data/cashbook-repo.js";
 import { computeCustomerRisk, type CustomerRiskResult } from "../core/customer-risk.js";
 import { computeVirtualWindow } from "../ui/virtual-list.js";
-import {
-  buildPassbookData, openPassbookModal, openDigitalReceiptModal,
-  openVachanChitthiModal, openDocsModal, openDrillListModal, renderBorrowerDocsTab
-} from "./borrowers-modals.js";
+import { buildPassbookData } from "../core/passbook-engine.js";
+let _bmModPromise: Promise<typeof import("./borrowers-modals.js")> | null = null;
+const loadBorrowersModals = () => (_bmModPromise ??= import("./borrowers-modals.js"));
+const openPassbookModal = (...a: Parameters<typeof import("./borrowers-modals.js").openPassbookModal>) => { void loadBorrowersModals().then((m) => m.openPassbookModal(...a)); };
+const openDigitalReceiptModal = (...a: Parameters<typeof import("./borrowers-modals.js").openDigitalReceiptModal>) => { void loadBorrowersModals().then((m) => m.openDigitalReceiptModal(...a)); };
+const openVachanChitthiModal = (...a: Parameters<typeof import("./borrowers-modals.js").openVachanChitthiModal>) => { void loadBorrowersModals().then((m) => m.openVachanChitthiModal(...a)); };
+const openDocsModal = (...a: Parameters<typeof import("./borrowers-modals.js").openDocsModal>) => { void loadBorrowersModals().then((m) => m.openDocsModal(...a)); };
+const openDrillListModal = (...a: Parameters<typeof import("./borrowers-modals.js").openDrillListModal>) => { void loadBorrowersModals().then((m) => m.openDrillListModal(...a)); };
+const renderBorrowerDocsTab = (...a: Parameters<typeof import("./borrowers-modals.js").renderBorrowerDocsTab>) => { void loadBorrowersModals().then((m) => m.renderBorrowerDocsTab(...a)); };
 import {
   esc, cleanMobile, fmtDateShort, prepareSmartSearch, showToast,
   triggerCall, openWhatsApp, openModal, closeModal, openConfirmDialog, openPromptDialog, printPureWhiteA4
