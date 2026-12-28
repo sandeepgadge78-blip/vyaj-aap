@@ -19,7 +19,8 @@ async function runTask(payload, fallback) {
     let worker;
     let timer;
     try {
-        const task = worker = new Worker(new URL("./background.worker.js", import.meta.url), { type: "module" });
+        const workerUrl = typeof location !== "undefined" && location.protocol.startsWith("http") ? new URL("/src/core/background.worker.js", location.origin) : new URL("./background.worker.js", import.meta.url);
+        const task = worker = new Worker(workerUrl, { type: "module" });
         return await new Promise((resolve, reject) => {
             timer = setTimeout(() => reject(new Error("Worker timed out")), 15000);
             task.onmessage = e => resolve(e.data);

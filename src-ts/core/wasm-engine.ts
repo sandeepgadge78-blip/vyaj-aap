@@ -80,7 +80,8 @@ function packYmd(iso: string): number {
 }
 
 async function loadWasmBytes(): Promise<ArrayBuffer> {
-  const wasmUrl = new URL("./wasm/vyaj_engine.wasm", import.meta.url);
+  const isNode = typeof process !== "undefined" && Boolean(process.versions?.node);
+  const wasmUrl = !isNode && typeof location !== "undefined" && location.protocol.startsWith("http") ? new URL("/src/core/wasm/vyaj_engine.wasm", location.origin) : new URL("./wasm/vyaj_engine.wasm", import.meta.url);
   if (wasmUrl.protocol === "file:" && typeof process !== "undefined" && process.versions?.node) {
     const fs = await import("node:fs/promises");
     const buf = await fs.readFile(wasmUrl);
@@ -663,7 +664,8 @@ function getOrCreateWorker(): Worker | null {
   if (ledgerWorker) return ledgerWorker;
   if (typeof Worker === "undefined") return null;
   try {
-    const w = new Worker(new URL("./ledger.worker.js", import.meta.url), { type: "module" });
+    const workerUrl = typeof location !== "undefined" && location.protocol.startsWith("http") ? new URL("/src/core/ledger.worker.js", location.origin) : new URL("./ledger.worker.js", import.meta.url);
+    const w = new Worker(workerUrl, { type: "module" });
     w.addEventListener("error", () => {
       try { w.terminate(); } catch {}
       ledgerWorker = null;

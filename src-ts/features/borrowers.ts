@@ -16,6 +16,7 @@ import {
 } from "../data/borrowers-repo.js";
 import { maybeAutoPostCashbook } from "../data/cashbook-repo.js";
 import { computeCustomerRisk, type CustomerRiskResult } from "../core/customer-risk.js";
+import { computeVirtualWindow } from "../ui/virtual-list.js";
 import {
   buildPassbookData, openPassbookModal, openDigitalReceiptModal,
   openVachanChitthiModal, openDocsModal, openDrillListModal, renderBorrowerDocsTab
@@ -394,8 +395,15 @@ function renderVirtualizedList(
     }, { rootMargin: "600px 0px" });
   }
 
-  const first = Math.max(0, Math.floor(-top / (batch * estimate)) - Math.ceil(3 / batch));
-  const last = Math.max(1, Math.ceil((viewport - top + 600) / (batch * estimate)));
+  const win = computeVirtualWindow({
+    totalCount: size,
+    scrollTop: Math.max(0, -top),
+    viewportHeight: viewport + 600,
+    estimatedItemHeight: batch * estimate,
+    overscan: Math.max(1, Math.ceil(3 / batch))
+  });
+  const first = win.startIndex;
+  const last = Math.max(1, win.endIndex);
   for (let group = 0; group < size; group++) {
     const length = Math.min(batch, count - group * batch);
     let slot = previous[group];

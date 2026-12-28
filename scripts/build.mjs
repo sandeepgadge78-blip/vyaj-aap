@@ -1,7 +1,7 @@
-// The PWA ships native ES modules, minified via esbuild for ultra-fast cold boot.
+// The PWA ships esbuild code-split & tree-shaken ES module chunks for ultra-fast cold boot.
 import { mkdir, copyFile, cp, readFile, writeFile, access, rm, readdir } from "node:fs/promises";
-import { transform } from "esbuild";
-import { join } from "node:path";
+import { build as esbuildBundle, transform } from "esbuild";
+import { join, relative } from "node:path";
 
 const dest = "dist";
 const pkg = JSON.parse(await readFile("package.json", "utf8"));
@@ -18,29 +18,53 @@ const files = [
 ];
 for (const file of files) await copyFile(file, join(dest, file));
 
-for (const dir of ["css", "src", ".well-known"]) {
+for (const dir of ["css", ".well-known"]) {
   await cp(dir, join(dest, dir), {
     recursive: true,
     filter: (srcPath) => !/[\\/]package\.json$/.test(srcPath)
   });
 }
 
-async function minifyDir(dir) {
+await esbuildBundle({
+  entryPoints: [
+    "src/main.js",
+    "src/features/dashboard.js",
+    "src/features/borrowers.js",
+    "src/features/security-pin.js",
+    "src/core/ledger-v16.js",
+    "src/core/ledger.worker.js",
+    "src/core/background.worker.js",
+    "src/case-files/reader.mjs"
+  ],
+  outdir: join(dest, "src"),
+  outbase: "src",
+  bundle: true,
+  splitting: true,
+  format: "esm",
+  minify: true,
+  keepNames: true,
+  target: "es2022",
+  chunkNames: "chunks/chunk-[hash]",
+  external: ["*.wasm", "node:*"]
+});
+
+await mkdir(join(dest, "src/core/wasm"), { recursive: true });
+await copyFile("src/core/wasm/vyaj_engine.wasm", join(dest, "src/core/wasm/vyaj_engine.wasm"));
+
+async function minifyCssDir(dir) {
   const entries = await readdir(dir, { withFileTypes: true });
   for (const e of entries) {
     const full = join(dir, e.name);
     if (e.isDirectory()) {
-      await minifyDir(full);
-    } else if (/\.(m?js|css)$/.test(e.name)) {
+      await minifyCssDir(full);
+    } else if (e.name.endsWith(".css")) {
       const code = await readFile(full, "utf8");
-      const loader = e.name.endsWith(".css") ? "css" : "js";
-      const out = await transform(code, { loader, minify: true, keepNames: true, target: "es2022" });
+      const out = await transform(code, { loader: "css", minify: true, target: "es2022" });
       await writeFile(full, out.code, "utf8");
     }
   }
 }
-await minifyDir(join(dest, "src"));
-await minifyDir(join(dest, "css"));
+await minifyCssDir(join(dest, "css"));
 
 const rawManifest = JSON.parse(await readFile(join(dest, "manifest.json"), "utf8"));
 if (Array.isArray(rawManifest.icons)) {
@@ -51,7 +75,23 @@ if (Array.isArray(rawManifest.icons)) {
 }
 await writeFile(join(dest, "manifest.json"), JSON.stringify(rawManifest, null, 2) + "\n", "utf8");
 
-const worker = await readFile(join(dest, "sw.js"), "utf8");
+async function listDistSrc(dir, out = []) {
+  const entries = await readdir(dir, { withFileTypes: true });
+  for (const e of entries) {
+    const full = join(dir, e.name);
+    if (e.isDirectory()) await listDistSrc(full, out);
+    else if (/\.(m?js|wasm)$/.test(e.name)) out.push("./" + relative(dest, full).replace(/\\/g, "/"));
+  }
+  return out.sort();
+}
+const bundledSrcAssets = await listDistSrc(join(dest, "src"));
+const staticCoreAssets = [
+  "./", "./index.html", "./privacy.html", "./manifest.json",
+  "./icon.png", "./icon-192.png", "./icon-512.png", "./icon-512-maskable.png",
+  "./css/design-system.css", "./css/themes-enterprise.css", "./css/print-a4.css"
+];
+
+let worker = await readFile(join(dest, "sw.js"), "utf8");
 const cacheTag = worker.match(/^const CACHE_NAME\s*=\s*["']([^"']+)["'];/m)?.[1];
 if (!cacheTag || (cacheTag !== cacheBase && !cacheTag.startsWith(cacheBase + "-r"))) {
   throw new Error("Service worker cache version must match package.json");
@@ -59,6 +99,12 @@ if (!cacheTag || (cacheTag !== cacheBase && !cacheTag.startsWith(cacheBase + "-r
 
 const coreMatch = worker.match(/const\s+CORE_ASSETS\s*=\s*\[([\s\S]*?)\];/);
 if (!coreMatch) throw new Error("Could not locate CORE_ASSETS block in sw.js");
-for (const [, p] of coreMatch[1].matchAll(/["']\.\/([^"']+)["']/g)) await access(join(dest, p));
+const nextCoreBlock = `const CORE_ASSETS = [\n  ...SDK_ASSETS,\n${[...staticCoreAssets, ...bundledSrcAssets].map((p) => `  "${p}"`).join(",\n")}\n];`;
+worker = worker.replace(coreMatch[0], nextCoreBlock);
+await writeFile(join(dest, "sw.js"), worker, "utf8");
+
+for (const p of [...staticCoreAssets, ...bundledSrcAssets]) {
+  if (p !== "./") await access(join(dest, p.slice(2)));
+}
 for (const icon of rawManifest.icons) await access(join(dest, String(icon.src).split("?")[0]));
-console.log(`Static PWA packaged & esbuild-minified (dist/, v${appVersion}, cache=${cacheTag}).`);
+console.log(`Static PWA chunk-bundled & esbuild-minified (dist/, v${appVersion}, chunks=${bundledSrcAssets.length}, cache=${cacheTag}).`);

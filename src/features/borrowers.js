@@ -4,6 +4,7 @@ import { formatRupeesInr, formatPaiseInr, fmtYmMr, getIstTodayIso, getIstCurrent
 import { addBorrower, updateBorrower, syncInterestToCurrentRate, softDeleteBorrower, closeAccount, reopenAccount, collectMonthlyPayment, resetMonthPayment, payPastDueAmount, saveManualPastDue, deleteManualPastDue, addExtraPrincipal, reducePrincipal, saveHistoricalTerms, toggleOptInCompound, runOptInCompound, creditAdvanceWallet, applyAdvanceWalletToMonth, saveUnifiedPromises } from "../data/borrowers-repo.js";
 import { maybeAutoPostCashbook } from "../data/cashbook-repo.js";
 import { computeCustomerRisk } from "../core/customer-risk.js";
+import { computeVirtualWindow } from "../ui/virtual-list.js";
 import { buildPassbookData, openPassbookModal, openDigitalReceiptModal, openVachanChitthiModal, openDocsModal, openDrillListModal, renderBorrowerDocsTab } from "./borrowers-modals.js";
 import { esc, cleanMobile, fmtDateShort, prepareSmartSearch, showToast, triggerCall, openWhatsApp, openModal, closeModal, openConfirmDialog, openPromptDialog, printPureWhiteA4 } from "../ui/dom-utils.js";
 let openCardId = null;
@@ -348,8 +349,15 @@ function renderVirtualizedList(list, count, openIndex, build, key, force) {
                 mount(item.slot, item.group);
         }, { rootMargin: "600px 0px" });
     }
-    const first = Math.max(0, Math.floor(-top / (batch * estimate)) - Math.ceil(3 / batch));
-    const last = Math.max(1, Math.ceil((viewport - top + 600) / (batch * estimate)));
+    const win = computeVirtualWindow({
+        totalCount: size,
+        scrollTop: Math.max(0, -top),
+        viewportHeight: viewport + 600,
+        estimatedItemHeight: batch * estimate,
+        overscan: Math.max(1, Math.ceil(3 / batch))
+    });
+    const first = win.startIndex;
+    const last = Math.max(1, win.endIndex);
     for (let group = 0; group < size; group++) {
         const length = Math.min(batch, count - group * batch);
         let slot = previous[group];

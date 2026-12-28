@@ -1,5 +1,5 @@
 // Pin the module graph to one verified release until all previous clients have closed.
-const CACHE_NAME = "vyaj-infinity-cache-v3-5-3-r103-tier1-audit-fixes";
+const CACHE_NAME = "vyaj-infinity-cache-v3-5-3-r104-tier2-ultrafast-bundle";
 const SDK_ASSETS = ["app", "auth", "firestore", "messaging", "app-check"].map(
   (name) => "https://www.gstatic.com/firebasejs/11.10.0/firebase-" + name + "-compat.js"
 );
@@ -203,6 +203,20 @@ self.addEventListener("fetch", (event) => {
   }
 
   if (url.origin !== self.location.origin) return;
+
+  // Content-hashed esbuild chunks: instant Cache-First (immutable)
+  if (url.pathname.includes("/src/chunks/")) {
+    event.respondWith(
+      caches.open(CACHE_NAME).then(async (cache) => {
+        const hit = await cache.match(event.request);
+        if (hit) return hit;
+        const net = await fetch(event.request);
+        if (isValidResponseForPath(url.pathname, net)) cache.put(event.request, net.clone()).catch(() => {});
+        return net;
+      })
+    );
+    return;
+  }
 
   // Keep the HTML and module graph pinned together while a new worker is waiting.
   const core = CORE_ASSETS.find(path => new URL(path, self.registration.scope).pathname === url.pathname);
