@@ -1,9 +1,5 @@
 // =========================================================================
-// vyaj-aap — Smart English -> Marathi Transliteration & Translation Assist
-// 3-Tier Hybrid Engine:
-//   1. Google Input Tools (mr-t-i0-und) — Gboard/Indic Keyboard phonetic accuracy
-//   2. Chrome Built-in On-Device AI Translator API -> MyMemory Neural MT fallback
-//   3. Offline Maharashtra Finance/Address Smart Dictionary fallback
+// vyaj-aap — Super-Advance English -> Marathi Smart Assist Pro (r96)
 // =========================================================================
 
 const SKIP_TYPES = new Set([
@@ -11,9 +7,12 @@ const SKIP_TYPES = new Set([
   "month", "week", "url", "search", "color", "file", "range", "hidden", "checkbox", "radio"
 ]);
 
-const SKIP_FIELD_RE = /\b(upi|ifsc|email|mail|pan|aadhaar|aadhar|mobile|mob|phone|tel|pin|pass|password|cheque|chq|ref|utr|acc|account|lic|license|rate|amt|amount|date|qr|code|uid|search|filter|url|webhook|gst|cin|micr|otp)\b/i;
+const SKIP_FIELD_RE = /\b(cnr|case\s*no|caseno|fir|upi|ifsc|email|mail|pan|aadhaar|aadhar|mobile|mob|phone|tel|pin|pass|password|cheque|chq|ref|utr|acc|account|lic|license|rate|amt|amount|date|qr|code|uid|search|filter|url|webhook|gst|cin|micr|otp)\b/i;
 
-const ABBREV_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+const USER_DICT_KEY = "vyaj_mr_user_dict";
+const MAX_USER_DICT = 150;
+
+const LEGAL_FINANCE_PHRASES: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bCO\.?\s*OP\.?\s*HOU(?:S(?:ING)?)?\.?\s*SOC(?:IETY)?\.?\b/gi, "को-ऑप. हाऊसिंग सोसायटी"],
   [/\bCO-?OP\.?\s*HSG\.?\s*SOC(?:IETY)?\.?\b/gi, "को-ऑप. हाऊसिंग सोसायटी"],
   [/\bOFFICE\s*NO\.?\s*/gi, "ऑफिस क्र. "],
@@ -23,6 +22,28 @@ const ABBREV_RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bPLOT\s*NO\.?\s*/gi, "प्लॉट क्र. "],
   [/\bSR\.?\s*NO\.?\s*/gi, "सर्व्हे क्र. "],
   [/\bH\.?\s*NO\.?\s*/gi, "घर क्र. "],
+  [/\bHON'?BLE\b/gi, "माननीय"],
+  [/\bADV\.?\s+/gi, "अ‍ॅड. "],
+  [/\bPROMISSORY\s+NOTE\b/gi, "वचनचिट्ठी"],
+  [/\bDEMAND\s+NOTICE\b/gi, "मागणी नोटीस"],
+  [/\bCHEQUE\s+BOUNCE\b/gi, "चेक बाऊन्स"],
+  [/\bSUMMARY\s+SUIT\b/gi, "समरी दावा"],
+  [/\bLOK\s+ADALAT\b/gi, "लोकअदालत"],
+  [/\bGOLD\s+PLEDGE\b/gi, "सोने गहाण"],
+  [/\bGOLD\s+LOAN\b/gi, "सोने तारण कर्ज"],
+  [/\bPERSONAL\s+LOAN\b/gi, "वैयक्तिक कर्ज"],
+  [/\bBUSINESS\s+LOAN\b/gi, "व्यवसाय कर्ज"],
+  [/\bSIMPLE\s+INTEREST\b/gi, "सरळ व्याज"],
+  [/\bSTAMP\s+PAPER\b/gi, "स्टॅम्प पेपर"],
+  [/\bNO\s+OBJECTION\s+CERTIFICATE\b/gi, "ना-हरकत प्रमाणपत्र (NOC)"],
+  [/\bPOWER\s+OF\s+ATTORNEY\b/gi, "मुखत्यारपत्र"],
+  [/\bNON[\s-]?BAILABLE\s+WARRANT\b/gi, "अजामीनपात्र वॉरंट (NBW)"],
+  [/\bCROSS[\s-]?EXAMINATION\b/gi, "उलटतपासणी"],
+  [/\bSESSIONS\s+COURT\b/gi, "सत्र न्यायालय"],
+  [/\bDISTRICT\s+COURT\b/gi, "जिल्हा न्यायालय"],
+  [/\bHIGH\s+COURT\b/gi, "उच्च न्यायालय"],
+  [/\bCIVIL\s+COURT\b/gi, "दिवाणी न्यायालय"],
+  [/\bJMFC\b/gi, "प्रथम वर्ग न्यायदंडाधिकारी (JMFC)"],
   [/\bBLDG\.?\b/gi, "इमारत"],
   [/\bAPT\.?\b/gi, "अपार्टमेंट"],
   [/\bNR\.?\b/gi, "जवळ"],
@@ -47,20 +68,27 @@ const OFFLINE_DICT: Readonly<Record<string, string>> = {
   behind: "मागे", opposite: "समोर", station: "स्टेशन",
   finance: "फायनान्स", enterprises: "एंटरप्रायझेस", traders: "ट्रेडर्स",
   jewellers: "ज्वेलर्स", gold: "सोने", silver: "चांदी", chain: "साखळी",
-  ring: "अंगठी", bangle: "बांगडी", gram: "ग्रॅम", tola: "तोळा",
-  loan: "कर्ज", personal: "वैयक्तिक", business: "व्यवसाय", home: "गृह",
-  shop: "दुकान", office: "ऑफिस", cash: "रोख", cheque: "चेक",
-  bank: "बँक", interest: "व्याज", principal: "मुद्दल", amount: "रक्कम",
+  ring: "अंगठी", bangle: "बांगडी", mangalsutra: "मंगळसूत्र", necklace: "हार",
+  gram: "ग्रॅम", tola: "तोळा", loan: "कर्ज", personal: "वैयक्तिक",
+  business: "व्यवसाय", home: "गृह", shop: "दुकान", office: "ऑफिस",
+  cash: "रोख", cheque: "चेक", bank: "बँक", interest: "व्याज",
+  principal: "मुद्दल", amount: "रक्कम", damdupat: "दामदुप्पट",
   guarantor: "जामीनदार", witness: "साक्षीदार", borrower: "कर्जदार",
+  lender: "सावकार", pledge: "गहाण", collateral: "तारण",
   purpose: "कारण", urgent: "तातडीचे", medical: "वैद्यकीय", education: "शिक्षण",
   marriage: "लग्न", agriculture: "शेती", vehicle: "वाहन", property: "मालमत्ता",
   document: "दस्तऐवज", receipt: "पावती", agreement: "करार", notice: "नोटीस",
   paid: "भरले", pending: "थकीत", month: "महिना", year: "वर्ष",
+  plaintiff: "वादी", complainant: "फिर्यादी", defendant: "प्रतिवादी",
+  accused: "आरोपी", advocate: "अ‍ॅडव्होकेट", court: "न्यायालय",
+  summons: "समन्स", warrant: "वॉरंट", hearing: "सुनावणी", evidence: "पुरावा",
+  decree: "हुकूमनामा", darkhast: "दरखास्त", affidavit: "प्रतिज्ञापत्र",
+  vakalatnama: "वकीलपत्र", settlement: "तडजोड", compromise: "समझोता",
   shiv: "शिव", narayan: "नारायण", shri: "श्री", ganesh: "गणेश",
   laxmi: "लक्ष्मी", sai: "साई", om: "ओम", ram: "राम", krishna: "कृष्ण"
 };
 
-const MAX_CACHE = 250;
+const MAX_CACHE = 300;
 const translitCache = new Map<string, string[]>();
 const meaningCache = new Map<string, string>();
 let chromeTranslatorPromise: Promise<{ translate: (t: string) => Promise<string> } | null> | null = null;
@@ -74,19 +102,38 @@ function cacheSet<V>(map: Map<string, V>, key: string, val: V): void {
   map.set(key, val);
 }
 
-export function hasLatinWords(text: string): boolean {
-  return /[A-Za-z]{2,}/.test(text || "");
+export function loadUserMarathiDict(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(USER_DICT_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, string>) : {};
+  } catch { return {}; }
 }
 
-export function hasDevanagari(text: string): boolean {
-  return /[\u0900-\u097F]/.test(text || "");
+export function rememberUserMarathiChoice(english: string, marathi: string): void {
+  const k = String(english || "").trim().toLowerCase();
+  const v = String(marathi || "").trim();
+  if (!k || !v || k.length > 140 || !hasDevanagari(v)) return;
+  try {
+    const dict = loadUserMarathiDict();
+    delete dict[k];
+    dict[k] = v;
+    const keys = Object.keys(dict);
+    while (keys.length > MAX_USER_DICT) {
+      const oldest = keys.shift();
+      if (oldest) delete dict[oldest];
+    }
+    localStorage.setItem(USER_DICT_KEY, JSON.stringify(dict));
+  } catch { /* ignore quota */ }
 }
+
+export function hasLatinWords(text: string): boolean { return /[A-Za-z]{2,}/.test(text || ""); }
+export function hasDevanagari(text: string): boolean { return /[\u0900-\u097F]/.test(text || ""); }
 
 export function preprocessMarathiAbbreviations(text: string): string {
   let out = String(text || "");
-  for (const [re, rep] of ABBREV_RULES) {
-    out = out.replace(re, rep);
-  }
+  for (const [re, rep] of LEGAL_FINANCE_PHRASES) out = out.replace(re, rep);
   return out.replace(/\s{2,}/g, " ").trim();
 }
 
@@ -95,10 +142,7 @@ export function offlineMarathiFallback(text: string): string {
   let replaced = 0;
   const out = pre.replace(/[A-Za-z]+/g, (word) => {
     const hit = OFFLINE_DICT[word.toLowerCase()];
-    if (hit) {
-      replaced++;
-      return hit;
-    }
+    if (hit) { replaced++; return hit; }
     return word;
   });
   return replaced > 0 || hasDevanagari(out) ? out : "";
@@ -155,16 +199,20 @@ export interface MarathiSuggestions {
   primary: string;
   alternates: string[];
   meaning: string;
-  source: "google" | "offline";
+  source: "memory" | "google" | "offline";
 }
 
 export async function fetchGoogleTransliterate(
   rawText: string,
   signal?: AbortSignal
-): Promise<{ primary: string; alternates: string[]; source: "google" | "offline" }> {
-  const pre = preprocessMarathiAbbreviations(rawText);
+): Promise<{ primary: string; alternates: string[]; source: "memory" | "google" | "offline" }> {
+  const rawTrim = String(rawText || "").trim();
+  const learned = loadUserMarathiDict()[rawTrim.toLowerCase()];
+
+  const pre = preprocessMarathiAbbreviations(rawTrim);
   if (!hasLatinWords(pre)) {
-    return { primary: hasDevanagari(pre) ? pre : "", alternates: [], source: "offline" };
+    const prim = learned || (hasDevanagari(pre) ? pre : "");
+    return { primary: prim, alternates: [], source: learned ? "memory" : "offline" };
   }
 
   const tokens = pre.split(/([^A-Za-z ]+)/);
@@ -193,7 +241,7 @@ export async function fetchGoogleTransliterate(
     }
 
     if (anyHit) {
-      const primary = rebuilt.join("").replace(/\s{2,}/g, " ").trim();
+      const googlePrimary = rebuilt.join("").replace(/\s{2,}/g, " ").trim();
       const alternates: string[] = [];
       if (latinIndices.length === 1 && results[0].length > 1) {
         const idx = latinIndices[0];
@@ -204,19 +252,21 @@ export async function fetchGoogleTransliterate(
           const altTokens = [...tokens];
           altTokens[idx] = `${lead}${alt}${trail}`;
           const built = altTokens.join("").replace(/\s{2,}/g, " ").trim();
-          if (built && built !== primary && !alternates.includes(built)) {
-            alternates.push(built);
-          }
+          if (built && built !== googlePrimary && !alternates.includes(built)) alternates.push(built);
         }
       }
-      return { primary, alternates, source: "google" };
+      if (learned) {
+        const alts = [googlePrimary, ...alternates].filter((a) => a && a !== learned).slice(0, 2);
+        return { primary: learned, alternates: alts, source: "memory" };
+      }
+      return { primary: googlePrimary, alternates, source: "google" };
     }
   } catch (err: any) {
     if (err?.name === "AbortError") throw err;
   }
 
-  const fb = offlineMarathiFallback(rawText);
-  return { primary: fb, alternates: [], source: "offline" };
+  if (learned) return { primary: learned, alternates: [], source: "memory" };
+  return { primary: offlineMarathiFallback(rawTrim), alternates: [], source: "offline" };
 }
 
 async function getChromeTranslator(): Promise<{ translate: (t: string) => Promise<string> } | null> {
@@ -228,19 +278,23 @@ async function getChromeTranslator(): Promise<{ translate: (t: string) => Promis
       const avail = await g.Translator.availability({ sourceLanguage: "en", targetLanguage: "mr" });
       if (avail !== "available") return null;
       return await g.Translator.create({ sourceLanguage: "en", targetLanguage: "mr" });
-    } catch {
-      return null;
-    }
+    } catch { return null; }
   })();
   return chromeTranslatorPromise;
 }
 
 export async function fetchMarathiMeaning(rawText: string, signal?: AbortSignal): Promise<string> {
   const clean = String(rawText || "").trim();
-  if (!hasLatinWords(clean) || clean.length < 3 || clean.length > 220) return "";
+  if (!hasLatinWords(clean) || clean.length < 3 || clean.length > 260) return "";
   const key = clean.toLowerCase();
   const cached = meaningCache.get(key);
   if (cached !== undefined) return cached;
+
+  const dictHit = offlineMarathiFallback(clean);
+  if (dictHit && !hasLatinWords(dictHit) && hasDevanagari(dictHit)) {
+    cacheSet(meaningCache, key, dictHit);
+    return dictHit;
+  }
 
   try {
     const tr = await getChromeTranslator();
@@ -260,13 +314,7 @@ export async function fetchMarathiMeaning(rawText: string, signal?: AbortSignal)
     const data = await res.json();
     const text = String(data?.responseData?.translatedText || "").trim();
     const matchScore = Number(data?.responseData?.match ?? 0);
-    if (
-      text &&
-      matchScore >= 0.45 &&
-      hasDevanagari(text) &&
-      !/MYMEMORY WARNING|INVALID|QUERY LENGTH/i.test(text) &&
-      text.toLowerCase() !== key
-    ) {
+    if (text && matchScore >= 0.45 && hasDevanagari(text) && !/MYMEMORY WARNING|INVALID|QUERY LENGTH/i.test(text) && text.toLowerCase() !== key) {
       cacheSet(meaningCache, key, text);
       return text;
     }
@@ -286,6 +334,11 @@ export async function getMarathiSuggestions(rawText: string, signal?: AbortSigna
   return { primary: tr.primary, alternates: tr.alternates, meaning: cleanMean, source: tr.source };
 }
 
+function getSpeechRecognitionCtor(): any {
+  const w = globalThis as any;
+  return w.SpeechRecognition || w.webkitSpeechRecognition || null;
+}
+
 function isAssistEnabled(): boolean {
   try { return localStorage.getItem("vyaj_mr_assist") !== "off"; } catch { return true; }
 }
@@ -303,10 +356,13 @@ export function initMarathiAssist(): void {
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let undoTimer: ReturnType<typeof setTimeout> | null = null;
   let abortCtrl: AbortController | null = null;
+  let activeRec: any = null;
   let seq = 0;
   let dismissedForEl: WeakSet<Element> = new WeakSet();
 
+  const stopVoice = (): void => { try { activeRec?.stop?.(); } catch {} activeRec = null; };
   const removeBar = (): void => {
+    stopVoice();
     if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
     if (undoTimer) { clearTimeout(undoTimer); undoTimer = null; }
     if (abortCtrl) { abortCtrl.abort(); abortCtrl = null; }
@@ -318,15 +374,51 @@ export function initMarathiAssist(): void {
       barEl = document.createElement("div");
       barEl.className = "mrAssistBar";
       barEl.setAttribute("role", "region");
-      barEl.setAttribute("aria-label", "मराठी भाषांतर सूचना");
+      barEl.setAttribute("aria-label", "मराठी स्मार्ट भाषांतर सूचना");
     }
-    if (barEl.previousElementSibling !== target) {
-      target.insertAdjacentElement("afterend", barEl);
-    }
+    if (barEl.previousElementSibling !== target) target.insertAdjacentElement("afterend", barEl);
     return barEl;
   };
 
+  const startVoiceInput = (target: HTMLInputElement | HTMLTextAreaElement, btn: HTMLButtonElement): void => {
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor) return;
+    if (activeRec) { stopVoice(); btn.textContent = "🎤 बोला"; return; }
+    try {
+      const rec = new Ctor();
+      rec.lang = "mr-IN";
+      rec.interimResults = false;
+      rec.maxAlternatives = 1;
+      activeRec = rec;
+      btn.textContent = "🔴 ऐकत आहे...";
+      rec.onresult = (ev: any) => {
+        const spoken = String(ev?.results?.[0]?.[0]?.transcript || "").trim();
+        if (spoken) {
+          const cur = String(target.value || "").trim();
+          target.value = cur ? `${cur} ${spoken}` : spoken;
+          target.dispatchEvent(new Event("input", { bubbles: true }));
+          target.dispatchEvent(new Event("change", { bubbles: true }));
+          target.focus();
+        }
+      };
+      rec.onerror = () => { activeRec = null; btn.textContent = "🎤 बोला"; };
+      rec.onend = () => { activeRec = null; btn.textContent = "🎤 बोला"; };
+      rec.start();
+    } catch { activeRec = null; btn.textContent = "🎤 बोला"; }
+  };
+
+  const findSiblingEnglishFields = (target: HTMLInputElement | HTMLTextAreaElement): Array<HTMLInputElement | HTMLTextAreaElement> => {
+    const scope = target.closest(".modal-card, form") as HTMLElement | null;
+    if (!scope) return [];
+    const list: Array<HTMLInputElement | HTMLTextAreaElement> = [];
+    scope.querySelectorAll("input, textarea").forEach((node) => {
+      if (shouldOfferMarathiAssist(node) && hasLatinWords(node.value)) list.push(node);
+    });
+    return list;
+  };
+
   const applyChoice = (target: HTMLInputElement | HTMLTextAreaElement, chosen: string, original: string): void => {
+    rememberUserMarathiChoice(original, chosen);
     target.value = chosen;
     target.dispatchEvent(new Event("input", { bubbles: true }));
     target.dispatchEvent(new Event("change", { bubbles: true }));
@@ -336,7 +428,7 @@ export function initMarathiAssist(): void {
     bar.innerHTML = "";
     const okSpan = document.createElement("span");
     okSpan.className = "mrAssistTag";
-    okSpan.textContent = "✓ मराठी भरले";
+    okSpan.textContent = "✓ मराठी भरले (लक्षात ठेवले)";
     bar.appendChild(okSpan);
 
     const undoBtn = document.createElement("button");
@@ -354,16 +446,51 @@ export function initMarathiAssist(): void {
     bar.appendChild(undoBtn);
 
     if (undoTimer) clearTimeout(undoTimer);
-    undoTimer = setTimeout(() => {
-      if (barEl && activeEl === target) removeBar();
-    }, 5500);
+    undoTimer = setTimeout(() => { if (barEl && activeEl === target) removeBar(); }, 5500);
   };
 
-  const renderSuggestions = (
-    target: HTMLInputElement | HTMLTextAreaElement,
-    original: string,
-    sug: MarathiSuggestions
-  ): void => {
+  const convertAllModalFields = async (target: HTMLInputElement | HTMLTextAreaElement, btn: HTMLButtonElement): Promise<void> => {
+    const fields = findSiblingEnglishFields(target);
+    if (!fields.length) return;
+    btn.disabled = true;
+    btn.textContent = "⏳ बदलत आहे...";
+    const originals = fields.map((f) => ({ el: f, val: f.value }));
+    await Promise.all(
+      originals.map(async ({ el, val }) => {
+        try {
+          const r = await fetchGoogleTransliterate(val);
+          if (r.primary && hasDevanagari(r.primary)) {
+            el.value = r.primary;
+            el.dispatchEvent(new Event("input", { bubbles: true }));
+            el.dispatchEvent(new Event("change", { bubbles: true }));
+          }
+        } catch { /* skip */ }
+      })
+    );
+    const bar = ensureBar(target);
+    bar.innerHTML = "";
+    const ok = document.createElement("span");
+    ok.className = "mrAssistTag";
+    ok.textContent = `⚡ ${originals.length} रकाने मराठीत झाले`;
+    bar.appendChild(ok);
+
+    const undoAll = document.createElement("button");
+    undoAll.type = "button";
+    undoAll.className = "mrAssistUndo";
+    undoAll.textContent = "↩️ सर्व परत";
+    undoAll.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      for (const { el, val } of originals) {
+        el.value = val;
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+      scheduleSuggest(target, 60);
+    });
+    bar.appendChild(undoAll);
+  };
+
+  const renderSuggestions = (target: HTMLInputElement | HTMLTextAreaElement, original: string, sug: MarathiSuggestions): void => {
     if (activeEl !== target) return;
     if (!sug.primary && !sug.meaning) { removeBar(); return; }
 
@@ -372,7 +499,7 @@ export function initMarathiAssist(): void {
 
     const tag = document.createElement("span");
     tag.className = "mrAssistTag";
-    tag.textContent = sug.source === "google" ? "अ मराठी:" : "अ ऑफलाइन:";
+    tag.textContent = sug.source === "memory" ? "★ सेव्ह मराठी:" : (sug.source === "google" ? "अ मराठी:" : "अ ऑफलाइन:");
     bar.appendChild(tag);
 
     const makeChip = (label: string, value: string, cls: string): HTMLButtonElement => {
@@ -380,11 +507,7 @@ export function initMarathiAssist(): void {
       btn.type = "button";
       btn.className = cls;
       btn.textContent = label;
-      btn.title = "या कॉलममध्ये भरण्यासाठी क्लिक करा";
-      btn.addEventListener("pointerdown", (e) => {
-        e.preventDefault();
-        applyChoice(target, value, original);
-      });
+      btn.addEventListener("pointerdown", (e) => { e.preventDefault(); applyChoice(target, value, original); });
       return btn;
     };
 
@@ -392,16 +515,30 @@ export function initMarathiAssist(): void {
     for (const alt of sug.alternates) bar.appendChild(makeChip(alt, alt, "mrAssistChip mrAssistChipAlt"));
     if (sug.meaning) bar.appendChild(makeChip(`🌐 अर्थ: ${sug.meaning}`, sug.meaning, "mrAssistChip mrAssistChipMean"));
 
+    if (getSpeechRecognitionCtor()) {
+      const micBtn = document.createElement("button");
+      micBtn.type = "button";
+      micBtn.className = "mrAssistVoice";
+      micBtn.textContent = "🎤 बोला";
+      micBtn.addEventListener("pointerdown", (e) => { e.preventDefault(); startVoiceInput(target, micBtn); });
+      bar.appendChild(micBtn);
+    }
+
+    const bulkCount = findSiblingEnglishFields(target).length;
+    if (bulkCount >= 2) {
+      const bulkBtn = document.createElement("button");
+      bulkBtn.type = "button";
+      bulkBtn.className = "mrAssistBulk";
+      bulkBtn.textContent = `⚡ सर्व ${bulkCount} रकाने मराठी`;
+      bulkBtn.addEventListener("pointerdown", (e) => { e.preventDefault(); void convertAllModalFields(target, bulkBtn); });
+      bar.appendChild(bulkBtn);
+    }
+
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";
     closeBtn.className = "mrAssistClose";
     closeBtn.textContent = "✕";
-    closeBtn.title = "ही पट्टी लपवा";
-    closeBtn.addEventListener("pointerdown", (e) => {
-      e.preventDefault();
-      dismissedForEl.add(target);
-      removeBar();
-    });
+    closeBtn.addEventListener("pointerdown", (e) => { e.preventDefault(); dismissedForEl.add(target); removeBar(); });
     bar.appendChild(closeBtn);
   };
 
@@ -421,14 +558,11 @@ export function initMarathiAssist(): void {
       if (abortCtrl) abortCtrl.abort();
       abortCtrl = new AbortController();
       const mySeq = ++seq;
-
       try {
         const sug = await getMarathiSuggestions(curVal, abortCtrl.signal);
         if (mySeq !== seq || activeEl !== target) return;
         renderSuggestions(target, curVal, sug);
-      } catch (err: any) {
-        if (err?.name === "AbortError") return;
-      }
+      } catch (err: any) { if (err?.name === "AbortError") return; }
     }, delayMs);
   };
 
@@ -456,12 +590,8 @@ export function initMarathiAssist(): void {
     const next = (ev as FocusEvent).relatedTarget as Element | null;
     if (next && barEl && barEl.contains(next)) return;
     const prev = activeEl;
-    setTimeout(() => {
-      if (activeEl === prev && document.activeElement !== prev) { activeEl = null; removeBar(); }
-    }, 180);
+    setTimeout(() => { if (activeEl === prev && document.activeElement !== prev) { activeEl = null; removeBar(); } }, 180);
   }, true);
 
-  document.addEventListener("keydown", (ev) => {
-    if (ev.key === "Escape" && barEl) removeBar();
-  }, true);
+  document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && barEl) removeBar(); }, true);
 }
