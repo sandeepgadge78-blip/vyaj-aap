@@ -3,6 +3,7 @@ import { getIstTodayIso, computeBorrowerLedger, toPaise, formatPaiseInr as money
 import { noticeKey, requireAccount } from "../data/account-image.js";
 import { encryptBackupPayload, decryptBackupPayload, loadLatestCloudBackup } from "../data/backup-vault.js";
 import { closeModal, openModal, showToast, esc, printPureWhiteA4 } from "../ui/dom-utils.js";
+import { getSavedLenderStamp, renderLenderStampMarkup } from "../ui/lender-stamp.js";
 import { isPinEnabled, isUnlockedInSession } from "./security-pin.js";
 import { createPrintDraft } from "./vachan-print.js";
 import { advocateKeys, claim, copyTypes, dates, documentHtml, keys, labels, plusDays, problem, specific, titles, warnings } from "./notice-law.js";
@@ -48,7 +49,14 @@ function readFile(file) {
 }
 const safeImage = (s) => /^data:image\/(png|jpeg|webp);base64,[a-zA-Z0-9+/=]+$/.test(s);
 function paper(d) {
-    const html = documentHtml(d);
+    const uid = getState().user?.uid || "guest";
+    const savedStamp = getSavedLenderStamp(uid);
+    const stampHtml = renderLenderStampMarkup(savedStamp, {
+        bizName: d.sender || d.signer || "",
+        licenceNo: d.license || "",
+        area: d.place || "",
+    });
+    const html = documentHtml(stampHtml ? { ...d, __lenderStampHtml: stampHtml } : d);
     return safeImage(d.logo) ? html.replace("<header", '<img class="ntLogo" alt="" src="' + esc(d.logo) + '"><header') : html;
 }
 export function openNotices(borrowerId = "", kind = "", variant = "B") {

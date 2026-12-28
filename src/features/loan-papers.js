@@ -3,6 +3,7 @@ import { computeBorrowerLedger, formatPaiseInr, getIstTodayIso, parseStrictDate,
 import { listBorrowerDocuments, saveLoanPaper } from "../data/borrowers-repo.js";
 import { compressImageFileToDataUrl, closeModal, esc, openModal, printPureWhiteA4, showToast } from "../ui/dom-utils.js";
 import { buildQrMatrix } from "../ui/qr-offline.js";
+import { getSavedLenderStamp, saveLenderStamp, clearLenderStamp, processStampImageFile, renderLenderStampMarkup } from "../ui/lender-stamp.js";
 import { isPinEnabled, isUnlockedInSession } from "./security-pin.js";
 import { amountWords, createPrintDraft } from "./vachan-print.js";
 import { plusDays } from "./notice-law.js";
@@ -212,7 +213,7 @@ export function paperWarnings(d, types, today = getIstTodayIso()) {
         w.push("कलम ४२ सूचना: वचनचिठ्ठीवर कधीही कोरी सही घेऊ नये; संपूर्ण तपशील भरूनच स्वाक्षरी घ्यावी.");
     return w;
 }
-export function paperHtml(d, types, passbookRowsHtml = "") {
+export function paperHtml(d, types, passbookRowsHtml = "", stamp = null) {
     const error = paperProblem(d, types);
     if (error)
         throw Error(error);
@@ -531,8 +532,11 @@ export function paperHtml(d, types, passbookRowsHtml = "") {
             : "";
         const signCellsHtml = signRoles.map((r) => {
             const thumbBox = (showThumb && r.thumb) ? `<div class="lpThumbBox">${en ? "LTI /<br>Thumb" : "डावा<br>अंगठा"}</div>` : "";
-            const sealBox = (showSeal && r.seal) ? `<div class="lpSealBox">${en ? "Office<br>Seal" : "सावकार<br>शिक्का"}</div>` : "";
-            return `<div class="lpSignCell"><div class="lpSignRow">${thumbBox}<div class="lpSignCol"><div class="lpSignLine"></div><b>${esc(r.label)}</b>${r.name ? `<span class="lpSignName">(${esc(r.name)})</span>` : ""}</div>${sealBox}</div></div>`;
+            const stampAbove = (showSeal && r.seal)
+                ? renderLenderStampMarkup(stamp, { bizName: raw("lender"), licenceNo: raw("licence"), area: raw("licenceArea") || raw("place") })
+                : "";
+            const sealBox = (showSeal && r.seal && !stampAbove) ? `<div class="lpSealBox">${en ? "Office<br>Seal" : "सावकार<br>शिक्का"}</div>` : "";
+            return `<div class="lpSignCell"><div class="lpSignRow">${thumbBox}<div class="lpSignCol">${stampAbove}<div class="lpSignLine"></div><b>${esc(r.label)}</b>${r.name ? `<span class="lpSignName">(${esc(r.name)})</span>` : ""}</div>${sealBox}</div></div>`;
         }).join("");
         const showW1 = includeKey("witness");
         const showW2 = includeKey("second");
@@ -680,7 +684,7 @@ export function openLoanPapers(record) {
     const q = (s) => card.querySelector(s);
     function renderHtml(targetTypes) {
         syncIncKeys();
-        return paperHtml(d, targetTypes, targetTypes.includes("form15") ? buildPassbookTable(b, d.lang === "en") : "");
+        return paperHtml(d, targetTypes, targetTypes.includes("form15") ? buildPassbookTable(b, d.lang === "en") : "", getSavedLenderStamp(uid));
     }
     function summary() {
         const err = paperProblem(d, types);
@@ -724,7 +728,26 @@ export function openLoanPapers(record) {
             `</div>` +
             (types.length > 1 ? `<div class="lpBar"><span style="font-size:.78rem;font-weight:700;">स्वतंत्र PDF:</span> ${types.map((t) => btn("printOne:" + t, "📄 " + titles[t].split("•")[0].trim(), "xs")).join("")}</div>` : "") +
             `<div class="lpHistory"></div><div class="lpPreview"></div>` +
-            `<div class="lpActions">${demo ? "" : `<div class="lpBar"><label style="font-size:.82rem;">स्वाक्षरी केलेली प्रत • PDF ≤ 250 KB किंवा फोटो<input type="file" accept="application/pdf,image/png,image/jpeg,image/webp"></label>${btn("signed", "📎 स्वाक्षरीची प्रत जतन करा", "sm")}</div>`}</div>`;
+            `<div class="lpActions">${(() => {
+                const curStamp = getSavedLenderStamp(uid);
+                const stPrev = curStamp ? renderLenderStampMarkup(curStamp, { bizName: d.lender || "", licenceNo: d.licence || "", area: d.licenceArea || d.place || "" }) : "";
+                const stampUi = `<div class="lpStampBox">` +
+                    `<div class="lpStampHead"><b>🔏 सावकारी परवाना शिक्का (सावकाराच्या सहीवर आपोआप येईल)</b><span class="lpStampState">${curStamp ? "✅ जतन आहे" : "जतन नाही"}</span></div>` +
+                    (stPrev ? `<div class="lpStampThumb">${stPrev}</div>` : "") +
+                    `<div class="lpBar">` +
+                    btn("stampUpload", "📤 शिक्का फोटो जतन करा (ऑटो-क्लीन)", "sm") +
+                    btn("stampRound", "🔏 गोल डिजिटल शिक्का", "xs") +
+                    btn("stampRect", "🟦 आयताकृती शिक्का", "xs") +
+                    (curStamp ? btn("stampClear", "🗑️ शिक्का काढा", "xs") : "") +
+                    `</div>` +
+                    (curStamp ? `<div class="lpBar">` +
+                        (curStamp.mode !== "image" ? `<span style="font-size:.74rem;">शाई:</span>${btn("stampInk:blue", "निळी", "xs")}${btn("stampInk:purple", "जांभळी", "xs")}${btn("stampInk:black", "काळी", "xs")}` : "") +
+                        `<span style="font-size:.74rem;">साइज:</span>${btn("stampSize:sm", "लहान", "xs")}${btn("stampSize:md", "मध्यम", "xs")}${btn("stampSize:lg", "मोठा", "xs")}` +
+                        `</div>` : "") +
+                    `</div>`;
+                const signedUi = demo ? "" : `<div class="lpBar"><label style="font-size:.82rem;">स्वाक्षरी केलेली प्रत • PDF ≤ 250 KB किंवा फोटो<input type="file" accept="application/pdf,image/png,image/jpeg,image/webp"></label>${btn("signed", "📎 स्वाक्षरीची प्रत जतन करा", "sm")}</div>`;
+                return stampUi + signedUi;
+            })()}</div>`;
         summary();
     }
     function readHistory(i) {
@@ -895,6 +918,57 @@ export function openLoanPapers(record) {
                 d.surety = people[i] || "";
                 if (d.surety)
                     incSet.add("surety");
+                return draw();
+            }
+            if (cmd === "stampUpload") {
+                const picker = document.createElement("input");
+                picker.type = "file";
+                picker.accept = "image/png,image/jpeg,image/webp";
+                picker.onchange = async () => {
+                    const f = picker.files?.[0];
+                    if (!f || !active())
+                        return;
+                    try {
+                        const cleanUrl = await processStampImageFile(f);
+                        const cur = getSavedLenderStamp(uid);
+                        if (!saveLenderStamp(uid, { mode: "image", dataUrl: cleanUrl, size: cur?.size || "md", enabled: true })) {
+                            throw new Error("स्टोरेज मर्यादा पूर्ण झाली.");
+                        }
+                        showToast("✅ सावकारी परवाना शिक्का जतन झाला! सहीच्या वर आपोआप येईल.", "ok");
+                        draw();
+                    }
+                    catch (err) {
+                        showToast("❌ " + (err?.message || "शिक्का जतन करता आला नाही."), "err");
+                    }
+                };
+                picker.click();
+                return;
+            }
+            if (cmd === "stampRound" || cmd === "stampRect") {
+                const cur = getSavedLenderStamp(uid);
+                saveLenderStamp(uid, { mode: cmd === "stampRound" ? "auto-round" : "auto-rect", ink: cur?.ink || "blue", size: cur?.size || "md", enabled: true });
+                showToast("✅ डिजिटल सावकारी परवाना शिक्का जतन झाला!", "ok");
+                return draw();
+            }
+            if (cmd === "stampInk" && (arg === "blue" || arg === "purple" || arg === "black")) {
+                const cur = getSavedLenderStamp(uid);
+                if (cur) {
+                    saveLenderStamp(uid, { ...cur, ink: arg });
+                    draw();
+                }
+                return;
+            }
+            if (cmd === "stampSize" && (arg === "sm" || arg === "md" || arg === "lg")) {
+                const cur = getSavedLenderStamp(uid);
+                if (cur) {
+                    saveLenderStamp(uid, { ...cur, size: arg });
+                    draw();
+                }
+                return;
+            }
+            if (cmd === "stampClear") {
+                clearLenderStamp(uid);
+                showToast("🗑️ सावकारी शिक्का काढला.", "ok");
                 return draw();
             }
             if (cmd === "history")

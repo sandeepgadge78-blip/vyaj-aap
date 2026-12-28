@@ -442,12 +442,13 @@ export function documentHtml(d) {
     const rpadHtml = showRpadBox
         ? `<div class="ntRpadBox"><b>${en ? "RPAD / Speed Post Receipt" : "RPAD / स्पीड पोस्ट पावती"}</b><br><small>${en ? "Tracking No.:" : "ट्रॅकिंग क्र.:"} ${nz(d.tracking) ? esc(nz(d.tracking)) : "______________"}</small></div>`
         : "";
-    const sealHtml = showSeal
+    const lenderStampHtml = (!adv && showSeal && d.__lenderStampHtml) ? d.__lenderStampHtml : "";
+    const sealHtml = (showSeal && !lenderStampHtml)
         ? `<div class="ntSealBox">${adv ? (en ? "Advocate<br>Seal" : "अ‍ॅडव्होकेट<br>शिक्का") : (en ? "Office<br>Seal" : "सावकार<br>शिक्का")}</div>`
         : "";
     const signBlock = adv
         ? `<div class="noticeFoot"><div class="ntFootLeft">${rpadHtml}<div class="ntClientApprove"><div class="ntSignLine"></div><small>${en ? "Instructed & Approved by Client" : "अशील मान्यता स्वाक्षरी"}</small><br><small>(${clientName})</small></div></div><div class="ntFootRight">${sealHtml}<div class="ntSignCol"><b>${en ? "Yours faithfully," : "आपला विश्वासू,"}</b><div class="ntSignLine"></div><b>${get("advName") || (en ? "Advocate" : "अ‍ॅडव्होकेट")}</b>${get("advBar") ? `<br><small>${get("advBar")}</small>` : ""}<br><small>${en ? "Advocate for" : "वकील तर्फे"} ${clientName}</small></div></div></div>`
-        : `<div class="noticeFoot"><div class="ntFootLeft">${rpadHtml}<div><small>${en ? "Please furnish payment receipt if already paid." : "भरणा केला असल्यास पावती पाठवावी."}</small></div></div><div class="ntFootRight">${sealHtml}<div class="ntSignCol"><div class="ntSignLine"></div><b>${get("signer") || clientName}</b></div></div></div>`;
+        : `<div class="noticeFoot"><div class="ntFootLeft">${rpadHtml}<div><small>${en ? "Please furnish payment receipt if already paid." : "भरणा केला असल्यास पावती पाठवावी."}</small></div></div><div class="ntFootRight">${sealHtml}<div class="ntSignCol">${lenderStampHtml}<div class="ntSignLine"></div><b>${get("signer") || clientName}</b></div></div></div>`;
     const bottomStrip = `<div class="ntBottomStrip"><span>${esc(noticeRef)}</span><span>${en ? "Sender Initials: ________" : "स्वाक्षरी लघुखूण: ________"}</span><span>${en ? "Page 1 / 1" : "पान १ / १"}</span></div>`;
     const bodyHtml = topWrap + dispatchLine + metaHtml + toBlock + subjBlock + salutation + para1 + para2 +
         `<h3>${en ? "STATEMENT OF ACCOUNT & DEMAND" : "हिशेब तक्ता व एकूण मागणी"}</h3>` +
