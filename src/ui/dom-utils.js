@@ -500,6 +500,7 @@ export function closeAllModals() {
     document.body.style.overflow = "";
 }
 let _printInFlight = false;
+let _pendingAfterPrint = null;
 export function printPureWhiteA4(htmlContent, immediate = false) {
     if (_printInFlight)
         return;
@@ -517,11 +518,16 @@ export function printPureWhiteA4(htmlContent, immediate = false) {
             return;
         cleaned = true;
         _printInFlight = false;
+        if (_pendingAfterPrint === cleanup)
+            _pendingAfterPrint = null;
         const area = document.getElementById("printArea");
         if (area)
             area.innerHTML = "";
     };
     if (typeof window !== "undefined") {
+        if (_pendingAfterPrint)
+            window.removeEventListener("afterprint", _pendingAfterPrint);
+        _pendingAfterPrint = cleanup;
         window.addEventListener("afterprint", cleanup, { once: true });
     }
     const fallbackTimer = setTimeout(() => { _printInFlight = false; }, 1500);
@@ -530,9 +536,12 @@ export function printPureWhiteA4(htmlContent, immediate = false) {
             window.print();
         }
         catch {
-            clearTimeout(fallbackTimer);
             cleanup();
             showToast("प्रिंट उघडता आली नाही. पुन्हा प्रयत्न करा.", "err");
+        }
+        finally {
+            clearTimeout(fallbackTimer);
+            _printInFlight = false;
         }
     };
     if (immediate)

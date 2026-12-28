@@ -546,6 +546,7 @@ export function closeAllModals(): void {
 
 
 let _printInFlight = false;
+let _pendingAfterPrint: (() => void) | null = null;
 export function printPureWhiteA4(htmlContent: string, immediate = false): void {
   if (_printInFlight) return;
   _printInFlight = true;
@@ -562,10 +563,13 @@ export function printPureWhiteA4(htmlContent: string, immediate = false): void {
     if (cleaned) return;
     cleaned = true;
     _printInFlight = false;
+    if (_pendingAfterPrint === cleanup) _pendingAfterPrint = null;
     const area = document.getElementById("printArea");
     if (area) area.innerHTML = "";
   };
   if (typeof window !== "undefined") {
+    if (_pendingAfterPrint) window.removeEventListener("afterprint", _pendingAfterPrint);
+    _pendingAfterPrint = cleanup;
     window.addEventListener("afterprint", cleanup, { once: true });
   }
   const fallbackTimer = setTimeout(() => { _printInFlight = false; }, 1500);
@@ -574,9 +578,11 @@ export function printPureWhiteA4(htmlContent: string, immediate = false): void {
     try {
       window.print();
     } catch {
-      clearTimeout(fallbackTimer);
       cleanup();
       showToast("प्रिंट उघडता आली नाही. पुन्हा प्रयत्न करा.", "err");
+    } finally {
+      clearTimeout(fallbackTimer);
+      _printInFlight = false;
     }
   };
   if (immediate) launchPrint();
