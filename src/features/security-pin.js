@@ -1348,8 +1348,15 @@ export function openBackupVaultModal(onVaultUpdated = null) {
                         const refreshFolderUi = async () => {
                             if (!statusEl)
                                 return;
+                            if (ef.isNativeAndroidFolderSupported()) {
+                                statusEl.textContent = "📁 Android APK कायमचा फोल्डर सक्रिय: सर्व Backup/Excel थेट Documents/VyajHishob मध्ये सेव्ह होतील.";
+                                if (pickBtn)
+                                    pickBtn.classList.add("hidden");
+                                clrBtn?.classList.add("hidden");
+                                return;
+                            }
                             if (!ef.isDirectoryPickerSupported()) {
-                                statusEl.textContent = "📁 Smart Auto-Naming सक्रिय: सर्व फाईल्स VyajHishob_ नावाने Downloads मध्ये एकत्र सेव्ह होतील.";
+                                statusEl.textContent = "📁 Smart Auto-Naming सक्रिय: सर्व फाईल्स vyaj-hishob- नावाने Downloads मध्ये एकत्र सेव्ह होतील.";
                                 if (pickBtn)
                                     pickBtn.textContent = "ℹ️ माहिती";
                                 clrBtn?.classList.add("hidden");

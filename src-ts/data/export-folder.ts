@@ -50,6 +50,17 @@ async function writeStoredHandle(handle: any | null): Promise<void> {
   }
 }
 
+function getCapacitorFilesystem(): any | null {
+  if (typeof window === "undefined") return null;
+  const cap = (window as any).Capacitor;
+  if (!cap || typeof cap.isNativePlatform !== "function" || !cap.isNativePlatform()) return null;
+  return cap.Plugins?.Filesystem || null;
+}
+
+export function isNativeAndroidFolderSupported(): boolean {
+  return Boolean(getCapacitorFilesystem());
+}
+
 export function isDirectoryPickerSupported(): boolean {
   return typeof window !== "undefined" && typeof (window as any).showDirectoryPicker === "function";
 }
@@ -117,6 +128,14 @@ export async function saveFileToSelectedFolder(
   content: string | Blob,
   mimeType = "application/octet-stream"
 ): Promise<{ savedToFolder: boolean; folderName?: string }> {
+  const capFs = getCapacitorFilesystem();
+  if (capFs && typeof capFs.writeFile === "function") {
+    try {
+      const textData = content instanceof Blob ? await content.text() : String(content);
+      await capFs.writeFile({ path: `VyajHishob/${fileName}`, data: textData, directory: "DOCUMENTS", encoding: "utf8", recursive: true });
+      return { savedToFolder: true, folderName: "Documents/VyajHishob" };
+    } catch {}
+  }
   if (!isDirectoryPickerSupported()) return { savedToFolder: false };
   const dirHandle = await readStoredHandle();
   if (!dirHandle) return { savedToFolder: false };

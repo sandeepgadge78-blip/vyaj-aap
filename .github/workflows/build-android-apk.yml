@@ -1,0 +1,68 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build_apk:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Setup Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install web dependencies & build dist/
+        run: |
+          npm ci
+          npm run build
+
+      - name: Install Capacitor Android toolchain (ephemeral)
+        run: |
+          npm install --no-save @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 @capacitor/filesystem@6 @capacitor/share@6
+          npx cap add android
+          npx cap sync android
+
+      - name: Apply app launcher icon from icon-512.png
+        run: |
+          for d in mipmap-mdpi mipmap-hdpi mipmap-xhdpi mipmap-xxhdpi mipmap-xxxhdpi; do
+            mkdir -p "android/app/src/main/res/$d"
+            cp icon-512.png "android/app/src/main/res/$d/ic_launcher.png"
+            cp icon-512.png "android/app/src/main/res/$d/ic_launcher_round.png"
+            cp icon-512.png "android/app/src/main/res/$d/ic_launcher_foreground.png"
+          done
+
+      - name: Build Android APK (Gradle)
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Prepare downloadable APK artifact
+        run: |
+          mkdir -p release-apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk release-apk/vyaj-hishob-android.apk
+          ls -lh release-apk/vyaj-hishob-android.apk
+
+      - name: Upload Vyaj Hishob Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: vyaj-hishob-android-apk
+          path: release-apk/vyaj-hishob-android.apk
+          retention-days: 90

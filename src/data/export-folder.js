@@ -48,6 +48,17 @@ async function writeStoredHandle(handle) {
     catch {
     }
 }
+function getCapacitorFilesystem() {
+    if (typeof window === "undefined")
+        return null;
+    const cap = window.Capacitor;
+    if (!cap || typeof cap.isNativePlatform !== "function" || !cap.isNativePlatform())
+        return null;
+    return cap.Plugins?.Filesystem || null;
+}
+export function isNativeAndroidFolderSupported() {
+    return Boolean(getCapacitorFilesystem());
+}
 export function isDirectoryPickerSupported() {
     return typeof window !== "undefined" && typeof window.showDirectoryPicker === "function";
 }
@@ -99,6 +110,15 @@ export async function clearSavedExportFolder() {
     await writeStoredHandle(null);
 }
 export async function saveFileToSelectedFolder(fileName, content, mimeType = "application/octet-stream") {
+    const capFs = getCapacitorFilesystem();
+    if (capFs && typeof capFs.writeFile === "function") {
+        try {
+            const textData = content instanceof Blob ? await content.text() : String(content);
+            await capFs.writeFile({ path: `VyajHishob/${fileName}`, data: textData, directory: "DOCUMENTS", encoding: "utf8", recursive: true });
+            return { savedToFolder: true, folderName: "Documents/VyajHishob" };
+        }
+        catch { }
+    }
     if (!isDirectoryPickerSupported())
         return { savedToFolder: false };
     const dirHandle = await readStoredHandle();

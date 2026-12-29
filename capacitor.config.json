@@ -1,0 +1,15 @@
+{
+  "appId": "com.vyajhishob.app",
+  "appName": "व्याज हिशोब वही",
+  "webDir": "dist",
+  "bundledWebRuntime": false,
+  "server": {
+    "androidScheme": "https",
+    "hostname": "hishob-4b548.web.app"
+  },
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false
+  }
+}
