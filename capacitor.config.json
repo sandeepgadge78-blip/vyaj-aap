@@ -4,8 +4,14 @@
   "webDir": "dist",
   "bundledWebRuntime": false,
   "server": {
+    "url": "https://hishob-4b548.web.app",
     "androidScheme": "https",
-    "hostname": "hishob-4b548.web.app"
+    "cleartext": false,
+    "allowNavigation": [
+      "hishob-4b548.web.app",
+      "*.firebaseapp.com",
+      "accounts.google.com"
+    ]
   },
   "android": {
     "allowMixedContent": false,
