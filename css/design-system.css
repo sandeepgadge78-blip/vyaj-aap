@@ -332,3 +332,48 @@ body.light-mode .mrAssistChipMean{background:#0369a1!important;color:#fff!import
   .sac-row { display: flex; align-items: center; gap: 5px; width: 100%; min-width: 0; }
   .sac-meta { font-size: 0.68rem; font-weight: 700; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; width: 100%; }
 }
+
+/* ==========================================================================
+   r117: Executive Dark Glass Side Drawer (Compact, Unified Fintech Polish)
+   ========================================================================== */
+@media screen {
+  #sideDrawer {
+    background: rgba(11, 14, 21, 0.96) !important;
+    backdrop-filter: blur(22px) saturate(160%);
+    -webkit-backdrop-filter: blur(22px) saturate(160%);
+    border-right: 1px solid rgba(255, 255, 255, 0.1) !important;
+  }
+  body.light-mode #sideDrawer, body.theme-pro-light #sideDrawer {
+    background: rgba(255, 255, 255, 0.97) !important; border-right-color: #d5dae2 !important;
+  }
+  #sideDrawer input { height: 36px !important; min-height: 36px !important; font-size: 0.86rem !important; border-radius: 10px !important; padding: 0 12px !important; }
+  #drProfTrigger { padding: 8px 10px !important; border-radius: 12px !important; background: rgba(255, 255, 255, 0.04) !important; border: 1px solid rgba(255, 255, 255, 0.1) !important; }
+  #drBizCardBtn {
+    height: 28px !important; min-height: 28px !important; padding: 0 9px !important; border-radius: 999px !important;
+    font-size: 0.72rem !important; font-weight: 800 !important;
+    background: rgba(52, 211, 153, 0.14) !important; color: #34d399 !important; border: 1px solid rgba(52, 211, 153, 0.38) !important; box-shadow: none !important;
+  }
+  body.light-mode #drBizCardBtn, body.theme-pro-light #drBizCardBtn { background: #dcfce7 !important; color: #15803d !important; border-color: #86efac !important; }
+  #sideDrawer .btn-ic-row, #sideDrawer .btn-ic-left {
+    min-height: 35px !important; height: 35px !important; padding: 0 10px !important; border-radius: 10px !important;
+    font-size: 0.8rem !important; font-weight: 700 !important;
+    background: rgba(255, 255, 255, 0.05) !important; border: 1px solid rgba(255, 255, 255, 0.09) !important;
+    color: var(--text) !important; box-shadow: none !important; transition: background-color 0.15s ease, transform 0.12s ease;
+  }
+  #sideDrawer .btn-ic-row:active, #sideDrawer .btn-ic-left:active { background: rgba(255, 255, 255, 0.11) !important; transform: scale(0.98); }
+  #sideDrawer .btn-ic-row.success svg, #sideDrawer .btn-ic-left.success svg { color: #4ade80; }
+  #sideDrawer .btn-ic-row.teal svg, #sideDrawer .btn-ic-left.teal svg       { color: #2dd4bf; }
+  #sideDrawer .btn-ic-row.purple svg, #sideDrawer .btn-ic-left.purple svg   { color: #c084fc; }
+  #sideDrawer .btn-ic-row.warn svg, #sideDrawer .btn-ic-left.warn svg       { color: #fb923c; }
+  #sideDrawer .btn-ic-row.primary svg, #sideDrawer .btn-ic-left.primary svg { color: #38bdf8; }
+  #sideDrawer .btn-ic-left.danger svg, #sideDrawer .btn-ic-row.danger svg   { color: #f87171; }
+  #sideDrawer .btn-ic-left.success { border-left: 2.5px solid #22c55e !important; }
+  #sideDrawer .btn-ic-left.teal    { border-left: 2.5px solid #14b8a6 !important; }
+  #sideDrawer .btn-ic-left.warn    { border-left: 2.5px solid #f59e0b !important; }
+  #sideDrawer .btn-ic-left.danger  { border-left: 2.5px solid #ef4444 !important; }
+  body.light-mode #sideDrawer .btn-ic-row, body.light-mode #sideDrawer .btn-ic-left,
+  body.theme-pro-light #sideDrawer .btn-ic-row, body.theme-pro-light #sideDrawer .btn-ic-left {
+    background: #f8fafc !important; border-color: #e2e8f0 !important; color: #111827 !important;
+  }
+  #sideDrawer .dr-chip { min-height: 28px !important; padding: 3px 9px !important; font-size: 0.74rem !important; border-radius: 999px !important; }
+}
