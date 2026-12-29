@@ -15,7 +15,7 @@ import { analyzeMonthlyActivity, type EnrichedActivityRow } from "./month-activi
 export interface MasterPdfOptions {
   statusFilter?: "all" | "pending" | "partial" | "paid" | "overdue2";
   jobFilter?: "all" | "govt" | "private";
-  sortBy?: "name" | "pending_desc" | "principal_desc" | "interest_desc";
+  sortBy?: "app_order" | "name" | "pending_desc" | "principal_desc" | "interest_desc";
   maskMobile?: boolean;
   includeUdhaari?: boolean;
   includeClosed?: boolean;
@@ -26,7 +26,7 @@ export interface MasterPdfOptions {
 const DEFAULT_PDF_OPTS: Required<MasterPdfOptions> = {
   statusFilter: "all",
   jobFilter: "all",
-  sortBy: "name",
+  sortBy: "app_order",
   maskMobile: false,
   includeUdhaari: true,
   includeClosed: true,
@@ -69,7 +69,9 @@ export function filterAndSortPdfRows(
   });
 
   const sorted = [...active];
-  if (o.sortBy === "pending_desc") {
+  if (o.sortBy === "app_order") {
+    return sorted;
+  } else if (o.sortBy === "pending_desc") {
     sorted.sort((a, c) => (c.ledger.totalPayablePaise > a.ledger.totalPayablePaise ? 1 : c.ledger.totalPayablePaise < a.ledger.totalPayablePaise ? -1 : 0));
   } else if (o.sortBy === "principal_desc") {
     sorted.sort((a, c) => (c.ledger.principalPaise > a.ledger.principalPaise ? 1 : c.ledger.principalPaise < a.ledger.principalPaise ? -1 : 0));
@@ -476,6 +478,7 @@ export function generateMasterMonthlyPdf(forceYm?: string, directOpts?: MasterPd
     <label style="display:block; font-size:0.78rem; margin-bottom:10px;">
       <span class="muted">क्रमवारी (Sort Order)</span>
       <select id="mpdfSortBy" style="width:100%; margin-top:3px;">
+        <option value="app_order">अ‍ॅपमधील क्रमानुसार (जसे अ‍ॅपमध्ये आहे तसे)</option>
         <option value="name">नावानुसार (अ ते ज्ञ)</option>
         <option value="pending_desc">सर्वाधिक थकबाकी आधी</option>
         <option value="principal_desc">सर्वाधिक मुद्दल आधी</option>
@@ -521,7 +524,7 @@ export function generateMasterMonthlyPdf(forceYm?: string, directOpts?: MasterPd
   const readOpts = (): Required<MasterPdfOptions> => ({
     statusFilter: ((el.querySelector("#mpdfStatusFilter") as HTMLSelectElement)?.value || "all") as Required<MasterPdfOptions>["statusFilter"],
     jobFilter: ((el.querySelector("#mpdfJobFilter") as HTMLSelectElement)?.value || "all") as Required<MasterPdfOptions>["jobFilter"],
-    sortBy: ((el.querySelector("#mpdfSortBy") as HTMLSelectElement)?.value || "name") as Required<MasterPdfOptions>["sortBy"],
+    sortBy: ((el.querySelector("#mpdfSortBy") as HTMLSelectElement)?.value || "app_order") as Required<MasterPdfOptions>["sortBy"],
     includeModeBreakdown: Boolean((el.querySelector("#mpdfModeBreakdown") as HTMLInputElement)?.checked),
     includeUdhaari: Boolean((el.querySelector("#mpdfIncludeUdhaari") as HTMLInputElement)?.checked),
     includeClosed: Boolean((el.querySelector("#mpdfIncludeClosed") as HTMLInputElement)?.checked),
