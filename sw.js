@@ -1,5 +1,5 @@
 // Pin the module graph to one verified release until all previous clients have closed.
-const CACHE_NAME = "vyaj-infinity-cache-v3-5-3-r109-pdf-privacy-clean";
+const CACHE_NAME = "vyaj-infinity-cache-v3-5-3-r110-bulletproof-offline";
 const SDK_ASSETS = ["app", "auth", "firestore", "messaging", "app-check"].map(
   (name) => "https://www.gstatic.com/firebasejs/11.10.0/firebase-" + name + "-compat.js"
 );
@@ -105,17 +105,41 @@ const CORE_ASSETS = [
 ];
 
 const appCache = name => /^vyaj-(infinity|hishob)-cache-v/.test(name);
+async function cacheOneAsset(cache, path) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const response = await fetch(new Request(path, { cache: "reload" }));
+      if (isValidResponseForPath(path, response)) {
+        await cache.put(path, response);
+        return true;
+      }
+    } catch (_) {
+      /* retry once */
+    }
+  }
+  return false;
+}
+
 async function installAssets() {
   const cache = await caches.open(CACHE_NAME);
   const BATCH_SIZE = 6;
-  for (let i = 0; i < CORE_ASSETS.length; i += BATCH_SIZE) {
-    const batch = CORE_ASSETS.slice(i, i + BATCH_SIZE);
-    await Promise.all(batch.map(async path => {
-      const response = await fetch(new Request(path, {cache:"reload"}));
-      if (!isValidResponseForPath(path, response)) throw new Error("Missing app asset: " + path);
-      await cache.put(path, response);
-    }));
+  await Promise.allSettled(["./index.html", "./"].map(p => cacheOneAsset(cache, p)));
+  const rest = CORE_ASSETS.filter(p => p !== "./index.html" && p !== "./");
+  for (let i = 0; i < rest.length; i += BATCH_SIZE) {
+    const batch = rest.slice(i, i + BATCH_SIZE);
+    await Promise.allSettled(batch.map(path => cacheOneAsset(cache, path)));
   }
+}
+
+async function matchOfflineShell(cache) {
+  return (await cache.match("./index.html", { ignoreSearch: true }))
+    || (await cache.match("./", { ignoreSearch: true }))
+    || (await caches.match("./index.html", { ignoreSearch: true }))
+    || (await caches.match("./", { ignoreSearch: true }))
+    || new Response(
+      '<!DOCTYPE html><html lang="mr"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>व्याज हिशोब वही (Offline)</title></head><body style="font-family:sans-serif;background:#090a0d;color:#fff;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center;"><div><h2>📶 ऑफलाइन मोड</h2><p>कृपया एकदा इंटरनेट चालू करून अ‍ॅप उघडा, म्हणजे पुढे नेट बंद असतानाही अ‍ॅप पूर्ण ऑफलाइन चालेल.</p><button onclick="location.reload()" style="padding:10px 20px;border-radius:8px;border:0;background:#3b82f6;color:#fff;font-size:16px;">पुन्हा प्रयत्न करा</button></div></body></html>',
+      { status: 200, headers: { "Content-Type": "text/html; charset=utf-8" } }
+    );
 }
 
 self.addEventListener("install", event => event.waitUntil(installAssets()));
@@ -176,9 +200,10 @@ async function networkFirst(request, fallbackUrl = null) {
     return netRes;
   } catch (_) {
     if (cached) return cached;
-    if (fallbackUrl) {
-      const fb = await cache.match(fallbackUrl);
-      if (fb) return fb;
+    const anyHit = await caches.match(cacheKey, { ignoreSearch: true });
+    if (anyHit) return anyHit;
+    if (fallbackUrl || request.mode === "navigate") {
+      return matchOfflineShell(cache);
     }
     throw new Error("Offline and not cached");
   } finally {
@@ -223,7 +248,13 @@ self.addEventListener("fetch", (event) => {
   // Keep the HTML and module graph pinned together while a new worker is waiting.
   const core = CORE_ASSETS.find(path => new URL(path, self.registration.scope).pathname === url.pathname);
   if (core) {
-    event.respondWith(caches.open(CACHE_NAME).then(async cache => (await cache.match(core)) || networkFirst(event.request)));
+    const isNavCore = event.request.mode === "navigate" || core === "./" || core === "./index.html";
+    event.respondWith(caches.open(CACHE_NAME).then(async cache => {
+      const hit = (await cache.match(core, { ignoreSearch: true }))
+        || (await caches.match(core, { ignoreSearch: true }));
+      if (hit) return hit;
+      return networkFirst(event.request, isNavCore ? "./index.html" : null);
+    }));
     return;
   }
 
