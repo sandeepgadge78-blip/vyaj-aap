@@ -5,6 +5,7 @@ import { protectedOperation, isServerManagedAccount } from "./trusted.js";
 import { getOrCreateNonExtractableQueueKey } from "./offline-queue.js";
 import { guardMonths } from "./month-control.js";
 import { auth, db, getUserPaths } from "../core/firebase.js";
+import { buildSmartExportFileName, saveFileToSelectedFolder } from "./export-folder.js";
 import { getUnifiedMonthReport, buildMonthReport } from "../core/store.js";
 import { getIstTodayIso, getIstCurrentYm, toPaise, paiseToRupees } from "../core/ledger-v16.js";
 import { assertSafeFirestorePayload } from "../core/financial-validator.js";
@@ -742,8 +743,10 @@ export async function exportEncryptedBackupFile(passkey: string, { share = false
   const payload: any = await currentExport();
   const res = await encryptBackupPayload(payload, passkey);
   const todayIso = getIstTodayIso();
-  const fileName = "vyaj-" + (payload.partial ? "partial-" : "") + todayIso + ".enc.json";
+  const fileName = buildSmartExportFileName("Backup", (payload.partial ? "Partial_" : "") + todayIso, "enc.json");
   let shared = false;
+  let savedToFolder = false;
+  let folderName = "";
 
   if (share && typeof navigator !== "undefined" && typeof navigator.share === "function" && typeof File === "function") {
     const file = new File([res.jsonString], fileName, { type: "application/json" });
@@ -764,12 +767,18 @@ export async function exportEncryptedBackupFile(passkey: string, { share = false
   }
 
   if (!shared) {
-    const url = URL.createObjectURL(new Blob([res.jsonString], { type: "application/json" }));
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = fileName;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    const direct = await saveFileToSelectedFolder(fileName, res.jsonString, "application/json");
+    if (direct.savedToFolder) {
+      savedToFolder = true;
+      folderName = direct.folderName || "";
+    } else {
+      const url = URL.createObjectURL(new Blob([res.jsonString], { type: "application/json" }));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = fileName;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
   }
 
   try {
@@ -783,7 +792,7 @@ export async function exportEncryptedBackupFile(passkey: string, { share = false
     }
   } catch {}
 
-  return { ...res, fileName, shared, partial: Boolean(payload.partial) };
+  return { ...res, fileName, shared, savedToFolder, folderName, partial: Boolean(payload.partial) };
 }
 
 const IDB_VAULT_DB = "vyaj_idb_vault_v1";

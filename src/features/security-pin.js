@@ -1323,6 +1323,13 @@ export function openBackupVaultModal(onVaultUpdated = null) {
           <input type="file" id="bvFileInp" accept=".json,.txt" style="flex:1; font-size:0.72rem;" />
           <button type="button" class="primary xs" id="bvImpEncBtn">🔓 Restore</button>
         </div>
+        <div style="margin-top:8px; padding:7px 8px; border:1px dashed var(--border); border-radius:8px; display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap;">
+          <div id="bvFolderStatus" class="muted" style="font-size:0.68rem; flex:1; min-width:150px;">📁 सेव्ह फोल्डर तपासत आहे...</div>
+          <div style="display:flex; gap:5px;">
+            <button type="button" class="sm" id="bvPickFolderBtn" style="font-size:0.7rem;">📁 फोल्डर निवडा</button>
+            <button type="button" class="sm hidden" id="bvClearFolderBtn" style="font-size:0.7rem;">✕ काढा</button>
+          </div>
+        </div>
         <div id="bvShaOut" class="muted" style="font-size:0.68rem; margin-top:6px; word-break:break-all;"></div>
         <div id="bvIdbInfo" class="muted" style="font-size:0.66rem; margin-top:4px;"></div>
       </div>
@@ -1334,6 +1341,54 @@ export function openBackupVaultModal(onVaultUpdated = null) {
                     if (!card)
                         return;
                     card.querySelector("#bvCloseBtn")?.addEventListener("click", () => closeModal("backupVaultModal"));
+                    void import("../data/export-folder.js").then(async (ef) => {
+                        const statusEl = card.querySelector("#bvFolderStatus");
+                        const pickBtn = card.querySelector("#bvPickFolderBtn");
+                        const clrBtn = card.querySelector("#bvClearFolderBtn");
+                        const refreshFolderUi = async () => {
+                            if (!statusEl)
+                                return;
+                            if (!ef.isDirectoryPickerSupported()) {
+                                statusEl.textContent = "📁 Smart Auto-Naming सक्रिय: सर्व फाईल्स VyajHishob_ नावाने Downloads मध्ये एकत्र सेव्ह होतील.";
+                                if (pickBtn)
+                                    pickBtn.textContent = "ℹ️ माहिती";
+                                clrBtn?.classList.add("hidden");
+                                return;
+                            }
+                            const name = await ef.getSavedExportFolderName();
+                            if (name) {
+                                statusEl.textContent = `📁 कायमचा सेव्ह फोल्डर: ${name} (बदलेपर्यंत सर्व Backup/Excel येथेच सेव्ह होतील)`;
+                                if (pickBtn)
+                                    pickBtn.textContent = "📁 फोल्डर बदला";
+                                clrBtn?.classList.remove("hidden");
+                            }
+                            else {
+                                statusEl.textContent = "📁 कायमचा फोल्डर निवडलेला नाही (डिफॉल्ट Downloads + VyajHishob_ नाव).";
+                                if (pickBtn)
+                                    pickBtn.textContent = "📁 फोल्डर निवडा";
+                                clrBtn?.classList.add("hidden");
+                            }
+                        };
+                        await refreshFolderUi();
+                        pickBtn?.addEventListener("click", async () => {
+                            const res = await ef.pickAndSaveExportFolder();
+                            if (res.ok) {
+                                showToast(`📁 "${res.name}" हा कायमचा सेव्ह फोल्डर सेट झाला!`, "ok", 3000);
+                                await refreshFolderUi();
+                            }
+                            else if (res.unsupported) {
+                                showToast(res.error || "मोबाईल ब्राउझरवर VyajHishob_ Smart Naming सक्रिय आहे.", "info", 4200);
+                            }
+                            else if (!res.cancelled && res.error) {
+                                showToast(res.error, "err");
+                            }
+                        });
+                        clrBtn?.addEventListener("click", async () => {
+                            await ef.clearSavedExportFolder();
+                            showToast("सेव्ह फोल्डर काढला गेला — आता डिफॉल्ट Downloads वापरले जाईल.", "info");
+                            await refreshFolderUi();
+                        });
+                    }).catch(() => { });
                     card.querySelector("#bvLiveBtn")?.addEventListener("click", async (ev) => {
                         const btn = ev.currentTarget;
                         if (btn?.disabled || !st.user?.uid)

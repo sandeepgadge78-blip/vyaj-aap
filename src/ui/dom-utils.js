@@ -501,10 +501,17 @@ export function closeAllModals() {
 }
 let _printInFlight = false;
 let _pendingAfterPrint = null;
-export function printPureWhiteA4(htmlContent, immediate = false) {
+export function printPureWhiteA4(htmlContent, immediate = false, docTitle) {
     if (_printInFlight)
         return;
     _printInFlight = true;
+    const prevTitle = typeof document !== "undefined" ? document.title : "";
+    const safeDocTitle = String(docTitle || "").trim();
+    const restoreTitle = () => {
+        if (safeDocTitle && typeof document !== "undefined" && document.title === safeDocTitle) {
+            document.title = prevTitle;
+        }
+    };
     let printArea = document.getElementById("printArea");
     if (!printArea) {
         printArea = document.createElement("div");
@@ -533,6 +540,8 @@ export function printPureWhiteA4(htmlContent, immediate = false) {
     const fallbackTimer = setTimeout(() => { _printInFlight = false; }, 1500);
     const launchPrint = () => {
         try {
+            if (safeDocTitle && typeof document !== "undefined")
+                document.title = safeDocTitle;
             window.print();
         }
         catch {
@@ -542,6 +551,7 @@ export function printPureWhiteA4(htmlContent, immediate = false) {
         finally {
             clearTimeout(fallbackTimer);
             _printInFlight = false;
+            setTimeout(restoreTitle, 300);
         }
     };
     if (immediate)

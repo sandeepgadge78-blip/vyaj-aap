@@ -1,5 +1,5 @@
 // Pin the module graph to one verified release until all previous clients have closed.
-const CACHE_NAME = "vyaj-infinity-cache-v3-5-3-r107-pdf-app-order";
+const CACHE_NAME = "vyaj-infinity-cache-v3-5-3-r108-smart-export-folder";
 const SDK_ASSETS = ["app", "auth", "firestore", "messaging", "app-check"].map(
   (name) => "https://www.gstatic.com/firebasejs/11.10.0/firebase-" + name + "-compat.js"
 );
@@ -37,6 +37,7 @@ const CORE_ASSETS = [
   "./src/data/udhaari-repo.js",
   "./src/data/cashbook-repo.js",
   "./src/data/backup-vault.js",
+  "./src/data/export-folder.js",
   "./src/data/google-drive-vault.js",
   "./src/data/account-image.js",
   "./src/data/month-control.js",

@@ -11,6 +11,7 @@ import {
   getSavedLenderStamp, getSavedLenderSignature, renderLenderSealAndSignMarkup
 } from "../ui/lender-stamp.js";
 import { analyzeMonthlyActivity, type EnrichedActivityRow } from "./month-activity.js";
+import { buildSmartExportFileName, saveFileToSelectedFolder } from "../data/export-folder.js";
 
 export interface MasterPdfOptions {
   statusFilter?: "all" | "pending" | "partial" | "paid" | "overdue2";
@@ -427,7 +428,7 @@ export function renderAndPrintMasterMonthlyPdf(forceYm?: string, opts: MasterPdf
     ${closedSectionHtml}
     ${udSectionHtml}
     ${footerHtml}
-  `);
+  `, false, buildSmartExportFileName("MasterPDF", ym));
 }
 
 export function generateMasterMonthlyPdf(forceYm?: string, directOpts?: MasterPdfOptions): void {
@@ -597,12 +598,19 @@ export function exportMonthlyExcelCsv(forceYm?: string, opts?: MasterPdfOptions)
     });
   }
 
+  const fileName = buildSmartExportFileName("Excel", ym, "csv");
   const blob = new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/csv;charset=utf-8;" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `vyaj-hishob-${ym}.csv`;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-  showToast(`📊 ${fmtYmMr(ym)} ची Excel/CSV फाईल डाउनलोड झाली! (${rowsToExport.length} खाती)`, "ok");
+  void saveFileToSelectedFolder(fileName, blob, "text/csv;charset=utf-8;").then((direct) => {
+    if (direct.savedToFolder) {
+      showToast(`📁 ${direct.folderName}/${fileName} मध्ये थेट सेव्ह झाले! (${rowsToExport.length} खाती)`, "ok", 3200);
+      return;
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = fileName;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast(`📊 ${fileName} डाउनलोड झाली! (${rowsToExport.length} खाती)`, "ok");
+  });
 }

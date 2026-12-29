@@ -3,6 +3,7 @@ import { fmtYmMr, fmtYmShortMr, formatPaiseInr, formatRupeesInr, getIstTodayIso,
 import { esc, cleanMobile, fmtDateShort, openModal, closeModal, printPureWhiteA4, showToast } from "../ui/dom-utils.js";
 import { getSavedLenderStamp, getSavedLenderSignature, renderLenderSealAndSignMarkup } from "../ui/lender-stamp.js";
 import { analyzeMonthlyActivity } from "./month-activity.js";
+import { buildSmartExportFileName, saveFileToSelectedFolder } from "../data/export-folder.js";
 const DEFAULT_PDF_OPTS = {
     statusFilter: "all",
     jobFilter: "all",
@@ -406,7 +407,7 @@ export function renderAndPrintMasterMonthlyPdf(forceYm, opts = {}) {
     ${closedSectionHtml}
     ${udSectionHtml}
     ${footerHtml}
-  `);
+  `, false, buildSmartExportFileName("MasterPDF", ym));
 }
 export function generateMasterMonthlyPdf(forceYm, directOpts) {
     if (directOpts) {
@@ -565,12 +566,19 @@ export function exportMonthlyExcelCsv(forceYm, opts) {
             ].map(csvCell).join(","));
         });
     }
+    const fileName = buildSmartExportFileName("Excel", ym, "csv");
     const blob = new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `vyaj-hishob-${ym}.csv`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    showToast(`📊 ${fmtYmMr(ym)} ची Excel/CSV फाईल डाउनलोड झाली! (${rowsToExport.length} खाती)`, "ok");
+    void saveFileToSelectedFolder(fileName, blob, "text/csv;charset=utf-8;").then((direct) => {
+        if (direct.savedToFolder) {
+            showToast(`📁 ${direct.folderName}/${fileName} मध्ये थेट सेव्ह झाले! (${rowsToExport.length} खाती)`, "ok", 3200);
+            return;
+        }
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = fileName;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        showToast(`📊 ${fileName} डाउनलोड झाली! (${rowsToExport.length} खाती)`, "ok");
+    });
 }

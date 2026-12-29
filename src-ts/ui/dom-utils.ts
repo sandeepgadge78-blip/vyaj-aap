@@ -547,9 +547,16 @@ export function closeAllModals(): void {
 
 let _printInFlight = false;
 let _pendingAfterPrint: (() => void) | null = null;
-export function printPureWhiteA4(htmlContent: string, immediate = false): void {
+export function printPureWhiteA4(htmlContent: string, immediate = false, docTitle?: string): void {
   if (_printInFlight) return;
   _printInFlight = true;
+  const prevTitle = typeof document !== "undefined" ? document.title : "";
+  const safeDocTitle = String(docTitle || "").trim();
+  const restoreTitle = () => {
+    if (safeDocTitle && typeof document !== "undefined" && document.title === safeDocTitle) {
+      document.title = prevTitle;
+    }
+  };
   let printArea = document.getElementById("printArea");
   if (!printArea) {
     printArea = document.createElement("div");
@@ -576,6 +583,7 @@ export function printPureWhiteA4(htmlContent: string, immediate = false): void {
 
   const launchPrint = () => {
     try {
+      if (safeDocTitle && typeof document !== "undefined") document.title = safeDocTitle;
       window.print();
     } catch {
       cleanup();
@@ -583,6 +591,7 @@ export function printPureWhiteA4(htmlContent: string, immediate = false): void {
     } finally {
       clearTimeout(fallbackTimer);
       _printInFlight = false;
+      setTimeout(restoreTitle, 300);
     }
   };
   if (immediate) launchPrint();
