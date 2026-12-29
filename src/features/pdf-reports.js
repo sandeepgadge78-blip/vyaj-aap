@@ -11,7 +11,7 @@ const DEFAULT_PDF_OPTS = {
     maskMobile: false,
     includeUdhaari: true,
     includeClosed: true,
-    includeStamp: true,
+    includeStamp: false,
     includeModeBreakdown: true
 };
 export function maskMobileNumber(raw) {
@@ -136,7 +136,6 @@ export function renderAndPrintMasterMonthlyPdf(forceYm, opts = {}) {
     const s = report.summary;
     const ud = report.udhaari;
     const bizName = String(profile?.bizName || "व्याज हिशोब वही").trim();
-    const ownerLine = [profile?.ownerName, profile?.mobile].filter(Boolean).join(" • ");
     const licenceNo = String(profile?.licenceNo || profile?.licenseNo || "").trim();
     const area = String(profile?.address || profile?.area || "").trim();
     const todayStr = fmtDateShort(getIstTodayIso());
@@ -339,21 +338,16 @@ export function renderAndPrintMasterMonthlyPdf(forceYm, opts = {}) {
     const footerHtml = `
     <div style="display:flex; justify-content:space-between; align-items:flex-end; margin-top:14px; padding-top:8px; border-top:1px solid #000; page-break-inside:avoid; break-inside:avoid;">
       <div style="font-size:8px; line-height:1.45;">
-        <div><strong>अहवाल पडताळणी (Audit Footer):</strong> ${esc(bizName)}${licenceNo ? ` • परवाना क्र.: ${esc(licenceNo)}` : ""}</div>
-        <div>फिल्टर: ${esc(getFilterBadgeLabel(o))} • छापलेली तारीख (IST): ${esc(todayStr)}</div>
+        <div><strong>अहवाल सारांश:</strong> ${esc(getFilterBadgeLabel(o))} • दिनांक (IST): ${esc(todayStr)}</div>
         <div>सक्रिय खाती स्थिती: पूर्ण जमा ${paidCount} • अर्धवट ${partialCount} • बाकी ${pendingCount}</div>
       </div>
-      <div style="text-align:right; min-width:130px;">
-        ${stampSignHtml ? `<div style="margin-bottom:4px; display:flex; justify-content:flex-end;">${stampSignHtml}</div>` : ""}
-        <div style="border-top:1px solid #000; padding-top:2px; font-size:8.5px; font-weight:700;">अधिकृत स्वाक्षरी व शिक्का</div>
-      </div>
+      ${stampSignHtml ? `<div style="text-align:right; min-width:130px;"><div style="margin-bottom:4px; display:flex; justify-content:flex-end;">${stampSignHtml}</div><div style="border-top:1px solid #000; padding-top:2px; font-size:8.5px; font-weight:700;">अधिकृत स्वाक्षरी व शिक्का</div></div>` : ""}
     </div>
   `;
     printPureWhiteA4(`
     <div class="pw-head">
       <div>
-        <h2 class="pw-title">${esc(bizName)} — मासिक व्याज अहवाल (${esc(fmtYmMr(ym))})</h2>
-        ${ownerLine ? `<div class="pw-sub">${esc(ownerLine)}${licenceNo ? ` • परवाना: ${esc(licenceNo)}` : ""}</div>` : ""}
+        <h2 class="pw-title">मासिक व्याज अहवाल (${esc(fmtYmMr(ym))})</h2>
       </div>
       <div class="pw-sub" style="text-align:right;">
         <div>दिनांक (IST): ${esc(todayStr)} • दर्शवलेली खाती: ${activePdfRows.length}/${allActive.length}</div>
@@ -477,7 +471,7 @@ export function generateMasterMonthlyPdf(forceYm, directOpts) {
         <span>या महिन्यात बंद झालेली खाती जोडा (${closedCount})</span>
       </label>
       <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
-        <input type="checkbox" id="mpdfIncludeStamp" checked style="width:auto;" />
+        <input type="checkbox" id="mpdfIncludeStamp" style="width:auto;" />
         <span>व्यवसाय स्टॅम्प, डिजिटल सही व ऑडिट फूटर जोडा</span>
       </label>
       <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
