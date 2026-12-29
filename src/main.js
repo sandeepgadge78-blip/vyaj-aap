@@ -1,6 +1,6 @@
 import { auth, initOfflinePersistence } from "./core/firebase.js";
 import { getState, setState, updateUi, subscribeStore, resetStoreForUser, prepareMonthLedgers, getUnifiedMonthReport, financialFeedsConfirmed, isDemoSandboxActive } from "./core/store.js";
-import { subscribeFeatureFlags, isFeatureEnabled, reloadFeatureFlagsForUser } from "./core/feature-flags.js";
+import { subscribeFeatureFlags, isFeatureEnabled, reloadFeatureFlagsForUser, getOperatingMode, setOperatingMode } from "./core/feature-flags.js";
 import { fmtYmMr, formatRupeesInr, prevYm, getIstCurrentYm, getIstTodayIso } from "./core/ledger-v16.js";
 import { startBorrowersSync, stopBorrowersSync, collectMonthlyPayment } from "./data/borrowers-repo.js";
 import { startUdhaariSync, stopUdhaariSync } from "./data/udhaari-repo.js";
@@ -312,6 +312,14 @@ function updateHeaderStatus(includeBell = true) {
             privEl.title = hide ? "रकमा दाखवा (Privacy ON)" : "रकमा लपवा (Privacy Mode)";
             privEl.classList.toggle("is-active", hide);
         }
+    }
+    const modeBtn = document.getElementById("headerModeBtn");
+    const modeTxt = document.getElementById("headerModeText");
+    if (modeBtn && modeTxt) {
+        const curMode = getOperatingMode();
+        modeTxt.textContent = curMode === "enterprise360" ? "360" : curMode === "pro" ? "Pro" : "Simple";
+        modeBtn.classList.toggle("ent360", curMode === "enterprise360");
+        modeBtn.classList.toggle("pro-mode", curMode === "pro");
     }
     const voiceBtn = document.getElementById("headerVoiceBtn");
     if (voiceBtn)
@@ -1119,6 +1127,17 @@ function bindAuthAndShellEvents() {
         }
     });
     document.getElementById("drawerBackdrop")?.addEventListener("click", closeSideDrawer);
+    document.getElementById("headerModeBtn")?.addEventListener("click", () => {
+        const cur = getOperatingMode();
+        const next = cur === "enterprise360" ? "simple" : cur === "simple" ? "pro" : "enterprise360";
+        setOperatingMode(next);
+        updateHeaderStatus(false);
+        const dashEl = document.getElementById("dashboardRoot");
+        if (dashEl)
+            renderDashboard(dashEl, appActions, true);
+        const lbl = next === "enterprise360" ? "Enterprise 360" : next === "pro" ? "Pro" : "Simple";
+        showToast(`${lbl} मोड चालू झाला`, "ok", 1600);
+    });
     document.getElementById("headerPrivacyBtn")?.addEventListener("click", () => {
         const nextHide = !getState().ui.hideAmounts;
         updateUi({ hideAmounts: nextHide });
