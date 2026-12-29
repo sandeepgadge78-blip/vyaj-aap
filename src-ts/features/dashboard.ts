@@ -1110,6 +1110,7 @@ export function renderDashboard(containerEl: HTMLElement | null, actions: Dashbo
 
     monthHero: `
       <section class="month-hero-card">
+        <span class="month-hero-sub" style="display:none;">चालू खातेवही महिना</span>
         <div class="hero-top-row">
           <div class="month-hero-title" id="dashMonthPickerBtn" title="महिना बदलण्यासाठी टॅप करा">
             <span>${esc(fmtYmMr(report.ym))}</span>
