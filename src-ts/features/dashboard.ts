@@ -1063,19 +1063,9 @@ export function renderDashboard(containerEl: HTMLElement | null, actions: Dashbo
     : "";
 
   const sectionHtmlMap: Record<string, string> = {
-    modeStrip: `
-      <div class="mode-strip">
-        <div class="mode-pills">
-          <button type="button" class="mode-pill ${mode === "simple" ? "is-active" : ""}" data-setmode="simple">Simple</button>
-          <button type="button" class="mode-pill ${mode === "pro" ? "is-active" : ""}" data-setmode="pro">Pro</button>
-          <button type="button" class="mode-pill ent360 btn-ic-row ${mode === "enterprise360" ? "is-active" : ""}" data-setmode="enterprise360">${svgIcon("crown", 11)} Enterprise 360</button>
-        </div>
-        <div class="row" style="gap:4px; align-items:center; flex-shrink:0;">
-          ${st.ui.pendingOfflineCount > 0 ? `<span class="badge partial">Sync: ${st.ui.pendingOfflineCount}</span>` : ""}
-          <button type="button" class="xs btn-ic-row" id="dashCustomizeBtn" title="कस्टम डॅशबोर्ड लेआउट" aria-label="कस्टम डॅशबोर्ड">${svgIcon("sliders", 13)}</button>
-        </div>
-      </div>
-    `,
+    modeStrip: st.ui.pendingOfflineCount > 0
+      ? `<div style="display:flex; justify-content:flex-end; margin-bottom:4px;"><span class="badge partial">Sync: ${st.ui.pendingOfflineCount}</span></div>`
+      : ``,
 
     alerts: `
       ${isFeatureEnabled("udhaari") && dueUdhaari.length > 0 ? `
@@ -1116,7 +1106,8 @@ export function renderDashboard(containerEl: HTMLElement | null, actions: Dashbo
     `,
 
     monthHero: `
-      <section class="month-hero-card">
+      <section class="month-hero-card" style="position:relative;">
+        <button type="button" class="hero-custom-btn" id="dashCustomizeBtn" title="कस्टम डॅशबोर्ड लेआउट" aria-label="कस्टम डॅशबोर्ड">${svgIcon("sliders", 14)}</button>
         <div class="month-hero-sub">चालू खातेवही महिना</div>
         <div class="month-hero-title" id="dashMonthPickerBtn" title="महिना बदलण्यासाठी टॅप करा">
           <span>${esc(fmtYmMr(report.ym))}</span>

@@ -130,3 +130,51 @@ body.light-mode .mrAssistChipMean{background:#0369a1!important;color:#fff!import
   .bottom-nav button.is-active { text-shadow: 0 0 12px rgba(125, 211, 252, 0.35); }
   .bottom-nav .nav-fab { box-shadow: 0 6px 20px rgba(56, 189, 248, 0.42); border-radius: 16px; }
 }
+
+/* ==========================================================================
+   r113: Executive Compact Header & Sleek Horizontal Pill Actions
+   ========================================================================== */
+@media screen {
+  .app-header { padding: 7px 10px; gap: 6px; }
+  .header-left { gap: 7px; min-width: 0; }
+  .header-right { gap: 5px; flex-shrink: 0; }
+  .header-brand { font-size: 1.02rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .header-status-sub { gap: 4px; margin-top: 2px; }
+  .header-status-sub .badge { font-size: 0.68rem; padding: 1px 6px; }
+  .header-icon-btn, .ham-btn { min-width: 35px; min-height: 35px; height: 35px; padding: 0 7px !important; border-radius: 10px !important; }
+  .header-mode-pill {
+    display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+    height: 35px; min-height: 35px; padding: 0 9px !important; border-radius: 999px !important;
+    font-size: 0.74rem; font-weight: 800; letter-spacing: 0.01em;
+    background: var(--card-2); color: var(--text); border: 1px solid var(--border);
+    white-space: nowrap; flex-shrink: 0; transition: transform 0.14s ease, box-shadow 0.2s ease;
+  }
+  .header-mode-pill:active { transform: scale(0.95); }
+  .header-mode-pill.ent360 {
+    background: linear-gradient(135deg, #f5b942 0%, #d98218 100%);
+    color: #161006; border-color: rgba(255, 224, 150, 0.65);
+    box-shadow: 0 3px 10px rgba(245, 185, 66, 0.32);
+  }
+  .header-mode-pill.pro-mode {
+    background: linear-gradient(135deg, #38bdf8 0%, #0284c7 100%);
+    color: #ffffff; border-color: rgba(186, 230, 253, 0.55);
+  }
+  .month-hero-card { padding: 11px 11px 10px; border-radius: 18px; margin-bottom: 8px; }
+  .hero-custom-btn {
+    position: absolute; top: 10px; right: 10px; width: 32px; height: 32px; min-width: 32px; min-height: 32px;
+    padding: 0 !important; border-radius: 9px !important; display: inline-flex; align-items: center; justify-content: center;
+    background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.12); color: var(--muted);
+  }
+  body.light-mode .hero-custom-btn, body.theme-pro-light .hero-custom-btn {
+    background: rgba(15, 23, 42, 0.05); border-color: rgba(15, 23, 42, 0.12);
+  }
+  .month-hero-sub { font-size: 0.78rem; }
+  .month-hero-title { font-size: 1.5rem; margin: 2px 0 9px; }
+  .hero-action-grid { gap: 7px; margin-bottom: 10px; }
+  .hero-action-grid button {
+    flex-direction: row !important; min-height: 38px !important; height: 38px;
+    padding: 0 8px !important; gap: 6px; font-size: 0.82rem; font-weight: 800; border-radius: 11px;
+  }
+  .hero-prog-head { font-size: 0.8rem; margin-bottom: 5px; }
+  .hero-prog-track { height: 7px; }
+}
