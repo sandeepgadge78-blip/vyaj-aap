@@ -887,6 +887,17 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
     const reportChanged = derivedCacheReportRef !== report;
     const { promises, health, dueUdhaari, dueUdSum, highRiskCount } = getMemoizedDashboardMetrics(st, report, bkMeta, todayIso);
     const activeUdCount = report.udhaari.rows.filter(u => !u.isFull).length;
+    const tmrIso = getIstTodayIso(1);
+    let udTodayCnt = 0;
+    let udTmrCnt = 0;
+    for (const u of report.udhaari.rows) {
+        if (u.isFull || !u.returnDate)
+            continue;
+        if (u.returnDate === todayIso)
+            udTodayCnt++;
+        else if (u.returnDate === tmrIso)
+            udTmrCnt++;
+    }
     const pendingInterest = toPaise(s.currentPending) + toPaise(s.pastPending);
     const layoutSig = layout.map((x) => `${x.id}:${x.visible ? 1 : 0}`).join(",");
     const sig = [
@@ -1011,13 +1022,19 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
       <div class="smart-alert-strip ${isFeatureEnabled("udhaari") && dueUdhaari.length > 0 ? "is-split" : ""}">
         ${isFeatureEnabled("udhaari") && dueUdhaari.length > 0 ? `
           <button type="button" class="smart-alert-chip purple" id="dashUdAlertBtn">
-            <span class="sac-dot purple"></span>
-            <span class="sac-inline">उधारी (${dueUdhaari.length}) • <strong class="purple-text">${formatPaiseInr(dueUdSum, false, hide)}</strong></span>
+            <div class="sac-row">
+              <span class="sac-dot purple"></span>
+              <span class="sac-inline">उधारी (${dueUdhaari.length}) • <strong class="purple-text">${formatPaiseInr(dueUdSum, false, hide)}</strong></span>
+            </div>
+            <div class="sac-meta">आज: ${udTodayCnt} • उद्या: ${udTmrCnt}</div>
           </button>
         ` : ""}
         <button type="button" class="smart-alert-chip ${promCls || "warn"}" id="dashPromiseToggle" title="${esc(promSub)}">
-          <span class="sac-ic">${promIcon}</span>
-          <span class="sac-inline">${esc(promTitle)}</span>
+          <div class="sac-row">
+            <span class="sac-ic">${promIcon}</span>
+            <span class="sac-inline">${esc(promTitle)}</span>
+          </div>
+          <div class="sac-meta">आज: ${todayCnt} • उद्या: ${tmrCnt}</div>
         </button>
       </div>
       ${promiseExpanded ? `
@@ -1052,7 +1069,6 @@ export function renderDashboard(containerEl, actions = {}, forceRender = false) 
           <button type="button" class="primary" id="dashPdfBtn">${svgIcon("printer", 13)}<span>PDF</span></button>
           <button type="button" class="success" id="dashExcelBtn">${svgIcon("spreadsheet", 13)}<span>Excel</span></button>
           <button type="button" id="dashMonthActBtn">${svgIcon("list", 13)}<span>नोंदी</span></button>
-          <button type="button" class="teal" id="dashPreviewBtn">${svgIcon("calculator", 13)}<span>अंदाज</span></button>
           <button type="button" class="purple" id="dashTodaySummaryBtn">${svgIcon("calendar", 13)}<span>दिवस</span></button>
           <button type="button" class="warn" id="noticeCenterBtn"><svg class="ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m3 6 9 7 9-7"/></svg><span>नोटीस</span></button>
         </div>

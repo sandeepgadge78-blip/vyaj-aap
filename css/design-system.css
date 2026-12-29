@@ -311,3 +311,24 @@ body.light-mode .mrAssistChipMean{background:#0369a1!important;color:#fff!import
   }
   #fabNewBorrower.bn-add-btn svg { width: 15px; height: 15px; stroke: #042f2e; }
 }
+
+/* ==========================================================================
+   r116: Compact Borrower Cards, 5-Col Action Pills & 2-Line Alert Chips
+   ========================================================================== */
+@media screen {
+  .b-card { padding: 0 !important; margin-bottom: 6px !important; border-radius: 13px !important; contain-intrinsic-size: 136px !important; }
+  .b-card-front { padding: 7px 10px !important; }
+  .b-card-top { margin-bottom: 3px !important; }
+  .b-chips { margin: 3px 0 4px !important; gap: 4px !important; }
+  .b-chips .badge { padding: 1px 6px !important; font-size: 0.68rem !important; }
+  .b-kpi-strip { padding: 5px 8px !important; margin: 4px 0 !important; border-radius: 9px !important; }
+  .b-kpi-lbl { font-size: 0.68rem !important; }
+  .b-kpi-val { font-size: 0.92rem !important; }
+  .b-card-foot { padding-top: 4px !important; margin-top: 3px !important; font-size: 0.76rem !important; }
+  .b-card-front button.xs { min-height: 28px !important; padding: 3px 9px !important; font-size: 0.74rem !important; }
+  .hero-action-grid { display: grid !important; grid-template-columns: repeat(5, minmax(0, 1fr)) !important; gap: 5px !important; overflow: visible !important; }
+  .hero-action-grid button { width: 100% !important; min-width: 0 !important; padding: 0 4px !important; justify-content: center !important; font-size: 0.72rem !important; gap: 3px !important; }
+  .smart-alert-chip { flex-direction: column !important; align-items: flex-start !important; justify-content: center !important; gap: 2px !important; min-height: 44px !important; padding: 5px 9px !important; }
+  .sac-row { display: flex; align-items: center; gap: 5px; width: 100%; min-width: 0; }
+  .sac-meta { font-size: 0.68rem; font-weight: 700; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; width: 100%; }
+}
