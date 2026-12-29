@@ -3,12 +3,12 @@
 /* Crisp Native Mobile Typography Scaling for Android APK / PWA (r112) */
 @media screen and (max-width: 480px) {
   html {
-    font-size: 16px;
+    font-size: 14.5px;
     -webkit-text-size-adjust: 100%;
     text-size-adjust: 100%;
   }
   .header-brand {
-    font-size: 1.1rem;
+    font-size: 1.02rem;
   }
   .modal-card {
     padding: 15px;

@@ -227,3 +227,87 @@ body.light-mode .mrAssistChipMean{background:#0369a1!important;color:#fff!import
   body.light-mode #dashTodaySummaryBtn svg, body.theme-pro-light #dashTodaySummaryBtn svg { color: #9333ea; }
   body.light-mode #noticeCenterBtn svg, body.theme-pro-light #noticeCenterBtn svg         { color: #ea580c; }
 }
+
+/* ==========================================================================
+   r115: Executive Hybrid Compact UI (Exact 6-Pick Synthesis)
+   ========================================================================== */
+@media screen {
+  @media (max-width: 480px) { html { font-size: 14.5px; } }
+  .app-header { padding: 6px 10px; gap: 6px; }
+  .header-left { gap: 8px; min-width: 0; flex: 1 1 auto; }
+  .header-right { gap: 3px; flex-shrink: 0; align-items: center; }
+  .header-brand { font-size: 1.02rem; font-weight: 800; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .header-status-sub { gap: 4px; margin-top: 1px; }
+  .header-status-sub .badge { font-size: 0.62rem; padding: 1px 6px; border-radius: 999px; }
+  .ham-btn, .header-icon-btn {
+    background: transparent !important; border: none !important; box-shadow: none !important;
+    min-width: 30px !important; min-height: 32px !important; height: 32px !important;
+    padding: 0 5px !important; border-radius: 8px !important;
+  }
+  #headerBellBtn { position: relative; padding-right: 8px !important; }
+  #bellCountPill {
+    position: absolute; top: 1px; right: 0; min-width: 16px; height: 15px; line-height: 15px;
+    padding: 0 4px !important; font-size: 0.6rem !important; font-weight: 900; border-radius: 999px;
+    background: #ef4444 !important; color: #ffffff !important; border: none !important;
+  }
+  .header-mode-pill {
+    height: 25px !important; min-height: 25px !important; padding: 0 7px !important;
+    border-radius: 7px !important; font-size: 0.68rem !important; gap: 3px; margin-right: 2px;
+  }
+  .header-mode-pill.ent360 {
+    background: rgba(245, 185, 66, 0.14) !important; color: #f5c451 !important;
+    border: 1px solid rgba(245, 185, 66, 0.45) !important; box-shadow: none !important;
+  }
+  body.light-mode .header-mode-pill.ent360, body.theme-pro-light .header-mode-pill.ent360 {
+    background: #fef3c7 !important; color: #92400e !important; border-color: #f59e0b !important;
+  }
+  .smart-alert-strip { gap: 6px; margin-bottom: 7px; }
+  .smart-alert-chip {
+    flex-direction: row !important; align-items: center !important; justify-content: flex-start !important;
+    gap: 6px !important; min-height: 34px !important; padding: 5px 9px !important; border-radius: 10px !important;
+  }
+  .sac-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; background: var(--accent); }
+  .sac-dot.purple { background: #a855f7; }
+  .sac-dot.warn   { background: #f59e0b; }
+  .sac-dot.danger { background: #ef4444; }
+  .sac-dot.ok     { background: #22c55e; }
+  .sac-inline { font-size: 0.76rem; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+  .month-hero-card { text-align: left !important; padding: 10px 11px !important; border-radius: 15px !important; margin-bottom: 7px !important; }
+  .hero-top-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 7px; }
+  .hero-top-right { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
+  .month-hero-title { font-size: 1.24rem !important; font-weight: 900; margin: 0 !important; line-height: 1.2; }
+  .hero-pct-badge {
+    display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 7px;
+    font-size: 0.74rem; font-weight: 800; font-variant-numeric: tabular-nums;
+    background: rgba(52, 211, 153, 0.14); color: #34d399; border: 1px solid rgba(52, 211, 153, 0.34);
+  }
+  body.light-mode .hero-pct-badge, body.theme-pro-light .hero-pct-badge { background: #dcfce7; color: #15803d; border-color: #86efac; }
+  .hero-custom-btn { position: static !important; width: 26px !important; height: 26px !important; min-width: 26px !important; min-height: 26px !important; border-radius: 7px !important; }
+  .hero-prog-track { height: 6px !important; background: rgba(255, 255, 255, 0.08); }
+  .hero-prog-fill { background: linear-gradient(90deg, #10b981, #34d399) !important; }
+  .hero-action-grid {
+    display: flex !important; flex-wrap: nowrap !important; overflow-x: auto; gap: 5px !important;
+    margin-bottom: 0 !important; padding-bottom: 1px; scrollbar-width: none;
+  }
+  .hero-action-grid::-webkit-scrollbar { display: none; }
+  .hero-action-grid button {
+    flex: 1 0 auto !important; min-height: 30px !important; height: 30px !important;
+    padding: 0 7px !important; gap: 4px !important; font-size: 0.72rem !important; font-weight: 800;
+    border-radius: 999px !important; white-space: nowrap;
+  }
+  .grid-2 { gap: 7px; margin-bottom: 7px !important; }
+  .stat-tile { padding: 9px 11px !important; border-radius: 13px !important; }
+  .stat-tile-lbl { font-size: 0.76rem !important; }
+  .stat-tile-val { font-size: 1.32rem !important; margin-top: 3px !important; }
+  .card, .card-box { border-radius: 14px !important; margin-bottom: 7px; }
+  .bottom-nav { padding: 5px 6px calc(6px + env(safe-area-inset-bottom, 0px)) !important; }
+  .bottom-nav button { font-size: 0.7rem !important; padding: 3px 2px !important; }
+  #fabNewBorrower.bn-add-btn {
+    flex-direction: row !important; gap: 4px !important; height: 36px !important; min-height: 36px !important;
+    padding: 0 13px !important; border-radius: 12px !important;
+    background: linear-gradient(135deg, #22c55e 0%, #10b981 100%) !important; color: #042f2e !important;
+    font-size: 0.8rem !important; font-weight: 900 !important;
+    box-shadow: 0 4px 14px rgba(16, 185, 129, 0.38) !important; margin: 0 auto;
+  }
+  #fabNewBorrower.bn-add-btn svg { width: 15px; height: 15px; stroke: #042f2e; }
+}

@@ -1071,19 +1071,13 @@ export function renderDashboard(containerEl: HTMLElement | null, actions: Dashbo
       <div class="smart-alert-strip ${isFeatureEnabled("udhaari") && dueUdhaari.length > 0 ? "is-split" : ""}">
         ${isFeatureEnabled("udhaari") && dueUdhaari.length > 0 ? `
           <button type="button" class="smart-alert-chip purple" id="dashUdAlertBtn">
-            <div class="sac-top">
-              <span class="sac-ic purple-text">${svgIcon("handshake", 14)}</span>
-              <span class="sac-title">उधारी (${dueUdhaari.length})</span>
-            </div>
-            <div class="sac-val">${formatPaiseInr(dueUdSum, false, hide)}</div>
+            <span class="sac-dot purple"></span>
+            <span class="sac-inline">उधारी (${dueUdhaari.length}) • <strong class="purple-text">${formatPaiseInr(dueUdSum, false, hide)}</strong></span>
           </button>
         ` : ""}
-        <button type="button" class="smart-alert-chip ${promCls}" id="dashPromiseToggle">
-          <div class="sac-top">
-            <span class="sac-ic">${promIcon}</span>
-            <span class="sac-title">${esc(promTitle)}</span>
-          </div>
-          <div class="sac-sub">${esc(promSub)}</div>
+        <button type="button" class="smart-alert-chip ${promCls || "warn"}" id="dashPromiseToggle" title="${esc(promSub)}">
+          <span class="sac-ic">${promIcon}</span>
+          <span class="sac-inline">${esc(promTitle)}</span>
         </button>
       </div>
       ${promiseExpanded ? `
@@ -1101,28 +1095,27 @@ export function renderDashboard(containerEl: HTMLElement | null, actions: Dashbo
     `,
 
     monthHero: `
-      <section class="month-hero-card" style="position:relative;">
-        <button type="button" class="hero-custom-btn" id="dashCustomizeBtn" title="कस्टम डॅशबोर्ड लेआउट" aria-label="कस्टम डॅशबोर्ड">${svgIcon("sliders", 14)}</button>
-        <div class="month-hero-sub">चालू खातेवही महिना</div>
-        <div class="month-hero-title" id="dashMonthPickerBtn" title="महिना बदलण्यासाठी टॅप करा">
-          <span>${esc(fmtYmMr(report.ym))}</span>
-          <span style="color:var(--accent); display:inline-flex;">${svgIcon("chevronDown", 16)}</span>
-        </div>
-        <!-- 5 Compact Action Buttons (मोठ्या वेगळ्या बटनाऐवजी एकाच स्वच्छ ओळीत) -->
-        <div class="hero-action-grid">
-          <button type="button" class="primary" id="dashPdfBtn">${svgIcon("printer", 14)}<span>PDF</span></button>
-          <button type="button" class="success" id="dashExcelBtn">${svgIcon("spreadsheet", 14)}<span>Excel</span></button>
-          <button type="button" style="background:#1d4ed8; color:#fff; border-color:rgba(125,211,252,0.45);" id="dashMonthActBtn">${svgIcon("list", 14)}<span>नोंदी</span></button>
-          <button type="button" class="teal" id="dashPreviewBtn">${svgIcon("calculator", 14)}<span>अंदाज</span></button>
-          <button type="button" class="purple" id="dashTodaySummaryBtn">${svgIcon("calendar", 14)}<span>दिवस</span></button>
-          <button type="button" class="warn" id="noticeCenterBtn"><svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m3 6 9 7 9-7"/></svg><span>नोटीस</span></button>
-        </div>
-        <div class="hero-prog-wrap">
-          <div class="hero-prog-head">
-            <span>महिन्याची वसुली प्रगती</span>
-            <span class="ok">${s.collectionPct}% (${formatRupeesInr(s.collectedInterest, hide)} / ${formatRupeesInr(s.expectedInterest, hide)})</span>
+      <section class="month-hero-card">
+        <div class="hero-top-row">
+          <div class="month-hero-title" id="dashMonthPickerBtn" title="महिना बदलण्यासाठी टॅप करा">
+            <span>${esc(fmtYmMr(report.ym))}</span>
+            <span style="color:var(--accent); display:inline-flex;">${svgIcon("chevronDown", 15)}</span>
           </div>
+          <div class="hero-top-right">
+            <span class="hero-pct-badge" title="${formatRupeesInr(s.collectedInterest, hide)} / ${formatRupeesInr(s.expectedInterest, hide)}">${s.collectionPct}% पूर्ण</span>
+            <button type="button" class="hero-custom-btn" id="dashCustomizeBtn" title="कस्टम डॅशबोर्ड लेआउट" aria-label="कस्टम डॅशबोर्ड">${svgIcon("sliders", 13)}</button>
+          </div>
+        </div>
+        <div class="hero-prog-wrap" style="margin-bottom:9px;">
           <div class="hero-prog-track"><div class="hero-prog-fill" style="width:${s.collectionPct}%;"></div></div>
+        </div>
+        <div class="hero-action-grid">
+          <button type="button" class="primary" id="dashPdfBtn">${svgIcon("printer", 13)}<span>PDF</span></button>
+          <button type="button" class="success" id="dashExcelBtn">${svgIcon("spreadsheet", 13)}<span>Excel</span></button>
+          <button type="button" id="dashMonthActBtn">${svgIcon("list", 13)}<span>नोंदी</span></button>
+          <button type="button" class="teal" id="dashPreviewBtn">${svgIcon("calculator", 13)}<span>अंदाज</span></button>
+          <button type="button" class="purple" id="dashTodaySummaryBtn">${svgIcon("calendar", 13)}<span>दिवस</span></button>
+          <button type="button" class="warn" id="noticeCenterBtn"><svg class="ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m3 6 9 7 9-7"/></svg><span>नोटीस</span></button>
         </div>
       </section>
     `,
