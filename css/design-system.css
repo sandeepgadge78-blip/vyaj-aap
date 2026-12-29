@@ -178,3 +178,52 @@ body.light-mode .mrAssistChipMean{background:#0369a1!important;color:#fff!import
   .hero-prog-head { font-size: 0.8rem; margin-bottom: 5px; }
   .hero-prog-track { height: 7px; }
 }
+
+/* ==========================================================================
+   r114: Executive Banking Layout, Smart Alert Chips & Dark Glass Actions
+   ========================================================================== */
+@media screen {
+  .smart-alert-strip { display: grid; grid-template-columns: 1fr; gap: 8px; margin-bottom: 8px; }
+  .smart-alert-strip.is-split { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .smart-alert-chip {
+    display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px;
+    width: 100%; text-align: left; padding: 8px 11px !important; min-height: 50px;
+    border-radius: 13px !important; background: var(--card) !important;
+    border: 1px solid var(--border) !important; border-left: 3px solid var(--accent) !important;
+    color: var(--text) !important; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 4px 12px rgba(0, 0, 0, 0.22);
+    transition: transform 0.14s ease, border-color 0.2s ease;
+  }
+  .smart-alert-chip:active { transform: scale(0.97); }
+  .smart-alert-chip.purple { border-left-color: var(--purple) !important; }
+  .smart-alert-chip.danger { border-left-color: #ef4444 !important; }
+  .smart-alert-chip.warn   { border-left-color: #f59e0b !important; }
+  .smart-alert-chip.ok     { border-left-color: #22c55e !important; }
+  .sac-top { display: flex; align-items: center; gap: 5px; width: 100%; min-width: 0; }
+  .sac-ic { display: inline-flex; flex-shrink: 0; }
+  .sac-title { font-size: 0.8rem; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sac-val { font-size: 0.94rem; font-weight: 900; font-variant-numeric: tabular-nums; color: var(--purple); }
+  .sac-sub { font-size: 0.72rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; width: 100%; }
+  .hero-action-grid button {
+    background: rgba(255, 255, 255, 0.055) !important;
+    border: 1px solid rgba(255, 255, 255, 0.11) !important;
+    color: var(--text) !important;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 3px 10px rgba(0, 0, 0, 0.24) !important;
+  }
+  .hero-action-grid button:active { background: rgba(255, 255, 255, 0.11) !important; }
+  #dashPdfBtn svg          { color: #38bdf8; }
+  #dashExcelBtn svg        { color: #4ade80; }
+  #dashMonthActBtn svg     { color: #60a5fa; }
+  #dashPreviewBtn svg      { color: #2dd4bf; }
+  #dashTodaySummaryBtn svg { color: #c084fc; }
+  #noticeCenterBtn svg     { color: #fb923c; }
+  body.light-mode .hero-action-grid button, body.theme-pro-light .hero-action-grid button {
+    background: #ffffff !important; border-color: #d5dae2 !important; color: #111827 !important;
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.06) !important;
+  }
+  body.light-mode #dashPdfBtn svg, body.theme-pro-light #dashPdfBtn svg                   { color: #0284c7; }
+  body.light-mode #dashExcelBtn svg, body.theme-pro-light #dashExcelBtn svg               { color: #16a34a; }
+  body.light-mode #dashMonthActBtn svg, body.theme-pro-light #dashMonthActBtn svg         { color: #2563eb; }
+  body.light-mode #dashPreviewBtn svg, body.theme-pro-light #dashPreviewBtn svg           { color: #0d9488; }
+  body.light-mode #dashTodaySummaryBtn svg, body.theme-pro-light #dashTodaySummaryBtn svg { color: #9333ea; }
+  body.light-mode #noticeCenterBtn svg, body.theme-pro-light #noticeCenterBtn svg         { color: #ea580c; }
+}

@@ -1068,32 +1068,27 @@ export function renderDashboard(containerEl: HTMLElement | null, actions: Dashbo
       : ``,
 
     alerts: `
-      ${isFeatureEnabled("udhaari") && dueUdhaari.length > 0 ? `
-        <div class="alert-bar purple" id="dashUdAlertBtn">
-          <div class="alert-bar-head">
-            <div style="min-width:0;">
-              <div style="font-size:0.76rem; font-weight:800; color:var(--purple); display:flex; align-items:center; gap:5px;">
-                ${svgIcon("handshake", 14)} उधारी वायदा अलर्ट (${dueUdhaari.length} जण)
-              </div>
-              <div class="muted" style="font-size:0.68rem;">येणे बाकी: <strong>${formatPaiseInr(dueUdSum, false, hide)}</strong> • ${esc(dueUdhaari.slice(0, 2).map((x: any) => x.name).join(", "))}</div>
+      <div class="smart-alert-strip ${isFeatureEnabled("udhaari") && dueUdhaari.length > 0 ? "is-split" : ""}">
+        ${isFeatureEnabled("udhaari") && dueUdhaari.length > 0 ? `
+          <button type="button" class="smart-alert-chip purple" id="dashUdAlertBtn">
+            <div class="sac-top">
+              <span class="sac-ic purple-text">${svgIcon("handshake", 14)}</span>
+              <span class="sac-title">उधारी (${dueUdhaari.length})</span>
             </div>
-            <span class="badge purple">पहा</span>
+            <div class="sac-val">${formatPaiseInr(dueUdSum, false, hide)}</div>
+          </button>
+        ` : ""}
+        <button type="button" class="smart-alert-chip ${promCls}" id="dashPromiseToggle">
+          <div class="sac-top">
+            <span class="sac-ic">${promIcon}</span>
+            <span class="sac-title">${esc(promTitle)}</span>
           </div>
-        </div>
-      ` : ""}
-
-      <section class="alert-bar ${promCls}">
-        <div class="alert-bar-head" id="dashPromiseToggle">
-          <div style="min-width:0;">
-            <div style="font-size:0.77rem; font-weight:800; display:flex; align-items:center; gap:5px;">
-              ${promIcon} <span>${esc(promTitle)}</span>
-            </div>
-            <div class="muted" style="font-size:0.67rem;">${esc(promSub)}</div>
-          </div>
-          <span class="badge">${promiseExpanded ? "बंद" : "पहा"}</span>
-        </div>
-        ${promiseExpanded ? `
-          <div class="alert-bar-drawer">
+          <div class="sac-sub">${esc(promSub)}</div>
+        </button>
+      </div>
+      ${promiseExpanded ? `
+        <section class="alert-bar ${promCls}" style="margin-top:-2px;">
+          <div class="alert-bar-drawer" style="margin-top:0; border-top:none; padding-top:2px;">
             <div class="tab-row-3">
               <button type="button" class="seg-btn ${promiseTab === "today" ? "is-active" : ""}" data-dptab="today">आज (${todayCnt})</button>
               <button type="button" class="seg-btn ${promiseTab === "tomorrow" ? "is-active" : ""}" data-dptab="tomorrow">उद्या (${tmrCnt})</button>
@@ -1101,8 +1096,8 @@ export function renderDashboard(containerEl: HTMLElement | null, actions: Dashbo
             </div>
             <div style="max-height:290px; overflow-y:auto;">${promCardsHtml}</div>
           </div>
-        ` : ""}
-      </section>
+        </section>
+      ` : ""}
     `,
 
     monthHero: `
