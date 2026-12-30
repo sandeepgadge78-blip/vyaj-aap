@@ -188,3 +188,15 @@ test("Stage 8 (Cloud Functions, Webhooks, Reminders & Retention): integrity pari
   const out = reviewBackups({ chunkPrefix: id, sha256: sha, chunkCount: 1 }, [], [{ id, manifest: { chunkPrefix: id, sha256: sha, chunkCount: 1 }, createdAtMs: now + 60000, recovery: false }], now);
   assert.equal(out.sealed, 1);
 });
+
+test("Stage 9 (CI/CD & Android APK Pipeline): no stale release workflows, APK FLAG_SECURE & actions v5", async () => {
+  const wfDir = ".github/workflows";
+  const files = fs.readdirSync(wfDir);
+  assert.equal(files.filter((f) => f.startsWith("release-")).length, 0, "stale one-off release-*.yml workflows must be removed");
+  const apkWf = fs.readFileSync(wfDir + "/build-android-apk.yml", "utf8");
+  assert.ok(apkWf.includes("FLAG_SECURE") && apkWf.includes("OnBackPressedCallback") && apkWf.includes("timeout-minutes: 25"), "build-android-apk.yml must inject FLAG_SECURE, back guard & timeout");
+  const remWf = fs.readFileSync(wfDir + "/promise-reminders.yml", "utf8");
+  assert.ok(remWf.includes("actions/checkout@v5") && remWf.includes("actions/setup-node@v5"), "promise-reminders.yml must use actions v5");
+  const chkWf = fs.readFileSync(wfDir + "/checks.yml", "utf8");
+  assert.ok(chkWf.includes("cancel-in-progress: true"), "checks.yml must configure concurrency");
+});
