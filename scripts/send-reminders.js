@@ -96,7 +96,7 @@ async function run() {
       borrowersSnap.forEach((bDoc) => {
         const b = { ...bDoc.data(), id: bDoc.id };
         if (b.isDeleted || b.accountStatus === "closed") return;
-        const ledger = computeBorrowerLedger(b, curYm);
+        const ledger = computeBorrowerLedger(b, curYm, { asOfIso: todayStr });
         if (ledger.totalPayablePaise <= 0n) return;
 
         const doneDates = new Set(

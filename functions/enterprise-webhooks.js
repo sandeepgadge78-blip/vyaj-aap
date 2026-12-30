@@ -118,6 +118,10 @@ exports.paymentWebhook = onRequest({ timeoutSeconds: 60, maxInstances: 10 }, asy
     }
   }
   const rawBody = req.rawBody ? req.rawBody.toString("utf8") : JSON.stringify(req.body || {});
+  if (Buffer.byteLength(rawBody, "utf8") > 262144) {
+    res.status(413).json({ error: "Webhook payload too large" });
+    return;
+  }
   if (!verifyHmacSignature(rawBody, sig, secret, webhookTs)) {
     res.status(401).json({ error: "Invalid webhook signature" });
     return;

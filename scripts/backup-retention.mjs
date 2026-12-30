@@ -20,7 +20,7 @@ export function reviewBackups(latest, references, seals, now = Date.now()) {
   for (const [i,s] of ordered.entries()) {
     if (!/^copy_[0-9a-f-]{36}_$/i.test(s.id) || s.manifest?.chunkPrefix !== s.id ||
         !/^[0-9a-f]{64}$/i.test(s.manifest.sha256) || !Number.isSafeInteger(s.manifest.chunkCount) ||
-        s.manifest.chunkCount < 1 || !Number.isSafeInteger(s.createdAtMs) || s.createdAtMs <= 0 || s.createdAtMs > now) {
+        s.manifest.chunkCount < 1 || !Number.isSafeInteger(s.createdAtMs) || s.createdAtMs <= 0 || s.createdAtMs > now + 300000) {
       throw Error("Unverified generation");
     }
     if (s.recovery !== false || protectedIds.has(s.id)) continue;

@@ -61,6 +61,14 @@ async function verifySource(root, image) {
       checks.capitalLedger = capSnap.exists ? portable(capSnap.data()) : null;
       const cloudSnap = await tx.get(meta.doc("cloudIntegrations"));
       checks.cloudIntegrations = cloudSnap.exists ? portable(cloudSnap.data()) : null;
+      if ("closedMonths" in image) {
+        const cmSnap = await tx.get(meta.doc("closedMonths"));
+        checks.closedMonths = cmSnap.exists ? portable(cmSnap.data()) : null;
+      }
+      if ("receiptCounters" in image) {
+        const rcSnap = await tx.get(meta.doc("receiptCounters"));
+        checks.receiptCounters = rcSnap.exists ? portable(rcSnap.data()) : null;
+      }
     }
 
     for (const [key, value] of Object.entries(checks)) {

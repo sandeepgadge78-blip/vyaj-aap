@@ -173,3 +173,18 @@ test("Stage 7 (Marathi Font, 44px Touch, IME & Android Kotlin): IME guard, Devan
   const kt = fs.readFileSync("docs/android-kotlin-hardening/MainActivity.kt", "utf8");
   assert.ok(kt.includes("FLAG_SECURE") && kt.includes("OnBackPressedCallback"), "MainActivity.kt must enforce FLAG_SECURE and back navigation");
 });
+
+test("Stage 8 (Cloud Functions, Webhooks, Reminders & Retention): integrity parity, 256KB webhook cap, IST reminders & clock skew", async () => {
+  const integ = fs.readFileSync("functions/integrity.js", "utf8");
+  assert.ok(integ.includes('"closedMonths" in image') && integ.includes('"receiptCounters" in image'), "integrity.js must verify closedMonths & receiptCounters");
+  const wh = fs.readFileSync("functions/enterprise-webhooks.js", "utf8");
+  assert.ok(wh.includes("262144") && wh.includes("413"), "enterprise-webhooks.js must reject >256KB payloads");
+  const rem = fs.readFileSync("scripts/send-reminders.js", "utf8");
+  assert.ok(rem.includes("{ asOfIso: todayStr }"), "send-reminders.js must pass IST asOfIso");
+  const { reviewBackups } = await import("../scripts/backup-retention.mjs");
+  const now = Date.now();
+  const sha = "a".repeat(64);
+  const id = "copy_12345678-1234-1234-1234-1234567890ab_";
+  const out = reviewBackups({ chunkPrefix: id, sha256: sha, chunkCount: 1 }, [], [{ id, manifest: { chunkPrefix: id, sha256: sha, chunkCount: 1 }, createdAtMs: now + 60000, recovery: false }], now);
+  assert.equal(out.sealed, 1);
+});
