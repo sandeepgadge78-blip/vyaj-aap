@@ -23,7 +23,14 @@ async function runTask(payload, fallback) {
         const task = worker = new Worker(workerUrl, { type: "module" });
         return await new Promise((resolve, reject) => {
             timer = setTimeout(() => reject(new Error("Worker timed out")), 15000);
-            task.onmessage = e => resolve(e.data);
+            task.onmessage = e => {
+                if (e.data && typeof e.data === "object" && "__workerError" in e.data) {
+                    reject(new Error(String(e.data.__workerError || "Worker failed")));
+                }
+                else {
+                    resolve(e.data);
+                }
+            };
             task.onerror = task.onmessageerror = () => reject(new Error("Worker unavailable"));
             task.postMessage(payload);
         });

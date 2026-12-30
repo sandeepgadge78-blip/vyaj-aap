@@ -137,3 +137,18 @@ test("Stage 4 (Offline, Resilience, PIN & SW): append-only cashbook, KYC PII scr
   const oq = fs.readFileSync("src-ts/data/offline-queue.ts", "utf8");
   assert.ok(oq.includes("tx.onerror = () => reject(tx.error)"), "rememberFailure must handle tx.onerror");
 });
+
+test("Stage 5 (Web Worker Reports & Perf): portfolio report aggregates exact BigInt totals & slims payloads", async () => {
+  const { computeMonthlyPortfolioReportInWorker } = await import("../src/core/wasm-engine.js");
+  const sample = [
+    { id: "b1", name: "Ramesh", principal: 50000, rate: 2, ratePeriod: "monthly", startYm: "2026-01", interestDay: 10, paidMonths: { "2026-03": { amount: 1000 } } },
+    { id: "b2", name: "Suresh", principal: 25000, rate: 2, ratePeriod: "monthly", startYm: "2026-01", interestDay: 10, paidMonths: {} }
+  ];
+  const rep = await computeMonthlyPortfolioReportInWorker(sample, "2026-03", { asOfIso: "2026-03-15" });
+  assert.equal(rep.totalPrincipalPaise, 7500000n);
+  assert.equal(rep.totalMonthlyInterestPaise, 150000n);
+  assert.equal(rep.counts.paid, 1);
+  assert.equal(rep.counts.unpaid, 1);
+  const wasmSrc = fs.readFileSync("src-ts/core/wasm-engine.ts", "utf8");
+  assert.ok(wasmSrc.includes("slimBorrowersForWorker(borrowers)"), "fullLedgersInWorker must slim borrower media payloads");
+});

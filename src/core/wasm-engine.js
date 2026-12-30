@@ -537,6 +537,14 @@ function callLedgerWorker(payload, timeoutMs = 5000, transfer) {
                 return;
             settled = true;
             cleanup();
+            try {
+                w.terminate();
+            }
+            catch { }
+            if (ledgerWorker === w) {
+                ledgerWorker = null;
+                workerEngineKind = "idle";
+            }
             reject(new Error("Worker crashed"));
         };
         const timer = setTimeout(() => {
@@ -598,16 +606,7 @@ export async function computeBorrowerLedgersBatchInWorker(borrowers, targetYm, o
     return withCircuitBreaker("ledger_worker", async () => {
         const res = await callLedgerWorker({
             type: "COMPUTE_BATCH",
-            borrowers: borrowers.map((b) => {
-                const slim = { ...b };
-                delete slim.versionHistory;
-                delete slim.photoUrl;
-                delete slim.photoData;
-                delete slim.aadhaarImg;
-                delete slim.panImg;
-                delete slim.kycDocs;
-                return slim;
-            }),
+            borrowers: slimBorrowersForWorker(borrowers),
             ym,
             asOfIso
         });
@@ -637,9 +636,110 @@ export async function computeBorrowerLedgersBatchInWorker(borrowers, targetYm, o
     });
 }
 export { paiseToRupees };
+function slimBorrowersForWorker(borrowers) {
+    return borrowers.map((b) => {
+        const slim = { ...b };
+        delete slim.versionHistory;
+        delete slim.photoUrl;
+        delete slim.photoData;
+        delete slim.aadhaarImg;
+        delete slim.panImg;
+        delete slim.kycDocs;
+        delete slim.signatureImg;
+        delete slim.witnessPhoto;
+        return slim;
+    });
+}
 export async function fullLedgersInWorker(borrowers, ym, asOfIso) {
-    const { ledgers } = await callLedgerWorker({ type: "FULL_LEDGERS", borrowers, ym, asOfIso }, 2500);
-    if (ledgers.length !== borrowers.length)
-        throw new Error("Incomplete ledger batch");
-    return ledgers;
+    if (typeof Worker === "undefined") {
+        return borrowers.map((b) => computeBorrowerLedger(b, ym, { asOfIso }));
+    }
+    return withCircuitBreaker("ledger_worker", async () => {
+        const { ledgers } = await callLedgerWorker({ type: "FULL_LEDGERS", borrowers: slimBorrowersForWorker(borrowers), ym, asOfIso }, 8000);
+        if (!Array.isArray(ledgers) || ledgers.length !== borrowers.length) {
+            throw new Error("Incomplete ledger batch");
+        }
+        return ledgers;
+    }, {
+        failureThreshold: 2,
+        cooldownMs: 60_000,
+        layer: "engine",
+        fallback: () => borrowers.map((b) => computeBorrowerLedger(b, ym, { asOfIso }))
+    });
+}
+function aggregatePortfolioRows(rows) {
+    let totalPrincipalPaise = 0n;
+    let totalMonthlyInterestPaise = 0n;
+    let totalCollectedPaise = 0n;
+    let totalRemainingPaise = 0n;
+    let totalPastDuePaise = 0n;
+    let totalLateFeePaise = 0n;
+    let totalPayablePaise = 0n;
+    const counts = { paid: 0, partial: 0, unpaid: 0, overdue: 0, closed: 0 };
+    for (const r of rows) {
+        if (r.status === "closed") {
+            counts.closed += 1;
+            totalCollectedPaise += r.collectedInMonthPaise;
+            continue;
+        }
+        totalPrincipalPaise += r.effectivePrincipalPaise;
+        totalMonthlyInterestPaise += r.monthlyInterestPaise;
+        totalCollectedPaise += r.collectedInMonthPaise;
+        totalRemainingPaise += r.remainingThisMonthPaise;
+        totalPastDuePaise += r.pastDuePaise;
+        totalLateFeePaise += r.lateFeePaise;
+        totalPayablePaise += r.totalPayablePaise;
+        if (r.status === "paid")
+            counts.paid += 1;
+        else if (r.status === "partial")
+            counts.partial += 1;
+        else
+            counts.unpaid += 1;
+        if (r.lateDays > 0 || r.pastDuePaise > 0n)
+            counts.overdue += 1;
+    }
+    return {
+        totalPrincipalPaise,
+        totalMonthlyInterestPaise,
+        totalCollectedPaise,
+        totalRemainingPaise,
+        totalPastDuePaise,
+        totalLateFeePaise,
+        totalPayablePaise,
+        counts
+    };
+}
+export async function computeMonthlyPortfolioReportInWorker(borrowers, targetYm, options = {}) {
+    const ym = String(targetYm || getIstCurrentYm()).trim().slice(0, 7);
+    const asOfIso = options.asOfIso || "";
+    if (typeof Worker === "undefined") {
+        const local = await computeBorrowerLedgersBatchFast(borrowers, ym, options);
+        return { engine: local.engine, via: "main", ...aggregatePortfolioRows(local.rows) };
+    }
+    return withCircuitBreaker("ledger_worker", async () => {
+        const res = await callLedgerWorker({ type: "PORTFOLIO_REPORT", borrowers: slimBorrowersForWorker(borrowers), ym, asOfIso }, 8000);
+        if (!res.summary)
+            throw new Error("Empty worker portfolio report");
+        workerEngineKind = res.engine || "ts-bigint";
+        return {
+            engine: workerEngineKind === "rust-wasm" ? "rust-wasm" : "ts-bigint",
+            via: "worker",
+            totalPrincipalPaise: BigInt(res.summary.totalPrincipalPaise),
+            totalMonthlyInterestPaise: BigInt(res.summary.totalMonthlyInterestPaise),
+            totalCollectedPaise: BigInt(res.summary.totalCollectedPaise),
+            totalRemainingPaise: BigInt(res.summary.totalRemainingPaise),
+            totalPastDuePaise: BigInt(res.summary.totalPastDuePaise),
+            totalLateFeePaise: BigInt(res.summary.totalLateFeePaise),
+            totalPayablePaise: BigInt(res.summary.totalPayablePaise),
+            counts: res.summary.counts
+        };
+    }, {
+        failureThreshold: 2,
+        cooldownMs: 60_000,
+        layer: "engine",
+        fallback: async () => {
+            const local = await computeBorrowerLedgersBatchFast(borrowers, ym, options);
+            return { engine: local.engine, via: "main", ...aggregatePortfolioRows(local.rows) };
+        }
+    });
 }
