@@ -194,6 +194,8 @@ export async function retryWithBackoff<T>(
 export function scrubPii(input: string): string {
   return String(input || "")
     .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, "[EMAIL]")
+    .replace(/\b\d{4}[\s-]?\d{4}[\s-]?\d{4}\b/g, "[AADHAAR]")
+    .replace(/\b[A-Z]{5}\d{4}[A-Z]\b/g, "[PAN]")
     .replace(/(?:\+91[\s-]?)?\b[6-9]\d{9}\b/g, "[MOBILE]")
     .replace(/₹\s?[\d,]+(?:\.\d{1,2})?/g, "₹[AMT]")
     .replace(/\b(?:ya29\.[A-Za-z0-9_-]+|AIza[0-9A-Za-z_-]{20,})\b/g, "[TOKEN]");

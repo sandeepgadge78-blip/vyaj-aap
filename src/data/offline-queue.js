@@ -369,6 +369,9 @@ function isPermanentSyncError(msg) {
     return (s.includes("बंद आहे") ||
         s.includes("आधीच व्याज खात्यात") ||
         s.includes("permission-denied") ||
+        s.includes("invalid-argument") ||
+        s.includes("मर्यादा ओलांडली") ||
+        s.includes("वैध Firebase Auth UID") ||
         s.includes("वाचता आली नाही"));
 }
 async function rememberFailure(item, message) {
@@ -388,6 +391,7 @@ async function rememberFailure(item, message) {
             }
         };
         tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
         tx.onabort = () => reject(tx.error);
     });
 }
@@ -457,11 +461,25 @@ async function runSyncPendingQueueInternal(uid) {
             try {
                 if (!handler || item.unreadable)
                     throw new Error("ऑफलाइन नोंद वाचता आली नाही.");
-                const result = await withCircuitBreaker("offline_queue_sync", () => retryWithBackoff(() => handler({ ...item.payload, uid, txId: item.txId, _fromOfflineQueue: true }), {
-                    maxAttempts: 3,
-                    baseDelayMs: 250,
-                    shouldRetry: (err) => !isPermanentSyncError(err instanceof Error ? err.message : String(err))
-                }), { failureThreshold: 4, cooldownMs: 20_000, layer: "sync" });
+                const outcome = await withCircuitBreaker("offline_queue_sync", async () => {
+                    try {
+                        const res = await retryWithBackoff(() => handler({ ...item.payload, uid, txId: item.txId, _fromOfflineQueue: true }), {
+                            maxAttempts: 3,
+                            baseDelayMs: 250,
+                            shouldRetry: (err) => !isPermanentSyncError(err instanceof Error ? err.message : String(err))
+                        });
+                        return { ok: true, res };
+                    }
+                    catch (err) {
+                        if (isPermanentSyncError(err?.message || String(err))) {
+                            return { ok: false, err };
+                        }
+                        throw err;
+                    }
+                }, { failureThreshold: 4, cooldownMs: 20_000, layer: "sync" });
+                if (!outcome.ok)
+                    throw outcome.err;
+                const result = outcome.res;
                 if (!["committed", "duplicate"].includes(String(result?.status))) {
                     throw new Error("जमा झाल्याची खात्री मिळाली नाही.");
                 }

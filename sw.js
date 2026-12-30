@@ -221,9 +221,13 @@ self.addEventListener("fetch", (event) => {
       caches.open(CACHE_NAME).then(async (cache) => {
         const hit = await cache.match(event.request);
         if (hit) return hit;
-        const net = await fetch(event.request);
-        if (net && net.ok) cache.put(event.request, net.clone()).catch(() => {});
-        return net;
+        try {
+          const net = await fetch(event.request);
+          if (net && net.ok) cache.put(event.request, net.clone()).catch(() => {});
+          return net;
+        } catch {
+          return new Response("", { status: 503, statusText: "Offline" });
+        }
       })
     );
     return;
@@ -237,9 +241,13 @@ self.addEventListener("fetch", (event) => {
       caches.open(CACHE_NAME).then(async (cache) => {
         const hit = await cache.match(event.request);
         if (hit) return hit;
-        const net = await fetch(event.request);
-        if (isValidResponseForPath(url.pathname, net)) cache.put(event.request, net.clone()).catch(() => {});
-        return net;
+        try {
+          const net = await fetch(event.request);
+          if (isValidResponseForPath(url.pathname, net)) cache.put(event.request, net.clone()).catch(() => {});
+          return net;
+        } catch {
+          return new Response("", { status: 503, statusText: "Offline" });
+        }
       })
     );
     return;
@@ -250,8 +258,7 @@ self.addEventListener("fetch", (event) => {
   if (core) {
     const isNavCore = event.request.mode === "navigate" || core === "./" || core === "./index.html";
     event.respondWith(caches.open(CACHE_NAME).then(async cache => {
-      const hit = (await cache.match(core, { ignoreSearch: true }))
-        || (await caches.match(core, { ignoreSearch: true }));
+      const hit = await cache.match(core, { ignoreSearch: true });
       if (hit) return hit;
       return networkFirst(event.request, isNavCore ? "./index.html" : null);
     }));

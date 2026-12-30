@@ -67,7 +67,7 @@ export async function addShardedCashbookEntry(uid, { date, type, amount, mode = 
         if (rows.some((r) => r.id === entry.id || (entry.receiptKey && r.receiptKey === entry.receiptKey))) {
             return;
         }
-        tx.set(ref, { ym, entries: [entry, ...rows], updatedAt: Date.now() }, { merge: true });
+        tx.set(ref, { ym, entries: [...rows, entry], updatedAt: Date.now() }, { merge: true });
         writeAtomicAuditLog(tx, uid, "CASHBOOK_SHARD_ADD", `${ym} कॅशबुक नोंद: ₹${entry.amount} (${entry.type})`, userEmail);
     });
     return entry;

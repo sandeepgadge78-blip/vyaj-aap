@@ -346,11 +346,17 @@ export function isPinEnabled(): boolean {
 }
 
 export function isUnlockedInSession(): boolean {
-  return sessionStorage.getItem(secKey(SESSION_UNLOCKED_KEY)) === "true";
+  try {
+    return sessionStorage.getItem(secKey(SESSION_UNLOCKED_KEY)) === "true";
+  } catch {
+    return false;
+  }
 }
 
 export function markSessionUnlocked(): void {
-  sessionStorage.setItem(secKey(SESSION_UNLOCKED_KEY), "true");
+  try {
+    sessionStorage.setItem(secKey(SESSION_UNLOCKED_KEY), "true");
+  } catch { /* ignore restricted WebView sessionStorage */ }
   lastActiveTs = Date.now();
 }
 
@@ -562,7 +568,8 @@ export function showPinOverlay({ mode = "unlock", title = "", onVerified }: { mo
         updateDots();
 
         if (nextFails >= MAX_PIN_ATTEMPTS) {
-          setSecStorage(PIN_LOCK_UNTIL_KEY, String(Date.now() + PIN_LOCKOUT_MS));
+          const lockoutMs = Math.min(300000, PIN_LOCKOUT_MS * Math.pow(2, Math.min(4, nextFails - MAX_PIN_ATTEMPTS)));
+          setSecStorage(PIN_LOCK_UNTIL_KEY, String(Date.now() + lockoutMs));
           syncLockoutUi();
         } else {
           const leftTries = MAX_PIN_ATTEMPTS - nextFails;

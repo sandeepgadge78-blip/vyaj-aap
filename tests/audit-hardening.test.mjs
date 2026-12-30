@@ -126,3 +126,14 @@ test("Stage 3 (AUD-002,003,019): rules & team-workflow-repo enforce UID-only RBA
   assert.ok(rules.includes("id.matches('copy_[a-zA-Z0-9_-]{1,64}')"), "cloudBackups copy_ fallback must be tightened");
   assert.ok(rules.includes("request.resource.data.entries[0] == resource.data.entries[0]"), "cashbookChunks must guard append-only boundary");
 });
+
+test("Stage 4 (Offline, Resilience, PIN & SW): append-only cashbook, KYC PII scrubbing & pinned SW cache", async () => {
+  const { scrubPii } = await import("../src/core/resilience.js");
+  assert.equal(scrubPii("PAN ABCDE1234F Aadhaar 1234 5678 9012"), "PAN [PAN] Aadhaar [AADHAAR]");
+  const cbs = fs.readFileSync("src-ts/data/cashbook-sharded.ts", "utf8");
+  assert.ok(cbs.includes("entries: [...rows, entry]"), "cashbook-sharded must append entries");
+  const sw = fs.readFileSync("sw.js", "utf8");
+  assert.ok(!sw.includes("|| (await caches.match(core"), "sw.js must not serve stale cross-cache CORE_ASSETS");
+  const oq = fs.readFileSync("src-ts/data/offline-queue.ts", "utf8");
+  assert.ok(oq.includes("tx.onerror = () => reject(tx.error)"), "rememberFailure must handle tx.onerror");
+});

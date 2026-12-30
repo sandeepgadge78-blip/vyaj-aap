@@ -317,10 +317,18 @@ export function isPinEnabled() {
     return getSecStorage(PIN_ENABLED_KEY) === "true" && Boolean(getSecStorage(PIN_HASH_KEY));
 }
 export function isUnlockedInSession() {
-    return sessionStorage.getItem(secKey(SESSION_UNLOCKED_KEY)) === "true";
+    try {
+        return sessionStorage.getItem(secKey(SESSION_UNLOCKED_KEY)) === "true";
+    }
+    catch {
+        return false;
+    }
 }
 export function markSessionUnlocked() {
-    sessionStorage.setItem(secKey(SESSION_UNLOCKED_KEY), "true");
+    try {
+        sessionStorage.setItem(secKey(SESSION_UNLOCKED_KEY), "true");
+    }
+    catch { }
     lastActiveTs = Date.now();
 }
 let activeOverlayCleanup = null;
@@ -544,7 +552,8 @@ export function showPinOverlay({ mode = "unlock", title = "", onVerified } = {})
                 entered = "";
                 updateDots();
                 if (nextFails >= MAX_PIN_ATTEMPTS) {
-                    setSecStorage(PIN_LOCK_UNTIL_KEY, String(Date.now() + PIN_LOCKOUT_MS));
+                    const lockoutMs = Math.min(300000, PIN_LOCKOUT_MS * Math.pow(2, Math.min(4, nextFails - MAX_PIN_ATTEMPTS)));
+                    setSecStorage(PIN_LOCK_UNTIL_KEY, String(Date.now() + lockoutMs));
                     syncLockoutUi();
                 }
                 else {
