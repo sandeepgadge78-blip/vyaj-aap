@@ -52,3 +52,10 @@ test("Audit Hardening: boot theme & security storage helpers guard localStorage"
   assert.match(pinTs, /function setSecStorage[\s\S]{0,80}try\s*\{/);
   assert.match(pinTs, /function removeSecStorage[\s\S]{0,80}try\s*\{/);
 });
+
+test("Stage 1 (AUD-010): extractYm handles Date objects across IST midnight", async () => {
+  const { extractYm } = await import("../src/core/ledger-v16.js");
+  assert.equal(extractYm(new Date("2026-03-31T18:29:59Z")), "2026-03");
+  assert.equal(extractYm(new Date("2026-03-31T18:30:00Z")), "2026-04");
+  assert.equal(extractYm(new Date("invalid")), "");
+});

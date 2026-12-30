@@ -39,8 +39,19 @@ function projected(before, write) {
   return out;
 }
 
+const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+function toIstYm(val) {
+  if (typeof val !== "string") return "";
+  const s = val.trim();
+  if (!s) return "";
+  if (s.includes("T") && (s.endsWith("Z") || /[+-]\d{2}:?\d{2}$/.test(s))) {
+    const ms = Date.parse(s);
+    if (Number.isFinite(ms)) return new Date(ms + IST_OFFSET_MS).toISOString().slice(0, 7);
+  }
+  return s.slice(0, 7);
+}
 function datesInMonth(rows, ym) {
-  return (rows || []).filter(r => [r?.ym,r?.effectiveYm,r?.date,r?.ts].some(s=>typeof s === "string" && s.slice(0,7) === ym));
+  return (rows || []).filter(r => [r?.ym, r?.effectiveYm, r?.date, r?.ts].some(s => toIstYm(s) === ym));
 }
 function validateClosed(kind, before, after, ym, modules) {
   const project = row => {

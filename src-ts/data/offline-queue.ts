@@ -139,8 +139,26 @@ export async function getOrCreateNonExtractableQueueKey(uid: string): Promise<Cr
   }
 }
 
-async function deriveSaltQueueKey(uid: string, salt: Uint8Array): Promise<CryptoKey> {
-  const secret = `vyaj_infinity_q_${uid || "local"}_${location.origin}`;
+const FALLBACK_SESSION_SECRET_KEY = "vyaj_q_sess_secret_v1";
+
+function getOrCreateFallbackSessionSecret(): string {
+  try {
+    let token = globalThis.sessionStorage?.getItem(FALLBACK_SESSION_SECRET_KEY) || "";
+    if (!token && typeof globalThis.crypto?.getRandomValues === "function") {
+      const bytes = crypto.getRandomValues(new Uint8Array(24));
+      token = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+      globalThis.sessionStorage?.setItem(FALLBACK_SESSION_SECRET_KEY, token);
+    }
+    return token;
+  } catch {
+    return "";
+  }
+}
+
+async function deriveSaltQueueKey(uid: string, salt: Uint8Array, sessionBound = false): Promise<CryptoKey> {
+  const sess = sessionBound ? getOrCreateFallbackSessionSecret() : "";
+  const origin = typeof location !== "undefined" ? location.origin : "local";
+  const secret = `vyaj_infinity_q_${uid || "local"}_${origin}_${sess}`;
   const km = await crypto.subtle.importKey(
     "raw",
     new TextEncoder().encode(secret),
@@ -178,12 +196,14 @@ async function encryptObj(uid: string, obj: unknown) {
 
   // Fallback for test IDB shims that cannot structuredClone non-extractable CryptoKey:
   // store per-record random salt alongside encrypted payload inside IndexedDB itself (zero localStorage dependency)
+  console.warn("[offline-queue] IDB CryptoKey unavailable; using session-bound record_salt fallback.");
   const recordSalt = crypto.getRandomValues(new Uint8Array(16));
-  const key = await deriveSaltQueueKey(uid, recordSalt);
+  const key = await deriveSaltQueueKey(uid, recordSalt, true);
   const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, plainBytes);
   return {
-    v: 2,
+    v: 3,
     mode: "record_salt",
+    sessionBound: true,
     plain: false,
     salt: Array.from(recordSalt),
     iv: Array.from(iv),
@@ -206,7 +226,7 @@ async function decryptObj(uid: string, record: any) {
   }
 
   if (Array.isArray(record.salt)) {
-    const key = await deriveSaltQueueKey(uid, new Uint8Array(record.salt));
+    const key = await deriveSaltQueueKey(uid, new Uint8Array(record.salt), Boolean(record.sessionBound));
     const plainBuf = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, data);
     return JSON.parse(new TextDecoder().decode(plainBuf));
   }

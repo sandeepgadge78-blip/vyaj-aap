@@ -233,33 +233,28 @@ async function verifyBiometricCredential() {
         return false;
     }
     const pubKeyJson = getSecStorage(BIO_PUBKEY_KEY);
-    if (pubKeyJson && window.crypto?.subtle) {
-        try {
-            const parsed = JSON.parse(pubKeyJson);
-            if (parsed?.spki) {
-                const clientHash = new Uint8Array(await crypto.subtle.digest("SHA-256", resp.clientDataJSON));
-                const signedData = concatUint8Arrays(new Uint8Array(resp.authenticatorData), clientHash);
-                const rawSig = new Uint8Array(resp.signature);
-                if (parsed.alg === -257) {
-                    const key = await crypto.subtle.importKey("spki", base64UrlToBuf(parsed.spki), { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
-                    if (!(await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, rawSig, signedData))) {
-                        return false;
-                    }
-                }
-                else {
-                    const key = await crypto.subtle.importKey("spki", base64UrlToBuf(parsed.spki), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
-                    const p1363 = derToP1363(rawSig, 32);
-                    if (!p1363 || !(await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, p1363, signedData))) {
-                        return false;
-                    }
-                }
-            }
-        }
-        catch {
+    if (!pubKeyJson || !window.crypto?.subtle)
+        return false;
+    try {
+        const parsed = JSON.parse(pubKeyJson);
+        if (!parsed?.spki)
             return false;
+        const clientHash = new Uint8Array(await crypto.subtle.digest("SHA-256", resp.clientDataJSON));
+        const signedData = concatUint8Arrays(new Uint8Array(resp.authenticatorData), clientHash);
+        const rawSig = new Uint8Array(resp.signature);
+        if (parsed.alg === -257) {
+            const key = await crypto.subtle.importKey("spki", base64UrlToBuf(parsed.spki), { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
+            return await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, rawSig, signedData);
         }
+        const key = await crypto.subtle.importKey("spki", base64UrlToBuf(parsed.spki), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+        const p1363 = derToP1363(rawSig, 32);
+        if (!p1363)
+            return false;
+        return await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, p1363, signedData);
     }
-    return true;
+    catch {
+        return false;
+    }
 }
 function constantTimeHexEqual(a, b) {
     if (a.length !== b.length)

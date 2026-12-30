@@ -442,7 +442,7 @@ service cloud.firestore {
         && n.get('accountStatus', 'active') in ['active', 'closed']
         && nonnegative(n.get('v16AdvanceWallet', {}).get('balance', 0))
         && (!changed.hasAny(['paidMonths', 'partialPayments', 'customCashPaid', 'extraOut', 'extraIn'])
-            || changed.hasAny(['paymentHistory', 'receiptCorrections', 'v18Compound', 'processedTxIds']))
+            || changed.hasAny(['paymentHistory', 'receiptCorrections']))
         && (!('v16Terms' in changed) || nonEmptyList(n.get('v16Terms', null)))
         && (!('receiptCorrections' in changed) || validCorrectionTail(n, n.get('receiptCorrections', null), o.get('receiptCorrections', [])))
         && ((!changed.hasAny([
@@ -670,9 +670,14 @@ service cloud.firestore {
 
     function serverPlanMatches(uid, d) {
       let spPath = /databases/$(database)/documents/users/$(uid)/meta/saasPlan;
-      return !exists(spPath)
-        || !('saasPlan' in d)
-        || d.saasPlan == get(spPath).data.get('saasPlan', get(spPath).data.get('plan', get(spPath).data.get('planTier', d.saasPlan)));
+      let touchesPlan = d.keys().hasAny(['saasPlan', 'maxBranches', 'maxTeamMembers']);
+      let sp = exists(spPath) ? get(spPath).data : {};
+      return !touchesPlan
+        || (exists(spPath)
+          && (!('saasPlan' in d)
+              || d.saasPlan == sp.get('saasPlan', sp.get('plan', sp.get('planTier', 'free'))))
+          && (!('maxBranches' in d) || d.maxBranches <= sp.get('maxBranches', 1))
+          && (!('maxTeamMembers' in d) || d.maxTeamMembers <= sp.get('maxTeamMembers', 1)));
     }
 
     function validCloudIntegrations(uid, d) {

@@ -134,8 +134,25 @@ export async function getOrCreateNonExtractableQueueKey(uid) {
         return null;
     }
 }
-async function deriveSaltQueueKey(uid, salt) {
-    const secret = `vyaj_infinity_q_${uid || "local"}_${location.origin}`;
+const FALLBACK_SESSION_SECRET_KEY = "vyaj_q_sess_secret_v1";
+function getOrCreateFallbackSessionSecret() {
+    try {
+        let token = globalThis.sessionStorage?.getItem(FALLBACK_SESSION_SECRET_KEY) || "";
+        if (!token && typeof globalThis.crypto?.getRandomValues === "function") {
+            const bytes = crypto.getRandomValues(new Uint8Array(24));
+            token = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+            globalThis.sessionStorage?.setItem(FALLBACK_SESSION_SECRET_KEY, token);
+        }
+        return token;
+    }
+    catch {
+        return "";
+    }
+}
+async function deriveSaltQueueKey(uid, salt, sessionBound = false) {
+    const sess = sessionBound ? getOrCreateFallbackSessionSecret() : "";
+    const origin = typeof location !== "undefined" ? location.origin : "local";
+    const secret = `vyaj_infinity_q_${uid || "local"}_${origin}_${sess}`;
     const km = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), "PBKDF2", false, ["deriveKey"]);
     return crypto.subtle.deriveKey({ name: "PBKDF2", salt: salt, iterations: 100000, hash: "SHA-256" }, km, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
 }
@@ -156,12 +173,14 @@ async function encryptObj(uid, obj) {
             data: Array.from(new Uint8Array(cipher))
         };
     }
+    console.warn("[offline-queue] IDB CryptoKey unavailable; using session-bound record_salt fallback.");
     const recordSalt = crypto.getRandomValues(new Uint8Array(16));
-    const key = await deriveSaltQueueKey(uid, recordSalt);
+    const key = await deriveSaltQueueKey(uid, recordSalt, true);
     const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, plainBytes);
     return {
-        v: 2,
+        v: 3,
         mode: "record_salt",
+        sessionBound: true,
         plain: false,
         salt: Array.from(recordSalt),
         iv: Array.from(iv),
@@ -183,7 +202,7 @@ async function decryptObj(uid, record) {
         return JSON.parse(new TextDecoder().decode(plainBuf));
     }
     if (Array.isArray(record.salt)) {
-        const key = await deriveSaltQueueKey(uid, new Uint8Array(record.salt));
+        const key = await deriveSaltQueueKey(uid, new Uint8Array(record.salt), Boolean(record.sessionBound));
         const plainBuf = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, data);
         return JSON.parse(new TextDecoder().decode(plainBuf));
     }

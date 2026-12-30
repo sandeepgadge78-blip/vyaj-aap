@@ -209,6 +209,7 @@ export function fmtYmShortMr(ym?: string): string {
 
 export function extractYm(val: unknown): string {
   if (!val) return "";
+  if (val instanceof Date) return Number.isNaN(val.getTime()) ? "" : getIstParts(val).ym;
   if (typeof val === "object") {
     const obj = val as { toDate?: () => Date; seconds?: number };
     if (typeof obj.toDate === "function") return getIstParts(obj.toDate()).ym;

@@ -178,6 +178,8 @@ export function fmtYmShortMr(ym) {
 export function extractYm(val) {
     if (!val)
         return "";
+    if (val instanceof Date)
+        return Number.isNaN(val.getTime()) ? "" : getIstParts(val).ym;
     if (typeof val === "object") {
         const obj = val;
         if (typeof obj.toDate === "function")

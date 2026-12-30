@@ -104,6 +104,11 @@ exports.paymentWebhook = onRequest({ timeoutSeconds: 60, maxInstances: 10 }, asy
 
   const sig = req.headers["x-razorpay-signature"] || req.headers["x-webhook-signature"] || "";
   const webhookTs = String(req.headers["x-webhook-timestamp"] || "").trim();
+  const allowLegacyNoTs = String(process.env.ALLOW_LEGACY_WEBHOOK_NO_TS || "") === "1";
+  if (!webhookTs && !allowLegacyNoTs) {
+    res.status(401).json({ error: "Missing required x-webhook-timestamp header" });
+    return;
+  }
   if (webhookTs) {
     const tsNum = Number(webhookTs);
     const tsMs = tsNum > 1e12 ? tsNum : tsNum * 1000;
