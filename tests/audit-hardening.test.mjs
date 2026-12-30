@@ -152,3 +152,13 @@ test("Stage 5 (Web Worker Reports & Perf): portfolio report aggregates exact Big
   const wasmSrc = fs.readFileSync("src-ts/core/wasm-engine.ts", "utf8");
   assert.ok(wasmSrc.includes("slimBorrowersForWorker(borrowers)"), "fullLedgersInWorker must slim borrower media payloads");
 });
+
+test("Stage 6 (Backup Completeness & Restore Lock): restore lock, last_pre_restore seal & meta completeness", async () => {
+  const vaultSrc = fs.readFileSync("src-ts/data/backup-vault.ts", "utf8");
+  assert.ok(vaultSrc.includes("activeRestoreByUid"), "backup-vault must guard concurrent restores");
+  assert.ok(vaultSrc.includes('vyaj_restore_'), "backup-vault must use Web Locks for cross-tab restore lock");
+  assert.ok(vaultSrc.includes('tx.set(paths.cloudBackups.doc("last_pre_restore"), { completed: true }'), "restore must atomically seal last_pre_restore");
+  const imgSrc = fs.readFileSync("src-ts/data/account-image.ts", "utf8");
+  assert.ok(imgSrc.includes('readSafeDoc("closedMonths")'), "account-image must include closedMonths");
+  assert.ok(imgSrc.includes('readSafeDoc("receiptCounters")'), "account-image must include receiptCounters");
+});

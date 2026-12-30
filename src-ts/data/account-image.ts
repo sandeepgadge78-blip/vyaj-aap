@@ -117,13 +117,15 @@ export async function readAccountImage(uid: string) {
     borrowers, udhaari, cb, root, settings, statements,
     cashbookChunks, loanProducts, kycProfiles, guarantors,
     teamMembers, branches, approvalQueue, agentCollections, accountingLedger,
-    capitalLedger, cloudIntegrations
+    capitalLedger, cloudIntegrations, closedMonths, receiptCounters
   ] = await Promise.all([
     readList(paths.borrowers), readList(paths.udhaari), paths.cashbook.get(source),
     paths.root.get(source), paths.appSettings.get(source), readList(paths.monthlyArchives),
     ...V4_COLLECTION_NAMES.map((n) => readSafeList(n)),
     readSafeDoc("capitalLedger"),
-    readSafeDoc("cloudIntegrations")
+    readSafeDoc("cloudIntegrations"),
+    readSafeDoc("closedMonths"),
+    readSafeDoc("receiptCounters")
   ]);
   const documents: Array<{ borrowerId: string; doc: unknown }> = [];
   for (let i = 0; i < borrowers.length; i += 6) {
@@ -154,7 +156,9 @@ export async function readAccountImage(uid: string) {
     agentCollections,
     accountingLedger,
     capitalLedger,
-    cloudIntegrations
+    cloudIntegrations,
+    ...(closedMonths ? { closedMonths } : {}),
+    ...(receiptCounters ? { receiptCounters } : {})
   };
 }
 

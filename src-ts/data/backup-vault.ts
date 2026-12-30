@@ -1217,7 +1217,42 @@ async function prepareRestore(uid: string, payload: any, current: any) {
   return ops;
 }
 
+const activeRestoreByUid = new Set<string>();
+
 export async function restoreFromPayload(
+  uid: string,
+  payload: any,
+  email = "",
+  confirmChanges: (labels: string[], payload: any) => Promise<boolean> | boolean = () => false
+) {
+  if (!uid) throw new Error("लॉगिन आवश्यक आहे.");
+  if (activeRestoreByUid.has(uid)) {
+    throw new Error("रिस्टोर प्रक्रिया आधीच सुरू आहे. कृपया पूर्ण होईपर्यंत थांबा.");
+  }
+  const runLocked = async () => {
+    if (activeRestoreByUid.has(uid)) {
+      throw new Error("रिस्टोर प्रक्रिया आधीच सुरू आहे. कृपया पूर्ण होईपर्यंत थांबा.");
+    }
+    activeRestoreByUid.add(uid);
+    try {
+      return await restoreFromPayloadInternal(uid, payload, email, confirmChanges);
+    } finally {
+      activeRestoreByUid.delete(uid);
+    }
+  };
+  const navLocks = typeof navigator !== "undefined"
+    ? (navigator as unknown as { locks?: { request?: <T>(name: string, opts: { ifAvailable?: boolean }, cb: (lock: unknown) => Promise<T>) => Promise<T> } }).locks
+    : undefined;
+  if (navLocks?.request) {
+    return navLocks.request(`vyaj_restore_${uid}`, { ifAvailable: true }, async (lock) => {
+      if (!lock) throw new Error("दुसऱ्या टॅबमध्ये रिस्टोर प्रक्रिया सुरू आहे. कृपया पूर्ण होईपर्यंत थांबा.");
+      return runLocked();
+    });
+  }
+  return runLocked();
+}
+
+async function restoreFromPayloadInternal(
   uid: string,
   payload: any,
   email = "",
@@ -1508,6 +1543,7 @@ export async function restoreFromPayload(
   }
   await db.runTransaction(async (tx: any) => {
     tx.set(recovery, { completed: true }, { merge: true });
+    tx.set(paths.cloudBackups.doc("last_pre_restore"), { completed: true }, { merge: true });
     writeAtomicAuditLog(tx, uid, "BACKUP_RESTORED", ops.length + " नोंदी • " + recovery.id, email);
   });
   return result;
