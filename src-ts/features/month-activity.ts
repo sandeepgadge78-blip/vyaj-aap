@@ -204,7 +204,7 @@ export function analyzeMonthlyActivity(forceYm?: string): {
         if (!Number.isFinite(rawNum) || rawNum === 0) return;
         if (rawNum < 0) {
           const absP = toPaise(-rawNum);
-          udRetInMonthP = udRetInMonthP >= absP ? udRetInMonthP - absP : 0n;
+          udRetInMonthP -= absP;
           udMoves.push({ kind: "correction", name: u.name || "व्यक्ती", amount: -paiseToRupees(absP), date: p.date || ym, note: p.note || "पावती दुरुस्ती (-)" });
           return;
         }
@@ -221,6 +221,7 @@ export function analyzeMonthlyActivity(forceYm?: string): {
     }
   });
 
+  if (udRetInMonthP < 0n) udRetInMonthP = 0n;
   // टीप: चक्रवाढ (compoundedSumP) रोख खर्चात किंवा रोख जमेत कधीही मिसळत नाही
   const totalOutCash = paiseToRupees(newAccSumP + extraPrinAddP + udGivenInMonthP);
   const totalInCash = paiseToRupees(interestColP + extraPrinRedP + udRetInMonthP);
@@ -301,8 +302,8 @@ export function openMonthActivityModal(): void {
       rowsHtml = list.length
         ? list.map((x) => `
             <div class="meta-box row-between" style="margin-bottom:6px; border-left:3px solid var(--purple);">
-              <div><strong>🤝 ${esc(x.name)}</strong><div class="muted" style="font-size:0.7rem;">📅 ${esc(fmtDateShort(x.date))} • ${x.kind === "given" ? "उधारी दिली" : "उधारी परत"}${x.note ? ` • ${esc(x.note)}` : ""}</div></div>
-              <strong style="color:${x.kind === "given" ? "var(--gold)" : "var(--accent-2)"};">${x.kind === "given" ? "-" : "+"}${formatRupeesInr(x.amount, hide)}</strong>
+              <div><strong>🤝 ${esc(x.name)}</strong><div class="muted" style="font-size:0.7rem;">📅 ${esc(fmtDateShort(x.date))} • ${x.kind === "given" ? "उधारी दिली" : x.kind === "correction" ? "पावती दुरुस्ती" : "उधारी परत"}${x.note ? ` • ${esc(x.note)}` : ""}</div></div>
+              <strong style="color:${x.kind === "given" ? "var(--gold)" : x.kind === "correction" ? "var(--warn)" : "var(--accent-2)"};">${x.kind === "given" ? "-" : x.kind === "correction" ? "" : "+"}${formatRupeesInr(x.amount, hide)}</strong>
             </div>
           `).join("")
         : `<div class="muted" style="text-align:center; padding:18px;">या महिन्यात उधारी हालचाल नाही.</div>`;

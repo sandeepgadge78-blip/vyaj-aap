@@ -103,7 +103,7 @@ export async function openAccountingNpaCenterModal(initialTab = "gl"): Promise<v
         </div>
 
         <div class="card-box">
-          <div class="b-block-title">Balance Sheet (ताळेबंद • ${bs.isBalanced ? "✅ Balanced" : "⚠️ Check"})</div>
+          <div class="b-block-title">Balance Sheet (ताळेबंद • ${bs.isEquityReconciled ? "✅ Reconciled" : "⚠️ Variance"})</div>
           <div class="grid-2">
             <div class="meta-box">
               <div class="muted">मालमत्ता (Assets)</div>

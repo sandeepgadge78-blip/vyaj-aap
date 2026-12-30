@@ -122,8 +122,12 @@ export function runFinancialReconciliationAudit(targetYm?: string) {
     let historyMonthP = 0n;
     (Array.isArray(b.paymentHistory) ? b.paymentHistory : []).forEach((p) => {
       if (!p || p.isReversed || p.type === "PAYMENT_REVERSAL") return;
+      if (String(p.mode || "").trim().toLowerCase() === "advance wallet") return;
       if (String(p.ym || "").slice(0, 7) === ym) {
-        historyMonthP += toPaise(p.amount || 0);
+        const walletP = /^\d+$/.test(String(p.walletAddedPaise || "")) ? BigInt(String(p.walletAddedPaise)) : 0n;
+        const feeP = /^\d+$/.test(String(p.lateFeePaidPaise || "")) ? BigInt(String(p.lateFeePaidPaise)) : 0n;
+        const netP = toPaise(p.amount || 0) - walletP - feeP;
+        if (netP > 0n) historyMonthP += netP;
       }
     });
     const corrections = Array.isArray(b.receiptCorrections) ? (b.receiptCorrections as Array<{ isReversed?: boolean; ym?: string; delta?: number }>) : [];

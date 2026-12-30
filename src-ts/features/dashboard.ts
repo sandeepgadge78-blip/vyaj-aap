@@ -1350,7 +1350,8 @@ export function renderDashboard(containerEl: HTMLElement | null, actions: Dashbo
             });
           }
         });
-        if (!existingDates.has(nextIso)) {
+        const hasActiveOnNext = curList.some((p) => p && p.date === nextIso && p.status !== "done");
+        if (!hasActiveOnNext) {
           curList.push({ id: `pr_${Date.now()}`, date: nextIso, amount: hit.ledger.totalPayable, note: "+३ दिन पुढे ढकलले", status: "pending" });
         }
         await saveUnifiedPromises(curSt.user.uid, liveB, curList, { userEmail: curSt.user.email });

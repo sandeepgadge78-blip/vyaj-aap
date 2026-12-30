@@ -59,3 +59,62 @@ test("Stage 1 (AUD-010): extractYm handles Date objects across IST midnight", as
   assert.equal(extractYm(new Date("2026-03-31T18:30:00Z")), "2026-04");
   assert.equal(extractYm(new Date("invalid")), "");
 });
+
+test("Stage 2 (AUD-013,027): Balance Sheet unclamped cash & NPA dueDay 31", async () => {
+  const { computeFinancialStatements, computeNpaAndDpdReport } = await import("../src/core/accounting-engine.js");
+  const st = computeFinancialStatements({
+    reportSummary: { totalPrincipal: 100000, totalPending: 0, collectedInterest: 0, advanceWalletTotal: 0 },
+    udhaariSummary: { totalRemaining: 0 },
+    capitalPosition: { netOwnerCapital: 50000, availableLiquid: -50000 },
+    journals: []
+  });
+  const assetSum = st.balanceSheet.assets.cashAndBank
+    + st.balanceSheet.assets.loansReceivable
+    + st.balanceSheet.assets.udhaariReceivable
+    + st.balanceSheet.assets.interestReceivable;
+  assert.equal(assetSum, st.balanceSheet.assets.totalAssets);
+  assert.equal(st.balanceSheet.assets.totalAssets, 50000);
+
+  const npa = computeNpaAndDpdReport(
+    [{
+      b: { id: "b1", name: "Test", interestDay: 31 },
+      ledger: { isClosed: false, principalPaise: 1000000n, totalPayablePaise: 20000n, remainingThisMonthPaise: 0n, pastPendingMonths: ["2026-01"] }
+    }],
+    "2026-02-01"
+  );
+  assert.equal(npa.buckets.dpd_1_30.count, 1);
+  assert.equal(npa.buckets.dpd_1_30.items[0]?.dpd, 1);
+});
+
+test("Stage 2 (AUD-028,029): Passbook preserves same-day ADDs & clamps once", async () => {
+  const { buildPassbookData } = await import("../src/core/passbook-engine.js");
+  const pb = buildPassbookData({
+    id: "pb1",
+    name: "Test",
+    principal: 20000,
+    originalPrincipal: 10000,
+    startYm: "2026-01",
+    loanDate: "2026-01-01",
+    principalHistory: [
+      { date: "2026-01-10", amount: 5000, type: "ADD" },
+      { date: "2026-01-10", amount: 5000, type: "ADD" }
+    ],
+    paymentHistory: [{ date: "2026-01-15", ym: "2026-01", amount: 500, mode: "Cash" }],
+    receiptCorrections: [
+      { date: "2026-01-16", ym: "2026-01", delta: -800 },
+      { date: "2026-01-17", ym: "2026-01", delta: 400 }
+    ]
+  });
+  assert.equal(pb.totals.finalPrincipalP, 2000000n);
+  assert.equal(pb.totals.interestCashP, 10000n);
+});
+
+test("Stage 2 (AUD-030): Customer Risk uses todayIso day instead of wall clock", async () => {
+  const { computeCustomerRisk } = await import("../src/core/customer-risk.js");
+  const r = computeCustomerRisk(
+    { id: "r1", name: "Test", principal: 10000, rate: 2, interestType: "monthly", startYm: "2026-03", interestDay: 20 },
+    { status: "pending", totalPayable: 200, remainingThisMonth: 200, pastPendingMonths: [] },
+    "2026-03-05"
+  );
+  assert.equal(r.reasons.some((x) => x.includes("उलटली")), false);
+});

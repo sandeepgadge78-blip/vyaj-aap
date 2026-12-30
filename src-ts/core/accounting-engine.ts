@@ -210,7 +210,7 @@ export function computeFinancialStatements({
     },
     balanceSheet: {
       assets: {
-        cashAndBank: paiseToRupees(cashAndBankP > 0n ? cashAndBankP : 0n),
+        cashAndBank: paiseToRupees(cashAndBankP),
         loansReceivable: paiseToRupees(loansP),
         udhaariReceivable: paiseToRupees(udhaariP),
         interestReceivable: paiseToRupees(intRecvP),
@@ -323,7 +323,9 @@ export function computeNpaAndDpdReport(reportRows: Array<{ b?: Borrower; ledger?
         ? (typeof ledger.pastPendingMonths[0] === "string" ? ledger.pastPendingMonths[0] : ledger.pastPendingMonths[0]?.ym)
         : null;
       if (oldestPendingYm && /^\d{4}-\d{2}$/.test(oldestPendingYm)) {
-        const dueDay = Math.min(28, Math.max(1, Number(b.interestDay || 1)));
+        const [oy, om] = oldestPendingYm.split("-").map(Number);
+        const oMaxDay = Number.isInteger(oy) && Number.isInteger(om) ? new Date(Date.UTC(oy, om, 0)).getUTCDate() : 30;
+        const dueDay = Math.min(oMaxDay, Math.max(1, Number(b.interestDay || 1)));
         const oldestDueIso = `${oldestPendingYm}-${String(dueDay).padStart(2, "0")}`;
         const diff = diffDaysStrict(oldestDueIso, todayIso);
         dpd = diff.valid ? Math.max(1, diff.days) : 31;

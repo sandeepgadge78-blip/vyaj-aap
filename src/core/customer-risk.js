@@ -123,7 +123,8 @@ export function computeCustomerRisk(b, ledger, todayIso = getIstTodayIso()) {
             reasons.push("१ वायदा तारीख निघून गेली");
         }
     }
-    const todayDay = getIstParts().day;
+    const parsedTodayDay = /^\d{4}-\d{2}-(\d{2})/.exec(todayIso);
+    const todayDay = parsedTodayDay ? parseInt(parsedTodayDay[1], 10) : getIstParts().day;
     const dueDay = Number(b.interestDay || 0);
     if (ledger?.status !== "paid" && remCurP > 0n) {
         if (dueDay > 0 && todayDay > dueDay) {

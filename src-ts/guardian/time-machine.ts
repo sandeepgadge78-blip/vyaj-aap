@@ -145,7 +145,15 @@ export function inspectBorrowerAtDate(b: Borrower, targetIso: string) {
     if (cutPaidMonths[m]) {
       const pmVal = cutPaidMonths[m];
       const pmAmtP = toPaise(typeof pmVal === "object" ? ((pmVal as { amount?: number }).amount || 0) : 0);
-      if (pmAmtP <= futP || futP > 0n) delete cutPaidMonths[m];
+      if (futP > 0n) {
+        const rem = pmAmtP > futP ? pmAmtP - futP : 0n;
+        if (rem > 0n) {
+          delete cutPaidMonths[m];
+          cutPartialPayments[m] = paiseToRupees(rem);
+        } else {
+          delete cutPaidMonths[m];
+        }
+      }
     }
   }
 

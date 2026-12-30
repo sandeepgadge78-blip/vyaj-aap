@@ -100,14 +100,20 @@ export function buildPassbookData(b: Borrower, activeYm?: string) {
     });
   });
 
-  (Array.isArray(b.principalHistory) ? b.principalHistory : []).forEach((x) => {
+  (Array.isArray(b.principalHistory) ? b.principalHistory : []).forEach((x, idx) => {
     if (!x) return;
     const rawP = toPaise(x.delta ?? x.amount ?? 0);
     if (rawP === 0n) return;
     const dIso = pbToIstIso(x.date) || "";
     const absP = rawP < 0n ? -rawP : rawP;
     const isRed = x.type === "SUB" || x.type === "RED" || x.type === "REDUCTION" || rawP < 0n;
-    const sig = `${isRed ? "SUB" : "ADD"}|${dIso}|${absP}`;
+    const baseSig = `${isRed ? "SUB" : "ADD"}|${dIso}|${absP}`;
+    const entryId = String((x as { id?: string }).id || "").trim();
+    const sig = entryId ? `${baseSig}|${entryId}` : `${baseSig}#${idx}`;
+    if (seenPrinKeys.has(baseSig) && !entryId) {
+      seenPrinKeys.delete(baseSig);
+      return;
+    }
     if (seenPrinKeys.has(sig)) return;
     seenPrinKeys.add(sig);
     if (isRed) totalRedP += absP;
@@ -174,13 +180,13 @@ export function buildPassbookData(b: Borrower, activeYm?: string) {
     });
   });
 
+  let corrNetP = 0n;
   (Array.isArray(b.receiptCorrections) ? b.receiptCorrections : []).forEach((x: any) => {
     if (!x || x.isReversed) return;
     const deltaNum = Number(x.delta || 0);
     if (!Number.isFinite(deltaNum) || deltaNum === 0) return;
     const deltaP = deltaNum < 0 ? -toPaise(-deltaNum) : toPaise(deltaNum);
-    interestCashP += deltaP;
-    if (interestCashP < 0n) interestCashP = 0n;
+    corrNetP += deltaP;
     const ymLbl = x.ym ? fmtYmShortMr(x.ym) : "";
     events.push({
       category: "interest",
@@ -195,6 +201,8 @@ export function buildPassbookData(b: Borrower, activeYm?: string) {
       iColP: deltaP
     });
   });
+  interestCashP += corrNetP;
+  if (interestCashP < 0n) interestCashP = 0n;
 
   const openingP = getOpeningPrincipalPaise(b);
   const autoFixed = false;
