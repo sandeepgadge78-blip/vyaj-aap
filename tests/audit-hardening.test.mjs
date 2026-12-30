@@ -162,3 +162,14 @@ test("Stage 6 (Backup Completeness & Restore Lock): restore lock, last_pre_resto
   assert.ok(imgSrc.includes('readSafeDoc("closedMonths")'), "account-image must include closedMonths");
   assert.ok(imgSrc.includes('readSafeDoc("receiptCounters")'), "account-image must include receiptCounters");
 });
+
+test("Stage 7 (Marathi Font, 44px Touch, IME & Android Kotlin): IME guard, Devanagari font, 44px touch & Kotlin hardening", async () => {
+  const ma = fs.readFileSync("src-ts/ui/marathi-assist.ts", "utf8");
+  assert.ok(ma.includes("compositionstart") && ma.includes("isComposing"), "marathi-assist must guard IME composition");
+  const css = fs.readFileSync("css/design-system.css", "utf8");
+  assert.ok(css.includes("Noto Sans Devanagari") && css.includes("min-height: 44px !important"), "design-system.css must include Devanagari font & 44px touch targets");
+  const cap = JSON.parse(fs.readFileSync("capacitor.config.json", "utf8"));
+  assert.equal(cap.android.captureInput, false, "capacitor android.captureInput must be false for Indic IMEs");
+  const kt = fs.readFileSync("docs/android-kotlin-hardening/MainActivity.kt", "utf8");
+  assert.ok(kt.includes("FLAG_SECURE") && kt.includes("OnBackPressedCallback"), "MainActivity.kt must enforce FLAG_SECURE and back navigation");
+});

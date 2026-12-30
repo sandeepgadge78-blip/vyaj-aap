@@ -578,7 +578,24 @@ export function initMarathiAssist(): void {
     else removeBar();
   }, true);
 
+  let isImeComposing = false;
+
+  document.addEventListener("compositionstart", () => {
+    isImeComposing = true;
+    if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
+  }, true);
+
+  document.addEventListener("compositionend", (ev) => {
+    isImeComposing = false;
+    const t = ev.target as Element | null;
+    if (!shouldOfferMarathiAssist(t)) return;
+    activeEl = t;
+    dismissedForEl.delete(t);
+    scheduleSuggest(t, 160);
+  }, true);
+
   document.addEventListener("input", (ev) => {
+    if (isImeComposing || (ev as InputEvent).isComposing) return;
     const t = ev.target as Element | null;
     if (!shouldOfferMarathiAssist(t)) return;
     activeEl = t;
