@@ -46,8 +46,12 @@ export async function isServerManagedAccount(uid: string): Promise<boolean> {
     const active = Boolean(strictSnap?.exists || managedSnap?.exists);
     managedStateByUid.set(uid, active);
     return active;
-  } catch {
-    return false;
+  } catch (err: any) {
+    const code = String(err?.code || "");
+    if (code === "not-found" || code === "permission-denied") {
+      return false;
+    }
+    throw new Error(`सर्व्हर लेजर स्थिती तपासता आली नाही (${code || "network-error"}). कृपया पुन्हा प्रयत्न करा.`);
   }
 }
 

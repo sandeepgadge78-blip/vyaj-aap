@@ -22,16 +22,24 @@ export async function upsertTeamMember(uid, { memberUid, name, email, mobile = "
     requireAccount(uid);
     const cleanName = String(name || "").trim();
     const cleanEmail = String(email || "").trim().toLowerCase();
+    const cleanUid = String(memberUid || "").trim();
     if (!cleanName || !cleanEmail)
         throw new Error("सदस्याचे नाव व ईमेल आवश्यक आहे.");
-    const id = String(memberUid || cleanEmail.replace(/[^a-z0-9]/g, "_")).slice(0, 64);
+    if (!cleanUid || cleanUid.length < 4 || cleanUid.includes("@") || /[^a-zA-Z0-9_-]/.test(cleanUid)) {
+        throw new Error("वैध Firebase Auth UID आवश्यक आहे (ईमेल किंवा रिकामे UID चालणार नाही).");
+    }
+    const normalizedRole = normalizeRole(role);
+    if (normalizedRole === "owner") {
+        throw new Error("टीम सदस्याला 'owner' रोल देता येत नाही.");
+    }
+    const id = cleanUid.slice(0, 64);
     const record = {
         id,
-        memberUid: String(memberUid || ""),
+        memberUid: id,
         name: cleanName,
         email: cleanEmail,
         mobile: String(mobile || "").replace(/\D/g, "").slice(-10),
-        role: normalizeRole(role),
+        role: normalizedRole,
         branchId: String(branchId || "HQ").trim() || "HQ",
         active: true,
         updatedAt: new Date().toISOString()

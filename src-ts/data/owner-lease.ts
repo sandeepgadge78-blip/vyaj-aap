@@ -120,7 +120,9 @@ export async function acquireOwnerLease(
   const outcome = await db.runTransaction(async (tx: any) => {
     const snap = await tx.get(ref);
     const cur = snap.exists ? snap.data() : null;
-    const isExpired = !cur || Number(cur.expiresAt || 0) <= now;
+    const srvMs = typeof cur?.updatedAtServer?.toMillis === "function" ? Number(cur.updatedAtServer.toMillis()) : 0;
+    const effectiveExpiresAt = srvMs > 0 ? Math.max(Number(cur?.expiresAt || 0), srvMs + LEASE_TTL_MS) : Number(cur?.expiresAt || 0);
+    const isExpired = !cur || effectiveExpiresAt <= now;
     const isMine = cur && cur.deviceId === deviceId;
 
     if (!isExpired && !isMine && !force) {

@@ -100,7 +100,7 @@ export async function openTeamSecurityCenterModal(initialTab = "team"): Promise<
             <div class="field"><label>रोल (Role)</label><select id="tmRole">${roleOpts}</select></div>
             <div class="field"><label>शाखा (Branch)</label><select id="tmBranch">${branchOpts}</select></div>
             <div class="field"><label>मोबाईल</label><input id="tmMob" type="tel" placeholder="10 अंकी नंबर" /></div>
-            <div class="field"><label>Firebase Auth UID (पर्यायी)</label><input id="tmUid" type="text" placeholder="नसल्यास रिकामे ठेवा" /></div>
+            <div class="field"><label>Firebase Auth UID *</label><input id="tmUid" type="text" required placeholder="सदस्याचा Firebase Auth UID टाका" /></div>
           </div>
           <button type="submit" class="success" style="width:100%;">✅ सदस्य व रोल सेव्ह करा</button>
         </form>

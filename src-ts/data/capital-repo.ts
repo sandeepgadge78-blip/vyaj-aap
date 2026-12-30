@@ -132,13 +132,19 @@ export async function syncBooksFundsToCloud(uid: string, rows: Array<Record<stri
       particulars: String(f.particulars || ""),
       folio: String(f.folio || ""),
     }));
+    const touchedYms = [...new Set(mapped.map((m) => String(m.date || "").slice(0, 7)).filter((ym) => /^\d{4}-\d{2}$/.test(ym)))];
     await db.runTransaction(async (tx: any) => {
+      if (touchedYms.length) await guardMonths(tx, uid, touchedYms);
       const snap = await tx.get(ref);
       const data = snap.exists ? snap.data() : {};
       const prev: Array<Record<string, any>> = Array.isArray(data.entries) ? data.entries : [];
       const nonBook = prev.filter((e) => !e?.booksFund);
-      const next = [...mapped, ...nonBook].slice(0, 4900);
+      if (mapped.length + nonBook.length > 4900) {
+        throw new Error("भांडवल लेजरची कमाल 4900 नोंदींची मर्यादा ओलांडली आहे. जुन्या नोंदी अर्काईव्ह करा.");
+      }
+      const next = [...mapped, ...nonBook];
       tx.set(ref, { entries: next, docVersion: Number(data.docVersion || 0) + 1, updatedAt: new Date().toISOString() }, { merge: true });
+      writeAtomicAuditLog(tx, uid, "BOOKS_FUNDS_SYNCED", `Books Funds सिंक झाले: ${mapped.length} नोंदी`);
     });
     return true;
   } catch (err: any) {

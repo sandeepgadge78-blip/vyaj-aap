@@ -44,8 +44,12 @@ export async function isServerManagedAccount(uid) {
         managedStateByUid.set(uid, active);
         return active;
     }
-    catch {
-        return false;
+    catch (err) {
+        const code = String(err?.code || "");
+        if (code === "not-found" || code === "permission-denied") {
+            return false;
+        }
+        throw new Error(`सर्व्हर लेजर स्थिती तपासता आली नाही (${code || "network-error"}). कृपया पुन्हा प्रयत्न करा.`);
     }
 }
 export function protectedOperation(name, local) {

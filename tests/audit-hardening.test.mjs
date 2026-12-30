@@ -118,3 +118,11 @@ test("Stage 2 (AUD-030): Customer Risk uses todayIso day instead of wall clock",
   );
   assert.equal(r.reasons.some((x) => x.includes("उलटली")), false);
 });
+
+test("Stage 3 (AUD-002,003,019): rules & team-workflow-repo enforce UID-only RBAC and tightened backups", async () => {
+  const rules = fs.readFileSync("firestore.rules", "utf8");
+  assert.ok(!rules.includes("d.get('role', '') in ['owner',"), "validTeamMember must not allow owner role");
+  assert.ok(rules.includes("request.resource.data.get('memberUid', '') == id"), "teamMembers must enforce memberUid == id");
+  assert.ok(rules.includes("id.matches('copy_[a-zA-Z0-9_-]{1,64}')"), "cloudBackups copy_ fallback must be tightened");
+  assert.ok(rules.includes("request.resource.data.entries[0] == resource.data.entries[0]"), "cashbookChunks must guard append-only boundary");
+});

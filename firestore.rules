@@ -738,7 +738,7 @@ service cloud.firestore {
     function validTeamMember(d) {
       return d.keys().hasOnly(['id', 'memberUid', 'name', 'email', 'mobile', 'role', 'branchId', 'active', 'status', 'createdAt', 'updatedAt'])
         && d.get('name', '') is string && d.name.size() > 0 && d.name.size() <= 120
-        && d.get('role', '') in ['owner', 'manager', 'accountant', 'agent', 'viewer']
+        && d.get('role', '') in ['manager', 'accountant', 'agent', 'viewer']
         && 'active' in d && d.active is bool
         && 'email' in d && d.email is string && d.email.size() > 0 && d.email.size() <= 254
         && (!('status' in d) || d.status in ['active', 'invited', 'suspended', 'revoked'])
@@ -1123,8 +1123,11 @@ service cloud.firestore {
             && request.resource.data.total is int && request.resource.data.total > 0
             && request.resource.data.index < request.resource.data.total
             && request.resource.data.data is string && request.resource.data.data.size() > 0 && request.resource.data.data.size() <= 350000)
-          || (id.matches('copy_.*') && !id.matches('copy_[0-9a-fA-F-]{36}_[0-9]+')
-              && request.resource.data.get('data', '') is string && request.resource.data.get('data', '').size() <= 350000)
+          || (id.matches('copy_[a-zA-Z0-9_-]{1,64}') && !id.matches('copy_[0-9a-fA-F-]{36}_[0-9]+')
+              && request.resource.data.keys().hasOnly(['data', 'index', 'total', 'createdAt', 'updatedAt', 'sha256'])
+              && request.resource.data.get('data', '') is string
+              && request.resource.data.get('data', '').size() > 0
+              && request.resource.data.get('data', '').size() <= 350000)
           || (id.matches('pre_restore_[0-9a-f-]{36}') && recoveryCopyOk(uid, request.resource.data))
           || ((id.matches('restore_[0-9a-f]{64}') || id == 'last_pre_restore')
               && request.resource.data.get('completed', null) == false && recoveryJob(uid, request.resource.data))
@@ -1232,7 +1235,10 @@ service cloud.firestore {
           && validCashbookChunk(ym, request.resource.data);
         allow update: if (isOwner(uid)
             || (isTeamMemberWithRole(uid, ['manager', 'accountant'])
-                && request.resource.data.entries.size() >= resource.data.get('entries', []).size()))
+                && request.resource.data.entries.size() >= resource.data.get('entries', []).size()
+                && (resource.data.get('entries', []).size() == 0
+                    || (request.resource.data.entries[0] == resource.data.entries[0]
+                        && request.resource.data.entries[resource.data.entries.size() - 1] == resource.data.entries[resource.data.entries.size() - 1]))))
           && openYm(uid, ym)
           && validCashbookChunk(ym, request.resource.data);
         allow delete: if false;
@@ -1242,7 +1248,9 @@ service cloud.firestore {
       match /teamMembers/{id} {
         allow read: if isOwner(uid)
           || (isAuthenticated() && (request.auth.uid == id || (resource != null && resource.data.get('memberUid', '') == request.auth.uid)));
-        allow create, update: if isOwner(uid) && validTeamMember(request.resource.data);
+        allow create, update: if isOwner(uid)
+          && validTeamMember(request.resource.data)
+          && (!request.resource.data.get('active', false) || request.resource.data.get('memberUid', '') == id);
         allow delete: if isOwner(uid);
       }
 
@@ -1312,8 +1320,16 @@ service cloud.firestore {
           && validAccountingLedger(uid, entryId, request.resource.data);
         allow update: if (isOwner(uid)
             || (isTeamMemberWithRole(uid, ['accountant'])
-                && (!('entries' in resource.data) || request.resource.data.get('entries', []).size() >= resource.data.entries.size())
-                && (!('journals' in resource.data) || request.resource.data.get('journals', []).size() >= resource.data.journals.size())))
+                && (!('entries' in resource.data)
+                    || (request.resource.data.get('entries', []).size() >= resource.data.entries.size()
+                        && (resource.data.entries.size() == 0
+                            || (request.resource.data.entries[0] == resource.data.entries[0]
+                                && request.resource.data.entries[resource.data.entries.size() - 1] == resource.data.entries[resource.data.entries.size() - 1]))))
+                && (!('journals' in resource.data)
+                    || (request.resource.data.get('journals', []).size() >= resource.data.journals.size()
+                        && (resource.data.journals.size() == 0
+                            || (request.resource.data.journals[0] == resource.data.journals[0]
+                                && request.resource.data.journals[resource.data.journals.size() - 1] == resource.data.journals[resource.data.journals.size() - 1]))))))
           && validAccountingLedger(uid, entryId, request.resource.data);
         allow delete: if false;
       }
