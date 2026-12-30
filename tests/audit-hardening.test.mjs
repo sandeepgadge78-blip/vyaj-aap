@@ -200,3 +200,13 @@ test("Stage 9 (CI/CD & Android APK Pipeline): no stale release workflows, APK FL
   const chkWf = fs.readFileSync(wfDir + "/checks.yml", "utf8");
   assert.ok(chkWf.includes("cancel-in-progress: true"), "checks.yml must configure concurrency");
 });
+
+test("Stage 10 (Final Release, Security Headers & SW Cache): HSTS, Permissions-Policy, r118 cache & v3.5.4", async () => {
+  const fb = fs.readFileSync("firebase.json", "utf8");
+  assert.ok(fb.includes("Strict-Transport-Security") && fb.includes("Permissions-Policy"), "firebase.json must include HSTS & Permissions-Policy");
+  assert.ok(fb.includes("camera=(self)") && fb.includes("microphone=(self)"), "Permissions-Policy must preserve OCR camera & Marathi voice mic");
+  const sw = fs.readFileSync("sw.js", "utf8");
+  assert.ok(sw.includes("vyaj-infinity-cache-v3-5-4-r118-audit-hardened"), "sw.js must bump CACHE_NAME for r118 release");
+  const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+  assert.equal(pkg.version, "3.5.4");
+});
