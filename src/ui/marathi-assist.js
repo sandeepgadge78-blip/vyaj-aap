@@ -329,7 +329,13 @@ export async function getMarathiSuggestions(rawText, signal) {
     const cleanMean = mean && mean !== tr.primary && !tr.alternates.includes(mean) ? mean : "";
     return { primary: tr.primary, alternates: tr.alternates, meaning: cleanMean, source: tr.source };
 }
+function hasNativeAndroidVoice() {
+    const w = globalThis;
+    return Boolean(w?.VyajAndroidVoice && typeof w.VyajAndroidVoice.start === "function");
+}
 function getSpeechRecognitionCtor() {
+    if (hasNativeAndroidVoice())
+        return "NATIVE";
     const w = globalThis;
     return w.SpeechRecognition || w.webkitSpeechRecognition || null;
 }
@@ -400,6 +406,37 @@ export function initMarathiAssist() {
         if (activeRec) {
             stopVoice();
             btn.textContent = "🎤 बोला";
+            return;
+        }
+        if (Ctor === "NATIVE") {
+            const w = globalThis;
+            activeRec = { stop: () => { } };
+            btn.textContent = "🔴 ऐकत आहे...";
+            w.__vyajNativeVoiceResult = (spoken) => {
+                activeRec = null;
+                btn.textContent = "🎤 बोला";
+                const clean = String(spoken || "").trim();
+                if (clean) {
+                    const cur = String(target.value || "").trim();
+                    target.value = cur ? `${cur} ${clean}` : clean;
+                    target.dispatchEvent(new Event("input", { bubbles: true }));
+                    target.dispatchEvent(new Event("change", { bubbles: true }));
+                    target.focus();
+                }
+            };
+            w.__vyajNativeVoiceError = () => {
+                activeRec = null;
+                btn.textContent = "🎤 पुन्हा बोला";
+                setTimeout(() => { if (!activeRec)
+                    btn.textContent = "🎤 बोला"; }, 2200);
+            };
+            try {
+                w.VyajAndroidVoice.start("mr-IN");
+            }
+            catch {
+                activeRec = null;
+                btn.textContent = "🎤 बोला";
+            }
             return;
         }
         try {

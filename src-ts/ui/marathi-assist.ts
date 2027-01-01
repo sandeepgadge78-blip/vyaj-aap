@@ -334,7 +334,13 @@ export async function getMarathiSuggestions(rawText: string, signal?: AbortSigna
   return { primary: tr.primary, alternates: tr.alternates, meaning: cleanMean, source: tr.source };
 }
 
+function hasNativeAndroidVoice(): boolean {
+  const w = globalThis as any;
+  return Boolean(w?.VyajAndroidVoice && typeof w.VyajAndroidVoice.start === "function");
+}
+
 function getSpeechRecognitionCtor(): any {
+  if (hasNativeAndroidVoice()) return "NATIVE";
   const w = globalThis as any;
   return w.SpeechRecognition || w.webkitSpeechRecognition || null;
 }
@@ -384,6 +390,30 @@ export function initMarathiAssist(): void {
     const Ctor = getSpeechRecognitionCtor();
     if (!Ctor) return;
     if (activeRec) { stopVoice(); btn.textContent = "🎤 बोला"; return; }
+    if (Ctor === "NATIVE") {
+      const w = globalThis as any;
+      activeRec = { stop: () => {} };
+      btn.textContent = "🔴 ऐकत आहे...";
+      w.__vyajNativeVoiceResult = (spoken: string) => {
+        activeRec = null;
+        btn.textContent = "🎤 बोला";
+        const clean = String(spoken || "").trim();
+        if (clean) {
+          const cur = String(target.value || "").trim();
+          target.value = cur ? `${cur} ${clean}` : clean;
+          target.dispatchEvent(new Event("input", { bubbles: true }));
+          target.dispatchEvent(new Event("change", { bubbles: true }));
+          target.focus();
+        }
+      };
+      w.__vyajNativeVoiceError = () => {
+        activeRec = null;
+        btn.textContent = "🎤 पुन्हा बोला";
+        setTimeout(() => { if (!activeRec) btn.textContent = "🎤 बोला"; }, 2200);
+      };
+      try { w.VyajAndroidVoice.start("mr-IN"); } catch { activeRec = null; btn.textContent = "🎤 बोला"; }
+      return;
+    }
     try {
       const rec = new Ctor();
       rec.lang = "mr-IN";

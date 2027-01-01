@@ -757,8 +757,12 @@ export function parseMarathiVoiceCommand(rawText, activeRows = []) {
         confidence: !matchedBorrower ? "none" : bestScore >= 100 ? "high" : bestScore > 0 ? "medium" : "none"
     };
 }
+function getNativeAndroidVoice() {
+    const b = window.VyajAndroidVoice;
+    return b && typeof b.start === "function" ? b : null;
+}
 export function isVoiceSupported() {
-    return Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
+    return Boolean(getNativeAndroidVoice() || window.SpeechRecognition || window.webkitSpeechRecognition);
 }
 export function openMarathiVoiceModal(actions = {}) {
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -931,7 +935,7 @@ export function openMarathiVoiceModal(actions = {}) {
       <div class="meta-box" style="text-align:center; margin-bottom:9px; border-left:3px solid ${listening ? "var(--danger)" : "var(--accent)"};">
         <button type="button" id="vmMicBtn" class="${listening ? "danger" : "primary"} btn-ic-row" style="width:100%; padding:10px; font-size:0.9rem; font-weight:800;">
           ${svgIcon("mic", 16)}
-          <span>${listening ? "ऐकत आहे... थांबवण्यासाठी टॅप करा" : (SpeechRec ? "मराठीत बोला (Tap to Speak)" : "खाली मजकूर लिहा")}</span>
+          <span>${listening ? "ऐकत आहे... थांबवण्यासाठी टॅप करा" : ((getNativeAndroidVoice() || SpeechRec) ? "मराठीत बोला (Tap to Speak)" : "खाली मजकूर लिहा")}</span>
         </button>
         <div class="muted" style="font-size:0.7rem; margin-top:6px;">${esc(matchStatusTxt)}</div>
       </div>
@@ -995,6 +999,38 @@ export function openMarathiVoiceModal(actions = {}) {
                     actions.onOpenOcr?.();
                 });
                 card.querySelector("#vmMicBtn")?.addEventListener("click", () => {
+                    const nativeVoice = getNativeAndroidVoice();
+                    if (nativeVoice && typeof nativeVoice.start === "function") {
+                        const w = window;
+                        listening = true;
+                        matchStatusTxt = "🔴 Android माईक सुरू होत आहे... मराठीत स्पष्ट बोला";
+                        renderInner();
+                        w.__vyajNativeVoiceResult = (spoken) => {
+                            listening = false;
+                            const clean = String(spoken || "").trim();
+                            if (clean)
+                                applyParsedText(clean, activeRows);
+                            else
+                                matchStatusTxt = "आवाज ऐकू आला नाही — पुन्हा प्रयत्न करा.";
+                            renderInner();
+                        };
+                        w.__vyajNativeVoiceError = (msg) => {
+                            listening = false;
+                            matchStatusTxt = String(msg || "Android माईक सुरू करण्यात अडचण आली.");
+                            showToast(matchStatusTxt, "err");
+                            renderInner();
+                        };
+                        try {
+                            nativeVoice.start("mr-IN");
+                        }
+                        catch (err) {
+                            listening = false;
+                            matchStatusTxt = "Android Voice एरर: " + (err?.message || "");
+                            showToast(matchStatusTxt, "err");
+                            renderInner();
+                        }
+                        return;
+                    }
                     if (!SpeechRec) {
                         const inp = card.querySelector("#vmTranscriptInp");
                         inp?.focus();

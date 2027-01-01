@@ -44,34 +44,88 @@ jobs:
           npx cap add android
           npx cap sync android
 
-      - name: Ensure Android RECORD_AUDIO permission in AndroidManifest.xml
+      - name: Ensure Android RECORD_AUDIO & RecognitionService query in AndroidManifest.xml
         run: |
-          MANIFEST="android/app/src/main/AndroidManifest.xml"
-          if [ -f "$MANIFEST" ] && ! grep -q "android.permission.RECORD_AUDIO" "$MANIFEST"; then
-            sed -i 's|<application|<uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
-    <application|' "$MANIFEST"
-          fi
+          node -e '
+            const fs = require("fs");
+            const p = "android/app/src/main/AndroidManifest.xml";
+            if (!fs.existsSync(p)) process.exit(0);
+            let xml = fs.readFileSync(p, "utf8");
+            const perms = [
+              "    <uses-permission android:name=\"android.permission.RECORD_AUDIO\" />",
+              "    <uses-permission android:name=\"android.permission.MODIFY_AUDIO_SETTINGS\" />"
+            ];
+            if (!xml.includes("android.permission.RECORD_AUDIO")) {
+              xml = xml.replace("<application", perms.join("\n") + "\n    <application");
+            }
+            if (!xml.includes("android.speech.RecognitionService")) {
+              const queriesBlock = "    <queries>\n        <intent>\n            <action android:name=\"android.speech.RecognitionService\" />\n        </intent>\n    </queries>\n";
+              xml = xml.replace("</manifest>", queriesBlock + "</manifest>");
+            }
+            fs.writeFileSync(p, xml, "utf8");
+          '
 
-      - name: Apply hardened MainActivity (FLAG_SECURE & Back Navigation)
+      - name: Apply hardened MainActivity (FLAG_SECURE, Back Navigation & Native Android Voice Bridge)
         run: |
           APP_DIR="android/app/src/main/java/com/vyajhishob/app"
           mkdir -p "$APP_DIR"
-          if grep -q "kotlin" android/app/build.gradle 2>/dev/null; then
-            cp docs/android-kotlin-hardening/MainActivity.kt "$APP_DIR/MainActivity.kt"
-            rm -f "$APP_DIR/MainActivity.java"
-          else
-            cat << 'JAVAEOF' > "$APP_DIR/MainActivity.java"
+          rm -f "$APP_DIR/MainActivity.kt"
+          cat << 'JAVAEOF' > "$APP_DIR/MainActivity.java"
           package com.vyajhishob.app;
+          import android.Manifest;
+          import android.content.Intent;
+          import android.content.pm.PackageManager;
           import android.os.Bundle;
+          import android.speech.RecognizerIntent;
           import android.view.WindowManager;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.WebView;
           import androidx.activity.OnBackPressedCallback;
+          import androidx.activity.result.ActivityResultLauncher;
+          import androidx.activity.result.contract.ActivityResultContracts;
+          import androidx.core.content.ContextCompat;
           import com.getcapacitor.BridgeActivity;
+          import org.json.JSONObject;
+          import java.util.ArrayList;
+
           public class MainActivity extends BridgeActivity {
+            private ActivityResultLauncher<Intent> speechLauncher;
+            private ActivityResultLauncher<String> micPermissionLauncher;
+            private String pendingVoiceLang = "mr-IN";
+
             @Override
             public void onCreate(Bundle savedInstanceState) {
               super.onCreate(savedInstanceState);
               getWindow().setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE);
+
+              speechLauncher = registerForActivityResult(
+                new ActivityResultContracts.StartActivityForResult(),
+                result -> {
+                  if (result.getResultCode() == RESULT_OK && result.getData() != null) {
+                    ArrayList<String> matches = result.getData().getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+                    String spoken = (matches != null && !matches.isEmpty()) ? matches.get(0) : "";
+                    sendVoiceJs("window.__vyajNativeVoiceResult && window.__vyajNativeVoiceResult(" + JSONObject.quote(spoken) + ");");
+                  } else {
+                    sendVoiceJs("window.__vyajNativeVoiceError && window.__vyajNativeVoiceError(" + JSONObject.quote("आवाज रद्द केला किंवा ऐकू आला नाही.") + ");");
+                  }
+                }
+              );
+
+              micPermissionLauncher = registerForActivityResult(
+                new ActivityResultContracts.RequestPermission(),
+                granted -> {
+                  if (Boolean.TRUE.equals(granted)) {
+                    launchNativeSpeech(pendingVoiceLang);
+                  } else {
+                    sendVoiceJs("window.__vyajNativeVoiceError && window.__vyajNativeVoiceError(" + JSONObject.quote("माईक परवानगी नाकारली आहे — फोनच्या App Settings मध्ये Microphone Allow करा.") + ");");
+                  }
+                }
+              );
+
+              if (getBridge() != null && getBridge().getWebView() != null) {
+                getBridge().getWebView().addJavascriptInterface(new VyajAndroidVoiceBridge(), "VyajAndroidVoice");
+              }
+
               getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
                 @Override
                 public void handleOnBackPressed() {
@@ -84,9 +138,43 @@ jobs:
                 }
               });
             }
+
+            private void sendVoiceJs(String js) {
+              runOnUiThread(() -> {
+                if (getBridge() != null && getBridge().getWebView() != null) {
+                  WebView wv = getBridge().getWebView();
+                  wv.evaluateJavascript(js, null);
+                }
+              });
+            }
+
+            private void launchNativeSpeech(String lang) {
+              runOnUiThread(() -> {
+                try {
+                  Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                  intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                  intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, (lang != null && !lang.isEmpty()) ? lang : "mr-IN");
+                  intent.putExtra(RecognizerIntent.EXTRA_PROMPT, "मराठीत बोला (उदा. प्रशांत १००० रुपये UPI जमा)");
+                  speechLauncher.launch(intent);
+                } catch (Exception e) {
+                  sendVoiceJs("window.__vyajNativeVoiceError && window.__vyajNativeVoiceError(" + JSONObject.quote("फोनवर Google Voice Typing उपलब्ध नाही — कीबोर्डचा माईक वापरा.") + ");");
+                }
+              });
+            }
+
+            public class VyajAndroidVoiceBridge {
+              @JavascriptInterface
+              public void start(String lang) {
+                pendingVoiceLang = (lang != null && !lang.isEmpty()) ? lang : "mr-IN";
+                if (ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                  launchNativeSpeech(pendingVoiceLang);
+                } else {
+                  runOnUiThread(() -> micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO));
+                }
+              }
+            }
           }
           JAVAEOF
-          fi
 
       - name: Apply app launcher icon from icon-512.png
         run: |
