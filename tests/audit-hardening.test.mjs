@@ -210,3 +210,12 @@ test("Stage 10 (Final Release, Security Headers & SW Cache): HSTS, Permissions-P
   const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
   assert.equal(pkg.version, "3.5.4");
 });
+
+test("Mic Fix: synchronous SpeechRecognition start, marathi-assist focusout guard & Android RECORD_AUDIO", async () => {
+  const ss = fs.readFileSync("src-ts/features/smart-suite.ts", "utf8");
+  assert.ok(ss.includes("activeMic.interimResults = true") && ss.includes("activeMic.start();"), "smart-suite must start SpeechRecognition synchronously with interimResults");
+  const ma = fs.readFileSync("src-ts/ui/marathi-assist.ts", "utf8");
+  assert.ok(ma.includes("if (activeRec) return;") && ma.includes('micBtn.addEventListener("click"'), "marathi-assist must use click gesture and not kill activeRec on focusout");
+  const apkWf = fs.readFileSync(".github/workflows/build-android-apk.yml", "utf8");
+  assert.ok(apkWf.includes("android.permission.RECORD_AUDIO"), "APK workflow must declare RECORD_AUDIO permission");
+});

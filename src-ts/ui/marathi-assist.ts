@@ -401,7 +401,12 @@ export function initMarathiAssist(): void {
           target.focus();
         }
       };
-      rec.onerror = () => { activeRec = null; btn.textContent = "🎤 बोला"; };
+      rec.onerror = (ev: any) => {
+        activeRec = null;
+        const code = String(ev?.error || "");
+        btn.textContent = (code === "not-allowed" || code === "service-not-allowed") ? "🎤 परवानगी द्या" : "🎤 पुन्हा बोला";
+        setTimeout(() => { if (!activeRec) btn.textContent = "🎤 बोला"; }, 2200);
+      };
       rec.onend = () => { activeRec = null; btn.textContent = "🎤 बोला"; };
       rec.start();
     } catch { activeRec = null; btn.textContent = "🎤 बोला"; }
@@ -520,7 +525,8 @@ export function initMarathiAssist(): void {
       micBtn.type = "button";
       micBtn.className = "mrAssistVoice";
       micBtn.textContent = "🎤 बोला";
-      micBtn.addEventListener("pointerdown", (e) => { e.preventDefault(); startVoiceInput(target, micBtn); });
+      micBtn.addEventListener("pointerdown", (e) => { e.preventDefault(); });
+      micBtn.addEventListener("click", (e) => { e.preventDefault(); startVoiceInput(target, micBtn); });
       bar.appendChild(micBtn);
     }
 
@@ -604,10 +610,11 @@ export function initMarathiAssist(): void {
   }, true);
 
   document.addEventListener("focusout", (ev) => {
+    if (activeRec) return;
     const next = (ev as FocusEvent).relatedTarget as Element | null;
     if (next && barEl && barEl.contains(next)) return;
     const prev = activeEl;
-    setTimeout(() => { if (activeEl === prev && document.activeElement !== prev) { activeEl = null; removeBar(); } }, 180);
+    setTimeout(() => { if (!activeRec && activeEl === prev && document.activeElement !== prev) { activeEl = null; removeBar(); } }, 180);
   }, true);
 
   document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && barEl) removeBar(); }, true);

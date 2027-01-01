@@ -419,7 +419,13 @@ export function initMarathiAssist() {
                     target.focus();
                 }
             };
-            rec.onerror = () => { activeRec = null; btn.textContent = "🎤 बोला"; };
+            rec.onerror = (ev) => {
+                activeRec = null;
+                const code = String(ev?.error || "");
+                btn.textContent = (code === "not-allowed" || code === "service-not-allowed") ? "🎤 परवानगी द्या" : "🎤 पुन्हा बोला";
+                setTimeout(() => { if (!activeRec)
+                    btn.textContent = "🎤 बोला"; }, 2200);
+            };
             rec.onend = () => { activeRec = null; btn.textContent = "🎤 बोला"; };
             rec.start();
         }
@@ -540,7 +546,8 @@ export function initMarathiAssist() {
             micBtn.type = "button";
             micBtn.className = "mrAssistVoice";
             micBtn.textContent = "🎤 बोला";
-            micBtn.addEventListener("pointerdown", (e) => { e.preventDefault(); startVoiceInput(target, micBtn); });
+            micBtn.addEventListener("pointerdown", (e) => { e.preventDefault(); });
+            micBtn.addEventListener("click", (e) => { e.preventDefault(); startVoiceInput(target, micBtn); });
             bar.appendChild(micBtn);
         }
         const bulkCount = findSiblingEnglishFields(target).length;
@@ -641,11 +648,13 @@ export function initMarathiAssist() {
         scheduleSuggest(t, 220);
     }, true);
     document.addEventListener("focusout", (ev) => {
+        if (activeRec)
+            return;
         const next = ev.relatedTarget;
         if (next && barEl && barEl.contains(next))
             return;
         const prev = activeEl;
-        setTimeout(() => { if (activeEl === prev && document.activeElement !== prev) {
+        setTimeout(() => { if (!activeRec && activeEl === prev && document.activeElement !== prev) {
             activeEl = null;
             removeBar();
         } }, 180);

@@ -44,6 +44,15 @@ jobs:
           npx cap add android
           npx cap sync android
 
+      - name: Ensure Android RECORD_AUDIO permission in AndroidManifest.xml
+        run: |
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          if [ -f "$MANIFEST" ] && ! grep -q "android.permission.RECORD_AUDIO" "$MANIFEST"; then
+            sed -i 's|<application|<uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <application|' "$MANIFEST"
+          fi
+
       - name: Apply hardened MainActivity (FLAG_SECURE & Back Navigation)
         run: |
           APP_DIR="android/app/src/main/java/com/vyajhishob/app"

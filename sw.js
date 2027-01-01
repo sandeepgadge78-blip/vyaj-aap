@@ -1,5 +1,6 @@
 // Pin the module graph to one verified release until all previous clients have closed.
 const CACHE_NAME = "vyaj-infinity-cache-v3-5-4-r118-audit-hardened";
+// r118.1 mic-fix
 const SDK_ASSETS = ["app", "auth", "firestore", "messaging", "app-check"].map(
   (name) => "https://www.gstatic.com/firebasejs/11.10.0/firebase-" + name + "-compat.js"
 );

@@ -996,7 +996,13 @@ export function openMarathiVoiceModal(actions = {}) {
                 });
                 card.querySelector("#vmMicBtn")?.addEventListener("click", () => {
                     if (!SpeechRec) {
-                        showToast("कृपया Android Chrome ब्राउझर वापरा किंवा वर मजकूर टाइप करा.", "err");
+                        const inp = card.querySelector("#vmTranscriptInp");
+                        inp?.focus();
+                        matchStatusTxt = "या ब्राउझरमध्ये थेट Web Speech माईक उपलब्ध नाही — Google Chrome वापरा किंवा कीबोर्डवरील 🎤 माईकने खाली बोला.";
+                        showToast("कीबोर्डवरील 🎤 माईक वापरा किंवा Google Chrome मध्ये उघडा.", "err");
+                        const statusEl = card.querySelector("#vmMicBtn")?.parentElement?.querySelector(".muted");
+                        if (statusEl)
+                            statusEl.textContent = matchStatusTxt;
                         return;
                     }
                     if (listening) {
@@ -1005,47 +1011,101 @@ export function openMarathiVoiceModal(actions = {}) {
                         return;
                     }
                     try {
-                        recognition = new SpeechRec();
-                        const activeMic = recognition;
-                        recognition.lang = "mr-IN";
-                        recognition.interimResults = false;
-                        recognition.maxAlternatives = 1;
-                        listening = true;
-                        matchStatusTxt = "ऐकत आहे... स्पष्ट बोला (उदा. 'प्रशांत १००० रुपये UPI जमा')";
-                        renderInner();
-                        recognition.onresult = (ev) => {
+                        const activeMic = new SpeechRec();
+                        recognition = activeMic;
+                        activeMic.lang = "mr-IN";
+                        activeMic.continuous = false;
+                        activeMic.interimResults = true;
+                        activeMic.maxAlternatives = 1;
+                        let finalTranscript = "";
+                        let latestTranscript = "";
+                        activeMic.onstart = () => {
                             if (recognition !== activeMic)
                                 return;
-                            const transcript = ev.results?.[0]?.[0]?.transcript || "";
-                            listening = false;
-                            recognition = null;
-                            applyParsedText(transcript, activeRows);
-                            renderInner();
+                            listening = true;
+                            matchStatusTxt = "🔴 ऐकत आहे... स्पष्ट बोला (उदा. 'प्रशांत १००० रुपये UPI जमा')";
+                            const btnEl = card.querySelector("#vmMicBtn");
+                            if (btnEl) {
+                                btnEl.classList.remove("primary");
+                                btnEl.classList.add("danger");
+                                const span = btnEl.querySelector("span");
+                                if (span)
+                                    span.textContent = "ऐकत आहे... थांबवण्यासाठी टॅप करा";
+                            }
+                            const statusEl = btnEl?.parentElement?.querySelector(".muted");
+                            if (statusEl)
+                                statusEl.textContent = matchStatusTxt;
                         };
-                        recognition.onerror = (ev) => {
+                        activeMic.onresult = (ev) => {
                             if (recognition !== activeMic)
                                 return;
-                            listening = false;
-                            recognition = null;
-                            matchStatusTxt = ev.error === "not-allowed"
-                                ? "माईक परवानगी नाकारली गेली. ब्राउझर सेटिंग्जमध्ये Microphone Allow करा."
-                                : "आवाज स्पष्ट ऐकू आला नाही — पुन्हा प्रयत्न करा किंवा वर टाइप करा.";
-                            renderInner();
-                        };
-                        recognition.onend = () => {
-                            if (recognition !== activeMic)
-                                return;
-                            if (listening) {
+                            let interim = "";
+                            for (let i = ev.resultIndex || 0; i < (ev.results?.length || 0); i++) {
+                                const res = ev.results[i];
+                                const txt = String(res?.[0]?.transcript || "").trim();
+                                if (!txt)
+                                    continue;
+                                if (res.isFinal)
+                                    finalTranscript = (finalTranscript + " " + txt).trim();
+                                else
+                                    interim = (interim + " " + txt).trim();
+                            }
+                            latestTranscript = (finalTranscript || interim).trim();
+                            const inp = card.querySelector("#vmTranscriptInp");
+                            if (inp && latestTranscript)
+                                inp.value = latestTranscript;
+                            if (finalTranscript) {
                                 listening = false;
                                 recognition = null;
+                                try {
+                                    activeMic.stop();
+                                }
+                                catch { }
+                                applyParsedText(finalTranscript, activeRows);
                                 renderInner();
                             }
                         };
-                        recognition.start();
+                        activeMic.onerror = (ev) => {
+                            if (recognition !== activeMic)
+                                return;
+                            listening = false;
+                            recognition = null;
+                            const code = String(ev?.error || "");
+                            if (code === "not-allowed" || code === "service-not-allowed") {
+                                matchStatusTxt = "माईक परवानगी बंद आहे (" + code + "). ब्राउझर/अ‍ॅप सेटिंग्जमध्ये Microphone Allow करा किंवा कीबोर्डचा 🎤 माईक वापरा.";
+                            }
+                            else if (code === "audio-capture") {
+                                matchStatusTxt = "माईक उपलब्ध नाही (audio-capture). दुसऱ्या अ‍ॅपने माईक वापरला नाही ना हे तपासा.";
+                            }
+                            else if (code === "network") {
+                                matchStatusTxt = "व्हॉइस ओळखण्यासाठी इंटरनेट कनेक्शन आवश्यक आहे (network).";
+                            }
+                            else if (code === "no-speech") {
+                                matchStatusTxt = "आवाज ऐकू आला नाही — माईक दाबून लगेच स्पष्ट बोला.";
+                            }
+                            else {
+                                matchStatusTxt = "माईक एरर (" + (code || "unknown") + ") — पुन्हा प्रयत्न करा किंवा खाली कीबोर्डच्या 🎤 माईकने बोला.";
+                            }
+                            showToast(matchStatusTxt, "err");
+                            renderInner();
+                        };
+                        activeMic.onend = () => {
+                            if (recognition !== activeMic)
+                                return;
+                            listening = false;
+                            recognition = null;
+                            if (latestTranscript && !finalTranscript) {
+                                applyParsedText(latestTranscript, activeRows);
+                            }
+                            renderInner();
+                        };
+                        listening = true;
+                        activeMic.start();
                     }
                     catch (err) {
                         stopMic();
                         matchStatusTxt = "Voice सुरू करण्यात अडचण: " + (err?.message || "");
+                        showToast(matchStatusTxt, "err");
                         renderInner();
                     }
                 });
