@@ -1,5 +1,5 @@
 import { auth, initOfflinePersistence } from "./core/firebase.js";
-import { getState, setState, updateUi, subscribeStore, resetStoreForUser, prepareMonthLedgers, getUnifiedMonthReport, financialFeedsConfirmed, isDemoSandboxActive } from "./core/store.js";
+import { getState, setState, updateUi, updateFilters, subscribeStore, resetStoreForUser, prepareMonthLedgers, getUnifiedMonthReport, financialFeedsConfirmed, isDemoSandboxActive } from "./core/store.js";
 import { subscribeFeatureFlags, isFeatureEnabled, reloadFeatureFlagsForUser, getOperatingMode, setOperatingMode } from "./core/feature-flags.js";
 import { fmtYmMr, formatRupeesInr, prevYm, getIstCurrentYm, getIstTodayIso } from "./core/ledger-v16.js";
 import { startBorrowersSync, stopBorrowersSync, collectMonthlyPayment } from "./data/borrowers-repo.js";
@@ -14,7 +14,7 @@ const openFinancialAuditModal = (...a) => runLazy("audit", "आर्थिक �
 import { esc, showToast, openModal, closeModal, closeAllModals, hasOpenModal, closeTopModal } from "./ui/dom-utils.js";
 import { svgIcon } from "./ui/icons.js";
 import { clearDashboardView, renderDashboard } from "./features/dashboard.js";
-import { clearBorrowerView, renderBorrowersSection, jumpToBorrowerCard, openAddBorrowerModal, openDrillListModal } from "./features/borrowers.js";
+import { clearBorrowerView, renderBorrowersSection, jumpToBorrowerCard, closeExpandedBorrowerCard, openAddBorrowerModal, openDrillListModal } from "./features/borrowers.js";
 const loadedLazyModules = new Set();
 function runLazy(key, label, loader, run) {
     const started = performance.now();
@@ -1516,43 +1516,95 @@ function bootstrap() {
 bootstrap();
 void import("./ui/marathi-assist.js").then((m) => m.initMarathiAssist()).catch(() => { });
 let vyajLastBackTs = 0;
-document.addEventListener("pointerdown", () => { vyajLastBackTs = 0; }, true);
-if (!history.state?.vyajHomeGuard) {
-    try {
-        history.pushState({ vyajHomeGuard: true }, "");
-    }
-    catch { }
-}
-window.addEventListener("popstate", () => {
-    if (hasOpenModal()) {
-        vyajLastBackTs = 0;
-        closeTopModal();
+function ensureVyajHomeGuard() {
+    if (!history.state?.vyajHomeGuard) {
         try {
             history.pushState({ vyajHomeGuard: true }, "");
         }
         catch { }
-        return;
+    }
+}
+document.addEventListener("pointerdown", () => {
+    vyajLastBackTs = 0;
+    ensureVyajHomeGuard();
+}, true);
+ensureVyajHomeGuard();
+function handleAppBack() {
+    const pinOverlay = document.getElementById("vyajPinOverlay");
+    if (pinOverlay && !pinOverlay.classList.contains("hidden")) {
+        const nowPin = Date.now();
+        if (nowPin - vyajLastBackTs < 2000) {
+            vyajLastBackTs = 0;
+            return "EXIT";
+        }
+        vyajLastBackTs = nowPin;
+        showToast("अ‍ॅप बंद करण्यासाठी पुन्हा Back दाबा.", "info", 1800);
+        return "HANDLED";
+    }
+    if (hasOpenModal()) {
+        vyajLastBackTs = 0;
+        closeTopModal();
+        return "HANDLED";
+    }
+    const strayModals = Array.from(document.querySelectorAll(".modal-backdrop:not(.hidden)"));
+    if (strayModals.length > 0) {
+        vyajLastBackTs = 0;
+        strayModals.forEach((m) => m.classList.add("hidden"));
+        document.body.style.overflow = "";
+        return "HANDLED";
     }
     const drawer = document.getElementById("sideDrawer");
     if (drawer && drawer.classList.contains("open")) {
         vyajLastBackTs = 0;
         closeSideDrawer();
-        try {
-            history.pushState({ vyajHomeGuard: true }, "");
-        }
-        catch { }
-        return;
+        return "HANDLED";
+    }
+    const mrBar = document.querySelector(".mrAssistBar");
+    if (mrBar) {
+        vyajLastBackTs = 0;
+        mrBar.remove();
+        return "HANDLED";
+    }
+    if (closeExpandedBorrowerCard(document.getElementById("borrowersRoot"))) {
+        vyajLastBackTs = 0;
+        return "HANDLED";
+    }
+    const f = getState().filters;
+    if (f && (String(f.search || "").trim() !== "" || f.status !== "all" || f.job !== "all" || f.account !== "active")) {
+        vyajLastBackTs = 0;
+        updateFilters({ search: "", status: "all", job: "all", account: "active" });
+        const searchEl = document.getElementById("borrowerSearchInp");
+        if (searchEl)
+            searchEl.value = "";
+        showToast("सर्व सक्रिय खाती दाखवली.", "info", 1200);
+        return "HANDLED";
+    }
+    if (window.scrollY > 360) {
+        vyajLastBackTs = 0;
+        window.scrollTo({ top: 0, behavior: "smooth" });
+        return "HANDLED";
     }
     const now = Date.now();
     if (now - vyajLastBackTs < 2000) {
         vyajLastBackTs = 0;
-        history.back();
-        return;
+        return "EXIT";
     }
     vyajLastBackTs = now;
+    showToast("अ‍ॅप बंद करण्यासाठी पुन्हा Back दाबा.", "info", 1800);
+    return "HANDLED";
+}
+window.__vyajHandleBack = handleAppBack;
+window.addEventListener("popstate", () => {
+    const outcome = handleAppBack();
+    if (outcome === "EXIT") {
+        try {
+            history.back();
+        }
+        catch { }
+        return;
+    }
     try {
         history.pushState({ vyajHomeGuard: true }, "");
     }
     catch { }
-    showToast("अ‍ॅप बंद करण्यासाठी पुन्हा Back दाबा.", "info", 1800);
 });

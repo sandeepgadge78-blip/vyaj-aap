@@ -1,7 +1,7 @@
 // व्याज Infinity X - मुख्य Application Shell व Controller (Enterprise 360 + Strict Security Gate + Feature-Flagged Drawer + Quick Collect Safe Sync) (src-ts/main.ts)
 
 import { auth, initOfflinePersistence } from "./core/firebase.js";
-import { getState, setState, updateUi, subscribeStore, resetStoreForUser, prepareMonthLedgers, getUnifiedMonthReport, financialFeedsConfirmed, isDemoSandboxActive } from "./core/store.js";
+import { getState, setState, updateUi, updateFilters, subscribeStore, resetStoreForUser, prepareMonthLedgers, getUnifiedMonthReport, financialFeedsConfirmed, isDemoSandboxActive } from "./core/store.js";
 import { subscribeFeatureFlags, isFeatureEnabled, reloadFeatureFlagsForUser, getOperatingMode, setOperatingMode } from "./core/feature-flags.js";
 import { fmtYmMr, formatRupeesInr, prevYm, getIstCurrentYm, getIstTodayIso } from "./core/ledger-v16.js";
 import { startBorrowersSync, stopBorrowersSync, collectMonthlyPayment } from "./data/borrowers-repo.js";
@@ -16,7 +16,7 @@ const openFinancialAuditModal = (...a: any[]) => runLazy("audit", "आर्थ�
 import { esc, showToast, openModal, closeModal, closeAllModals, hasOpenModal, closeTopModal } from "./ui/dom-utils.js";
 import { svgIcon } from "./ui/icons.js";
 import { clearDashboardView, renderDashboard } from "./features/dashboard.js";
-import { clearBorrowerView, renderBorrowersSection, jumpToBorrowerCard, openAddBorrowerModal, openDrillListModal } from "./features/borrowers.js";
+import { clearBorrowerView, renderBorrowersSection, jumpToBorrowerCard, closeExpandedBorrowerCard, openAddBorrowerModal, openDrillListModal } from "./features/borrowers.js";
 const loadedLazyModules = new Set<string>();
 function runLazy<T>(key: string, label: string, loader: () => Promise<T>, run: (m: T) => void): void {
   const started = performance.now();
@@ -1522,33 +1522,105 @@ void import("./ui/marathi-assist.js").then((m) => m.initMarathiAssist()).catch((
 
 /* VYAJ_DOUBLE_BACK_GUARD */
 let vyajLastBackTs = 0;
-document.addEventListener("pointerdown", () => { vyajLastBackTs = 0; }, true);
-if (!history.state?.vyajHomeGuard) {
-  try {
-    history.pushState({ vyajHomeGuard: true }, "");
-  } catch { }
+function ensureVyajHomeGuard(): void {
+  if (!history.state?.vyajHomeGuard) {
+    try { history.pushState({ vyajHomeGuard: true }, ""); } catch {}
+  }
 }
-window.addEventListener("popstate", () => {
+document.addEventListener("pointerdown", () => {
+  vyajLastBackTs = 0;
+  ensureVyajHomeGuard();
+}, true);
+ensureVyajHomeGuard();
+
+function handleAppBack(): "HANDLED" | "EXIT" {
+  // 1. PIN लॉक स्क्रीन चालू असल्यास आतील मॉडल्स बंद न करता फक्त Double-Back ने बाहेर पडा
+  const pinOverlay = document.getElementById("vyajPinOverlay");
+  if (pinOverlay && !pinOverlay.classList.contains("hidden")) {
+    const nowPin = Date.now();
+    if (nowPin - vyajLastBackTs < 2000) {
+      vyajLastBackTs = 0;
+      return "EXIT";
+    }
+    vyajLastBackTs = nowPin;
+    showToast("अ‍ॅप बंद करण्यासाठी पुन्हा Back दाबा.", "info", 1800);
+    return "HANDLED";
+  }
+
+  // 2. कोणतेही उघडे Modal (Stack प्रमाणे एकामागून एक बंद)
   if (hasOpenModal()) {
     vyajLastBackTs = 0;
     closeTopModal();
-    try { history.pushState({ vyajHomeGuard: true }, ""); } catch {}
-    return;
+    return "HANDLED";
   }
+
+  // 3. कोणतेही उरलेले दृश्य .modal-backdrop
+  const strayModals = Array.from(document.querySelectorAll(".modal-backdrop:not(.hidden)"));
+  if (strayModals.length > 0) {
+    vyajLastBackTs = 0;
+    strayModals.forEach((m) => m.classList.add("hidden"));
+    document.body.style.overflow = "";
+    return "HANDLED";
+  }
+
+  // 4. Side Drawer मेन्यू उघडा असल्यास बंद करा
   const drawer = document.getElementById("sideDrawer");
   if (drawer && drawer.classList.contains("open")) {
     vyajLastBackTs = 0;
     closeSideDrawer();
-    try { history.pushState({ vyajHomeGuard: true }, ""); } catch {}
-    return;
+    return "HANDLED";
   }
+
+  // 5. मराठी Assist बार उघडा असल्यास बंद करा
+  const mrBar = document.querySelector(".mrAssistBar");
+  if (mrBar) {
+    vyajLastBackTs = 0;
+    mrBar.remove();
+    return "HANDLED";
+  }
+
+  // 6. ग्राहकाचे कार्ड उघडे (Expanded) असल्यास बंद करा
+  if (closeExpandedBorrowerCard(document.getElementById("borrowersRoot"))) {
+    vyajLastBackTs = 0;
+    return "HANDLED";
+  }
+
+  // 7. शोध (Search) किंवा फिल्टर (बाकी/पूर्ण/बंद खाती) लागू असल्यास डीफॉल्ट होम यादीवर परत या
+  const f = getState().filters;
+  if (f && (String(f.search || "").trim() !== "" || f.status !== "all" || f.job !== "all" || f.account !== "active")) {
+    vyajLastBackTs = 0;
+    updateFilters({ search: "", status: "all", job: "all", account: "active" });
+    const searchEl = document.getElementById("borrowerSearchInp") as HTMLInputElement | null;
+    if (searchEl) searchEl.value = "";
+    showToast("सर्व सक्रिय खाती दाखवली.", "info", 1200);
+    return "HANDLED";
+  }
+
+  // 8. होम पेज खाली स्क्रोल झाले असल्यास वर (Top) न्या
+  if (window.scrollY > 360) {
+    vyajLastBackTs = 0;
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    return "HANDLED";
+  }
+
+  // 9. स्वच्छ होम स्क्रीनवर Double-Back Exit
   const now = Date.now();
   if (now - vyajLastBackTs < 2000) {
     vyajLastBackTs = 0;
-    history.back();
-    return;
+    return "EXIT";
   }
   vyajLastBackTs = now;
-  try { history.pushState({ vyajHomeGuard: true }, ""); } catch {}
   showToast("अ‍ॅप बंद करण्यासाठी पुन्हा Back दाबा.", "info", 1800);
+  return "HANDLED";
+}
+
+(window as any).__vyajHandleBack = handleAppBack;
+
+window.addEventListener("popstate", () => {
+  const outcome = handleAppBack();
+  if (outcome === "EXIT") {
+    try { history.back(); } catch {}
+    return;
+  }
+  try { history.pushState({ vyajHomeGuard: true }, ""); } catch {}
 });

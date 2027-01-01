@@ -1390,6 +1390,16 @@ function bindListEvents(listEl, rows, activeYm) {
         }
     };
 }
+export function closeExpandedBorrowerCard(containerEl) {
+    if (!openCardId)
+        return false;
+    activeTabByCard.delete(openCardId);
+    openCardId = null;
+    const root = containerEl || (typeof document !== "undefined" ? document.getElementById("borrowersRoot") : null);
+    if (root)
+        renderBorrowersSection(root, true);
+    return true;
+}
 export function jumpToBorrowerCard(containerEl, borrowerId) {
     if (!borrowerId)
         return;

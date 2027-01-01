@@ -129,11 +129,24 @@ jobs:
               getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
                 @Override
                 public void handleOnBackPressed() {
-                  if (getBridge() != null && getBridge().getWebView() != null && getBridge().getWebView().canGoBack()) {
-                    getBridge().getWebView().goBack();
+                  if (getBridge() != null && getBridge().getWebView() != null) {
+                    WebView wv = getBridge().getWebView();
+                    wv.evaluateJavascript("(function(){try{return typeof window.__vyajHandleBack==='function'?window.__vyajHandleBack():'FALLBACK';}catch(e){return 'FALLBACK';}})()", value -> {
+                      if ("\"HANDLED\"".equals(value)) {
+                        return;
+                      }
+                      if ("\"EXIT\"".equals(value)) {
+                        moveTaskToBack(true);
+                        return;
+                      }
+                      if (wv.canGoBack()) {
+                        wv.goBack();
+                      } else {
+                        moveTaskToBack(true);
+                      }
+                    });
                   } else {
-                    setEnabled(false);
-                    getOnBackPressedDispatcher().onBackPressed();
+                    moveTaskToBack(true);
                   }
                 }
               });

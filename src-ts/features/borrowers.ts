@@ -1402,6 +1402,15 @@ function bindListEvents(listEl: HTMLElement, rows: Array<{ b: Borrower; ledger: 
 }
 
 // डॅशबोर्डवरून थेट विशिष्ट ग्राहकाच्या कार्डवर उडी मारण्यासाठी
+export function closeExpandedBorrowerCard(containerEl?: HTMLElement | null): boolean {
+  if (!openCardId) return false;
+  activeTabByCard.delete(openCardId);
+  openCardId = null;
+  const root = containerEl || (typeof document !== "undefined" ? document.getElementById("borrowersRoot") : null);
+  if (root) renderBorrowersSection(root, true);
+  return true;
+}
+
 export function jumpToBorrowerCard(containerEl: HTMLElement | null, borrowerId?: string): void {
   if (!borrowerId) return;
   const st = getState();
